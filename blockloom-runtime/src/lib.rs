@@ -255,10 +255,16 @@ pub fn run_process() {
         }
         #[cfg(target_os = "linux")]
         if let Some((fd, mode)) = player::view_child(std::env::args().skip(1)) {
+            blockloom_core::crash::install("runtime");
             embed::run_child(fd, mode);
             return;
         }
         let launch = Launch::from_args(std::env::args().skip(1));
+        // Only the editor's own runtime reports; a built game's players aren't ours.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(launch, Launch::Editor { .. }) {
+            blockloom_core::crash::install("runtime");
+        }
         run_launch(launch);
     }
 }

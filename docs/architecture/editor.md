@@ -162,3 +162,29 @@ project reuse an idle editor: the editor's `hub_poll` (every 1.5 s, GUI-only)
 publishes `<data dir>/blockloom/editors/<pid>.json`, the Hub drops
 `<pid>.request.json` beside it and waits for `<pid>.reply.json`, and a new
 process starts only when nothing idle answers.
+
+## Crash reports
+
+`blockloom-core/src/crash.rs`. The editor (`blockloom-qt` main) and the
+runtime it starts (`Launch::Editor` and the Linux child Game view) install a
+panic hook; built games never do. The first panic in a process writes a
+`Report` to `<data dir>/blockloom/crashes/<unix>-<pid>.json`: the message,
+`file:line`, thread, a forced backtrace, the version, OS and arch, and the
+last 200 lines `crash::note` saw (`AppState::push_log` notes every line but
+`say`), with the home folder's path replaced by `~` and each field capped
+under what the site takes. Nothing is sent from the hook.
+
+Sending is opt-in. `crash-reports.json` in the data dir holds `send`
+(off by default), which App settings' Crash reports switch flips through
+`set_crash_reports`. When the Dashboard opens it asks `crash_reports`: with
+`send` on it calls `send_crash_reports` straight away, otherwise a notice
+offers Send, Always send, Don't send (`discard_crash_reports`) and the
+privacy policy. `crash::send` posts the file as JSON to
+`crash::DEFAULT_URL` (community.blockworked.com's `/api/v1/crash-reports`,
+or `BLOCKLOOM_CRASH_URL`) and deletes it once the site has it; a failure
+keeps it for next time. The site's side lives in blockworked.com's community
+Worker (`src/crash-reports.ts`): no account or address is stored, a network
+hash rate-limits 20 an hour, copies group by a signature of where and what
+(numbers left out), staff read them at support.blockworked.com/crashes, and
+they expire after 90 days. Native crashes (a signal, not a panic) write
+nothing yet.

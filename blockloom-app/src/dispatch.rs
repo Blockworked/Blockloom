@@ -171,6 +171,10 @@ impl Backend {
                 let job = self.builds.start(self, params)?;
                 to_json(self.builds.wait(job.id)?)
             }
+            "crash_reports" => to_json(commands::crash_reports()),
+            "set_crash_reports" => to_json(commands::set_crash_reports(arg(&args, "send")?)?),
+            "send_crash_reports" => to_json(commands::send_crash_reports()?),
+            "discard_crash_reports" => to_json(commands::discard_crash_reports()?),
             "android_status" => to_json(commands::android_status()?),
             "android_device_status" => to_json(commands::android_device_status()?),
             "android_install_sdk" => to_json(commands::android_install_sdk()?),

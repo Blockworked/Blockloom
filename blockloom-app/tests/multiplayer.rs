@@ -20,7 +20,7 @@ fn settings_persist_are_undoable_and_invalid_edits_leave_no_history() {
     let get =
         || backend.dispatch("get_state", json!({})).unwrap()["project"]["multiplayer"].clone();
     assert!(get().is_null());
-    let settings = json!({"enabled":true,"max_guests":3});
+    let settings = json!({"enabled":true,"max_guests":3,"port":7777,"announce":false});
     backend
         .dispatch("set_multiplayer", json!({"settings":settings}))
         .unwrap();

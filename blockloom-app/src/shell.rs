@@ -412,6 +412,38 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "crash-reports",
+        cmd: "crash_reports",
+        aliases: &["crash_reports"],
+        summary: "Crash reports waiting to be sent, and whether new ones are sent without asking.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "set-crash-reports",
+        cmd: "set_crash_reports",
+        aliases: &["set_crash_reports"],
+        summary: "Opt in to (send=true) or out of sending crash reports to Blockworked.",
+        args: &[ArgSpec {
+            name: "send",
+            ty: "bool",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "send-crash-reports",
+        cmd: "send_crash_reports",
+        aliases: &["send_crash_reports"],
+        summary: "Send every waiting crash report to Blockworked now.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "discard-crash-reports",
+        cmd: "discard_crash_reports",
+        aliases: &["discard_crash_reports"],
+        summary: "Delete every waiting crash report without sending it.",
+        args: &[],
+    },
+    CommandSpec {
         name: "android-status",
         cmd: "android_status",
         aliases: &["android_status", "android-check"],

@@ -73,6 +73,29 @@ ApplicationWindow {
     property bool checkAfterSettings: false
     property var preparedDev: ({})
     property var availableReleases: []
+    // The update check: once a Hub start, quiet when there's no catalog to ask.
+    property bool checkedForUpdate: false
+    property bool quietReleaseCheck: false
+    property var updateRelease: null
+    // Whether version `a` is newer than `b`, by numbered parts.
+    function newer(a, b) {
+        const parts = v => String(v).split(/[.+-]/).map(n => parseInt(n, 10) || 0)
+        const x = parts(a), y = parts(b)
+        for (let i = 0; i < Math.max(x.length, y.length); i++) {
+            if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0)
+        }
+        return false
+    }
+    // The newest release not installed, when it is newer than every installed release.
+    function updateFrom(releases) {
+        const installed = installations.filter(i => i.kind === "release").map(i => i.version)
+        let best = null
+        for (const r of releases || []) {
+            if (r.installed || installed.some(v => !newer(r.version, v))) continue
+            if (!best || newer(r.version, best.version)) best = r
+        }
+        return installed.length ? best : null
+    }
     property var selectedRelease: ({})
     property var toolsTarget: ({})
     property var deleteTarget: ({})
@@ -180,7 +203,10 @@ ApplicationWindow {
         onCompleted: function(command, ok, response) {
             if (!ok) {
                 if (command === "release-settings") window.checkAfterSettings = false
-                if (command === "check-releases") window.availableReleases = []
+                if (command === "check-releases") {
+                    window.availableReleases = []
+                    if (window.quietReleaseCheck) { window.quietReleaseCheck = false; return }
+                }
                 if (response.startsWith("Operation cancelled")) window.notice = response
                 else window.error = response
                 return
@@ -197,11 +223,23 @@ ApplicationWindow {
                     }
                 } else if (command === "check-releases") {
                     window.availableReleases = result.releases
+                    if (window.quietReleaseCheck) {
+                        window.quietReleaseCheck = false
+                        window.updateRelease = window.updateFrom(result.releases)
+                    }
                 } else if (command === "installations") {
                     window.installations = result
                     service.run("projects", [])
                 } else if (command === "modules") {
                     window.moduleInfo = result
+                    if (!service.smokeTest() && !window.checkedForUpdate) {
+                        window.checkedForUpdate = true
+                        Qt.callLater(() => {
+                            if (service.busy) return
+                            window.quietReleaseCheck = true
+                            service.run("check-releases", [])
+                        })
+                    }
                 } else if (command === "projects") {
                     window.projects = result
                     if (!service.smokeTest() && window.moduleInfo.modules === undefined)
@@ -349,6 +387,19 @@ ApplicationWindow {
             background: null
             HubTab { text: "Projects" }
             HubTab { text: "Installations" }
+        }
+        RowLayout {
+            objectName: "update-available"
+            visible: !!window.updateRelease
+            Layout.fillWidth: true
+            spacing: 10
+            Label {
+                text: window.updateRelease ? "Blockloom " + window.updateRelease.version + " is available." : ""
+                color: Theme.text
+                Layout.fillWidth: true
+            }
+            HubButton { primary: true; text: "Get it"; enabled: !service.busy; onClicked: releaseDialog.open() }
+            HubButton { text: "Not now"; onClicked: window.updateRelease = null }
         }
         Label {
             visible: window.error.length > 0 || window.notice.length > 0

@@ -11,6 +11,8 @@ TestCase {
     width: 1000; height: 700
     property var calls: []
     property var failNext: null
+    // What `crash_reports` answers; asked once as the page opens.
+    property var crashes: ({ send: false, pending: [] })
     function library() {
         return [
             { path: "/games/Pond", name: "Pond", mode: "TwoD", opened_at: 0, available: true, error: null, installation: "release-0.2.0", installation_label: "Blockloom 0.2.0", wrong_editor: true, in_use: false },
@@ -23,6 +25,7 @@ TestCase {
         property var appState: ({ library: test.library(), runtime_available: true, default_project_location: "/games", project: null })
         property string appVersion: "0.0.1"
         function invoke(command, args, done, failed) {
+            if (command === "crash_reports") { done(test.crashes); return; }
             test.calls = test.calls.concat([{ command: command, args: args }]);
             if (test.failNext && failed) { const e = test.failNext; test.failNext = null; failed(e); }
             else if (done) done({});
@@ -33,7 +36,25 @@ TestCase {
     }
     Component { id: factory; Editor.Dashboard { app: backend; width: 1000; height: 700 } }
     Component { id: guardFactory; Editor.NavigationGuard { app: backend } }
-    function init() { calls = []; failNext = null; }
+    function init() { calls = []; failNext = null; crashes = { send: false, pending: [] }; }
+
+    function test_aCrashIsOfferedBeforeItIsSent() {
+        crashes = { send: false, pending: [{ path: "/data/crashes/1-2.json", app: "editor", message: "boom", at: 1 }] };
+        const page = createTemporaryObject(factory, test);
+        const notice = findChild(page, "crash-notice");
+        tryVerify(() => notice.visible);
+        compare(calls.length, 0, "nothing goes until the user says so");
+    }
+    function test_anOptedInCrashIsSentWithoutAsking() {
+        crashes = { send: true, pending: [{ path: "/data/crashes/1-2.json", app: "editor", message: "boom", at: 1 }] };
+        const page = createTemporaryObject(factory, test);
+        compare(calls[0].command, "send_crash_reports");
+        verify(!findChild(page, "crash-notice").visible);
+    }
+    function test_noCrashNoNotice() {
+        const page = createTemporaryObject(factory, test);
+        verify(!findChild(page, "crash-notice").visible);
+    }
 
     function test_unavailableRowOffersRecoveryNotOpen() {
         const page = createTemporaryObject(factory, test);

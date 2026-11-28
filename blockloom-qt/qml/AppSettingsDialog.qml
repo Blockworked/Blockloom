@@ -22,9 +22,11 @@ StitchDialog {
     standardButtons: Dialog.NoButton
     width: 600
 
+    property bool sendCrashes: false
     onOpened: refresh()
     function refresh() {
         androidError = ""; sdkResult = "";
+        app.invoke("crash_reports", {}, result => root.sendCrashes = result.send, null);
         app.invoke("android_status", {}, result => {
             android = result;
             licensesAccepted = !!result.licenses_accepted;
@@ -76,6 +78,18 @@ StitchDialog {
                     onActivated: index => root.app.themeMode = modes[index]
                 }
             }
+            Text { text: "Crash reports"; color: Theme.text; font.pixelSize: 14; font.weight: Font.Bold }
+            RowLayout {
+                spacing: 10
+                SwitchField {
+                    objectName: "send-crash-reports"
+                    value: root.sendCrashes
+                    onToggled: on => root.app.invoke("set_crash_reports", { send: on }, result => root.sendCrashes = result.send, e => root.androidError = String(e))
+                }
+                Text { text: "Send crash reports to Blockworked without asking"; color: Theme.textDim; font.pixelSize: 12 }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
+                text: "Off by default: after a crash, Blockloom asks first. A report holds the error, where in Blockloom it happened, your Blockloom version and system, and recent problems from the run log, never your projects or what your games say. Games you build never send reports." }
             Text { text: "Android"; color: Theme.text; font.pixelSize: 14; font.weight: Font.Bold }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textDim; font.pixelSize: 12
                 text: "A project builds into an installable APK from Windows, Linux or macOS. No editor runs on the device: Android is a Build dialog row, never a Play path." }

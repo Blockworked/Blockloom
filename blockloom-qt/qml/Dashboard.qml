@@ -28,6 +28,18 @@ Rectangle {
     function editorLabel(entry) {
         return entry.installation_label || "No editor set";
     }
+    // Reports a crash left behind: sent at once when the user opted in,
+    // otherwise offered here.
+    property var crashes: null
+    property string crashError: ""
+    Component.onCompleted: app.invoke("crash_reports", {}, result => {
+        if ((result.pending || []).length && result.send) root.sendCrashes();
+        else root.crashes = result;
+    }, null)
+    function sendCrashes() {
+        root.crashError = "";
+        app.invoke("send_crash_reports", {}, result => root.crashes = result, e => root.crashError = String(e));
+    }
     function showDelete(entry) { deleteDialog.entry = entry; deleteDialog.open(); }
     function report(command, args) { root.error = ""; app.invoke(command, args, null, e => root.error = String(e)); }
     // The tail of a path, since the front of a long one says the least.
@@ -64,6 +76,27 @@ Rectangle {
             LucideIcon { id: runtimeIcon; name: "triangle-alert"; color: Theme.text; width: 16; height: 16; anchors.left: parent.left; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter }
             Text { id: runtimeNote; anchors.fill: parent; anchors.margins: 10; anchors.leftMargin: 38; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13
                 text: "The game runtime is missing, so Play will have nothing to open. Build the whole workspace (just build), not only the editor." }
+        }
+        Rectangle {
+            objectName: "crash-notice"
+            visible: !!root.crashes && (root.crashes.pending || []).length > 0
+            Layout.fillWidth: true; implicitHeight: crashColumn.implicitHeight + 20; radius: 8; color: Theme.warningBackground; border.color: Theme.warningBorder
+            LucideIcon { name: "triangle-alert"; color: Theme.text; width: 16; height: 16; anchors.left: parent.left; anchors.leftMargin: 12; anchors.top: parent.top; anchors.topMargin: 12 }
+            ColumnLayout {
+                id: crashColumn
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                anchors.margins: 10; anchors.leftMargin: 38; spacing: 8
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.text; font.pixelSize: 13
+                    text: "Blockloom stopped unexpectedly last time. Send the crash report to Blockworked so it can be fixed? It holds the error, where in Blockloom it happened, your Blockloom version and system, and recent problems from the run log, with your home folder left out." }
+                Text { visible: root.crashError.length > 0; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.danger; font.pixelSize: 12; text: root.crashError }
+                RowLayout {
+                    spacing: 8
+                    StitchButton { primary: true; text: "Send"; onClicked: root.sendCrashes() }
+                    StitchButton { text: "Always send"; onClicked: app.invoke("set_crash_reports", { send: true }, () => root.sendCrashes(), e => root.crashError = String(e)) }
+                    StitchButton { text: "Don't send"; onClicked: app.invoke("discard_crash_reports", {}, result => root.crashes = result, e => root.crashError = String(e)) }
+                    StitchButton { text: "Privacy policy"; onClicked: Qt.openUrlExternally("https://blockworked.com/privacy") }
+                }
+            }
         }
         RowLayout {
             spacing: 10

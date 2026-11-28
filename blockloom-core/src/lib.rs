@@ -47,6 +47,8 @@ pub mod camera2d;
 pub mod change;
 pub mod codegen;
 pub mod components;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod crash;
 pub mod decals;
 pub mod destruction;
 mod distribution;

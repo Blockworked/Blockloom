@@ -1,0 +1,46 @@
+# Compatibility policy
+
+What Blockloom promises from 0.1 until 1.0, and what it doesn't yet.
+
+## Projects always open
+
+A project saved by any Blockloom release opens in every later one: loading
+migrates older documents forward (`project.rs`'s `migrate_*` steps, and
+`physics/migrate.rs`), so a newer editor never refuses an older project. A
+change that can't be migrated is a bug, not a policy. Opening a project in a newer
+editor can upgrade it: once saved there, an older editor may not open it
+again, and the Dashboard says which editor a project was last saved with.
+Going backwards is not promised.
+
+A built game is a snapshot. It keeps running as built, whatever the editor
+does later; rebuild it to pick up a newer engine.
+
+## Interfaces may change before 1.0, with a note
+
+These are versioned and can break between 0.x releases:
+
+- the script ABI (`ABI_VERSION`) and the compiled-logic ABI
+  (`LOGIC_ABI_VERSION`), which scripts and compiled blocks are built against;
+- the plugin ABI and plugin manifests (`blockloom-plugin-api`), including
+  engine plugins;
+- the editor/runtime protocol (`PROTOCOL_VERSION`) and the LAN schema, which
+  only ever have to match their own release;
+- the shell and MCP commands, and the `.blockui`, `.blockstyle` and other
+  asset formats beyond what project migration covers.
+
+When one of these breaks, the release notes say what changed and what to do
+about it. A script or plugin built for another ABI is refused rather than
+loaded wrong (the runtime and the plugin host both check the version):
+rebuild it, or update the plugin. Since the check is exact, any ABI bump,
+an addition included, means rebuilding what was built against the old one.
+
+## Blocks stay
+
+Blocks a release shipped keep working in later 0.x releases. Where one
+changes shape, project migration rewrites it on load, the same as any other
+document change.
+
+## After 1.0
+
+Semantic versioning: no breaking change to the ABIs, the protocol between a
+release's own parts aside, without a new major version.

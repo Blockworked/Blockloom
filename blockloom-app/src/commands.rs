@@ -3746,6 +3746,45 @@ pub(crate) fn run_build_game(
 // Player-only target, so these need no open project: they report the
 // desktop toolchain (SDK/NDK/JDK/Rust targets) the APK build will use.
 
+/// Crash reports waiting to be sent, and whether new ones go without asking.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct CrashReports {
+    pub send: bool,
+    pub pending: Vec<blockloom_core::crash::Pending>,
+    pub url: String,
+}
+
+pub(crate) fn crash_reports() -> CrashReports {
+    CrashReports {
+        send: blockloom_core::crash::settings().send,
+        pending: blockloom_core::crash::pending(),
+        url: blockloom_core::crash::DEFAULT_URL.into(),
+    }
+}
+
+pub(crate) fn set_crash_reports(send: bool) -> Result<CrashReports, String> {
+    blockloom_core::crash::set_settings(&blockloom_core::crash::Settings { send })?;
+    Ok(crash_reports())
+}
+
+/// Sends every waiting report. Stops at the first failure; what's left stays.
+pub(crate) fn send_crash_reports() -> Result<CrashReports, String> {
+    for report in blockloom_core::crash::pending() {
+        blockloom_core::crash::send(std::path::Path::new(&report.path))?;
+    }
+    Ok(crash_reports())
+}
+
+/// Deletes every waiting report unsent.
+pub(crate) fn discard_crash_reports() -> Result<CrashReports, String> {
+    let paths: Vec<std::path::PathBuf> = blockloom_core::crash::pending()
+        .into_iter()
+        .map(|p| p.path.into())
+        .collect();
+    blockloom_core::crash::discard(&paths)?;
+    Ok(crash_reports())
+}
+
 /// The Android toolchain as it stands: SDK/NDK paths, license stamp, and
 /// one probe row per piece `just android-check` checks. Needs no device.
 pub(crate) fn android_status() -> Result<android::AndroidStatus, String> {

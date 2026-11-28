@@ -31,6 +31,7 @@ fn main() {
         // SAFETY: still single-threaded; nothing else reads the environment yet.
         unsafe { std::env::set_var("QT_QUICK_CONTROLS_STYLE", "Basic") };
     }
+    blockloom_core::crash::install("editor");
     game_view::prefer_renderer();
     qt_diagnostics::install();
     tracing_subscriber::fmt::init();

@@ -214,6 +214,10 @@ impl AppState {
     /// again, so a `say` in a loop is one line that ticks up.
     pub(crate) fn push_log(&mut self, mut line: LogLine) {
         self.log_total += 1;
+        // A crash report carries recent problems, never what a game said.
+        if line.kind != "say" {
+            blockloom_core::crash::note(&format!("{} {}: {}", line.level, line.actor, line.text));
+        }
         if line.time.is_none() && self.running {
             line.time = self.status.as_ref().map(|status| status.time);
         }

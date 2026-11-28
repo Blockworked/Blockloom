@@ -370,7 +370,9 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/2d.md` (2D): 2D lighting, 2D weather, 2D post, Normal-map authoring, 2D camera, 2D movement helpers, 2D screen feedback, 2D animation and sprites, Tilemaps and levels.
 - `docs/architecture/shipping.md` (Building and shipping): Building a game, The web player, Android devices and the emulator.
 - `docs/architecture/interface.md` (Interface): Interface, Interface editor, Interface effects and animation preview.
-- `docs/architecture/editor.md` (Editor frontend and Hub): Frontend, Hub coordination.
+- `docs/architecture/editor.md` (Editor frontend and Hub): Frontend, Hub coordination, Crash reports.
+
+`docs/compatibility.md` is what a release promises about old projects, scripts and plugins: keep it true when a format or ABI changes.
 
 ### Known gaps
 
