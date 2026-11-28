@@ -366,6 +366,7 @@ impl Following {
     }
 
     /// Whether the server is a host on another machine.
+    #[cfg(test)]
     pub fn remote(&self) -> bool {
         self.server.lock().expect("server link").remote()
     }

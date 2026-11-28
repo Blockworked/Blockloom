@@ -201,6 +201,7 @@ pub fn sample(
         "vsync": !p.uncapped,
         // What the world cameras ended up with, after presets and post effects.
         "msaa": cameras.iter().map(|m| m.samples()).max(),
+        "server": if crate::server::integrated() { "integrated" } else { "direct" },
     });
     let written = serde_json::to_vec_pretty(&summary)
         .map_err(|e| e.to_string())

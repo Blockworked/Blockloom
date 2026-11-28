@@ -4,6 +4,25 @@
 release build, 1920x1440 window, vsync off. Raw summaries are in
 `tests/perf/<label>/` when a run is checked in.
 
+## 2026-11-28, master ef38250, sirstrokes (round 4: integrated server)
+
+RTX 5080 (Vulkan), 1920x1440, release, default quality, vsync off, MSAA 4.
+Every template within budget with `--check`. The integrated server against
+`BLOCKLOOM_SERVER=direct` averages +0.04 ms a frame across the seven
+templates; single-run noise is about 0.2-0.3 ms (playground-3d +0.29,
+third-person -0.19). GPU time is unchanged and the fixed step equal or a
+little lower with the server. Captures now name the mode (`server`).
+
+| entry | fps integrated | fps direct | frame mean integrated | frame mean direct | main CPU integrated | main CPU direct |
+|---|---|---|---|---|---|---|
+| playground-3d | 308 | 339 | 3.24 | 2.95 | 2.66 | 2.41 |
+| playground-2d | 582 | 580 | 1.72 | 1.72 | 1.24 | 1.25 |
+| platformer | 601 | 606 | 1.66 | 1.65 | 1.21 | 1.20 |
+| top-down | 583 | 592 | 1.72 | 1.69 | 1.25 | 1.23 |
+| first-person | 333 | 342 | 3.01 | 2.93 | 2.44 | 2.39 |
+| ui-puzzle | 597 | 609 | 1.67 | 1.64 | 1.21 | 1.18 |
+| third-person | 341 | 320 | 2.93 | 3.12 | 2.40 | 2.56 |
+
 ## 2026-11-27, master 039b5df, sirstrokes (round 3)
 
 MSAA now capped per preset. A first pass ran under heavy background load
