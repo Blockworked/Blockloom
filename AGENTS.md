@@ -319,6 +319,9 @@ switching.
 1. Play hands the runtime the whole project (`EditorMessage::Load`) and starts
    it. Nothing is shared but that message - even in-process, the world gets its
    own copy - and the runtime owns the world from then on.
+   Inside the runtime the game runs on an integrated server: the simulation
+   on its own thread (`server.rs`), with the drawing world as its client,
+   like every LAN guest (`BLOCKLOOM_SERVER=direct` to compare; not on the web).
 2. `vm::compile` flattens each actor's canvas into a `Vec<Step>` with jumps -
    a nested tree can't be suspended mid-body, but a program counter can. Header
    strands become entry points keyed by their trigger.

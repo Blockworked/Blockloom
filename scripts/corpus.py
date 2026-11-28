@@ -70,6 +70,8 @@ def record(shell, work, name, ticks, env, timeout):
             code = subprocess.run([str(exe)], env=run_env, stdout=out_log, stderr=subprocess.STDOUT, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             raise Failed(f"{name}: no snapshot after {timeout}s\n{log.read_text(errors='replace')[-2000:]}")
+    # A debug player is gigabytes: drop each build once it has played.
+    shutil.rmtree(out, ignore_errors=True)
     if code != 0 or not snapshot.exists():
         raise Failed(f"{name}: player exited {code} without a snapshot\n{log.read_text(errors='replace')[-2000:]}")
     return json.loads(snapshot.read_text())

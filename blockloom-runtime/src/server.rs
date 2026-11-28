@@ -365,6 +365,11 @@ impl Following {
         self.server.lock().expect("server link").editor(message);
     }
 
+    /// Whether the server is a host on another machine.
+    pub fn remote(&self) -> bool {
+        self.server.lock().expect("server link").remote()
+    }
+
     /// The seat this world plays.
     pub fn seat(&self) -> u8 {
         self.server.lock().expect("server link").seat()
@@ -379,10 +384,12 @@ impl Following {
     }
 }
 
-/// Whether this world runs its game on an integrated server. Opt-in with
-/// `BLOCKLOOM_SERVER=integrated` until single-player is proven on it.
+/// Whether this world runs its game on an integrated server: every game
+/// does, except on the web (no threads in one page). `BLOCKLOOM_SERVER=direct`
+/// runs the simulation in this world instead, to compare.
 pub fn integrated() -> bool {
-    std::env::var("BLOCKLOOM_SERVER").is_ok_and(|v| v == "integrated")
+    !cfg!(target_arch = "wasm32")
+        && std::env::var("BLOCKLOOM_SERVER").map_or(true, |v| v != "direct")
 }
 
 /// Makes `app`'s world a client of `server`.

@@ -429,14 +429,25 @@ mod tests {
             guest.update();
             host.update();
             std::thread::sleep(Duration::from_millis(2));
-            if guest.world().get_resource::<Following>().is_none() {
+            // Back on its own server, or simulating itself with that off.
+            let home = guest
+                .world()
+                .get_resource::<Following>()
+                .is_none_or(|f| !f.remote());
+            if home {
                 break;
             }
             assert!(Instant::now() < end, "the guest never came back");
         }
-        guest.update();
+        for _ in 0..3 {
+            guest.update();
+        }
         let engine = guest.world().non_send::<Engine>();
-        assert!(engine.authority && engine.running);
+        assert!(engine.running);
+        assert_eq!(
+            engine.authority,
+            guest.world().get_resource::<Following>().is_none()
+        );
         drop(editor);
     }
 

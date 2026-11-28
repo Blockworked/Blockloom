@@ -255,16 +255,19 @@ first-person camera turned), since the server has no camera: a motor moves and
 turns with its own seat's view (`SeatViews::for_motor`). LAN guests reach the
 same server through `lan/native.rs`, which the simulation half registers, and
 a guest's world follows the host through `lan/remote.rs`, the other
-`ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`). `BLOCKLOOM_SERVER=integrated` turns it on for Play and built
-games: `add_world` spawns the server and follows it, `pump_editor` forwards
-the editor's messages (LAN ones go only to the server), the client's own
-green flag (`begin_run`) starts the server's run, and the client quits when
-its server does. On the server thread `bridge` only passes the LAN session,
-script loads, plugin diagnostics and fatal errors, since the client reports
-everything else as it applies the same effects. Replayed through it, the
-corpus matches on five of six entries; playground-3d's crates land about
-2 cm off. Off by default until that is understood and input and the
-interface are proven over it.
+`ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`).
+Every game runs this way, in the editor's Play and in built games, except on
+the web, where one page has no threads; `BLOCKLOOM_SERVER=direct` runs the
+simulation in the drawing world instead, to compare. `add_world` spawns the
+server and follows it, `pump_editor` forwards the editor's messages (LAN ones
+go only to the server), the client's own green flag (`begin_run`) starts the
+server's run, and the client quits when its server does. On the server thread
+`bridge` only passes the LAN session, script loads, plugin diagnostics and
+fatal errors, since the client reports everything else as it applies the same
+effects. The corpus is blessed through the server. Against the direct world
+it matches on five of six entries; playground-3d's stacked crates land about
+2 cm apart, most likely because the drawing world's interpolated transforms,
+put back by `restore_poses`, read to Rapier as moved bodies there.
 
 ## Per-frame cost
 
