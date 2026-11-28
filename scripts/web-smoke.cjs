@@ -4,7 +4,10 @@
 // player's `game_actors()`, since headless Chromium can't screenshot a
 // WebGPU canvas.
 //
-//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR]
+//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--direct]
+//
+// The game must run on its integrated server's worker unless `--direct`
+// says the page plays it itself.
 //
 // Needs Playwright (`npm i -g playwright`, found through NODE_PATH) and a
 // Chromium with WebGPU; software Vulkan (lavapipe/SwiftShader) is enough.
@@ -41,6 +44,8 @@ function fail(message) {
   const log = [];
   page.on("console", (message) => log.push(`[${message.type()}] ${message.text()}`));
   page.on("pageerror", (error) => log.push(`[pageerror] ${error.message}`));
+  // The game's server runs in a worker, which logs on its own.
+  page.on("worker", (worker) => worker.on("console", (message) => log.push(`[worker ${message.type()}] ${message.text()}`)));
   const dump = () => console.error(log.filter((line) => !line.includes("un-applied commands")).slice(-40).join("\n"));
 
   await page.goto("file://" + path.resolve(page_file));
@@ -56,6 +61,11 @@ function fail(message) {
     dump();
     fail(await page.evaluate(() => document.getElementById("problem").textContent || "never unpacked"));
   }
+  const worker = await page.evaluate(() => !!window.blockloomServer);
+  if (worker === args.includes("--direct")) {
+    fail(worker ? "the page started a server worker" : "the page started no server worker");
+  }
+  console.log("web smoke: " + (worker ? "the game runs on its server's worker" : "the page plays the game itself"));
   await page.click("#play");
 
   const started = Date.now();
@@ -93,7 +103,10 @@ function fail(message) {
       await page.waitForTimeout(1000);
       now = where(await actors());
     }
-    if (now === where(before) && !errors().length) fail(`${moves} stood still at ${now}`);
+    if (now === where(before) && !errors().length) {
+      dump();
+      fail(`${moves} stood still at ${now}`);
+    }
     console.log(`web smoke: ${moves} moved from ${where(before)} to ${now}`);
   } else {
     await page.waitForTimeout(3000);

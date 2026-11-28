@@ -111,7 +111,7 @@ pub struct ShapePart {
 
 /// One touch point, as the touch reporters see it: where it is in world
 /// units, in the same frame as `mouse`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct CameraSense {
     /// Where the world camera stands, in world units.
     pub position: [f32; 3],
@@ -121,7 +121,7 @@ pub struct CameraSense {
 }
 
 /// The 2D camera's live finishing state.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Camera2dSense {
     /// Pixels per world unit.
     pub zoom: f32,
@@ -135,7 +135,7 @@ pub struct Camera2dSense {
     pub cover: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct TouchSense {
     pub id: u64,
     pub position: [f32; 2],
@@ -144,7 +144,7 @@ pub struct TouchSense {
 /// One interface element, as the reporter blocks see it. An element the
 /// blocks have made but hidden is still here: `shown` is the question a
 /// block asks, and not being here at all is a different question again.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct UiSense {
     /// A slider's number, a toggle's on/off, an input's text. What
     /// `value of (id)` reads.
@@ -157,7 +157,7 @@ pub struct UiSense {
 }
 
 /// Everything sensible about the world this frame. Keyed by actor id.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Sensors {
     pub performance: crate::quality::Sample,
     /// Seconds since the run started. Frozen while the game is paused.
@@ -199,6 +199,7 @@ pub struct Sensors {
     pub gamepad_axes: HashMap<String, f32>,
     /// Held gamepad buttons by canonical name (`south`, `dpadup`, ...).
     pub gamepad_buttons: HashSet<String>,
+    #[serde(skip)]
     pub actors: HashMap<String, ActorSense>,
     /// The world camera's pose as of this frame. What `camera position` and
     /// `camera direction` read, so aim blocks can use the live view itself
@@ -249,6 +250,7 @@ pub struct Sensors {
     /// Seconds into the playing cutscene. What `cutscene time` reads.
     pub cutscene_time: f32,
     /// Actors by name, built on demand. Leave it to `Default`.
+    #[serde(skip)]
     pub names: NameIndex,
 }
 
@@ -311,7 +313,7 @@ pub const ATMOSPHERE_VERSION: u32 = 1;
 /// The world's air as blocks and scripts read it. Sampled once per fixed tick,
 /// before any scheduler runs, so the VM, compiled logic and scripts all see
 /// the same values on the same tick however many frames draw between.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AtmosphereSense {
     /// [`ATMOSPHERE_VERSION`] when the host wrote it.
     pub version: u32,

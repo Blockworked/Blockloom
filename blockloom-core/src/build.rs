@@ -2202,7 +2202,7 @@ mod tests {
         std::fs::write(&player, b"\0asm-player").unwrap();
         std::fs::write(
             root.join(crate::web_build::PLAYER_GLUE),
-            b"export default 1",
+            b"function init() {}\nexport { init as default };",
         )
         .unwrap();
         let target = target("wasm32-unknown-unknown").unwrap();
@@ -2257,7 +2257,7 @@ mod tests {
         std::fs::write(&player, b"\0asm-player").unwrap();
         std::fs::write(
             root.join(crate::web_build::PLAYER_GLUE),
-            b"export default 1",
+            b"function init() {}\nexport { init as default };",
         )
         .unwrap();
         let source = root.join("plugin-src");

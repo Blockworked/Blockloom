@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 /// What a client says about its own seat for the next tick: its input as a
 /// sensor snapshot (actors are the server's and are ignored) and the edges
 /// it saw, such as a key going down.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ClientInput {
     pub sensors: Sensors,
     pub events: Vec<Event>,
@@ -27,7 +27,7 @@ pub struct ClientInput {
 /// Where a player's camera looks, in radians about +Y. A motor that moves
 /// with the camera, or a first-person camera that turns the body, needs the
 /// seat's own view: the server draws nothing and has no camera of its own.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeatView {
     pub yaw: Option<f32>,
     /// The body the camera turns, and to what. No actor means the seat's own
@@ -59,15 +59,16 @@ pub enum ToServer {
 }
 
 /// One actor as a tick left it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ActorPose {
     pub id: String,
+    #[serde(with = "transform_wire")]
     pub transform: Transform,
     pub visible: bool,
 }
 
 /// What one fixed tick did, in order.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServerTick {
     pub tick: u64,
     pub effects: Vec<Effect>,
@@ -78,10 +79,31 @@ pub struct ServerTick {
     pub roster: Option<Roster>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Roster {
     pub scene: String,
     pub actors: Vec<(String, String)>,
+}
+
+/// A transform as ten numbers (translation, rotation, scale) for a worker's
+/// messages.
+mod transform_wire {
+    use bevy::prelude::*;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(t: &Transform, s: S) -> Result<S::Ok, S::Error> {
+        let (p, r, k) = (t.translation, t.rotation, t.scale);
+        [p.x, p.y, p.z, r.x, r.y, r.z, r.w, k.x, k.y, k.z].serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Transform, D::Error> {
+        let n = <[f32; 10]>::deserialize(d)?;
+        Ok(Transform {
+            translation: Vec3::new(n[0], n[1], n[2]),
+            rotation: Quat::from_xyzw(n[3], n[4], n[5], n[6]),
+            scale: Vec3::new(n[7], n[8], n[9]),
+        })
+    }
 }
 
 /// Where a client's ticks come from: its own integrated server, or a host's
@@ -219,6 +241,117 @@ struct Link {
     effects: Vec<Effect>,
 }
 
+/// A server stepped one fixed tick at a time by its owner: the thread
+/// below, or a Web Worker's timer on the web.
+pub struct SteppedServer {
+    app: App,
+}
+
+impl SteppedServer {
+    pub fn new(
+        mode: Mode,
+        rate: f32,
+        incoming: Receiver<EditorMessage>,
+        inbox: Receiver<ToServer>,
+        outbox: Sender<ServerTick>,
+        setup: impl FnOnce(&mut App),
+    ) -> Self {
+        blockloom_core::value::register_blockloom_operators();
+        crate::bridge::mark_server_thread();
+        let engine = Engine::new(incoming, mode);
+        let mut app = crate::simulation::headless_server(engine, mode, tick_rate(rate), setup);
+        app.insert_resource(Link {
+            inbox: std::sync::Mutex::new(inbox),
+            outbox,
+            closed: false,
+            tick: 0,
+            effects: Vec::new(),
+        });
+        register(&mut app);
+        Self { app }
+    }
+
+    /// One fixed tick. False once the server has stopped.
+    pub fn step(&mut self) -> bool {
+        self.app.update();
+        !(self.app.world().resource::<Link>().closed || self.app.should_exit().is_some())
+    }
+
+    /// Ticks a second.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn rate(&self) -> f64 {
+        self.app
+            .world()
+            .resource::<Time<Fixed>>()
+            .timestep()
+            .as_secs_f64()
+            .recip()
+    }
+}
+
+/// A [`SteppedServer`] that speaks JSON, the way a Web Worker's messages
+/// carry it: input and editor messages in, each tick out.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub struct JsonServer {
+    server: SteppedServer,
+    to: Sender<ToServer>,
+    editor: Sender<EditorMessage>,
+    from: Receiver<ServerTick>,
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl JsonServer {
+    pub fn new(mode: Mode, rate: f32, setup: impl FnOnce(&mut App)) -> Self {
+        let (to, inbox) = channel();
+        let (outbox, from) = channel();
+        let (editor, incoming) = channel();
+        Self {
+            server: SteppedServer::new(mode, rate, incoming, inbox, outbox, setup),
+            to,
+            editor,
+            from,
+        }
+    }
+
+    pub fn input(&self, json: &str) -> Result<(), String> {
+        let input: ClientInput =
+            serde_json::from_str(json).map_err(|e| format!("bad input for the server: {e}"))?;
+        let _ = self.to.send(ToServer::Input(Box::new(input)));
+        Ok(())
+    }
+
+    pub fn editor(&self, json: &str) -> Result<(), String> {
+        let message = blockloom_protocol::decode::<EditorMessage>(json)
+            .unwrap_or_else(|| Err("an empty message".into()))
+            .map_err(|e| format!("bad editor message for the server: {e}"))?;
+        let _ = self.editor.send(message);
+        Ok(())
+    }
+
+    /// One fixed tick and what it did, as JSON. None once the server stopped.
+    pub fn step(&mut self) -> Option<Vec<String>> {
+        let running = self.server.step();
+        let ticks = self
+            .from
+            .try_iter()
+            .filter_map(|tick| serde_json::to_string(&tick).ok())
+            .collect();
+        running.then_some(ticks)
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.server.rate()
+    }
+}
+
+fn tick_rate(rate: f32) -> f64 {
+    if rate.is_finite() {
+        f64::from(rate).clamp(1.0, 1000.0)
+    } else {
+        60.0
+    }
+}
+
 fn run(
     mode: Mode,
     rate: f32,
@@ -226,30 +359,10 @@ fn run(
     inbox: Receiver<ToServer>,
     outbox: Sender<ServerTick>,
 ) {
-    blockloom_core::value::register_blockloom_operators();
-    crate::bridge::mark_server_thread();
-    let engine = Engine::new(incoming, mode);
-    let rate = if rate.is_finite() {
-        f64::from(rate).clamp(1.0, 1000.0)
-    } else {
-        60.0
-    };
-    let mut app = crate::simulation::headless_server(engine, mode, rate);
-    app.insert_resource(Link {
-        inbox: std::sync::Mutex::new(inbox),
-        outbox,
-        closed: false,
-        tick: 0,
-        effects: Vec::new(),
-    });
-    register(&mut app);
-    let step = Duration::from_secs_f64(1.0 / rate);
+    let mut server = SteppedServer::new(mode, rate, incoming, inbox, outbox, |_| {});
+    let step = Duration::from_secs_f64(1.0 / tick_rate(rate));
     let mut next = Instant::now();
-    loop {
-        app.update();
-        if app.world().resource::<Link>().closed || app.should_exit().is_some() {
-            return;
-        }
+    while server.step() {
         next += step;
         let now = Instant::now();
         if next > now {
@@ -386,11 +499,17 @@ impl Following {
 }
 
 /// Whether this world runs its game on an integrated server: every game
-/// does, except on the web (no threads in one page). `BLOCKLOOM_SERVER=direct`
-/// runs the simulation in this world instead, to compare.
+/// does, on a thread or, on the web, in the page's worker (a page that
+/// started none plays directly). `BLOCKLOOM_SERVER=direct` runs the
+/// simulation in this world instead, to compare.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn integrated() -> bool {
-    !cfg!(target_arch = "wasm32")
-        && std::env::var("BLOCKLOOM_SERVER").map_or(true, |v| v != "direct")
+    std::env::var("BLOCKLOOM_SERVER").map_or(true, |v| v != "direct")
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn integrated() -> bool {
+    crate::web_server::has_worker()
 }
 
 /// Makes `app`'s world a client of `server`.
@@ -744,6 +863,69 @@ mod tests {
             .and_then(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
+    }
+
+    /// The web worker's path: the same game through JSON both ways.
+    #[test]
+    fn a_json_server_moves_an_actor_while_its_input_holds_the_key() {
+        let project = walker(Mode::TwoD);
+        let mut server = JsonServer::new(Mode::TwoD, project.world.fixed_rate, |_| {});
+        assert!((server.rate() - 60.0).abs() < 1e-3, "{}", server.rate());
+        let load = blockloom_protocol::encode(&EditorMessage::Load {
+            project: Box::new(project),
+            dir: None,
+        });
+        server.editor(&load).unwrap();
+        server
+            .editor(&blockloom_protocol::encode(&EditorMessage::Start))
+            .unwrap();
+        let mut run = |server: &mut JsonServer, ticks: usize, held: bool| {
+            let mut sensors = Sensors::default();
+            if held {
+                sensors.keys.insert("space".to_string());
+            }
+            let input = ClientInput {
+                sensors,
+                events: Vec::new(),
+                view: SeatView {
+                    yaw: Some(0.5),
+                    facing: Some((Some("Player".into()), 1.0)),
+                },
+            };
+            let mut got: Vec<ServerTick> = Vec::new();
+            for _ in 0..ticks {
+                server
+                    .input(&serde_json::to_string(&input).unwrap())
+                    .unwrap();
+                let json = server.step().expect("the server is running");
+                got.extend(
+                    json.iter()
+                        .map(|t| serde_json::from_str::<ServerTick>(t).unwrap()),
+                );
+            }
+            got
+        };
+        let still = run(&mut server, 10, false);
+        let moved = run(&mut server, 20, true);
+        let x = |ticks: &[ServerTick]| {
+            ticks
+                .last()
+                .and_then(|t| t.poses.first())
+                .map_or(f32::NAN, |p| p.transform.translation.x)
+        };
+        assert!(
+            x(&moved) > x(&still) + 20.0,
+            "{} -> {}",
+            x(&still),
+            x(&moved)
+        );
+        assert!(
+            moved
+                .iter()
+                .flat_map(|t| &t.effects)
+                .any(|e| matches!(e, Effect::Move { .. }))
+        );
+        assert!(server.input("{").is_err(), "bad input names itself");
     }
 
     #[test]

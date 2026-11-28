@@ -91,6 +91,25 @@ into one archive, base64'd into the page. The page unpacks it with
 modules and, on a click (audio needs the gesture), calls `web::start_game`.
 So it opens from disk as well as any static host. Always SDR, always the VM.
 
+The game runs on an integrated server there too, in a Web Worker
+(`web_server.rs`). The page compiles the player's wasm once, starts a
+classic worker from a blob of `player-worker.js` plus the page's `WORKER`
+script and posts it the module, the game files and the script modules. A
+page opened from disk can't import a module into a worker, so the build
+ships that copy of the glue as a classic script (`web_build::classic_glue`,
+its exports on `self.blockloomPlayer`) and refuses a glue that imports JS
+snippets; `start_game` gets the
+worker and the drawing world follows it through `WorkerServer`, posting a
+`start` (mode, rate and the page's `blockloom-` localStorage entries), its
+editor messages and each frame's `ClientInput` as JSON. The worker builds a
+`JsonServer` on the same mounted files, steps it on a timer paced to the
+fixed rate (dropping a debt over ten ticks) and posts each `ServerTick` back.
+A worker has no localStorage: its saves read the copy it was given and post
+each write to the page, which keeps it. A worker error or panic reaches the
+page's overlay, and a browser that can't start the worker plays on the page
+as before (`integrated()` is whether there is a worker). `just web-smoke`
+fails unless the worker is running (`--direct` expects none).
+
 The player renders through WebGPU (Bevy's `webgpu` feature, set for wasm in
 the runtime's `Cargo.toml`; WebGL2 has no compute for the sky, fog, cloud and
 luminance passes). `start_game` mounts the files in `blockloom_core::vfs`,

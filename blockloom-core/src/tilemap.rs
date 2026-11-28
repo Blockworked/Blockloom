@@ -1008,7 +1008,7 @@ impl RoomSpec {
 }
 
 /// A room's world box. A 2D room's z runs to infinity both ways.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct RoomBounds {
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -1055,7 +1055,7 @@ impl RoomBounds {
 // ─── What blocks read ──────────────────────────────────────────────────────
 
 /// One live tilemap: where it stands and what it shows right now.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TilemapSense {
     pub id: String,
     pub name: String,
@@ -1192,7 +1192,7 @@ impl RegionHit<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RoomSense {
     pub id: String,
     pub name: String,
@@ -1200,7 +1200,7 @@ pub struct RoomSense {
 }
 
 /// The level as the blocks see it this frame.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LevelSense {
     pub tilemaps: Vec<TilemapSense>,
     pub rooms: Vec<RoomSense>,

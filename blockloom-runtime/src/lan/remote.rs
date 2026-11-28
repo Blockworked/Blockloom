@@ -336,8 +336,12 @@ mod tests {
         use std::time::{Duration, Instant};
         blockloom_core::value::register_blockloom_operators();
         let (editor, incoming) = std::sync::mpsc::channel();
-        let mut host =
-            crate::simulation::headless_server(Engine::new(incoming, Mode::TwoD), Mode::TwoD, 60.0);
+        let mut host = crate::simulation::headless_server(
+            Engine::new(incoming, Mode::TwoD),
+            Mode::TwoD,
+            60.0,
+            |_| {},
+        );
         editor
             .send(EditorMessage::Load {
                 project: Box::new(project.clone()),
@@ -392,8 +396,12 @@ mod tests {
 
         // The guest plays its own copy of the same game first.
         let (editor, incoming) = std::sync::mpsc::channel();
-        let mut guest =
-            crate::simulation::headless_server(Engine::new(incoming, Mode::TwoD), Mode::TwoD, 60.0);
+        let mut guest = crate::simulation::headless_server(
+            Engine::new(incoming, Mode::TwoD),
+            Mode::TwoD,
+            60.0,
+            |_| {},
+        );
         crate::server::register_client(&mut guest);
         editor
             .send(EditorMessage::Load {

@@ -95,13 +95,17 @@ js-sys = "0.3"
 # Bevy already pulls these for its own web backend, so this adds no new
 # crates.
 web-sys = { version = "0.3", features = [
+    "DedicatedWorkerGlobalScope",
     "Document",
     "Element",
+    "ErrorEvent",
     "EventTarget",
     "HtmlElement",
+    "MessageEvent",
     "Node",
     "Storage",
     "Window",
+    "Worker",
     "console",
 ] }
 

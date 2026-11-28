@@ -48,6 +48,7 @@ pub fn start_game(
     canvas: Option<String>,
     files: JsValue,
     scripts: JsValue,
+    server: JsValue,
 ) -> Result<(), JsValue> {
     // A bare wasm trap says nothing: forward panics to the devtools console
     // with their message, the way a native run prints them to stderr.
@@ -63,23 +64,10 @@ pub fn start_game(
             return Err(JsValue::from_str(&message));
         }
     };
-    if let Some(files) = files.dyn_ref::<Object>() {
-        blockloom_core::vfs::mount(entries(files).filter_map(|(path, bytes)| {
-            Some((path, bytes.dyn_into::<Uint8Array>().ok()?.to_vec()))
-        }));
-    }
-    // Shipped plugins read their files from what the page mounted.
-    #[cfg(feature = "plugins")]
-    blockloom_plugin_host::files::set_reader(blockloom_core::vfs::read);
-    if let Some(scripts) = scripts.dyn_ref::<Object>() {
-        SCRIPTS.with_borrow_mut(|known| {
-            known.extend(entries(scripts).filter_map(|(path, module)| {
-                Some((
-                    blockloom_core::vfs::key(Path::new(&path)),
-                    module.dyn_into::<WebAssembly::Module>().ok()?,
-                ))
-            }));
-        });
+    mount(&files, &scripts);
+    // The page's worker runs the game; this world draws it.
+    if let Ok(worker) = server.dyn_into::<web_sys::Worker>() {
+        crate::web_server::connect(worker);
     }
     if let Some(selector) = &canvas {
         watch_canvas(selector);
@@ -89,11 +77,7 @@ pub fn start_game(
     let title = launch.title();
 
     let mut app = bevy::prelude::App::new();
-    // Registered ahead of the asset plugin, which builds its sources then.
-    app.register_asset_source(
-        AssetSourceId::Default,
-        AssetSourceBuilder::new(|| Box::new(GameFiles::default())),
-    );
+    register_game_files(&mut app);
     app.add_plugins(
         bevy::prelude::DefaultPlugins
             .set(bevy::prelude::WindowPlugin {
@@ -120,6 +104,38 @@ pub fn start_game(
     Ok(())
 }
 
+/// Serves the mounted game files to the asset server. Registered ahead of
+/// the asset plugin, which builds its sources then.
+pub(crate) fn register_game_files(app: &mut bevy::prelude::App) {
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(|| Box::new(GameFiles::default())),
+    );
+}
+
+/// Mounts the game files and script modules the page unpacked, here or in
+/// the server's worker.
+pub(crate) fn mount(files: &JsValue, scripts: &JsValue) {
+    if let Some(files) = files.dyn_ref::<Object>() {
+        blockloom_core::vfs::mount(entries(files).filter_map(|(path, bytes)| {
+            Some((path, bytes.dyn_into::<Uint8Array>().ok()?.to_vec()))
+        }));
+    }
+    // Shipped plugins read their files from what the page mounted.
+    #[cfg(feature = "plugins")]
+    blockloom_plugin_host::files::set_reader(blockloom_core::vfs::read);
+    if let Some(scripts) = scripts.dyn_ref::<Object>() {
+        SCRIPTS.with_borrow_mut(|known| {
+            known.extend(entries(scripts).filter_map(|(path, module)| {
+                Some((
+                    blockloom_core::vfs::key(Path::new(&path)),
+                    module.dyn_into::<WebAssembly::Module>().ok()?,
+                ))
+            }));
+        });
+    }
+}
+
 /// Every actor in the running world as the blocks last sensed it, as JSON
 /// `{id: {name, position}}`: what the page (or a smoke test) can ask of a
 /// game without reading pixels.
@@ -142,7 +158,7 @@ pub fn game_actors() -> String {
 }
 
 /// A JS object's own `[key, value]` pairs.
-fn entries(object: &Object) -> impl Iterator<Item = (String, JsValue)> {
+pub(crate) fn entries(object: &Object) -> impl Iterator<Item = (String, JsValue)> {
     Object::entries(object).into_iter().filter_map(|entry| {
         let pair = entry.dyn_into::<js_sys::Array>().ok()?;
         Some((pair.get(0).as_string()?, pair.get(1)))
@@ -255,7 +271,7 @@ pub(crate) fn want_pointer_lock(wanted: bool) {
 /// Puts a panic's message on the page as well as in the console, since the
 /// trap that follows only reads "unreachable".
 #[cfg(target_arch = "wasm32")]
-fn show_panics() {
+pub(crate) fn show_panics() {
     std::panic::set_hook(Box::new(|info| {
         console_error(&format!("blockloom: panic: {info}"));
         show_error(&format!("the game stopped: {info}"));
@@ -263,6 +279,11 @@ fn show_panics() {
 }
 
 pub fn show_error(message: &str) {
+    // A worker has no page of its own: the page shows it.
+    if crate::web_server::in_worker() {
+        crate::web_server::post_error(message);
+        return;
+    }
     let _ = overlay(message);
 }
 
@@ -412,6 +433,106 @@ fn save_key_slot(project_id: &str, slot: &str) -> String {
     }
 }
 
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok()?
+/// localStorage, or in the server's worker (which has none) the copy the
+/// page handed it, whose writes go back to the page.
+enum Store {
+    Page(web_sys::Storage),
+    Worker,
+}
+
+thread_local! {
+    static WORKER_STORE: RefCell<Option<std::collections::BTreeMap<String, String>>> =
+        const { RefCell::new(None) };
+}
+
+/// Gives a worker the page's saves.
+pub(crate) fn seed_worker_store(entries: impl IntoIterator<Item = (String, String)>) {
+    WORKER_STORE.set(Some(entries.into_iter().collect()));
+}
+
+impl Store {
+    fn get_item(&self, key: &str) -> Result<Option<String>, JsValue> {
+        match self {
+            Self::Page(store) => store.get_item(key),
+            Self::Worker => {
+                Ok(WORKER_STORE.with_borrow(|s| s.as_ref().and_then(|s| s.get(key).cloned())))
+            }
+        }
+    }
+
+    fn set_item(&self, key: &str, value: &str) -> Result<(), JsValue> {
+        match self {
+            Self::Page(store) => store.set_item(key, value),
+            Self::Worker => {
+                WORKER_STORE.with_borrow_mut(|s| {
+                    s.get_or_insert_default().insert(key.into(), value.into())
+                });
+                crate::web_server::post_store(key, Some(value));
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_item(&self, key: &str) -> Result<(), JsValue> {
+        match self {
+            Self::Page(store) => store.remove_item(key),
+            Self::Worker => {
+                WORKER_STORE.with_borrow_mut(|s| s.get_or_insert_default().remove(key));
+                crate::web_server::post_store(key, None);
+                Ok(())
+            }
+        }
+    }
+
+    fn length(&self) -> Result<u32, JsValue> {
+        match self {
+            Self::Page(store) => store.length(),
+            Self::Worker => {
+                Ok(WORKER_STORE.with_borrow(|s| s.as_ref().map_or(0, |s| s.len())) as u32)
+            }
+        }
+    }
+
+    fn key(&self, index: u32) -> Result<Option<String>, JsValue> {
+        match self {
+            Self::Page(store) => store.key(index),
+            Self::Worker => Ok(WORKER_STORE.with_borrow(|s| {
+                s.as_ref()
+                    .and_then(|s| s.keys().nth(index as usize).cloned())
+            })),
+        }
+    }
+}
+
+fn storage() -> Option<Store> {
+    if WORKER_STORE.with_borrow(|s| s.is_some()) {
+        return Some(Store::Worker);
+    }
+    Some(Store::Page(web_sys::window()?.local_storage().ok()??))
+}
+
+/// The page's saves, for its server's worker.
+pub(crate) fn page_saves() -> js_sys::Object {
+    let saves = js_sys::Object::new();
+    if let Some(Store::Page(store)) = storage() {
+        for i in 0..store.length().unwrap_or(0) {
+            if let Ok(Some(key)) = store.key(i)
+                && key.starts_with("blockloom-")
+                && let Ok(Some(value)) = store.get_item(&key)
+            {
+                let _ = js_sys::Reflect::set(&saves, &key.into(), &value.into());
+            }
+        }
+    }
+    saves
+}
+
+/// A save the worker wrote, kept on the page.
+pub(crate) fn keep_save(key: &str, value: Option<&str>) {
+    if let Some(Store::Page(store)) = storage() {
+        let _ = match value {
+            Some(value) => store.set_item(key, value),
+            None => store.remove_item(key),
+        };
+    }
 }

@@ -173,7 +173,7 @@ impl Light2dSpec {
 }
 
 /// One light as a frame draws it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightSample {
     pub position: [f32; 2],
     /// Unit vector of the spot's axis.
@@ -449,7 +449,7 @@ fn finite(value: f32, fallback: f32) -> f32 {
 
 /// The lit look as a frame samples it: what the renderer draws and what
 /// `light level at` and `is night?` read.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Light2dSense {
     pub enabled: bool,
     /// Linear ambient, color times intensity.

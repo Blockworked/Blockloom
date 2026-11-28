@@ -256,9 +256,12 @@ turns with its own seat's view (`SeatViews::for_motor`). LAN guests reach the
 same server through `lan/native.rs`, which the simulation half registers, and
 a guest's world follows the host through `lan/remote.rs`, the other
 `ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`).
-Every game runs this way, in the editor's Play and in built games, except on
-the web, where one page has no threads; `BLOCKLOOM_SERVER=direct` runs the
-simulation in the drawing world instead, to compare. `add_world` spawns the
+Every game runs this way, in the editor's Play and in built games, the web
+player included (its server is a Web Worker, see The web player in
+`shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing
+world instead, to compare. `SteppedServer` is the server itself, one fixed
+tick per `step`: the thread paces it, and on the web `JsonServer` wraps it
+in the JSON the worker's messages carry. `add_world` spawns the
 server and follows it, `pump_editor` forwards the editor's messages (LAN ones
 go only to the server), the client's own green flag (`begin_run`) starts the
 server's run, and the client quits when its server does. On the server thread

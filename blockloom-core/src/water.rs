@@ -591,7 +591,7 @@ pub struct DetailWave {
 }
 
 /// A resolved wave: ready to sum. `water.wesl` packs one as two vec4s.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct LiveWave {
     pub dir: [f32; 2],
     pub k: f32,
@@ -891,7 +891,7 @@ pub fn settle_sea(current: f32, target: f32, dt: f32) -> f32 {
 
 /// A water body as the world stands on one tick: where its surface is at
 /// rest, how far it reaches, and its live waves.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaterBody {
     /// The actor it rides.
     pub id: String,
@@ -1088,7 +1088,7 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
 /// A patch of simulated ripples: heights on a world-aligned grid, stepped
 /// on the fixed tick by the wave equation. `ripples` in `water.wesl` reads
 /// the same grid, lerping from `before` to `height` between ticks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RippleField {
     /// Cells along x and z. A 2D field is one row.
     pub cells: [usize; 2],
@@ -1344,7 +1344,7 @@ impl RippleSim {
 // ─── What blocks and scripts read ──────────────────────────────────────────
 
 /// Every water body, as of the last fixed tick.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct WaterSense {
     pub bodies: Vec<WaterBody>,
     /// Seconds of water time the tick was sampled at.

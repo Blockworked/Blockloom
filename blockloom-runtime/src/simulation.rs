@@ -302,11 +302,18 @@ pub(crate) fn headless(mut engine: Engine, mode: Mode, rebuild: bool) -> App {
 
 /// The simulation alone, waiting for the editor's messages the way a world
 /// with a window does: an integrated server. One `update` is one fixed tick.
-pub(crate) fn headless_server(engine: Engine, mode: Mode, rate: f64) -> App {
+/// `setup` runs before the asset plugin, for an asset source of its own.
+pub(crate) fn headless_server(
+    engine: Engine,
+    mode: Mode,
+    rate: f64,
+    setup: impl FnOnce(&mut App),
+) -> App {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
+    setup(&mut app);
     app.add_plugins(TransformPlugin);
     app.add_plugins(AssetPlugin::default());
     app.init_asset::<Mesh>()

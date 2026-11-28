@@ -21,6 +21,7 @@ pub const PLAYER_GLUE: &str = "blockloom_runtime.js";
 /// their path in the game folder.
 const ENTRY_WASM: &str = "player.wasm";
 const ENTRY_GLUE: &str = "player.js";
+const ENTRY_WORKER_GLUE: &str = "player-worker.js";
 const GAME: &str = "game/";
 
 /// Packs `(path, bytes)` entries: a little-endian `u32` name length, the
@@ -81,8 +82,10 @@ pub struct Page<'a> {
 
 /// The page itself.
 pub fn page(page: Page) -> Result<String, String> {
+    let worker_glue = classic_glue(&String::from_utf8_lossy(&page.player_glue))?;
     let mut entries = vec![
         (ENTRY_GLUE.to_string(), page.player_glue),
+        (ENTRY_WORKER_GLUE.to_string(), worker_glue.into_bytes()),
         (ENTRY_WASM.to_string(), page.player_wasm),
     ];
     entries.extend(
@@ -96,6 +99,53 @@ pub fn page(page: Page) -> Result<String, String> {
         .replace("{{TITLE}}", &escape(page.title))
         .replace("{{ICON}}", &icon)
         .replace("{{DATA}}", &data))
+}
+
+/// The glue as a classic script for the server's worker, which a page
+/// opened from disk can't import a module into. Its exports land on
+/// `self.blockloomPlayer`.
+fn classic_glue(glue: &str) -> Result<String, String> {
+    let mut body = String::new();
+    let mut names = Vec::new();
+    for line in glue.lines() {
+        let line = line.replace("import.meta.url", "self.location.href");
+        if line.starts_with("import ") {
+            return Err(format!(
+                "the web player's glue imports another file ({line}): stage a player without JS snippets"
+            ));
+        }
+        if let Some(list) = line.strip_prefix("export {") {
+            let list = list.trim_end().trim_end_matches(';').trim_end_matches('}');
+            for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                names.push(match name.split_once(" as ") {
+                    Some((inner, outer)) => format!("{}: {}", outer.trim(), inner.trim()),
+                    None => name.to_string(),
+                });
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("export ") {
+            let declared = ["function ", "class ", "const ", "let "]
+                .iter()
+                .find_map(|kind| rest.strip_prefix(kind))
+                .ok_or_else(|| {
+                    format!("the web player's glue has an export this page can't read ({line}): restage it with `just web-player`")
+                })?;
+            let name: String = declared
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            names.push(name);
+            body.push_str(rest);
+        } else {
+            body.push_str(&line);
+        }
+        body.push('\n');
+    }
+    Ok(format!(
+        "(() => {{\n{body}self.blockloomPlayer = {{ {} }};\n}})();\n",
+        names.join(", ")
+    ))
 }
 
 fn escape(text: &str) -> String {
@@ -146,6 +196,71 @@ const problem = (message) => {
 window.addEventListener("error", (event) => problem(event.message));
 window.addEventListener("unhandledrejection", (event) => problem(String(event.reason)));
 
+// The integrated server's worker: the same player module, stepping the
+// simulation on a timer and posting each tick (see `web_server.rs`).
+const WORKER = `
+(() => {
+let player = null;
+let server = null;
+const waiting = [];
+const fail = (error) => {
+  if (server) clearInterval(server);
+  server = null;
+  postMessage({ kind: "error", message: "the game's server stopped: " + (error && error.message ? error.message : String(error)) });
+};
+function run(rate) {
+  const step = 1000 / rate;
+  let next = performance.now();
+  server = setInterval(() => {
+    try {
+      const now = performance.now();
+      // Far behind (a hidden tab, a stall): drop the debt rather than race.
+      if (now - next > step * 10) next = now - step;
+      const ticks = [];
+      while (next <= now) {
+        const done = player.server_step();
+        if (done === undefined) {
+          clearInterval(server);
+          postMessage({ kind: "ticks", ticks });
+          postMessage({ kind: "stopped" });
+          return;
+        }
+        ticks.push(...done);
+        next += step;
+      }
+      if (ticks.length) postMessage({ kind: "ticks", ticks });
+    } catch (error) { fail(error); }
+  }, Math.max(1, step / 2));
+}
+function handle(message) {
+  if (message.kind === "start") {
+    run(player.server_start(message.mode, message.rate, message.saves));
+  } else if (message.kind === "input") {
+    player.server_input(message.json);
+  } else if (message.kind === "editor") {
+    player.server_editor(message.json);
+  }
+}
+onmessage = async (event) => {
+  const message = event.data;
+  try {
+    if (message.kind === "init") {
+      const glue = self.blockloomPlayer;
+      await glue.default({ module_or_path: message.module });
+      if (glue.register_engine_modules) glue.register_engine_modules();
+      glue.server_init(message.files, message.scripts);
+      player = glue;
+      for (const queued of waiting.splice(0)) handle(queued);
+    } else if (!player) {
+      waiting.push(message);
+    } else {
+      handle(message);
+    }
+  } catch (error) { fail(error); }
+};
+})();
+`;
+
 // The archive: gzip'd entries of a u32 name length, the name, a u32 data
 // length and the data (see `web_build.rs`).
 async function unpack() {
@@ -177,7 +292,9 @@ try {
   const files = await unpack();
   const glue = URL.createObjectURL(new Blob([files["player.js"]], { type: "text/javascript" }));
   const player = await import(glue);
-  await player.default({ module_or_path: files["player.wasm"] });
+  // Compiled once: the page draws with it and its server's worker runs it.
+  const module = await WebAssembly.compile(files["player.wasm"]);
+  await player.default({ module_or_path: module });
   const pack = new TextDecoder().decode(files["game/game.pack"]);
   // Game files by their path in the game folder; script libraries compiled
   // here, since a large module can't be compiled synchronously.
@@ -192,6 +309,18 @@ try {
       game[path] = data;
     }
   }
+  // The game runs on an integrated server in a worker; this page draws it.
+  // A browser that can't start one plays it on the page instead.
+  let server = null;
+  try {
+    // A classic worker: one from a page opened from disk can't import modules.
+    const source = URL.createObjectURL(new Blob([files["player-worker.js"], WORKER], { type: "text/javascript" }));
+    server = new Worker(source);
+    server.postMessage({ kind: "init", module, files: game, scripts });
+  } catch (error) {
+    console.warn("Blockloom: no worker for the game's server, playing on the page", error);
+    server = null;
+  }
   const play = document.getElementById("play");
   play.textContent = "▶ Click to play";
   play.disabled = false;
@@ -202,9 +331,10 @@ try {
     canvas.focus();
     // A project runtime adds its engine plugins first.
     if (player.register_engine_modules) player.register_engine_modules();
-    player.start_game(pack, "#blockloom-canvas", game, scripts);
+    player.start_game(pack, "#blockloom-canvas", game, scripts, server);
   }, { once: true });
   window.blockloom = player;
+  window.blockloomServer = server;
   window.blockloomReady = true;
 } catch (error) {
   document.getElementById("play").textContent = "Can't start";
@@ -247,6 +377,32 @@ mod tests {
             .decode(&html[start..end])
             .unwrap();
         let names: Vec<String> = unarchive(&gzipped).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["player.js", "player.wasm", "game/game.pack"]);
+        assert_eq!(
+            names,
+            [
+                "player.js",
+                "player-worker.js",
+                "player.wasm",
+                "game/game.pack"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_workers_glue_is_a_classic_script_with_the_same_exports() {
+        let glue = "let wasm;\nexport function server_step() {\n    return wasm.step();\n}\n\
+                    export class StreamConfig {}\nexport const Mode = 1;\n\
+                    function __wbg_init(m) { return new URL('a.wasm', import.meta.url); }\n\
+                    export { initSync, __wbg_init as default };\n";
+        let classic = classic_glue(glue).unwrap();
+        assert!(
+            !classic.contains("export") && !classic.contains("import.meta"),
+            "{classic}"
+        );
+        assert!(classic.contains("function server_step()"));
+        assert!(classic.contains(
+            "self.blockloomPlayer = { server_step, StreamConfig, Mode, initSync, default: __wbg_init };"
+        ));
+        assert!(classic_glue("import { a } from './snippets/x.js';\n").is_err());
     }
 }

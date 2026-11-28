@@ -145,6 +145,8 @@ mod water;
 mod weather2d;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_server;
 /// For a project runtime's own wasm exports.
 #[cfg(target_arch = "wasm32")]
 pub use wasm_bindgen;
@@ -418,7 +420,13 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         not(target_arch = "wasm32"),
         not(target_os = "android")
     )))]
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     let joined = false;
+    #[cfg(target_arch = "wasm32")]
+    if server::integrated() {
+        server::follow(app, web_server::WorkerServer::start(mode, rate));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if !joined && server::integrated() {
         server::follow(app, server::IntegratedServer::spawn(mode, rate));
     }

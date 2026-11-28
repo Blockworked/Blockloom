@@ -295,7 +295,7 @@ pub const STEP_BUDGET: usize = 10_000;
 pub const MAX_REPORTER_DEPTH: usize = 32;
 
 /// Something that can start scripts.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     /// The green flag: every `when the project starts` strand.
     Started,

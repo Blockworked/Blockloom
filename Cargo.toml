@@ -50,7 +50,7 @@ bevy = "0.20.1"
 # Patched onto the release below until a crates.io binding lands.
 bevy_rapier2d = { git = "https://github.com/dimforge/rapier", rev = "09ca067a" }
 bevy_rapier3d = { git = "https://github.com/dimforge/rapier", rev = "09ca067a" }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.151"
 tokio = { version = "1.53.0", features = ["sync"] }
 tracing = "0.1.44"
