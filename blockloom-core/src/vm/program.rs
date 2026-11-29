@@ -643,6 +643,15 @@ pub struct Program {
     pub entries: Vec<Entry>,
     /// Custom block id -> where its body starts.
     pub blocks: HashMap<String, usize>,
+    /// The authored block each step came from, by step index.
+    pub sources: Vec<Option<std::rc::Rc<str>>>,
+}
+
+impl Program {
+    /// The authored block step `pc` belongs to.
+    pub fn source(&self, pc: usize) -> Option<&str> {
+        self.sources.get(pc)?.as_deref()
+    }
 }
 
 /// Compiles every strand on `graph`. A strand with no header block is inert -
@@ -656,6 +665,7 @@ pub fn compile(graph: &ActorGraph) -> Program {
 
 fn compile_graph(graph: &ActorGraph) -> Program {
     let mut program = Program::default();
+    SOURCES.with_borrow_mut(|marks| *marks = SourceMarks::default());
     for strand in &graph.strands {
         let Some(header) = strand.instructions.first() else {
             continue;
@@ -764,14 +774,57 @@ fn compile_graph(graph: &ActorGraph) -> Program {
         .iter()
         .map(|def| (def.id.clone(), def.input_names().count()))
         .collect();
+    program.sources = SOURCES.with_borrow_mut(|marks| marks.take(program.steps.len()));
     lift_suspendable_calls(&mut program, &bounds);
     program
 }
 
 fn emit_body(steps: &mut Vec<Step>, body: &[Instruction]) {
     for instruction in body {
+        SOURCES.with_borrow_mut(|marks| marks.enter(steps.len(), &instruction.id));
         emit(steps, &instruction.kind);
+        SOURCES.with_borrow_mut(|marks| marks.leave(steps.len()));
     }
+}
+
+/// Which authored block each emitted step belongs to, as the step index
+/// where each block's steps start and where its parent's resume.
+#[derive(Default)]
+struct SourceMarks {
+    open: Vec<std::rc::Rc<str>>,
+    marks: Vec<(usize, Option<std::rc::Rc<str>>)>,
+}
+
+impl SourceMarks {
+    fn enter(&mut self, pc: usize, id: &str) {
+        let id: std::rc::Rc<str> = id.into();
+        self.open.push(id.clone());
+        self.marks.push((pc, Some(id)));
+    }
+
+    fn leave(&mut self, pc: usize) {
+        self.open.pop();
+        self.marks.push((pc, self.open.last().cloned()));
+    }
+
+    /// One entry per step: the last mark at or before it.
+    fn take(&mut self, len: usize) -> Vec<Option<std::rc::Rc<str>>> {
+        let marks = std::mem::take(&mut self.marks);
+        let mut out = Vec::with_capacity(len);
+        let mut next = marks.iter().peekable();
+        let mut current = None;
+        for pc in 0..len {
+            while let Some((_, id)) = next.next_if(|(at, _)| *at <= pc) {
+                current = id.clone();
+            }
+            out.push(current.clone());
+        }
+        out
+    }
+}
+
+thread_local! {
+    static SOURCES: std::cell::RefCell<SourceMarks> = std::cell::RefCell::new(SourceMarks::default());
 }
 
 // ─── Suspendable reporters ────────────────────────────────────────────────
@@ -1713,6 +1766,7 @@ fn lift_suspendable_calls(program: &mut Program, bounds: &HashMap<String, usize>
     }
     let mut next_temp = 0;
     let mut expanded: Vec<Vec<Step>> = Vec::with_capacity(program.steps.len());
+    let old_sources = std::mem::take(&mut program.sources);
     for step in std::mem::take(&mut program.steps) {
         expanded.push(lift_step(
             step,
@@ -1730,7 +1784,10 @@ fn lift_suspendable_calls(program: &mut Program, bounds: &HashMap<String, usize>
     }
     let remap = |old: usize| -> usize { *mapping.get(&old).unwrap_or(&old) };
     let mut steps = Vec::with_capacity(next);
-    for group in expanded {
+    let mut sources = Vec::with_capacity(next);
+    for (old, group) in expanded.into_iter().enumerate() {
+        let source = old_sources.get(old).cloned().flatten();
+        sources.extend(std::iter::repeat_n(source, group.len()));
         for step in group {
             steps.push(match step {
                 Step::Jump { to } => Step::Jump { to: remap(to) },
@@ -1776,6 +1833,7 @@ fn lift_suspendable_calls(program: &mut Program, bounds: &HashMap<String, usize>
         *start = remap(*start);
     }
     program.steps = steps;
+    program.sources = sources;
 }
 
 fn emit(steps: &mut Vec<Step>, kind: &InstructionKind) {

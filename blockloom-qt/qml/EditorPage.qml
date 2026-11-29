@@ -143,6 +143,13 @@ Item {
         function onInspectSceneChanged() { if (root.app.inspectScene) root.showPanel("inspector"); }
     }
     readonly property bool running: appState.running === true
+    // The open actor's canvas marks from the running world. Errors stay
+    // after Stop; where strands stand only shows while it runs.
+    readonly property var runMarks: {
+        const marks = app.status && app.status.run_marks && root.actor ? app.status.run_marks[root.actor.id] : null;
+        if (!marks) return null;
+        return root.running ? marks : { runningIds: [], pausedIds: [], blockMarks: marks.blockMarks };
+    }
     // Play shows the game it started.
     onRunningChanged: if (running) { if (panels.tab > 1 || !panels.split) panels.tab = 1; if (panels.bottomOpen && panels.bottomTab === 0) panels.bottomTab = 1; }
     readonly property bool codeShown: panels.tab === 0 || (panels.split && panels.tab === 1)
@@ -325,6 +332,7 @@ Item {
                                 lists: root.lists
                                 dicts: root.dicts
                                 blockDefinitions: root.actor ? root.actor.block_defs : []
+                                runMarks: root.runMarks
                                 onStrandMoved: (strandId, x, y) => root.invoke("move_strand", { strandId: strandId, x: x, y: y })
                                 onInstructionSplit: (strandId, path, x, y) => root.invoke("split_strand", { strandId: strandId, path: path, x: x, y: y })
                                 onStrandsMerged: (draggedId, targetId, path, targetY) => root.invoke("merge_strand", { draggedId: draggedId, targetId: targetId, path: path, targetY: targetY === undefined ? null : targetY })

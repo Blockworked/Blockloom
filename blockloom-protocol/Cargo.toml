@@ -6,6 +6,7 @@ license.workspace = true
 description = "The editor-to-runtime wire format: newline-delimited JSON over the child process's pipes."
 
 [dependencies]
+blockstitch-core.workspace = true
 blockloom-core = { path = "../blockloom-core" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 serde.workspace = true

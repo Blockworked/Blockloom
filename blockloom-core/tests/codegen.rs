@@ -5859,3 +5859,108 @@ fn a_reporter_branch_runs_in_its_callers_scope() {
     );
     assert_same_blocks("reporter branch scope", bodies(), blocks(), &[]);
 }
+
+// ─── Call fixtures ──────────────────────────────────────────────────────────
+// How a custom block call binds its inputs and returns, pinned on both the VM
+// and the compiled side before any of it moves into blockstitch. Recursion and
+// branch scope are pinned above (`a_recursive_reporter_keeps_each_calls_own_inputs`,
+// `a_branch_runs_in_its_callers_scope`, `a_reporter_branch_runs_in_its_callers_scope`).
+
+fn call_fixture_blocks() -> Vec<Block> {
+    vec![
+        block(
+            "double",
+            &["n"],
+            vec![K::Return {
+                value: op("Mul", vec![param("n"), number(2.0)]),
+            }],
+        ),
+        block(
+            "add2",
+            &["n", "m"],
+            vec![K::Return {
+                value: op("Add", vec![param("n"), param("m")]),
+            }],
+        ),
+        block(
+            "join3",
+            &["a", "b", "c"],
+            vec![K::Return {
+                value: op(
+                    "Join",
+                    vec![op("Join", vec![param("a"), param("b")]), param("c")],
+                ),
+            }],
+        ),
+    ]
+}
+
+fn call_fixture(case: &str, bodies: Vec<Vec<K>>) -> Vec<String> {
+    let lines = by_vm(&project_with_blocks(
+        bodies.clone(),
+        call_fixture_blocks(),
+        &[],
+    ));
+    assert_same_blocks(case, bodies, call_fixture_blocks(), &[]);
+    lines
+}
+
+#[test]
+fn call_fixture_nested_reporters() {
+    let lines = call_fixture(
+        "nestedcalls",
+        vec![vec![
+            say_value(call("double", vec![call("double", vec![number(3.0)])])),
+            say_value(op(
+                "Join",
+                vec![
+                    call("double", vec![number(1.0)]),
+                    call("add2", vec![call("double", vec![number(2.0)]), number(1.0)]),
+                ],
+            )),
+        ]],
+    );
+    assert_eq!(lines, ["0 a1|Say 12", "0 a1|Say 25"]);
+}
+
+#[test]
+fn call_fixture_missing_and_extra_arguments() {
+    let lines = call_fixture(
+        "missingargs",
+        vec![vec![
+            say_value(call("add2", vec![number(5.0)])),
+            say_value(call("add2", vec![])),
+            say_value(call("add2", vec![number(1.0), number(2.0), number(30.0)])),
+        ]],
+    );
+    // A missing input reads as 0; an extra argument is dropped.
+    assert_eq!(lines, ["0 a1|Say 5", "0 a1|Say 0", "0 a1|Say 3"]);
+}
+
+#[test]
+fn call_fixture_failed_middle_argument() {
+    let lines = call_fixture(
+        "middlearg",
+        vec![vec![
+            say_value(call(
+                "join3",
+                vec![
+                    Value::text("x"),
+                    op("Div", vec![number(1.0), number(0.0)]),
+                    Value::text("z"),
+                ],
+            )),
+            say("after"),
+        ]],
+    );
+    // The failed argument reports once, binds as 0, and the strand carries on.
+    // Blockwork differs: the whole block fails and its variable stays unset.
+    assert_eq!(
+        lines,
+        [
+            "0 a1|Error division by zero",
+            "0 a1|Say x0z",
+            "0 a1|Say after"
+        ]
+    );
+}

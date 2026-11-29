@@ -43,8 +43,8 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 # Both halves come from one blockstitch commit; `just blockstitch-published`
 # moves them together and `just blockstitch-local` overrides both.
-blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "6049d44d752dbf5b03a1ed5683ce27beda70cd36" }
-blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "6049d44d752dbf5b03a1ed5683ce27beda70cd36" }
+blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "bf5bbb10baee5a897fbb9e8972dfafa692c34c88" }
+blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "bf5bbb10baee5a897fbb9e8972dfafa692c34c88" }
 bevy = "0.20.1"
 # The crates.io bindings for Bevy 0.20, on rapier 0.36.
 bevy_rapier2d = "0.37.0"

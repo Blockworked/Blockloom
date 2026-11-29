@@ -432,6 +432,8 @@ pub struct Engine {
     pub link: Option<Sender<EditorMessage>>,
     pub project: Project,
     pub vm: Vm,
+    /// What the editor's canvas marks: each strand's block, pauses, errors.
+    pub block_marks: blockstitch_core::diagnostics::BlockMarks,
     pub variables: Variables,
     pub lists: Lists,
     pub dicts: Dicts,
@@ -658,6 +660,7 @@ impl Engine {
             link: None,
             project: Project::starter("Untitled", mode),
             vm: Vm::with_stores(variables.clone(), lists.clone(), dicts.clone()),
+            block_marks: Default::default(),
             variables,
             lists,
             dicts,

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
 /// The size a game's window opens at, in pixels - and so the size the
 /// editor's Game view draws it at, scaled to fit, so it shows exactly what a
@@ -712,6 +712,10 @@ pub struct Status {
     /// Each blended property's lerp, only while the blend is frozen.
     #[serde(default)]
     pub volume_trace: Vec<VolumeTraceRow>,
+    /// Canvas marks by authored actor id: the block each strand is on,
+    /// where a paused world holds one, and the last error per block.
+    #[serde(default)]
+    pub run_marks: std::collections::BTreeMap<String, blockstitch_core::diagnostics::CanvasMarks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

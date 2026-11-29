@@ -113,6 +113,9 @@ pub fn pump_editor(
                 engine.project = *project;
                 engine.project_dir = dir.map(std::path::PathBuf::from);
                 let loaded = engine.project.clone();
+                // Only an editor shows block marks; a built game skips the work.
+                let traced = engine.link.is_none();
+                engine.vm.set_tracing(traced);
                 engine.vm.load(&loaded);
                 load_saved_data(&mut engine);
                 open_logic(&mut engine);
@@ -172,6 +175,9 @@ pub fn pump_editor(
                     design.clear();
                 }
                 let project = engine.project.clone();
+                // Only an editor shows block marks; a built game skips the work.
+                let traced = engine.link.is_none();
+                engine.vm.set_tracing(traced);
                 engine.vm.load(&project);
                 load_saved_data(&mut engine);
                 if let Some(logic) = &mut engine.logic {

@@ -396,6 +396,7 @@ pub fn report_status(
         globals,
         volumes: volumes.as_ref().map(|v| v.statuses()).unwrap_or_default(),
         volume_trace: volumes.map(|v| v.trace.clone()).unwrap_or_default(),
+        run_marks: engine.block_marks.all(),
     }));
 }
 

@@ -208,7 +208,7 @@ uploads those bytes as an image. Elsewhere it is a child process.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  40, the script `ABI_VERSION` 53 and `LOGIC_ABI_VERSION` 42; a version named
+  41, the script `ABI_VERSION` 53 and `LOGIC_ABI_VERSION` 42; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),

@@ -16,6 +16,7 @@ use crate::sense;
 use crate::sound::{clamp_pitch, normalize_sound, user_to_gain};
 use crate::ui::{UiElement, UiKind};
 use crate::value::{Evaluated, Op, Value};
+use blockstitch_core::diagnostics::{BlockEvent, RunStrand};
 use blockstitch_core::graph::{
     DictEntry, DictItem, ListItem, dict_remove, dict_set, list_index, parse_json_array,
     parse_json_object, resolve_dict_reporter, resolve_list_reporter,
@@ -508,6 +509,8 @@ struct Script {
     /// same script rather than stacking a second copy - as in Scratch.
     key: Option<(String, String)>,
     pc: usize,
+    /// The step last begun, which is the block the strand is on.
+    at: usize,
     frames: Vec<Frame>,
     status: Status,
     /// Started by a UI event: it keeps ticking while the game is paused, and
@@ -525,6 +528,7 @@ impl Script {
             actor: String::new(),
             key: None,
             pc: 0,
+            at: 0,
             frames: Vec::new(),
             status: Status::Done,
             ui: false,
@@ -567,6 +571,17 @@ pub struct Vm {
     /// How many actors this run has made, which is where the next one's id
     /// comes from.
     made: usize,
+    /// Block events for the editor's canvas, while it asks for them.
+    trace: Option<Box<Trace>>,
+}
+
+/// Where each strand was at the end of the last tick, and what changed.
+#[derive(Default)]
+struct Trace {
+    last: FxHashMap<RunStrand, (Rc<str>, bool)>,
+    events: Vec<BlockEvent>,
+    /// How much of the tick's effects have had their errors placed.
+    placed: usize,
 }
 
 impl Default for Vm {
@@ -603,7 +618,98 @@ impl Vm {
             stopping: false,
             depth: 0,
             made: 0,
+            trace: None,
         }
+    }
+
+    /// Turns block events on or off. Off, the VM does no extra work.
+    pub fn set_tracing(&mut self, on: bool) {
+        self.trace = on.then(Box::default);
+    }
+
+    /// The block events since the last call: which block each strand moved
+    /// to, paused at or failed in, keyed by authored block id.
+    pub fn take_block_events(&mut self) -> Vec<BlockEvent> {
+        self.trace
+            .as_mut()
+            .map(|trace| std::mem::take(&mut trace.events))
+            .unwrap_or_default()
+    }
+
+    /// The document (authored actor) and strand a script reports under.
+    fn run_strand(&self, script: &Script) -> RunStrand {
+        let document = self.clones.get(&script.actor).unwrap_or(&script.actor);
+        let strand = match &script.key {
+            Some((_, strand)) if document == &script.actor => strand.clone(),
+            Some((_, strand)) => format!("{strand}@{}", script.actor),
+            None => format!("reporter@{}", script.actor),
+        };
+        RunStrand::new(document.clone(), strand)
+    }
+
+    /// Errors pushed since the last call came from the step `script` is on.
+    fn place_errors(&mut self, script: &Script, program: &Loaded, out: &[Effect]) {
+        let Some(placed) = self.trace.as_ref().map(|trace| trace.placed) else {
+            return;
+        };
+        let block = program.source(script.at).map(str::to_string);
+        let mut found = Vec::new();
+        for effect in out.get(placed..).unwrap_or_default() {
+            if let (Effect::Error { message, .. }, Some(block)) = (effect, &block) {
+                found.push(BlockEvent::Error {
+                    at: self.run_strand(script),
+                    block_id: block.clone(),
+                    message: message.clone(),
+                });
+            }
+        }
+        if let Some(trace) = self.trace.as_mut() {
+            trace.events.extend(found);
+            trace.placed = out.len();
+        }
+    }
+
+    /// Compares where every strand is with the last tick.
+    fn trace_positions(&mut self) {
+        if self.trace.is_none() {
+            return;
+        }
+        let mut now: FxHashMap<RunStrand, (Rc<str>, bool)> = FxHashMap::default();
+        for script in &self.scripts {
+            if script.status == Status::Done {
+                continue;
+            }
+            let Some(block) = self
+                .programs
+                .get(&script.actor)
+                .and_then(|program| program.sources.get(script.at).cloned().flatten())
+            else {
+                continue;
+            };
+            let held = self.paused && !script.ui;
+            now.insert(self.run_strand(script), (block, held));
+        }
+        let trace = self.trace.as_mut().expect("checked above");
+        let mut events = Vec::new();
+        for (at, (block, held)) in &now {
+            if trace.last.get(at) == Some(&(block.clone(), *held)) {
+                continue;
+            }
+            let (at, block_id) = (at.clone(), block.to_string());
+            events.push(match held {
+                true => BlockEvent::Paused { at, block_id },
+                false => BlockEvent::Active { at, block_id },
+            });
+        }
+        for at in trace.last.keys() {
+            if !now.contains_key(at) {
+                events.push(BlockEvent::Ended { at: at.clone() });
+            }
+        }
+        // Map order isn't stable; events are, so runs compare equal.
+        events.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+        trace.events.extend(events);
+        trace.last = now;
     }
 
     /// Compiles every actor's canvas and takes the project's variables as the
@@ -618,6 +724,14 @@ impl Vm {
         self.stopping = false;
         self.paused = false;
         self.made = 0;
+        if let Some(trace) = self.trace.as_mut() {
+            trace.last.clear();
+            trace
+                .events
+                .extend(project.actors.iter().map(|actor| BlockEvent::Started {
+                    document_id: actor.id.clone(),
+                }));
+        }
         self.variables.load(project);
         self.lists.load(project);
         self.dicts.load(project);
@@ -808,14 +922,19 @@ impl Vm {
             };
             let actor = script.actor.clone();
             let ui = script.ui;
+            if let Some(trace) = self.trace.as_mut() {
+                trace.placed = out.len();
+            }
             sense::with_script(&actor, ui, || {
                 self.run(&mut script, &program, false, out);
             });
+            self.place_errors(&script, &program, out);
             if self.stopping {
                 // `stop all` emptied the list; everything after is gone too.
                 self.stopping = false;
                 self.scripts.clear();
                 out.push(Effect::Stopped);
+                self.trace_positions();
                 return;
             }
             self.scripts[index] = script;
@@ -828,6 +947,7 @@ impl Vm {
             let gone = std::mem::take(&mut self.deleted);
             self.scripts.retain(|script| !gone.contains(&script.actor));
         }
+        self.trace_positions();
     }
 
     // ─── Starting scripts ───────────────────────────────────────────────────
@@ -980,6 +1100,7 @@ impl Vm {
             actor,
             key: Some(key.clone()),
             pc,
+            at: pc,
             frames: Vec::new(),
             status: Status::Run,
             ui,
@@ -1040,7 +1161,11 @@ impl Vm {
         }
 
         for _ in 0..STEP_BUDGET {
+            if self.trace.is_some() {
+                self.place_errors(script, program, out);
+            }
             let pc = script.pc;
+            script.at = pc;
             let Some(step) = program.steps.get(pc) else {
                 script.status = Status::Done;
                 return None;
@@ -2906,6 +3031,7 @@ impl Vm {
             actor: actor.to_string(),
             key: None,
             pc: start,
+            at: start,
             frames: vec![Frame::Call {
                 return_pc: usize::MAX,
                 params: bound,

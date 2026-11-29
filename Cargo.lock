@@ -2721,6 +2721,7 @@ version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockloom-plugin-api",
+ "blockstitch-core",
  "serde",
  "serde_json",
 ]
@@ -2741,6 +2742,7 @@ dependencies = [
  "blockloom-plugin-host",
  "blockloom-protocol",
  "blockloom-voxel",
+ "blockstitch-core",
  "bytemuck",
  "getrandom 0.4.3",
  "half",
@@ -2800,7 +2802,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=6049d44d752dbf5b03a1ed5683ce27beda70cd36#6049d44d752dbf5b03a1ed5683ce27beda70cd36"
+source = "git+https://github.com/Blockworked/blockstitch?rev=bf5bbb10baee5a897fbb9e8972dfafa692c34c88#bf5bbb10baee5a897fbb9e8972dfafa692c34c88"
 dependencies = [
  "chrono",
  "rand 0.10.3",
@@ -2812,7 +2814,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-qml"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=6049d44d752dbf5b03a1ed5683ce27beda70cd36#6049d44d752dbf5b03a1ed5683ce27beda70cd36"
+source = "git+https://github.com/Blockworked/blockstitch?rev=bf5bbb10baee5a897fbb9e8972dfafa692c34c88#bf5bbb10baee5a897fbb9e8972dfafa692c34c88"
 dependencies = [
  "cxx-qt",
  "cxx-qt-build",

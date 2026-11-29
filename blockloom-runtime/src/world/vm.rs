@@ -81,6 +81,8 @@ pub fn step_vm(
             engine.vm.tick_at(now, wall, &mut produced);
         }
     });
+    let events = engine.vm.take_block_events();
+    engine.block_marks.apply_all(events);
     for message in messages {
         engine.fire(Event::Message(message));
     }
