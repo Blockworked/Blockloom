@@ -2800,7 +2800,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=45f8c59a55a2e034691ddf4b4279f5f57849efbf#45f8c59a55a2e034691ddf4b4279f5f57849efbf"
+source = "git+https://github.com/Blockworked/blockstitch?rev=6049d44d752dbf5b03a1ed5683ce27beda70cd36#6049d44d752dbf5b03a1ed5683ce27beda70cd36"
 dependencies = [
  "chrono",
  "rand 0.10.3",
@@ -2812,7 +2812,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-qml"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=45f8c59a55a2e034691ddf4b4279f5f57849efbf#45f8c59a55a2e034691ddf4b4279f5f57849efbf"
+source = "git+https://github.com/Blockworked/blockstitch?rev=6049d44d752dbf5b03a1ed5683ce27beda70cd36#6049d44d752dbf5b03a1ed5683ce27beda70cd36"
 dependencies = [
  "cxx-qt",
  "cxx-qt-build",

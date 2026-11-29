@@ -59,9 +59,18 @@ impl Ids {
     }
 }
 
-/// Replaces `$name` and `$graph:/pointer` strings with saved values.
+/// Replaces `$name` and `$graph:/pointer` strings with saved values, and
+/// `{"$branch": location, "slot": n}` with that reporter branch's strand id.
 fn substitute(value: &Value, saved: &HashMap<String, Value>, graph: &Value) -> Value {
     match value {
+        Value::Object(map) if map.contains_key("$branch") => {
+            let location = substitute(&map["$branch"], saved, graph);
+            let id = json!({"location": location, "slot": map["slot"]});
+            Value::String(format!(
+                "{}{id}",
+                blockstitch_core::editor::REPORTER_BRANCH_PREFIX
+            ))
+        }
         Value::String(s) if s.starts_with("$graph:") => graph
             .pointer(&s["$graph:".len()..])
             .cloned()

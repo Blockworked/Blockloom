@@ -40,8 +40,8 @@ use blockloom_core::value::{Evaluated, Value};
 use blockloom_core::wind::Wind;
 use blockloom_core::wire;
 use blockstitch_core::editor::{
-    Created, EditCommand, EditContext, EditError, EditOutcome, ValueDestination,
-    apply_buffer_effects, prune_value_buffers,
+    Created, EditCommand, EditContext, EditError, EditOutcome, apply_buffer_effects,
+    prune_value_buffers,
 };
 use blockstitch_core::value::operator_kind;
 use std::collections::HashMap;
@@ -5449,6 +5449,10 @@ pub(crate) fn reporter_branch_edit(
         .ok_or("No actor is open: pick one in the actor list")?
         .clone();
     let result = graph.edit_reporter_branch(command, args, &branch_codec())?;
+    // A copy only reads: no undo step, no save.
+    if command == "copy_instructions" {
+        return Ok(result);
+    }
     push_undo(&mut s);
     if let Some(open) = graph_mut(&mut s) {
         *open = graph;
@@ -5525,26 +5529,17 @@ pub(crate) fn edit_instruction(
     Ok(())
 }
 
-/// Removes `count` blocks from `path` down (a tail dropped on the trash) as
-/// one step. A path that addresses nothing is quietly ignored.
-pub(crate) fn remove_instruction(
+/// A gesture every host spells alike (a trash drop, a duplicate, a
+/// keystroke, a value drag), run as one edit of the open canvas.
+pub(crate) fn canvas_edit(
     state: &SharedState,
     app: &AppHandle,
-    strand_id: String,
-    path: InstrPath,
-    count: usize,
-) -> Result<(), String> {
+    edit: blockstitch_core::editor::CanvasEdit<InstructionKind>,
+) -> Result<serde_json::Value, String> {
     let mut s = lock(state)?;
-    let _ = run_edit(
-        &mut s,
-        EditCommand::RemoveInstructions {
-            strand_id,
-            path,
-            count,
-        },
-    );
+    let reply = edit.run(|command| run_edit(&mut s, command));
     emit(app, &mut s);
-    Ok(())
+    reply
 }
 
 /// Deletes one block, splitting whatever was below it into its own strand at
@@ -5618,23 +5613,6 @@ pub(crate) fn paste_instructions(
     instructions: Vec<Instruction>,
 ) -> Result<String, String> {
     paste_fragment(state, app, x, y, Fragment::new(instructions))
-}
-
-/// Copies the block at `path` (bodies and notes included) in right after
-/// it, as one step.
-pub(crate) fn duplicate_instruction(
-    state: &SharedState,
-    app: &AppHandle,
-    strand_id: String,
-    path: InstrPath,
-) -> Result<(), String> {
-    let mut s = lock(state)?;
-    let outcome = run_edit(
-        &mut s,
-        EditCommand::DuplicateInstruction { strand_id, path },
-    );
-    emit(app, &mut s);
-    outcome.map(|_| ()).map_err(String::from)
 }
 
 // ─── Canvas: strands ───────────────────────────────────────────────────────
@@ -5773,20 +5751,6 @@ pub(crate) fn merge_tail(
 
 // ─── Canvas: values ────────────────────────────────────────────────────────
 
-pub(crate) fn edit_value_field(
-    state: &SharedState,
-    app: &AppHandle,
-    location: ValueLocation,
-    text: String,
-) -> Result<(), String> {
-    let mut s = lock(state)?;
-    // Keystrokes into one field coalesce into one undo step; a half-written
-    // number is kept as raw text without touching the project.
-    let _ = run_edit(&mut s, EditCommand::EditFieldText { location, text });
-    emit(app, &mut s);
-    Ok(())
-}
-
 pub(crate) fn set_value_kind(
     state: &SharedState,
     app: &AppHandle,
@@ -5835,31 +5799,6 @@ pub(crate) fn put_value(
     auto_save(&mut s);
     emit(app, &mut s);
     Ok(())
-}
-
-/// Moves a value block in one step: into the slot `to`, or parked on open
-/// canvas at `(x, y)` when `to` is none.
-pub(crate) fn move_value(
-    state: &SharedState,
-    app: &AppHandle,
-    from: ValueLocation,
-    to: Option<ValueLocation>,
-    x: i32,
-    y: i32,
-    origin_block_id: Option<String>,
-) -> Result<(), String> {
-    let mut s = lock(state)?;
-    let to = match to {
-        Some(to) => ValueDestination::Slot(to),
-        None => ValueDestination::Canvas {
-            x,
-            y,
-            origin_block_id,
-        },
-    };
-    let result = run_edit(&mut s, EditCommand::MoveValue { from, to });
-    emit(app, &mut s);
-    result.map(|_| ()).map_err(String::from)
 }
 
 /// What a value block would report right now, for the canvas's hover preview.

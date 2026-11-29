@@ -1,7 +1,7 @@
 {
   "saved_document": {
     "project": {
-      "active_scene": "id#37",
+      "active_scene": "id#44",
       "android": {
         "application_id": "",
         "key_alias": "",
@@ -9,16 +9,16 @@
         "version_code": 1,
         "version_name": "1.0.0"
       },
-      "default_scene": "id#37",
+      "default_scene": "id#44",
       "global_dicts": [],
       "global_lists": [],
       "globals": [],
       "icon": "",
-      "id": "id#38",
+      "id": "id#45",
       "name": "Baseline",
       "scenes": [
         {
-          "id": "id#37",
+          "id": "id#44",
           "mode": "TwoD",
           "name": "Scene 1",
           "path": "assets/scenes/Scene 1.blockscene"
@@ -225,7 +225,7 @@
           ],
           "dicts": [],
           "floating_values": [],
-          "id": "id#39",
+          "id": "id#46",
           "lists": [],
           "name": "Player",
           "strands": [],
@@ -287,7 +287,7 @@
           ],
           "dicts": [],
           "floating_values": [],
-          "id": "id#40",
+          "id": "id#47",
           "lists": [],
           "name": "Ground",
           "strands": [],
@@ -318,6 +318,26 @@
                   "kind": "Input",
                   "name": "flag",
                   "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
                 }
               ],
               "shape": "ReturnsValue"
@@ -431,6 +451,51 @@
               },
               "x": 40,
               "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 1.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
             }
           ],
           "id": "id#1",
@@ -790,6 +855,20 @@
               ],
               "x": 600,
               "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "id": "id#39",
+                  "kind": {
+                    "block_id": "id#37",
+                    "type": "BlockHeader"
+                  }
+                }
+              ],
+              "x": 860,
+              "y": 0
             }
           ],
           "variables": [
@@ -1453,7 +1532,7 @@
         }
       ],
       "format": 1,
-      "id": "id#37",
+      "id": "id#44",
       "name": "Scene 1"
     }
   },
@@ -14185,6 +14264,6514 @@
       "ok": true,
       "result": null,
       "step": 51
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "color": "#4C97FF",
+        "pieces": [
+          {
+            "id": "l1",
+            "kind": "Label",
+            "text": "pick"
+          },
+          {
+            "id": "b1",
+            "kind": "Branch",
+            "name": "then"
+          }
+        ],
+        "shape": "ReturnsValue"
+      },
+      "command": "create_block",
+      "error": null,
+      "ok": true,
+      "result": "id#37",
+      "step": 52
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  []
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "value": {
+          "args": [],
+          "block_id": "$rblock",
+          "branches": [
+            []
+          ],
+          "kind": "Call",
+          "saved": {
+            "kind": "Number",
+            "value": 0
+          }
+        },
+        "x": 800,
+        "y": 0
+      },
+      "command": "create_floating_value",
+      "error": null,
+      "ok": true,
+      "result": "id#40",
+      "step": 53
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          []
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "instruction": {
+          "name": "points",
+          "type": "SetVariable",
+          "value": {
+            "args": [],
+            "block_id": "$rblock",
+            "branches": [
+              []
+            ],
+            "kind": "Call",
+            "saved": {
+              "kind": "Number",
+              "value": 0
+            }
+          }
+        },
+        "path": [
+          {
+            "index": 0,
+            "slot": null
+          }
+        ],
+        "strandId": {
+          "$branch": {
+            "floating_id": "$rfloat",
+            "kind": "Floating",
+            "path": []
+          },
+          "slot": 0
+        }
+      },
+      "command": "add_instruction",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 54
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 1.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "instruction": {
+          "steps": {
+            "kind": "Number",
+            "value": 1
+          },
+          "type": "Move"
+        },
+        "path": [
+          {
+            "index": 0,
+            "slot": null
+          }
+        ],
+        "strandId": {
+          "$branch": {
+            "field_id": "SetVariableValue",
+            "index": [
+              {
+                "index": 0,
+                "slot": null
+              }
+            ],
+            "kind": "Field",
+            "path": [],
+            "strand_id": {
+              "$branch": {
+                "floating_id": "$rfloat",
+                "kind": "Floating",
+                "path": []
+              },
+              "slot": 0
+            }
+          },
+          "slot": 0
+        }
+      },
+      "command": "add_instruction",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 55
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 25.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "location": {
+          "field_id": "MoveSteps",
+          "index": [
+            {
+              "index": 0,
+              "slot": null
+            }
+          ],
+          "kind": "Field",
+          "path": [],
+          "strand_id": {
+            "$branch": {
+              "field_id": "SetVariableValue",
+              "index": [
+                {
+                  "index": 0,
+                  "slot": null
+                }
+              ],
+              "kind": "Field",
+              "path": [],
+              "strand_id": {
+                "$branch": {
+                  "floating_id": "$rfloat",
+                  "kind": "Floating",
+                  "path": []
+                },
+                "slot": 0
+              }
+            },
+            "slot": 0
+          }
+        },
+        "text": "25"
+      },
+      "command": "edit_value_field",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 56
+    },
+    {
+      "after": {
+        "can_redo": true,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 1.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {},
+      "command": "undo",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 57
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 25.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {},
+      "command": "redo",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 58
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 25.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "instruction": {
+          "type": "WhenStarted"
+        },
+        "path": [
+          {
+            "index": 0,
+            "slot": null
+          }
+        ],
+        "strandId": {
+          "$branch": {
+            "field_id": "SetVariableValue",
+            "index": [
+              {
+                "index": 0,
+                "slot": null
+              }
+            ],
+            "kind": "Field",
+            "path": [],
+            "strand_id": {
+              "$branch": {
+                "floating_id": "$rfloat",
+                "kind": "Floating",
+                "path": []
+              },
+              "slot": 0
+            }
+          },
+          "slot": 0
+        }
+      },
+      "command": "add_instruction",
+      "error": "A header block can't be placed in a reporter branch",
+      "ok": false,
+      "result": null,
+      "step": 59
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 25.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "count": null,
+        "path": [
+          {
+            "index": 0,
+            "slot": null
+          }
+        ],
+        "strandId": {
+          "$branch": {
+            "field_id": "SetVariableValue",
+            "index": [
+              {
+                "index": 0,
+                "slot": null
+              }
+            ],
+            "kind": "Field",
+            "path": [],
+            "strand_id": {
+              "$branch": {
+                "floating_id": "$rfloat",
+                "kind": "Floating",
+                "path": []
+              },
+              "slot": 0
+            }
+          },
+          "slot": 0
+        }
+      },
+      "command": "copy_instructions",
+      "error": null,
+      "ok": true,
+      "result": {
+        "comments": [],
+        "instructions": [
+          {
+            "id": "id#42",
+            "steps": {
+              "kind": "Number",
+              "value": 25.0
+            },
+            "type": "Move"
+          }
+        ]
+      },
+      "step": 60
+    },
+    {
+      "after": {
+        "can_redo": true,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 1.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {},
+      "command": "undo",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 61
+    },
+    {
+      "after": {
+        "can_redo": false,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 0.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            },
+            {
+              "id": "id#43",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 1.0
+              },
+              "x": 900,
+              "y": 300
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {
+        "from": {
+          "field_id": "MoveSteps",
+          "index": [
+            {
+              "index": 0,
+              "slot": null
+            }
+          ],
+          "kind": "Field",
+          "path": [],
+          "strand_id": {
+            "$branch": {
+              "field_id": "SetVariableValue",
+              "index": [
+                {
+                  "index": 0,
+                  "slot": null
+                }
+              ],
+              "kind": "Field",
+              "path": [],
+              "strand_id": {
+                "$branch": {
+                  "floating_id": "$rfloat",
+                  "kind": "Floating",
+                  "path": []
+                },
+                "slot": 0
+              }
+            },
+            "slot": 0
+          }
+        },
+        "originBlockId": null,
+        "x": 900,
+        "y": 300
+      },
+      "command": "move_value",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 62
+    },
+    {
+      "after": {
+        "can_redo": true,
+        "can_undo": true,
+        "graph": {
+          "block_defs": [
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#11",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "double"
+                },
+                {
+                  "id": "in1",
+                  "kind": "Input",
+                  "name": "value",
+                  "value_type": "Any"
+                },
+                {
+                  "id": "in2",
+                  "kind": "Input",
+                  "name": "flag",
+                  "value_type": "Bool"
+                }
+              ],
+              "shape": "ReturnsValue"
+            },
+            {
+              "color": "#4C97FF",
+              "description": "",
+              "icon": "",
+              "id": "id#37",
+              "identifier": "",
+              "pieces": [
+                {
+                  "id": "l1",
+                  "kind": "Label",
+                  "text": "pick"
+                },
+                {
+                  "id": "b1",
+                  "kind": "Branch",
+                  "name": "then"
+                }
+              ],
+              "shape": "ReturnsValue"
+            }
+          ],
+          "comments": [
+            {
+              "attached_to": null,
+              "collapsed": false,
+              "id": "id#17",
+              "text": "loose note",
+              "x": 500,
+              "y": 0
+            },
+            {
+              "attached_to": "id#4",
+              "collapsed": false,
+              "id": "id#18",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            },
+            {
+              "attached_to": "id#26",
+              "collapsed": false,
+              "id": "id#27",
+              "text": "attached note",
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "dicts": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "entries": [
+                {
+                  "key": "hp",
+                  "value": {
+                    "kind": "Number",
+                    "value": 3.0
+                  }
+                }
+              ],
+              "name": "stats"
+            }
+          ],
+          "floating_values": [
+            {
+              "id": "id#10",
+              "origin_block_id": null,
+              "value": {
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "a"
+                  },
+                  {
+                    "kind": "Var",
+                    "name": "points"
+                  }
+                ],
+                "kind": "Op",
+                "op": "Join",
+                "saved": {
+                  "kind": "Text",
+                  "value": "high"
+                }
+              },
+              "x": 300,
+              "y": 120
+            },
+            {
+              "id": "id#24",
+              "origin_block_id": null,
+              "value": {
+                "kind": "Number",
+                "value": 2.0
+              },
+              "x": 40,
+              "y": 500
+            },
+            {
+              "id": "id#40",
+              "origin_block_id": null,
+              "value": {
+                "args": [],
+                "block_id": "id#37",
+                "branches": [
+                  [
+                    {
+                      "id": "id#41",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "args": [],
+                        "block_id": "id#37",
+                        "branches": [
+                          [
+                            {
+                              "id": "id#42",
+                              "steps": {
+                                "kind": "Number",
+                                "value": 1.0
+                              },
+                              "type": "Move"
+                            }
+                          ]
+                        ],
+                        "kind": "Call",
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      }
+                    }
+                  ]
+                ],
+                "kind": "Call",
+                "saved": {
+                  "kind": "Number",
+                  "value": 0.0
+                }
+              },
+              "x": 800,
+              "y": 0
+            }
+          ],
+          "lists": [
+            {
+              "editor_visible": false,
+              "editor_x": 36,
+              "editor_y": 36,
+              "items": [
+                {
+                  "kind": "Number",
+                  "value": 1.0
+                },
+                {
+                  "kind": "Text",
+                  "value": "two"
+                }
+              ],
+              "name": "items"
+            }
+          ],
+          "strands": [
+            {
+              "id": "id#2",
+              "instructions": [
+                {
+                  "id": "id#3",
+                  "type": "WhenStarted"
+                },
+                {
+                  "body": [
+                    {
+                      "id": "id#5",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#4",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#6",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#7",
+                  "then_body": [
+                    {
+                      "id": "id#8",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#15",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#16",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 0,
+              "y": 0
+            },
+            {
+              "id": "id#12",
+              "instructions": [
+                {
+                  "block_id": "id#11",
+                  "id": "id#13",
+                  "type": "BlockHeader"
+                },
+                {
+                  "id": "id#14",
+                  "type": "Return",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Param",
+                        "name": "value"
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 2.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Mul",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                }
+              ],
+              "x": 260,
+              "y": 0
+            },
+            {
+              "id": "id#19",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#20",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "kind": "Number",
+                    "value": 3.0
+                  },
+                  "id": "id#21",
+                  "type": "Repeat"
+                }
+              ],
+              "x": 600,
+              "y": 300
+            },
+            {
+              "id": "id#25",
+              "instructions": [
+                {
+                  "body": [
+                    {
+                      "id": "id#28",
+                      "steps": {
+                        "kind": "Number",
+                        "value": 1.5
+                      },
+                      "type": "Move"
+                    }
+                  ],
+                  "count": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Add",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 3.0
+                    }
+                  },
+                  "id": "id#26",
+                  "type": "Repeat"
+                },
+                {
+                  "condition": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 0.0
+                      },
+                      {
+                        "kind": "Number",
+                        "value": 9.0
+                      }
+                    ],
+                    "kind": "Op",
+                    "op": "Gt",
+                    "saved": {
+                      "kind": "Bool"
+                    }
+                  },
+                  "else_body": [
+                    {
+                      "id": "id#29",
+                      "name": "points",
+                      "type": "SetVariable",
+                      "value": {
+                        "kind": "Number",
+                        "value": 0.0
+                      }
+                    }
+                  ],
+                  "id": "id#30",
+                  "then_body": [
+                    {
+                      "id": "id#31",
+                      "text": {
+                        "kind": "Text",
+                        "value": "high"
+                      },
+                      "type": "Say"
+                    }
+                  ],
+                  "type": "IfElse"
+                },
+                {
+                  "id": "id#32",
+                  "name": "points",
+                  "type": "SetVariable",
+                  "value": {
+                    "args": [
+                      {
+                        "kind": "Number",
+                        "value": 4.0
+                      },
+                      {
+                        "kind": "Bool"
+                      }
+                    ],
+                    "block_id": "id#11",
+                    "branches": [],
+                    "kind": "Call",
+                    "saved": {
+                      "kind": "Number",
+                      "value": 0.0
+                    }
+                  }
+                },
+                {
+                  "args": [
+                    {
+                      "kind": "Number",
+                      "value": 7.0
+                    },
+                    {
+                      "kind": "Bool"
+                    }
+                  ],
+                  "block_id": "id#11",
+                  "id": "id#33",
+                  "type": "CallBlock"
+                }
+              ],
+              "x": 600,
+              "y": 600
+            },
+            {
+              "id": "id#38",
+              "instructions": [
+                {
+                  "block_id": "id#37",
+                  "id": "id#39",
+                  "type": "BlockHeader"
+                }
+              ],
+              "x": 860,
+              "y": 0
+            }
+          ],
+          "variables": [
+            {
+              "name": "points",
+              "value": {
+                "kind": "Number",
+                "value": 0.0
+              }
+            }
+          ]
+        },
+        "invalid_field_buffers": []
+      },
+      "args": {},
+      "command": "undo",
+      "error": null,
+      "ok": true,
+      "result": null,
+      "step": 63
     }
   ]
 }

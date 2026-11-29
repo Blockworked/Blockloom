@@ -79,6 +79,9 @@ impl Backend {
         if commands::targets_reporter_branch(cmd, &args) {
             return commands::reporter_branch_edit(state, app, cmd, &args);
         }
+        if let Some(edit) = blockstitch_core::editor::canvas_edit(cmd, &args) {
+            return commands::canvas_edit(state, app, edit?);
+        }
         match cmd {
             "get_state" => to_json(commands::get_state(state)?),
             "refresh_library" => to_json(commands::refresh_library(state, app)?),
@@ -1329,13 +1332,6 @@ impl Backend {
                 arg::<InstrPath>(&args, "path")?,
                 instruction_arg(&args, "instruction")?,
             )?),
-            "remove_instruction" => to_json(commands::remove_instruction(
-                state,
-                app,
-                arg(&args, "strandId")?,
-                arg::<InstrPath>(&args, "path")?,
-                arg::<Option<usize>>(&args, "count")?.unwrap_or(1),
-            )?),
             "delete_instruction" => to_json(commands::delete_instruction(
                 state,
                 app,
@@ -1363,12 +1359,6 @@ impl Backend {
                 arg(&args, "x")?,
                 arg(&args, "y")?,
                 wire_arg(&args, "fragment")?,
-            )?),
-            "duplicate_instruction" => to_json(commands::duplicate_instruction(
-                state,
-                app,
-                arg(&args, "strandId")?,
-                arg::<InstrPath>(&args, "path")?,
             )?),
 
             // ── Strands ────────────────────────────────────────────────────
@@ -1424,12 +1414,6 @@ impl Backend {
             )?),
 
             // ── Values ─────────────────────────────────────────────────────
-            "edit_value_field" => to_json(commands::edit_value_field(
-                state,
-                app,
-                arg::<ValueLocation>(&args, "location")?,
-                arg(&args, "text")?,
-            )?),
             "set_value_kind" => to_json(commands::set_value_kind(
                 state,
                 app,
@@ -1446,15 +1430,6 @@ impl Backend {
                 app,
                 arg::<ValueLocation>(&args, "location")?,
                 arg::<BlockValue>(&args, "value")?,
-            )?),
-            "move_value" => to_json(commands::move_value(
-                state,
-                app,
-                arg::<ValueLocation>(&args, "from")?,
-                arg::<Option<ValueLocation>>(&args, "to")?,
-                arg::<Option<i32>>(&args, "x")?.unwrap_or(0),
-                arg::<Option<i32>>(&args, "y")?.unwrap_or(0),
-                arg(&args, "originBlockId")?,
             )?),
             "preview_value" => to_json(commands::preview_value(
                 state,
