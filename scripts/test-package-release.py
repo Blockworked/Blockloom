@@ -143,6 +143,35 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(patched.count(real), 1)
             self.assertTrue((directory / "qt.conf").is_file())
 
+    def test_signing_is_ad_hoc_until_a_certificate_is_set(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BLOCKLOOM_MACOS_SIGN_IDENTITY", None)
+            self.assertEqual(packaging.macos_sign(Path("x")), ["codesign", "--force", "--sign", "-", "x"])
+        with patch.dict(os.environ, {"BLOCKLOOM_MACOS_SIGN_IDENTITY": "Developer ID Application: Someone"}):
+            command = packaging.macos_sign(Path("x"))
+            self.assertEqual(command[-1], "x")
+            self.assertIn("runtime", command)
+            self.assertTrue(Path(command[command.index("--entitlements") + 1]).is_file())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tools/rust").mkdir(parents=True)
+            for name in ("blockloom.exe", "Qt6Core.dll", "tools/rust/rustc.exe", "qt.conf"):
+                (root / name).write_bytes(b"x")
+            calls = []
+            with patch.dict(os.environ, {"BLOCKLOOM_WINDOWS_CERT": "c.pfx"}), \
+                    patch.object(packaging, "_is_windows", return_value=True), \
+                    patch.object(packaging.shutil, "which", return_value="signtool"), \
+                    patch.object(packaging.subprocess, "run", side_effect=lambda cmd, check: calls.append(cmd)):
+                signed = packaging.windows_sign(root)
+            self.assertEqual([f.name for f in signed], ["Qt6Core.dll", "blockloom.exe"])
+            self.assertEqual(len(calls), 1)
+            with patch.dict(os.environ, {"BLOCKLOOM_WINDOWS_CERT": ""}):
+                self.assertEqual(packaging.windows_sign(root), [])
+        with patch.dict(os.environ, {"BLOCKLOOM_NOTARY_KEY": "k.p8"}), patch.object(packaging.sys, "platform", "darwin"):
+            os.environ.pop("BLOCKLOOM_NOTARY_KEY_ID", None)
+            with self.assertRaises(ValueError):
+                packaging.notarize(Path("a.zip"))
+
     def test_ci_profiles_and_no_system_install(self):
         for shipping in (False, True):
             for component in ("editor", "native", "web"):

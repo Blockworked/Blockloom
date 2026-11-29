@@ -117,6 +117,53 @@ def framework_root(path, directory):
     return root
 
 
+ENTITLEMENTS = Path(__file__).with_name("macos-entitlements.plist")
+
+
+def macos_sign(path):
+    """codesign for one binary or framework: ad hoc, or with the Developer ID
+    in BLOCKLOOM_MACOS_SIGN_IDENTITY under the hardened runtime."""
+    identity = os.environ.get("BLOCKLOOM_MACOS_SIGN_IDENTITY", "")
+    if not identity:
+        return ["codesign", "--force", "--sign", "-", str(path)]
+    # QML's JIT and the project scripts the editor builds and loads need these.
+    return ["codesign", "--force", "--timestamp", "--options", "runtime",
+            "--entitlements", str(ENTITLEMENTS), "--sign", identity, str(path)]
+
+
+def notarize(archive_path):
+    """Submits a signed macOS archive to Apple when the notary key is set."""
+    key, key_id, issuer = (os.environ.get(n, "") for n in
+                           ("BLOCKLOOM_NOTARY_KEY", "BLOCKLOOM_NOTARY_KEY_ID", "BLOCKLOOM_NOTARY_ISSUER"))
+    if sys.platform != "darwin" or not key:
+        return
+    if not (key_id and issuer):
+        raise ValueError("BLOCKLOOM_NOTARY_KEY is set without BLOCKLOOM_NOTARY_KEY_ID and BLOCKLOOM_NOTARY_ISSUER: set all three, or none")
+    subprocess.run(["xcrun", "notarytool", "submit", str(archive_path), "--key", key,
+                    "--key-id", key_id, "--issuer", issuer, "--wait"], check=True)
+
+
+def windows_sign(directory):
+    """Authenticode-signs every .exe and .dll outside the bundled toolchain
+    when BLOCKLOOM_WINDOWS_CERT names a .pfx (password in
+    BLOCKLOOM_WINDOWS_CERT_PASSWORD)."""
+    cert = os.environ.get("BLOCKLOOM_WINDOWS_CERT", "")
+    if not _is_windows() or not cert:
+        return []
+    signtool = shutil.which("signtool")
+    if not signtool:
+        raise ValueError("BLOCKLOOM_WINDOWS_CERT is set but signtool isn't on PATH: install the Windows SDK's signing tools")
+    files = sorted(f for f in directory.rglob("*")
+                   if f.is_file() and f.suffix.lower() in (".exe", ".dll")
+                   and f.relative_to(directory).parts[0] != "tools")
+    command = [signtool, "sign", "/fd", "sha256", "/tr", "http://timestamp.digicert.com", "/td", "sha256",
+               "/f", cert, "/p", os.environ.get("BLOCKLOOM_WINDOWS_CERT_PASSWORD", "")]
+    # A batch at a time keeps the command line under Windows' limit.
+    for start in range(0, len(files), 50):
+        subprocess.run(command + [str(f) for f in files[start:start + 50]], check=True)
+    return files
+
+
 def _is_windows():
     """Platform switch for deploy_qt, patched by tests to cover other hosts."""
     return os.name == "nt"
@@ -182,9 +229,9 @@ def deploy_qt(directory, qmake):
                     # "bundle format is ambiguous"; the bundle is signed below.
                     frameworks.add(root)
                     continue
-                subprocess.run(["codesign", "--force", "--sign", "-", str(file)], check=True)
+                subprocess.run(macos_sign(file), check=True)
         for framework in sorted(frameworks):
-            subprocess.run(["codesign", "--force", "--sign", "-", str(framework)], check=True)
+            subprocess.run(macos_sign(framework), check=True)
     (directory / "qt.conf").write_text("[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\nQmlImports=qml\n", encoding="utf-8")
 
 
@@ -234,6 +281,7 @@ def main():
         hub.validate_tools(directory, manifest["tools"])
         hub.write_json(directory / hub.MANIFEST, manifest)
         deploy_qt(directory, args.qmake)
+        windows_sign(directory)
         name = f"blockloom-{version}-{target}.zip"
         entry = {**archive(directory, args.output / name), **manifest, "asset": name,
                  "url": f"https://github.com/{args.repo}/releases/download/{quote(tag, safe='')}/{name}"}
@@ -243,9 +291,11 @@ def main():
         suffix = ".exe" if os.name == "nt" else ""
         shutil.copy2(Path("target/release") / ("blockloom-hub" + suffix), launcher)
         deploy_qt(launcher, args.qmake)
-        # Hub's Python service is embedded; Python 3.11+ must be on PATH.
-        (launcher / "README.txt").write_text("Blockloom Hub requires Python 3.11+ on PATH.\nPrivate releases use gh auth login.\n")
+        windows_sign(launcher)
+        (launcher / "README.txt").write_text("Private releases use gh auth login.\n")
         archive(launcher, args.output / f"blockloom-hub-{version}-{target}.zip")
+        notarize(args.output / name)
+        notarize(args.output / f"blockloom-hub-{version}-{target}.zip")
 
 
 if __name__ == "__main__":

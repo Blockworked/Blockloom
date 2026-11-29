@@ -79,6 +79,30 @@ A build folder is named for the project and the platform - `Pond Game (Linux
 x64)` - because one output folder holds a build per platform, and three folders
 called the same thing would be three chances to ship the wrong one.
 
+## Releasing Blockloom
+
+A version tag matching `Cargo.toml` runs `release.yml`: `build-packages.yml`
+builds each desktop's editor, Hub and players, and `package-release.py`
+zips the editor (with Qt, the pinned Rust toolchain and the engine kit) and
+the Hub, writing `catalog-<target>.json` beside them for the Hub's release
+list and update check. Signing happens only for a tag, and only with these
+repository secrets; without them macOS is signed ad hoc and Windows not at
+all:
+
+- macOS: `BLOCKLOOM_MACOS_CERT` (a base64 Developer ID Application `.p12`),
+  `BLOCKLOOM_MACOS_CERT_PASSWORD` and `BLOCKLOOM_MACOS_SIGN_IDENTITY` sign
+  every Mach-O under the hardened runtime with
+  `scripts/macos-entitlements.plist` (JIT, and unsigned libraries for the
+  scripts and engine plugins the editor builds locally). With
+  `BLOCKLOOM_NOTARY_KEY` (an App Store Connect `.p8`), `_KEY_ID` and
+  `_ISSUER` both zips also go through `notarytool`; a zip can't be stapled,
+  so Gatekeeper checks online.
+- Windows: `BLOCKLOOM_WINDOWS_CERT` (a base64 `.pfx`) and
+  `BLOCKLOOM_WINDOWS_CERT_PASSWORD` Authenticode-sign every `.exe` and
+  `.dll` outside the bundled toolchain with `signtool`, timestamped.
+
+Linux builds aren't signed; the catalog's SHA-256 is what the Hub checks.
+
 ## The web player
 
 The Web build target (`wasm32-unknown-unknown`) makes one `.html` holding

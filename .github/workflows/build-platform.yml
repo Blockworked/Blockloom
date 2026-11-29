@@ -99,6 +99,43 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: python scripts/test-hub-ui.py
+      # Signed only for a tagged release with the certificates set as
+      # repository secrets; otherwise macOS builds are signed ad hoc and
+      # Windows ones not at all.
+      - name: Signing certificates
+        if: inputs.tag != ''
+        env:
+          MACOS_CERT: ${{ secrets.BLOCKLOOM_MACOS_CERT }}
+          MACOS_CERT_PASSWORD: ${{ secrets.BLOCKLOOM_MACOS_CERT_PASSWORD }}
+          MACOS_IDENTITY: ${{ secrets.BLOCKLOOM_MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.BLOCKLOOM_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.BLOCKLOOM_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.BLOCKLOOM_NOTARY_ISSUER }}
+          WINDOWS_CERT: ${{ secrets.BLOCKLOOM_WINDOWS_CERT }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.BLOCKLOOM_WINDOWS_CERT_PASSWORD }}
+        run: |
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$MACOS_CERT" ]; then
+            keychain="$RUNNER_TEMP/signing.keychain-db"
+            echo "$MACOS_CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "" "$keychain"
+            security set-keychain-settings -lut 21600 "$keychain"
+            security unlock-keychain -p "" "$keychain"
+            security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -k "" "$keychain"
+            security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+            echo "BLOCKLOOM_MACOS_SIGN_IDENTITY=$MACOS_IDENTITY" >> "$GITHUB_ENV"
+            if [ -n "$NOTARY_KEY" ]; then
+              echo "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+              { echo "BLOCKLOOM_NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "BLOCKLOOM_NOTARY_KEY_ID=$NOTARY_KEY_ID"; echo "BLOCKLOOM_NOTARY_ISSUER=$NOTARY_ISSUER"; } >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ "$RUNNER_OS" = Windows ] && [ -n "$WINDOWS_CERT" ]; then
+            echo "$WINDOWS_CERT" | base64 --decode > "$RUNNER_TEMP/cert.pfx"
+            { echo "BLOCKLOOM_WINDOWS_CERT=$RUNNER_TEMP/cert.pfx"; echo "BLOCKLOOM_WINDOWS_CERT_PASSWORD=$WINDOWS_CERT_PASSWORD"; } >> "$GITHUB_ENV"
+            # signtool ships with the Windows SDK on the runner.
+            signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64 | sort -V | tail -1)
+            echo "$signtool" >> "$GITHUB_PATH"
+          fi
       - name: Package portable editor and Hub
         env:
           RELEASE_TAG: ${{ inputs.tag }}

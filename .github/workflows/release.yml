@@ -23,6 +23,7 @@ jobs:
     with:
       shipping: true
       tag: ${{ inputs.tag || github.ref_name }}
+    secrets: inherit
   publish:
     needs: build
     runs-on: ubuntu-24.04

@@ -368,7 +368,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/rendering.md` (Rendering): Instancing and batching, LOD and occlusion, Quality and scaling, GPU measurement, Loading and streaming, Shader library and pass plumbing, Import roles, probes and the atmosphere slot, Models, tilemaps and surface shaders.
 - `docs/architecture/environment.md` (Environment and lighting (3D)): Environment, Environment volumes, HDR frame and lights, Post stack, Sky, Fog, space and lightning, Wind, Water, Particles and VFX, Decals, Lighting rig, Ray-traced lighting, Volumetric clouds, World-space texturing, Terrain and vegetation, Cloud layers.
 - `docs/architecture/2d.md` (2D): 2D lighting, 2D weather, 2D post, Normal-map authoring, 2D camera, 2D movement helpers, 2D screen feedback, 2D animation and sprites, Tilemaps and levels.
-- `docs/architecture/shipping.md` (Building and shipping): Building a game, The web player, Android devices and the emulator.
+- `docs/architecture/shipping.md` (Building and shipping): Building a game, Releasing Blockloom, The web player, Android devices and the emulator.
 - `docs/architecture/interface.md` (Interface): Interface, Interface editor, Interface effects and animation preview.
 - `docs/architecture/editor.md` (Editor frontend and Hub): Frontend, Hub coordination, Crash reports.
 

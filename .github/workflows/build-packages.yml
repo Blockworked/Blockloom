@@ -33,3 +33,5 @@ jobs:
       deployment-target: ${{ matrix.deployment-target || '' }}
       shipping: ${{ inputs.shipping }}
       tag: ${{ inputs.tag }}
+    # Signing certificates, when the repository has them (see build-platform.yml).
+    secrets: inherit
