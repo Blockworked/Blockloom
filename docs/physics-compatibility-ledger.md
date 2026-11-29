@@ -8,8 +8,9 @@ Date: 2026-10-02.
 
 ## How to read this
 
-- **Backend decision:** stay on the pinned Rapier (monorepo rev `09ca067a`, rapier
-  0.35.3, parry 0.31.1). No row below needs a different engine. Four rows need
+- **Backend decision:** stay on Rapier (read at monorepo rev `09ca067a`, rapier
+  0.35.3; since 2026-11-28 crates.io rapier 0.36.1 under bevy_rapier 0.37, the
+  same parry 0.31.1, with every probe passing again). No row below needs a different engine. Four rows need
   adapter code Blockloom owns and two need a small backend extension; each is
   named in the table. Broad schema work (Phase 1) can start.
 - **Proved** means a passing probe in `blockloom-physics-probes/tests/`.

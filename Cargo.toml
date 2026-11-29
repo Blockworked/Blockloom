@@ -46,10 +46,9 @@ license = "AGPL-3.0-or-later"
 blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "45f8c59a55a2e034691ddf4b4279f5f57849efbf" }
 blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "45f8c59a55a2e034691ddf4b4279f5f57849efbf" }
 bevy = "0.20.1"
-# The bindings moved into the rapier monorepo, which tracks Bevy's main.
-# Patched onto the release below until a crates.io binding lands.
-bevy_rapier2d = { git = "https://github.com/dimforge/rapier", rev = "09ca067a" }
-bevy_rapier3d = { git = "https://github.com/dimforge/rapier", rev = "09ca067a" }
+# The crates.io bindings for Bevy 0.20, on rapier 0.36.
+bevy_rapier2d = "0.37.0"
+bevy_rapier3d = "0.37.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.151"
 tokio = { version = "1.53.0", features = ["sync"] }
@@ -106,10 +105,6 @@ incremental = false
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-
-# bevy_rapier's git master depends on Bevy's main; build it against the release.
-[patch."https://github.com/bevyengine/bevy"]
-bevy = "0.20.1"
 
 # Generated from pinned release archives and patches/ by
 # `just prepare-patched-deps`. See patches/README.md for the Mali workarounds.

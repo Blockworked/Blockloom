@@ -879,7 +879,7 @@ mod tests {
         server
             .editor(&blockloom_protocol::encode(&EditorMessage::Start))
             .unwrap();
-        let mut run = |server: &mut JsonServer, ticks: usize, held: bool| {
+        let run = |server: &mut JsonServer, ticks: usize, held: bool| {
             let mut sensors = Sensors::default();
             if held {
                 sensors.keys.insert("space".to_string());

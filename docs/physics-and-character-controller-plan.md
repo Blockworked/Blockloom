@@ -222,7 +222,7 @@ Expose total effective velocity separately from support-relative motor velocity.
 
 ### 7.2 Backend adaptation and robustness
 
-Start with Rapier's character move/shape-cast facilities and autostep primitives. [Rapier's controller guide](https://rapier.rs/docs/user_guides/bevy_plugin/character_controller/) establishes these facilities, but the API used must be checked against the workspace's pinned Rapier revision `09ca067a`.
+Start with Rapier's character move/shape-cast facilities and autostep primitives. [Rapier's controller guide](https://rapier.rs/docs/user_guides/bevy_plugin/character_controller/) establishes these facilities, but the API used must be checked against the workspace's Rapier (crates.io 0.36.1 since 2026-11-28, first read at revision `09ca067a`).
 
 Implement a runtime adapter with these stages:
 

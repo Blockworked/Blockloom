@@ -335,8 +335,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
         camera needed `ScreenSpaceTransmission`. bevy_rapier has no 0.20
         release: it moved into the rapier monorepo, pinned by git rev and
         patched onto the RC's Bevy in the root `Cargo.toml`.
-  - [ ] Finish Bevy 0.20: move to 0.20.0 final, swap the rapier git pin and
-        its `[patch]` for a crates.io bevy_rapier release once one exists.
+  - [x] Finish Bevy 0.20: move to 0.20.0 final, swap the rapier git pin and
+        its `[patch]` for a crates.io bevy_rapier release once one exists
+        (bevy_rapier 0.37, rapier 0.36.1, 2026-11-28).
   - [x] Async loading and streaming (owns the cell system; Phase 5 content only
         registers into it): background asset loads with placeholder or fade-in,
         world streaming cells with hysteresis so borders never thrash, shader

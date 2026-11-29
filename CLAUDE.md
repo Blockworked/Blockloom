@@ -231,7 +231,7 @@ uploads those bytes as an image. Elsewhere it is a child process.
   install transactions and the native loader (host). See Plugins in `docs/architecture/plugins.md`.
 - **`blockloom-physics-probes`** - not part of the game: Phase 0 of the physics
   and character controller plan (`docs/physics-and-character-controller-plan.md`).
-  Test-only probes against the pinned Rapier (`rapier2d`/`rapier3d` at the rev
+  Test-only probes against the engine's Rapier (`rapier2d`/`rapier3d` at the version
   `bevy_rapier3d` uses) answering the rows of `docs/physics-compatibility-ledger.md`:
   `materials.rs` (static/dynamic friction through a `modify_solver_contacts` hook),
   `compounds.rs` (ownership, mass), `events.rs` (the Unity pair matrix, per-step
