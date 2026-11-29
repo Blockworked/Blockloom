@@ -34,6 +34,9 @@ loaded wrong (the runtime and the plugin host both check the version):
 rebuild it, or update the plugin. Since the check is exact, any ABI bump,
 an addition included, means rebuilding what was built against the old one.
 
+Compiled logic ABI 43 carries records and lists across variable and reporter
+calls. Rebuild native compiled logic built against ABI 42 for a newer player.
+
 ## Blocks stay
 
 Blocks a release shipped keep working in later 0.x releases. Where one

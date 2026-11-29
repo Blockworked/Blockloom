@@ -41,6 +41,7 @@ pub(super) fn lower(value: &Value, variables: &Variables) -> Expr {
     match value {
         Value::Number { value } => Expr::Const(Ok(Evaluated::Number(*value))),
         Value::Text { value } => Expr::Const(Ok(Evaluated::Text(value.clone()))),
+        Value::Structured { value } => Expr::Const(Ok(Evaluated::Structured(value.clone()))),
         Value::Bool => Expr::Const(Ok(Evaluated::Bool(false))),
         Value::Var { name } => match temp_index(name) {
             Some(index) => Expr::Temp(index, variables.intern(name)),

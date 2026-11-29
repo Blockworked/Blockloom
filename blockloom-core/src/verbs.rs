@@ -545,7 +545,7 @@ pub fn read(name: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
 /// A statement's arguments as `Effect::Verb` carries them, read back.
 pub fn args_of(args: &[serde_json::Value]) -> Vec<Evaluated> {
     args.iter()
-        .map(|arg| crate::value::evaluated_from_json(arg).unwrap_or(Evaluated::Text(String::new())))
+        .map(|arg| crate::value::typed_from_json(arg).unwrap_or(Evaluated::Text(String::new())))
         .collect()
 }
 

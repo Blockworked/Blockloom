@@ -779,18 +779,12 @@ pub(crate) fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> 
                 .is_some_and(|element| element.shown)
         })),
         abi::READ_UI_EXISTS => bool_as(sense::read(|sensors| sensors.ui.contains_key(a.trim()))),
-        abi::READ_UI_VALUE => match sense::read(|sensors| {
+        abi::READ_UI_VALUE => sense::read(|sensors| {
             sensors
                 .ui
                 .get(a.trim())
-                .map(|element| element.value.clone())
-        })? {
-            Evaluated::Number(n) => Some(n),
-            Evaluated::Bool(value) => bool_as(value),
-            // A text input still answers if what was typed reads as a
-            // number, the same way a text field does.
-            Evaluated::Text(text) => text.trim().parse().ok(),
-        },
+                .and_then(|element| element.value.as_number().ok())
+        }),
         abi::READ_TOUCHING => {
             let me = me(actor)?;
             if a.trim().is_empty() {
@@ -819,13 +813,12 @@ pub(crate) fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> 
             })
         }
         abi::READ_HAS_COMPONENT => bool_as(me(actor)?.attached.contains(a.trim())),
-        abi::READ_FIELD => match me(actor)?.components.get(a.trim())?.get(b.trim())? {
-            Evaluated::Number(n) => Some(*n),
-            Evaluated::Bool(value) => bool_as(*value),
-            // A text field still answers if it reads as a number, the same
-            // way a text variable does in an arithmetic block.
-            Evaluated::Text(text) => text.trim().parse().ok(),
-        },
+        abi::READ_FIELD => me(actor)?
+            .components
+            .get(a.trim())?
+            .get(b.trim())?
+            .as_number()
+            .ok(),
         abi::READ_IS_CLONE => bool_as(me(actor)?.is_clone),
         abi::READ_SOUND_PLAYING => {
             bool_as(sense::read(|sensors| sensors.sounds.contains(a.trim())))
@@ -879,16 +872,8 @@ pub(crate) fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> 
         }
         abi::READ_IS_NIGHT => bool_as(sense::read(|s| s.light2d.night)),
         abi::READ_ATMOSPHERE => sense::read(|sensors| sensors.atmosphere.field(a)),
-        abi::READ_PLUGIN => match plugin_answer(actor, a, b)? {
-            Evaluated::Number(n) => Some(n),
-            Evaluated::Bool(value) => bool_as(value),
-            Evaluated::Text(text) => text.trim().parse().ok(),
-        },
-        abi::READ_VERB => match verb_answer(actor, a, b)? {
-            Evaluated::Number(n) => Some(n),
-            Evaluated::Bool(value) => bool_as(value),
-            Evaluated::Text(text) => text.trim().parse().ok(),
-        },
+        abi::READ_PLUGIN => plugin_answer(actor, a, b)?.as_number().ok(),
+        abi::READ_VERB => verb_answer(actor, a, b)?.as_number().ok(),
         abi::READ_WATER => {
             let mut at = a.split_whitespace().map(|n| n.parse::<f32>().ok());
             let (x, z) = (at.next()??, at.next().flatten().unwrap_or(0.0));
@@ -1106,17 +1091,7 @@ fn script_variable_number(actor: &str, name: &str) -> f64 {
         let Some(vars) = vars.as_ref() else {
             return 0.0;
         };
-        match vars.read(actor, name) {
-            Evaluated::Number(n) => n,
-            Evaluated::Bool(value) => {
-                if value {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-            Evaluated::Text(text) => text.trim().parse().unwrap_or(0.0),
-        }
+        vars.read(actor, name).as_number().unwrap_or(0.0)
     })
 }
 
@@ -1291,11 +1266,7 @@ fn script_needle(text: &str, number: f64) -> Evaluated {
 }
 
 fn evaluated_number(value: Evaluated) -> Option<f64> {
-    match value {
-        Evaluated::Number(n) => Some(n),
-        Evaluated::Bool(value) => Some(f64::from(value)),
-        Evaluated::Text(text) => text.trim().parse().ok(),
-    }
+    value.as_number().ok()
 }
 
 fn script_list_push(actor: &str, name: &str, item: blockloom_core::blocks::ListItem) {

@@ -29,6 +29,12 @@ pub fn json_of(value: &Evaluated) -> serde_json::Value {
             .unwrap_or(serde_json::Value::Null),
         Evaluated::Text(s) => serde_json::Value::String(s.clone()),
         Evaluated::Bool(b) => serde_json::Value::Bool(*b),
+        Evaluated::Structured(StructuredValue::Record(fields)) => {
+            serde_json::Value::Object(fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        }
+        Evaluated::Structured(StructuredValue::List(items)) => {
+            serde_json::Value::Array(items.clone())
+        }
     }
 }
 
@@ -41,6 +47,19 @@ pub fn evaluated_from_json(value: &serde_json::Value) -> Result<Evaluated, Strin
         serde_json::Value::Number(n) => Ok(Evaluated::Number(n.as_f64().unwrap_or(0.0))),
         serde_json::Value::String(s) => Ok(Evaluated::Text(s.clone())),
         other => Ok(Evaluated::Text(other.to_string())),
+    }
+}
+
+/// Read JSON at a boundary that supports structured values.
+pub fn typed_from_json(value: &serde_json::Value) -> Result<Evaluated, String> {
+    match value {
+        serde_json::Value::Object(fields) => Ok(Evaluated::Structured(StructuredValue::Record(
+            fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        ))),
+        serde_json::Value::Array(items) => {
+            Ok(Evaluated::Structured(StructuredValue::List(items.clone())))
+        }
+        _ => evaluated_from_json(value),
     }
 }
 

@@ -57,14 +57,13 @@
 mod runtime;
 
 pub use runtime::{
-    ABI_MISSING, ABI_OK, ABI_PANIC, ABI_TOO_LONG, ACT_ADD_FORCE, ACT_ADVANCE_TIME,
-    ACT_APPLY_IMPULSE, ACT_ATTACH, ACT_BIND_ACTION, ACT_BLEND_WEATHER, ACT_BROADCAST,
-    ACT_BURST_PARTICLES, ACT_CAMERA_SHAKE, ACT_CAPTURE_PROBES, ACT_CHANGE_POSITION,
-    ACT_CLEAR_ACTION_BINDINGS, ACT_CONTROLLER, ACT_CREATE_ACTOR, ACT_CREATE_CLONE,
-    ACT_DELETE_ACTOR, ACT_DELETE_ELEMENT, ACT_DELETE_SAVE_SLOT, ACT_DETACH, ACT_DICT_CLEAR,
-    ACT_DICT_DELETE_KEY, ACT_DICT_SET, ACT_ENABLE_VOLUME, ACT_ERROR, ACT_FADE_DECALS,
-    ACT_FADE_SCREEN, ACT_FIRE_ANIMATION_TRIGGER, ACT_FRACTURE, ACT_GLIDE, ACT_GO_TO,
-    ACT_HIDE_ELEMENT, ACT_HITSTOP, ACT_JSON_TO_DICT, ACT_JSON_TO_LIST, ACT_LIST_ADD,
+    ABI_MISSING, ABI_OK, ABI_PANIC, ACT_ADD_FORCE, ACT_ADVANCE_TIME, ACT_APPLY_IMPULSE, ACT_ATTACH,
+    ACT_BIND_ACTION, ACT_BLEND_WEATHER, ACT_BROADCAST, ACT_BURST_PARTICLES, ACT_CAMERA_SHAKE,
+    ACT_CAPTURE_PROBES, ACT_CHANGE_POSITION, ACT_CLEAR_ACTION_BINDINGS, ACT_CONTROLLER,
+    ACT_CREATE_ACTOR, ACT_CREATE_CLONE, ACT_DELETE_ACTOR, ACT_DELETE_ELEMENT, ACT_DELETE_SAVE_SLOT,
+    ACT_DETACH, ACT_DICT_CLEAR, ACT_DICT_DELETE_KEY, ACT_DICT_SET, ACT_ENABLE_VOLUME, ACT_ERROR,
+    ACT_FADE_DECALS, ACT_FADE_SCREEN, ACT_FIRE_ANIMATION_TRIGGER, ACT_FRACTURE, ACT_GLIDE,
+    ACT_GO_TO, ACT_HIDE_ELEMENT, ACT_HITSTOP, ACT_JSON_TO_DICT, ACT_JSON_TO_LIST, ACT_LIST_ADD,
     ACT_LIST_CLEAR, ACT_LIST_DELETE, ACT_LIST_INSERT, ACT_LIST_REPLACE, ACT_LIST_REVERSE,
     ACT_LIST_SHIFT, ACT_MOVE, ACT_MUFFLE_UNDERWATER, ACT_NAVIGATE_TO, ACT_PAINT_TILE,
     ACT_PHYSICS_QUERY, ACT_PLAY_ANIMATION, ACT_PLAY_CUTSCENE, ACT_PLAY_SOUND, ACT_PLUGIN_CALL,
@@ -89,7 +88,7 @@ pub use runtime::{
     Entry, Host, LOGIC_ABI_VERSION, LogicHostApi, R, READ_SENSE, READ_VARIABLE, Runner,
     SYM_LOGIC_ABI, SYM_LOGIC_FIRE, SYM_LOGIC_FREE, SYM_LOGIC_NEW, SYM_LOGIC_PAUSE, SYM_LOGIC_RESET,
     SYM_LOGIC_SCENE, SYM_LOGIC_TICK, SceneTable, State, Status, TICK_STOPPED, VALUE_BOOL,
-    VALUE_ERROR, VALUE_NUMBER, VALUE_TEXT, Val, plugin_detail,
+    VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED, VALUE_TEXT, Val, plugin_detail,
 };
 
 use crate::project::Project;
@@ -1990,6 +1989,11 @@ impl<'a> Pass<'a> {
         Ok(match value {
             Value::Number { value } => format!("Ok(Val::Num({}))", float(*value)),
             Value::Text { value } => format!("Ok(Val::Text({}.to_string()))", literal(value)),
+            Value::Structured { value } => {
+                let json =
+                    serde_json::to_string(value).expect("structured values contain JSON data");
+                format!("Ok(Val::Structured({}.into()))", literal(&json))
+            }
             Value::Bool => "Ok(Val::Bool(false))".to_string(),
             Value::Var { name } => {
                 if let Some(index) = crate::vm::temp_index(name) {
@@ -2074,8 +2078,12 @@ impl<'a> Pass<'a> {
             Op::LastIndexOf => call("last_index_of", 2),
             Op::LetterOf => call("letter_of", 2),
             Op::Case => call("case", 2),
-            Op::Eq => call("eq", 2),
-            Op::Neq => call("neq", 2),
+            Op::Eq | Op::Neq => Ok(format!(
+                "{{ let left = {}; let right = {}; {}(h, &me, left, right) }}",
+                arg(0)?,
+                arg(1)?,
+                if *op == Op::Eq { "eq" } else { "neq" },
+            )),
             Op::Gt => call("gt", 2),
             Op::Lt => call("lt", 2),
             Op::Gte => call("gte", 2),

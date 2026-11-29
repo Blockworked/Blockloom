@@ -22,7 +22,7 @@ use bevy::prelude::*;
 #[cfg(feature = "plugins")]
 use blockloom_core::sense;
 #[cfg(feature = "plugins")]
-use blockloom_core::value::{Evaluated, evaluated_from_json, json_of};
+use blockloom_core::value::{Evaluated, evaluated_from_json, json_of, typed_from_json};
 #[cfg(feature = "plugins")]
 use blockloom_core::vm::Event;
 use blockloom_plugin_api::loadout::Loadout;
@@ -869,6 +869,18 @@ fn read(
     let returns = world.returns(plugin, block).cloned();
     let actor = sense::current_actor().unwrap_or_default();
     let answer = world.read(plugin, block, &json, &actor)?;
+    if let Some(
+        schema @ (FieldType::List { .. } | FieldType::Struct { .. } | FieldType::Map { .. }),
+    ) = &returns
+    {
+        let errors = schema.check_value(&answer);
+        if !errors.is_empty() {
+            return Err(format!(
+                "{plugin}/{block} answered a value outside its reporter schema: {errors:?}"
+            ));
+        }
+        return typed_from_json(&answer).map_err(|error| format!("{plugin}/{block} {error}"));
+    }
     let value = evaluated_from_json(&answer).map_err(|e| format!("{plugin}/{block} {e}"))?;
     match (returns, &value) {
         (Some(FieldType::Bool), Evaluated::Bool(_)) => Ok(value),

@@ -9,14 +9,13 @@
 
 use std::rc::Rc;
 
-/// A value as a generated program carries it. The same three cases
-/// `Evaluated` has, with the same coercions - a difference here is a
-/// difference in what a game does.
+/// The generated program's value. Structured values carry compact JSON in a distinct variant.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
     Num(f64),
     Text(String),
     Bool(bool),
+    Structured(Rc<str>),
 }
 
 /// What an expression evaluates to. One error anywhere gives up the whole
@@ -32,6 +31,7 @@ impl Val {
                 .parse::<f64>()
                 .map_err(|_| format!("\"{s}\" is not a number")),
             Val::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            Val::Structured(_) => Err("a record or list is not a number".into()),
         }
     }
 
@@ -40,6 +40,7 @@ impl Val {
             Val::Bool(b) => *b,
             Val::Num(n) => *n != 0.0,
             Val::Text(s) => !s.is_empty() && s != "false",
+            Val::Structured(json) => !matches!(json.as_ref(), "[]" | "{}"),
         }
     }
 
@@ -48,6 +49,7 @@ impl Val {
             Val::Text(s) => s.clone(),
             Val::Num(n) => n.to_string(),
             Val::Bool(b) => b.to_string(),
+            Val::Structured(json) => json.to_string(),
         }
     }
 }
@@ -118,6 +120,7 @@ pub fn plugin_args_json(args: &[Val]) -> String {
             }
             Val::Num(n) => out.push_str(&format!("{n:?}")),
             Val::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Val::Structured(json) => out.push_str(json),
             Val::Text(text) => {
                 out.push('"');
                 for ch in text.chars() {
@@ -1443,9 +1446,8 @@ pub trait Host {
 
 // --- Native logic boundary -------------------------------------------------
 
-pub const LOGIC_ABI_VERSION: u32 = 42;
+pub const LOGIC_ABI_VERSION: u32 = 43;
 pub const ABI_OK: u32 = 0;
-pub const ABI_TOO_LONG: u32 = 1;
 pub const ABI_MISSING: u32 = 2;
 pub const ABI_PANIC: u32 = 3;
 pub const TICK_STOPPED: u32 = 1;
@@ -1454,6 +1456,7 @@ pub const VALUE_NUMBER: u32 = 0;
 pub const VALUE_TEXT: u32 = 1;
 pub const VALUE_BOOL: u32 = 2;
 pub const VALUE_ERROR: u32 = 3;
+pub const VALUE_STRUCTURED: u32 = 4;
 
 pub const READ_SENSE: u32 = 1;
 pub const READ_VARIABLE: u32 = 2;
@@ -1755,6 +1758,11 @@ impl AbiValue {
                 number: if *value { 1.0 } else { 0.0 },
                 text: AbiStr::EMPTY,
             },
+            Val::Structured(json) => Self {
+                kind: VALUE_STRUCTURED,
+                number: 0.0,
+                text: AbiStr::borrow(json),
+            },
         }
     }
 }
@@ -1762,6 +1770,7 @@ impl AbiValue {
 #[repr(C)]
 pub struct LogicHostApi {
     pub abi: u32,
+    /// The host's reply text is valid until the next read.
     pub read: extern "C" fn(
         *mut std::ffi::c_void,
         AbiStr,
@@ -1770,9 +1779,6 @@ pub struct LogicHostApi {
         *const AbiValue,
         usize,
         *mut AbiValue,
-        *mut u8,
-        usize,
-        *mut usize,
     ) -> u32,
     pub set_variable: extern "C" fn(*mut std::ffi::c_void, AbiStr, AbiStr, AbiValue),
     /// Three strings and a run of numbers rather than a fixed three, because
@@ -1816,40 +1822,28 @@ impl AbiHost {
             number: 0.0,
             text: AbiStr::EMPTY,
         };
-        let mut needed = 0;
-        let mut text = vec![0_u8; 256];
-        loop {
-            let status = (self.api().read)(
-                self.ctx,
-                AbiStr::borrow(actor),
-                what,
-                AbiStr::borrow(name),
-                wire.as_ptr(),
-                wire.len(),
-                &mut value,
-                text.as_mut_ptr(),
-                text.len(),
-                &mut needed,
-            );
-            if status == ABI_TOO_LONG {
-                text.resize(needed, 0);
-                continue;
-            }
-            if status == ABI_MISSING {
-                return Ok(Val::Num(0.0));
-            }
-            if status != ABI_OK {
-                return Err("compiled logic host failed to answer".to_string());
-            }
-            return match value.kind {
-                VALUE_NUMBER => Ok(Val::Num(value.number)),
-                VALUE_BOOL => Ok(Val::Bool(value.number != 0.0)),
-                VALUE_TEXT => Ok(Val::Text(
-                    String::from_utf8_lossy(&text[..needed]).into_owned(),
-                )),
-                VALUE_ERROR => Err(String::from_utf8_lossy(&text[..needed]).into_owned()),
-                _ => Err("compiled logic host returned an invalid value".to_string()),
-            };
+        let status = (self.api().read)(
+            self.ctx,
+            AbiStr::borrow(actor),
+            what,
+            AbiStr::borrow(name),
+            wire.as_ptr(),
+            wire.len(),
+            &mut value,
+        );
+        if status == ABI_MISSING {
+            return Ok(Val::Num(0.0));
+        }
+        if status != ABI_OK {
+            return Err("compiled logic host failed to answer".to_string());
+        }
+        match value.kind {
+            VALUE_NUMBER => Ok(Val::Num(value.number)),
+            VALUE_BOOL => Ok(Val::Bool(value.number != 0.0)),
+            VALUE_TEXT => Ok(Val::Text(unsafe { value.text.as_str() }.to_owned())),
+            VALUE_STRUCTURED => Ok(Val::Structured(unsafe { value.text.as_str() }.into())),
+            VALUE_ERROR => Err(unsafe { value.text.as_str() }.to_owned()),
+            _ => Err("compiled logic host returned an invalid value".into()),
         }
     }
 
@@ -3062,12 +3056,17 @@ pub fn case(a: R, which: R) -> R {
     }))
 }
 
-pub fn eq(a: R, b: R) -> R {
-    Ok(Val::Bool(values_equal(&a?, &b?)))
+pub fn eq(host: &mut dyn Host, actor: &str, a: R, b: R) -> R {
+    let (l, r) = (a?, b?);
+    match (&l, &r) {
+        (Val::Structured(_), Val::Structured(_)) => host.sense(actor, "Eq", &[l, r]),
+        (Val::Structured(_), _) | (_, Val::Structured(_)) => Ok(Val::Bool(false)),
+        _ => Ok(Val::Bool(values_equal(&l, &r))),
+    }
 }
 
-pub fn neq(a: R, b: R) -> R {
-    Ok(Val::Bool(!values_equal(&a?, &b?)))
+pub fn neq(host: &mut dyn Host, actor: &str, a: R, b: R) -> R {
+    Ok(Val::Bool(!eq(host, actor, a, b)?.as_bool()))
 }
 
 pub fn gt(a: R, b: R) -> R {

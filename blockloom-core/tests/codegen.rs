@@ -390,6 +390,7 @@ impl Host for Recorder {
 
     fn sense(&mut self, _actor: &str, kind: &str, args: &[Val]) -> R {
         match kind {
+            "Eq" => Ok(Val::Bool(args[0] == args[1])),
             "KeyDown" => Ok(Val::Bool(args[0].as_text().to_lowercase() == "space")),
             "Timer" => Ok(Val::Num(2.5)),
             "MouseDeltaX" => Ok(Val::Num(24.0)),
@@ -710,7 +711,7 @@ fn axis_of(value: &Val, position: [f64; 3]) -> f64 {
 fn list_item(value: &Val) -> Option<Val> {
     match value {
         Val::Num(_) | Val::Text(_) => Some(value.clone()),
-        Val::Bool(_) => None,
+        Val::Bool(_) | Val::Structured(_) => None,
     }
 }
 
@@ -780,7 +781,7 @@ fn val_json(value: &Val) -> String {
     match value {
         Val::Num(n) => num_json(*n),
         Val::Text(s) => str_json(s),
-        Val::Bool(_) => "null".to_string(),
+        Val::Bool(_) | Val::Structured(_) => "null".to_string(),
     }
 }
 
@@ -1299,6 +1300,7 @@ fn shown(value: &Val) -> String {
         Val::Num(n) => format!("n{n:?}"),
         Val::Text(s) => format!("t{s}"),
         Val::Bool(b) => format!("b{b}"),
+        Val::Structured(json) => format!("j{json}"),
     }
 }
 
@@ -1722,6 +1724,7 @@ fn shown(value: &Evaluated) -> String {
         Evaluated::Number(n) => format!("n{n:?}"),
         Evaluated::Text(s) => format!("t{s}"),
         Evaluated::Bool(b) => format!("b{b}"),
+        Evaluated::Structured(_) => format!("j{}", value.as_text()),
     }
 }
 
@@ -2215,6 +2218,10 @@ fn as_val(value: &Evaluated) -> String {
         Evaluated::Number(n) => format!("Val::Num({n:?}f64)"),
         Evaluated::Text(s) => format!("Val::Text({s:?}.to_string())"),
         Evaluated::Bool(b) => format!("Val::Bool({b})"),
+        Evaluated::Structured(value) => {
+            let json = serde_json::to_string(value).unwrap();
+            format!("Val::Structured({json:?}.into())")
+        }
     }
 }
 
@@ -2702,6 +2709,56 @@ fn variables_read_and_write_the_same_way() {
             },
         ],
         &[("score", Evaluated::Number(4.0))],
+    );
+}
+
+#[test]
+fn records_survive_variable_writes_and_remain_distinct_from_json_text() {
+    let record = Value::Structured {
+        value: serde_json::from_str(r#"{"ready":true,"observations":[{"x":1.25},null]}"#).unwrap(),
+    };
+    let copy = Value::Var {
+        name: "observation".into(),
+    };
+    let say = |text| K::Say { text };
+    assert_same_blocks(
+        "structured_variables",
+        vec![vec![
+            K::SetVariable {
+                name: "observation".into(),
+                value: call("identity", vec![record.clone()]),
+            },
+            say(copy.clone()),
+            say(Value::op(
+                Op::Eq,
+                vec![
+                    Value::op(Op::Eq, vec![copy.clone(), record]),
+                    Value::op(Op::True, vec![]),
+                ],
+            )),
+            say(Value::op(
+                Op::Eq,
+                vec![
+                    copy.clone(),
+                    Value::text(r#"{"observations":[{"x":1.25},null],"ready":true}"#),
+                ],
+            )),
+            say(Value::op(
+                Op::Not,
+                vec![Value::Structured {
+                    value: serde_json::from_str("[]").unwrap(),
+                }],
+            )),
+            say(Value::op(Op::Add, vec![copy, Value::number(1.0)])),
+        ]],
+        vec![block(
+            "identity",
+            &["record"],
+            vec![K::Return {
+                value: param("record"),
+            }],
+        )],
+        &[],
     );
 }
 

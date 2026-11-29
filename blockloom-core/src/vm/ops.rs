@@ -154,8 +154,11 @@ fn math(function: &str, n: f64) -> R {
     Ok(Evaluated::Number(result))
 }
 
-/// `Op::Eq`'s rule: numeric when both sides parse as numbers, text otherwise.
+/// Compare records and lists by value. Scalar operands keep their existing coercions.
 fn values_equal(l: &Evaluated, r: &Evaluated) -> bool {
+    if matches!(l, Evaluated::Structured(_)) || matches!(r, Evaluated::Structured(_)) {
+        return l == r;
+    }
     match (l.as_number(), r.as_number()) {
         (Ok(l), Ok(r)) => l == r,
         _ => l.as_text() == r.as_text(),

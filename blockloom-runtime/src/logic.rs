@@ -5,14 +5,13 @@ use blockloom_core::blocks::{
     parse_json_array, parse_json_object,
 };
 use blockloom_core::codegen::{
-    ABI_MISSING, ABI_OK, ABI_PANIC, ABI_TOO_LONG, ACT_ADD_FORCE, ACT_ADVANCE_TIME,
-    ACT_APPLY_IMPULSE, ACT_ATTACH, ACT_BIND_ACTION, ACT_BLEND_WEATHER, ACT_BROADCAST,
-    ACT_BURST_PARTICLES, ACT_CAMERA_SHAKE, ACT_CAPTURE_PROBES, ACT_CHANGE_POSITION,
-    ACT_CLEAR_ACTION_BINDINGS, ACT_CONTROLLER, ACT_CREATE_ACTOR, ACT_CREATE_CLONE,
-    ACT_DELETE_ACTOR, ACT_DELETE_ELEMENT, ACT_DELETE_SAVE_SLOT, ACT_DETACH, ACT_DICT_CLEAR,
-    ACT_DICT_DELETE_KEY, ACT_DICT_SET, ACT_ENABLE_VOLUME, ACT_ERROR, ACT_FADE_DECALS,
-    ACT_FADE_SCREEN, ACT_FIRE_ANIMATION_TRIGGER, ACT_FRACTURE, ACT_GLIDE, ACT_GO_TO,
-    ACT_HIDE_ELEMENT, ACT_HITSTOP, ACT_JSON_TO_DICT, ACT_JSON_TO_LIST, ACT_LIST_ADD,
+    ABI_MISSING, ABI_OK, ABI_PANIC, ACT_ADD_FORCE, ACT_ADVANCE_TIME, ACT_APPLY_IMPULSE, ACT_ATTACH,
+    ACT_BIND_ACTION, ACT_BLEND_WEATHER, ACT_BROADCAST, ACT_BURST_PARTICLES, ACT_CAMERA_SHAKE,
+    ACT_CAPTURE_PROBES, ACT_CHANGE_POSITION, ACT_CLEAR_ACTION_BINDINGS, ACT_CONTROLLER,
+    ACT_CREATE_ACTOR, ACT_CREATE_CLONE, ACT_DELETE_ACTOR, ACT_DELETE_ELEMENT, ACT_DELETE_SAVE_SLOT,
+    ACT_DETACH, ACT_DICT_CLEAR, ACT_DICT_DELETE_KEY, ACT_DICT_SET, ACT_ENABLE_VOLUME, ACT_ERROR,
+    ACT_FADE_DECALS, ACT_FADE_SCREEN, ACT_FIRE_ANIMATION_TRIGGER, ACT_FRACTURE, ACT_GLIDE,
+    ACT_GO_TO, ACT_HIDE_ELEMENT, ACT_HITSTOP, ACT_JSON_TO_DICT, ACT_JSON_TO_LIST, ACT_LIST_ADD,
     ACT_LIST_CLEAR, ACT_LIST_DELETE, ACT_LIST_INSERT, ACT_LIST_REPLACE, ACT_LIST_REVERSE,
     ACT_LIST_SHIFT, ACT_MOVE, ACT_MUFFLE_UNDERWATER, ACT_NAVIGATE_TO, ACT_PAINT_TILE,
     ACT_PHYSICS_QUERY, ACT_PLAY_ANIMATION, ACT_PLAY_CUTSCENE, ACT_PLAY_SOUND, ACT_PLUGIN_CALL,
@@ -35,7 +34,7 @@ use blockloom_core::codegen::{
     ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING, ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN,
     ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION, ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue,
     LOGIC_ABI_VERSION, LogicHostApi, READ_SENSE, READ_VARIABLE, TICK_STOPPED, VALUE_BOOL,
-    VALUE_ERROR, VALUE_NUMBER, VALUE_TEXT,
+    VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED, VALUE_TEXT,
 };
 // Symbol names for the native `dlopen` path; web builds link statically later.
 #[cfg(not(target_arch = "wasm32"))]
@@ -331,6 +330,7 @@ impl LoadedLogic {
             dicts,
             effects,
             messages,
+            reply_text: String::new(),
         };
         let status = unsafe {
             (self.tick)(
@@ -377,6 +377,7 @@ struct Context<'a> {
     dicts: Dicts,
     effects: &'a mut Vec<Effect>,
     messages: &'a mut Vec<String>,
+    reply_text: String,
 }
 
 unsafe fn context<'a>(pointer: *mut c_void) -> &'a mut Context<'a> {
@@ -406,9 +407,6 @@ extern "C" fn read(
     args: *const AbiValue,
     arg_count: usize,
     out: *mut AbiValue,
-    text: *mut u8,
-    capacity: usize,
-    needed: *mut usize,
 ) -> u32 {
     let context = unsafe { context(pointer) };
     let actor = unsafe { actor.as_str() };
@@ -421,29 +419,42 @@ extern "C" fn read(
     let answer = match what {
         READ_VARIABLE => Ok(context.variables.read(actor, name)),
         READ_SENSE => {
+            let values = match args
+                .iter()
+                .map(value_from_abi)
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(values) => values,
+                Err(error) => return write_answer(Err(error), out, &mut context.reply_text),
+            };
+            if name == "Eq" {
+                let answer = match values.as_slice() {
+                    [left, right] => Value::op(
+                        Op::Eq,
+                        vec![left.clone().into_value(), right.clone().into_value()],
+                    )
+                    .eval(),
+                    _ => Err("compiled equality requires two values".into()),
+                };
+                return write_answer(answer, out, &mut context.reply_text);
+            }
             // List reporters arrive here like any other `Op::Ext` sensing
             // reporter, but read the run's lists rather than the world.
             if is_list_reporter(&Op::from_name(name)) {
-                let args: Vec<Result<Evaluated, String>> =
-                    args.iter().map(|arg| Ok(value_from_abi(arg))).collect();
+                let args = values.into_iter().map(Ok).collect();
                 return write_answer(
                     context.lists.read(actor, name, args),
                     out,
-                    text,
-                    capacity,
-                    needed,
+                    &mut context.reply_text,
                 );
             }
             // Dict reporters likewise, against the run's dicts.
             if is_dict_reporter(&Op::from_name(name)) {
-                let args: Vec<Result<Evaluated, String>> =
-                    args.iter().map(|arg| Ok(value_from_abi(arg))).collect();
+                let args = values.into_iter().map(Ok).collect();
                 return write_answer(
                     context.dicts.read(actor, name, args),
                     out,
-                    text,
-                    capacity,
-                    needed,
+                    &mut context.reply_text,
                 );
             }
             // `random` and `current time` are core operators, not extension
@@ -453,7 +464,6 @@ extern "C" fn read(
             // missing (silently zero) and clamps to 0.125, three octaves
             // down, while fixed-pitch music plays on untouched.
             if name == "Random" {
-                let values: Vec<Evaluated> = args.iter().map(value_from_abi).collect();
                 let get = |i: usize| {
                     values
                         .get(i)
@@ -467,66 +477,65 @@ extern "C" fn read(
                     }
                     (Err(message), _) | (_, Err(message)) => Err(message),
                 };
-                return write_answer(answer, out, text, capacity, needed);
+                return write_answer(answer, out, &mut context.reply_text);
             }
             if name == "CurrentTime" {
-                let values: Vec<Evaluated> = args.iter().map(value_from_abi).collect();
                 let arg = values
                     .first()
                     .cloned()
                     .unwrap_or(Evaluated::Text(String::new()));
                 let answer = Value::op(Op::CurrentTime, vec![arg.into_value()]).eval();
-                return write_answer(answer, out, text, capacity, needed);
+                return write_answer(answer, out, &mut context.reply_text);
             }
             let Some(operator) = ext_operator(name) else {
                 return ABI_MISSING;
             };
-            let values: Vec<Evaluated> = args.iter().map(value_from_abi).collect();
             sense::with_actor(actor, || (operator.eval)(&values))
         }
         _ => return ABI_MISSING,
     };
-    write_answer(answer, out, text, capacity, needed)
+    write_answer(answer, out, &mut context.reply_text)
 }
 
 fn write_answer(
     answer: Result<Evaluated, String>,
     out: *mut AbiValue,
-    text: *mut u8,
-    capacity: usize,
-    needed: *mut usize,
+    reply_text: &mut String,
 ) -> u32 {
     let (kind, number, body) = match answer {
         Ok(Evaluated::Number(number)) => (VALUE_NUMBER, number, None),
         Ok(Evaluated::Bool(value)) => (VALUE_BOOL, if value { 1.0 } else { 0.0 }, None),
         Ok(Evaluated::Text(value)) => (VALUE_TEXT, 0.0, Some(value)),
+        Ok(Evaluated::Structured(value)) => (
+            VALUE_STRUCTURED,
+            0.0,
+            Some(serde_json::to_string(&value).expect("structured values contain JSON data")),
+        ),
         Err(error) => (VALUE_ERROR, 0.0, Some(error)),
     };
-    let length = body.as_ref().map_or(0, String::len);
+    *reply_text = body.unwrap_or_default();
     unsafe {
-        *needed = length;
-        (*out).kind = kind;
-        (*out).number = number;
-        (*out).text = AbiStr::EMPTY;
-    }
-    if length > capacity {
-        return ABI_TOO_LONG;
-    }
-    if let Some(body) = body
-        && !body.is_empty()
-    {
-        unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), text, body.len()) };
+        *out = AbiValue {
+            kind,
+            number,
+            text: AbiStr::borrow(reply_text),
+        };
     }
     ABI_OK
 }
 
 extern "C" fn set_variable(pointer: *mut c_void, actor: AbiStr, name: AbiStr, value: AbiValue) {
     let context = unsafe { context(pointer) };
-    context.variables.write(
-        unsafe { actor.as_str() },
-        unsafe { name.as_str() },
-        value_from_abi(&value),
-    );
+    let actor = unsafe { actor.as_str() };
+    match value_from_abi(&value) {
+        Ok(value) => context
+            .variables
+            .write(actor, unsafe { name.as_str() }, value),
+        Err(message) => context.effects.push(Effect::Error {
+            actor: actor.to_string(),
+            message,
+        }),
+    }
 }
 
 extern "C" fn act(
@@ -542,6 +551,13 @@ extern "C" fn act(
 ) {
     let context = unsafe { context(pointer) };
     let actor = unsafe { actor.as_str() }.to_string();
+    let value = match value_from_abi(&value) {
+        Ok(value) => value,
+        Err(message) => {
+            context.effects.push(Effect::Error { actor, message });
+            return;
+        }
+    };
     let a = unsafe { a.as_str() };
     let b = unsafe { b.as_str() };
     let c = unsafe { c.as_str() };
@@ -604,7 +620,11 @@ extern "C" fn act(
         ACT_GLIDE => Effect::Glide {
             actor,
             seconds: n0 as f32,
-            target: [n1 as f32, n2 as f32, value.number as f32],
+            target: [
+                n1 as f32,
+                n2 as f32,
+                value.as_number().unwrap_or(0.0) as f32,
+            ],
             easing: blockloom_core::animation::TweenEasing::parse(a)
                 .unwrap_or(blockloom_core::animation::TweenEasing::Linear),
         },
@@ -1003,7 +1023,7 @@ extern "C" fn act(
             actor,
             component: a.to_string(),
             field: b.to_string(),
-            value: value_from_abi(&value),
+            value,
         },
         ACT_SET_CAMERA_VIEW => Effect::SetCameraView {
             actor,
@@ -1096,14 +1116,14 @@ extern "C" fn act(
                 parent: c.to_string(),
                 modal: at(6) != 0.0,
                 range: [at(7) as f32, at(8) as f32],
-                value: value_from_abi(&value),
+                value,
             },
         },
         ACT_SET_UI_PROP => match UiProp::from_name(b) {
             Some(prop) => Effect::SetUiProp {
                 id: a.to_string(),
                 prop,
-                value: value_from_abi(&value),
+                value,
             },
             // A property the program knows and this player doesn't: nothing
             // to write, and nothing worth stopping the run for.
@@ -1142,7 +1162,7 @@ extern "C" fn act(
         },
         // List writes are the program's own state, like variables: they land
         // directly and report nothing, so no effect leaves this match.
-        ACT_LIST_ADD => match ListItem::from_evaluated(value_from_abi(&value)) {
+        ACT_LIST_ADD => match ListItem::from_evaluated(value) {
             Some(item) => {
                 context
                     .lists
@@ -1180,7 +1200,7 @@ extern "C" fn act(
             });
             return;
         }
-        ACT_LIST_INSERT => match ListItem::from_evaluated(value_from_abi(&value)) {
+        ACT_LIST_INSERT => match ListItem::from_evaluated(value) {
             Some(item) => {
                 context.lists.with_list_mut(&actor, a, |list| {
                     if let Some(at) = list_index(n0, list.len(), true) {
@@ -1194,7 +1214,7 @@ extern "C" fn act(
                 message: "list items must be number or text".to_string(),
             },
         },
-        ACT_LIST_REPLACE => match ListItem::from_evaluated(value_from_abi(&value)) {
+        ACT_LIST_REPLACE => match ListItem::from_evaluated(value) {
             Some(item) => {
                 context.lists.with_list_mut(&actor, a, |list| {
                     if let Some(at) = list_index(n0, list.len(), false) {
@@ -1217,7 +1237,7 @@ extern "C" fn act(
         // Dict writes are the program's own state, like lists: they land
         // directly and report nothing, so no effect leaves this match.
         // `b` carries the key, `value` the item or JSON text.
-        ACT_DICT_SET => match DictItem::from_evaluated(value_from_abi(&value)) {
+        ACT_DICT_SET => match DictItem::from_evaluated(value) {
             Some(item) => {
                 let key = b.to_string();
                 context
@@ -1240,7 +1260,7 @@ extern "C" fn act(
             context.dicts.with_dict_mut(&actor, a, |dict| dict.clear());
             return;
         }
-        ACT_JSON_TO_DICT => match parse_json_object(&value_from_abi(&value).as_text()) {
+        ACT_JSON_TO_DICT => match parse_json_object(&value.as_text()) {
             Ok(entries) => {
                 context
                     .dicts
@@ -1249,7 +1269,7 @@ extern "C" fn act(
             }
             Err(message) => Effect::Error { actor, message },
         },
-        ACT_JSON_TO_LIST => match parse_json_array(&value_from_abi(&value).as_text()) {
+        ACT_JSON_TO_LIST => match parse_json_array(&value.as_text()) {
             Ok(items) => {
                 context.lists.with_list_mut(&actor, a, |list| *list = items);
                 return;
@@ -1265,11 +1285,15 @@ extern "C" fn act(
     context.effects.push(effect);
 }
 
-fn value_from_abi(value: &AbiValue) -> Evaluated {
+fn value_from_abi(value: &AbiValue) -> Result<Evaluated, String> {
     match value.kind {
-        VALUE_TEXT => Evaluated::Text(unsafe { value.text.as_str() }.to_string()),
-        VALUE_BOOL => Evaluated::Bool(value.number != 0.0),
-        _ => Evaluated::Number(value.number),
+        VALUE_NUMBER => Ok(Evaluated::Number(value.number)),
+        VALUE_TEXT => Ok(Evaluated::Text(unsafe { value.text.as_str() }.to_string())),
+        VALUE_BOOL => Ok(Evaluated::Bool(value.number != 0.0)),
+        VALUE_STRUCTURED => serde_json::from_str(unsafe { value.text.as_str() })
+            .map(Evaluated::Structured)
+            .map_err(|err| format!("compiled logic sent invalid structured JSON: {err}")),
+        _ => Err("compiled logic sent an unknown value kind".into()),
     }
 }
 
@@ -1336,6 +1360,20 @@ mod tests {
             },
         );
         actor.id = "a1".to_string();
+        let record = Value::Structured {
+            value: serde_json::from_value(serde_json::json!({
+                "label": "landmark".repeat(100),
+                "samples": [1.25, -0.0, 1.2345678901234567],
+            }))
+            .unwrap(),
+        };
+        let equal_record = Value::Structured {
+            value: serde_json::from_value(serde_json::json!({
+                "samples": [1.25, 0.0, 1.2345678901234567],
+                "label": "landmark".repeat(100),
+            }))
+            .unwrap(),
+        };
         actor.graph.strands.push(Strand::with_instructions(
             0,
             0,
@@ -1344,6 +1382,40 @@ mod tests {
                 Instruction::new(K::SetVariable {
                     name: "distance".to_string(),
                     value: Value::number(9.0),
+                }),
+                Instruction::new(K::SetVariable {
+                    name: "record".into(),
+                    value: record.clone(),
+                }),
+                Instruction::new(K::SetVariable {
+                    name: "record matches".into(),
+                    value: Value::op(
+                        Op::Eq,
+                        vec![
+                            Value::Var {
+                                name: "record".into(),
+                            },
+                            equal_record,
+                        ],
+                    ),
+                }),
+                Instruction::new(K::SetVariable {
+                    name: "first sample".into(),
+                    value: Value::op(
+                        Op::from_name("StructuredListItem"),
+                        vec![
+                            Value::number(1.0),
+                            Value::op(
+                                Op::from_name("RecordField"),
+                                vec![
+                                    Value::text("samples"),
+                                    Value::Var {
+                                        name: "record".into(),
+                                    },
+                                ],
+                            ),
+                        ],
+                    ),
                 }),
                 Instruction::new(K::Move {
                     steps: Value::Var {
@@ -1417,6 +1489,15 @@ mod tests {
             ]
         );
         assert_eq!(variables.read("a1", "distance"), Evaluated::Number(9.0));
+        assert_eq!(variables.read("a1", "record"), record.eval().unwrap());
+        assert_eq!(
+            variables.read("a1", "record matches"),
+            Evaluated::Bool(true)
+        );
+        assert_eq!(
+            variables.read("a1", "first sample"),
+            Evaluated::Number(1.25)
+        );
         drop(logic);
         let _ = std::fs::remove_dir_all(root);
     }

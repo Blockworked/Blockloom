@@ -234,6 +234,29 @@ mod tests {
     }
 
     #[test]
+    fn structured_values_round_trip_through_saved_variables() {
+        let mut project = Project::starter("Save", Mode::TwoD);
+        project.create_global("observation").unwrap();
+        let actor = &project.actors[0].id;
+        let record = crate::value::typed_from_json(&serde_json::json!({
+            "target": {"name": "gate", "bounds": [0.25, 0.4, 0.1, 0.18]},
+            "observed": true,
+        }))
+        .unwrap();
+        let variables = Variables::default();
+        variables.load(&project);
+        variables.write(actor, "observation", record.clone());
+        let mut save = SaveData::default();
+        assert!(save.capture(&project, &variables.snapshot(), actor, actor, "observation"));
+
+        let loaded: SaveData = serde_json::from_slice(&serde_json::to_vec(&save).unwrap()).unwrap();
+        let restored = Variables::default();
+        restored.load(&project);
+        loaded.apply(&project, &restored);
+        assert_eq!(restored.read(actor, "observation"), record);
+    }
+
+    #[test]
     fn actor_slots_shadow_globals_when_captured() {
         let mut project = Project::starter("Save", Mode::TwoD);
         project.create_global("score").unwrap();
