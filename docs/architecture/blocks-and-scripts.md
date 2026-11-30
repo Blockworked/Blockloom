@@ -214,12 +214,17 @@ prints what each one asked for and which tick it asked on, and compares line
 for line. Add a block to the emitter and add a case there, or the two halves
 drift and a compiled game stops meaning what the played one meant.
 
-The one difference on purpose is the VM's per-tick step budget, which compiled
-strands don't count against. Every back edge belongs to a loop and every loop
-yields, so a compiled strand can't spin; the budget only catches ten thousand
-straight-line blocks in a row, and a counter on every block would cost what
-compiling was for. A reporter body does count, since nothing in one yields and
-the budget is the only thing that ends a runaway.
+The VM caps a strand's slice at 10,000 dispatches. Generated nonrecursive
+strands fuse straight-line work without that slice counter. Loops yield each
+iteration, but a large batch of straight-line instructions or nested
+statement calls can finish earlier in generated native logic. Reporter
+bodies have a dispatch budget because they cannot yield.
+
+A global event can also start actors in a different order. The VM walks its
+program hash map and generated native walks the scene's entry table. The
+[fixed-tick dispatch fixtures](../reactive-lifecycle-parity.md#global-event-ordering)
+record both differences and show how to express order and yields in the
+canvas.
 
 `codegen/runtime.rs` is the support code a generated program is built on - the
 value type, the operators over it, the `State` a suspended strand is kept in,

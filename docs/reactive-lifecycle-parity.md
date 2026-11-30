@@ -22,21 +22,85 @@ event, to check that world strands yield and freeze together.
 | Goal lost | The lateral response ends at world tick 3. The latest goal sample dates to tick 2, so forward motion remains stopped. The three-tick reacquisition window expires at tick 6 and ends the run. |
 
 Ordinary world and UI wait/yield behavior matched, and the final positions
-match independent expectations in the trace. The nonrecursive budget probe
-uses eight levels of bounded statement calls without waits. Both engines
-produce the same two effects in the same order. The trailing effect is on
-VM tick 2 and generated-native tick 0. The VM budgets each slice at 10,000
-steps. Nonrecursive generated statements use fused arms without that dispatch
-budget, so matching effect order alone cannot establish timing parity.
-Reporter and recursive statement budget behavior is outside this probe.
+match independent expectations in the trace. The watcher uses an
+actor-targeted event to make its scheduling explicit.
 
-A separate local check gave actors `a1` and `a2` the same global start
-hat, each emitting one effect. With the actors authored as `a2, a1`, the
-VM emitted `a1, a2` and generated native emitted `a2, a1`. This agrees
-with VM program-map iteration and native scene entry order. The fixture
-schedules its watcher with a targeted event so that its order is explicit.
-Choosing a common order for one event reaching multiple actors would change
-existing engine behavior and needs a separate compatibility decision.
+## Global event ordering
+
+The [dispatch fixture](../blockloom-core/tests/codegen/reactive_dispatch.rs)
+runs each case eight times from fresh VM and generated-native state, at a
+125 ms fixed step. It compares the ordered Say effects, including their
+actor and tick. Both actors listen for the same game-start event and the same
+named message. The host fires each event in isolation.
+
+| Input | Authored actor order | VM Say order | Generated-native Say order |
+| --- | --- | --- | --- |
+| Game start or one shared message | `a1, a2` | `a1, a2` on tick 0 | `a1, a2` on tick 0 |
+| Game start or one shared message | `a2, a1` | `a1, a2` on tick 0 | `a2, a1` on tick 0 |
+| Separate actor clicks | Either layout | Host event order on tick 0 | Host event order on tick 0 |
+| One receiver per message, followed by an authored Broadcast | Either layout | `a2` on tick 0, `a1` on tick 1 | `a2` on tick 0, `a1` on tick 1 |
+
+The VM walks its actor program hash map for global delivery. The observed
+`a1, a2` order is specific to this fixture. Generated native walks an entry
+table emitted in scene order. A host can use a targeted event such as an
+actor click when the vocabulary supplies one. The normal Broadcast block
+is global. Authors can give each ordered phase a unique message with one
+active listener and have that listener broadcast the next phase's message.
+That makes execution order explicit and introduces a fixed-tick boundary.
+Clones and concurrent or retriggered listeners are outside this comparison.
+
+Changing global order in either engine can change a shared-variable result
+or the effects that get out before Stop All. Choose a cross-actor ordering
+contract and a compatibility policy for existing projects before changing
+either traversal. The matched cases above can stay in the common lifecycle
+contract without making global event fan-out part of it.
+
+## Dispatch budget and explicit waits
+
+The same fixture runs compact, nonrecursive statement blocks. Each nested
+invocation costs the caller's Call, the callee's body, and its End in the VM.
+Three helper blocks give invocation costs of 10, 100 and 1,000 dispatches.
+Nine invocations of each helper, small padding, and two Say blocks place
+the trailing Say just below, at and just above the 10,000-dispatch limit.
+The work counter increments once for each variable write, and the two Say
+effects bracket the work.
+
+| Trailing Say's VM dispatch, counted from 1 | VM effect ticks (before, after) | Native effect ticks (before, after) | Variable writes on ticks 0 / 1, VM | Variable writes on ticks 0 / 1, native |
+| --- | --- | --- | --- | --- |
+| 9,999 | 0, 0 | 0, 0 | 7,999 / 0 | 7,999 / 0 |
+| 10,000 | 0, 0 | 0, 0 | 8,000 / 0 | 8,000 / 0 |
+| 10,001 | 0, 1 | 0, 0 | 8,001 / 0 | 8,001 / 0 |
+| Two 5,000-dispatch work batches separated by a 125 ms Wait | 0, 1 | 0, 1 | 4,000 / 4,000 | 4,000 / 4,000 |
+
+The native arms fuse the writes and Say blocks into their surrounding arms
+and have no slice counter in this fixture. Counting entries to the emitted
+`actor_0` program-counter match confirmed 1,999 arm dispatches for each
+unbatched case, all on tick 0. They expand to 999 call/return pairs.
+The two batches use 1,001 native arm dispatches per tick, including the Wait
+or the final End. The table below counts VM dispatches including the final
+strand End, one dispatch after the trailing Say.
+
+| Case | VM dispatches on ticks 0 / 1 | Native arm dispatches on ticks 0 / 1 |
+| --- | --- | --- |
+| Below | 10,000 / 0 | 1,999 / 0 |
+| At | 10,000 / 1 | 1,999 / 0 |
+| Above | 10,000 / 2 | 1,999 / 0 |
+| Wait | 5,002 / 5,002 | 1,001 / 1,001 |
+
+The two engines do the same number of variable writes and emit the same
+effects in order. At 10,001 the VM delays the trailing effect by one 125 ms
+tick. The larger existing probe delays it by two ticks. These are
+deterministic operation counts. Elapsed CPU time is outside the measurement.
+
+The positive Wait moves part of the write load and the trailing effect to
+tick 1 in both engines. Use an authored yield to place a time-sensitive
+effect after a work batch whose VM dispatch cost, including call and return
+overhead, fits in one slice. A zero-duration Wait does not yield. A shared
+budget for generated code would need an explicit timing and performance
+decision. Counting native match arms would place the boundary differently
+from counting VM steps. Any proposed rule should be evaluated with effect
+ticks as well as representative runtime costs. Recursive statements and
+reporters are outside these measurements.
 
 ## Shared contract candidates
 
@@ -96,7 +160,7 @@ this run.
 
 ```sh
 just prepare-patched-deps
-cargo test --locked -p blockloom-core --test codegen reactive_
+cargo test --locked -p blockloom-core --test codegen reactive_ -- --nocapture
 ```
 
 To run the headless player comparison:

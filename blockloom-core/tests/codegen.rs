@@ -41,6 +41,9 @@ use blockloom_core::water::WaterProperty;
 use blockloom_core::wind::WindProperty;
 use std::process::Command;
 
+#[path = "codegen/reactive_dispatch.rs"]
+mod reactive_dispatch;
+
 #[path = "codegen/reactive_lifecycle.rs"]
 mod reactive_lifecycle;
 
