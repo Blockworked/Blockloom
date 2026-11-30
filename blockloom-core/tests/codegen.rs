@@ -41,6 +41,9 @@ use blockloom_core::water::WaterProperty;
 use blockloom_core::wind::WindProperty;
 use std::process::Command;
 
+#[path = "codegen/reactive_lifecycle.rs"]
+mod reactive_lifecycle;
+
 // ─── The world both halves see ──────────────────────────────────────────────
 // Small and fixed. The VM reads it from a published snapshot; the compiled
 // program is handed the same numbers by the harness below.
@@ -2147,11 +2150,15 @@ fn by_compiler(project: &Project, globals: &[(&str, Evaluated)], case: &str) -> 
         dict_seed.join(", ")
     );
 
+    run_native_program(&source, case)
+}
+
+fn run_native_program(source: &str, case: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("blockloom-codegen-{case}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a build folder");
     let path = dir.join("program.rs");
-    std::fs::write(&path, &source).expect("the generated source");
+    std::fs::write(&path, source).expect("the generated source");
 
     let binary = dir.join(if cfg!(windows) {
         "program.exe"
