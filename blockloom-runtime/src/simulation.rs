@@ -331,6 +331,8 @@ pub(crate) fn headless_server(
 
 #[cfg(test)]
 mod tests {
+    mod reactive_lifecycle;
+
     use super::*;
     use bevy::time::TimeUpdateStrategy;
     use blockloom_core::blocks::{Instruction, InstructionKind, Strand};

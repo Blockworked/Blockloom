@@ -1,0 +1,241 @@
+use super::*;
+use crate::engine::{PendingEffects, PhysicsPose};
+use blockloom_core::vm::{Effect, Event};
+
+#[path = "../../../../blockloom-core/tests/fixtures/reactive_scene.rs"]
+mod reactive_scene;
+
+use reactive_scene::STEP_SECONDS as STEP;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    PauseAndResume,
+    LateCue,
+    Cancel,
+    LostGoal,
+}
+
+#[derive(Resource, Default)]
+struct Transcript(Vec<Dispatch>);
+
+#[derive(Debug, PartialEq)]
+struct Dispatch {
+    world: f64,
+    wall: f64,
+    effects: Vec<Effect>,
+}
+
+fn capture(_engine: NonSend<Engine>, effects: Res<PendingEffects>, mut trace: ResMut<Transcript>) {
+    let (world, wall) = blockloom_core::sense::read(|s| (s.time, s.wall_time));
+    trace.0.push(Dispatch {
+        world,
+        wall,
+        effects: effects.0.clone(),
+    });
+}
+
+#[derive(Debug, PartialEq)]
+struct Run {
+    dispatches: Vec<Dispatch>,
+    positions: Vec<Vec2>,
+    velocities: Vec<Vec2>,
+    paused: Vec<bool>,
+    running: Vec<bool>,
+}
+
+fn replay(project: &Project, scenario: Scenario, native: Option<&std::path::Path>) -> Run {
+    use bevy_rapier2d::prelude::Velocity;
+
+    let mut app = headless_built(project.clone(), Mode::TwoD, native);
+    app.init_resource::<Transcript>();
+    app.add_systems(
+        FixedUpdate,
+        (
+            capture.after(SimStep::Vm).before(SimStep::Scripts),
+            // The graphical player registers this same effect sink between
+            // these same stages. Headless playmode tests do not add it.
+            crate::overlay::apply_ui_effects
+                .after(SimStep::PluginFixed)
+                .before(SimStep::SavedData),
+        ),
+    );
+    app.update();
+    assert!(app.world().resource::<Transcript>().0.is_empty());
+    let (player, beacon) = {
+        let engine = app.world().non_send::<Engine>();
+        (engine.entities["a1"], engine.entities["beacon"])
+    };
+    app.world_mut().non_send_mut::<Engine>().fire(Event::Click {
+        actor: "watcher".into(),
+    });
+
+    let mut run = Run {
+        dispatches: Vec::new(),
+        positions: Vec::new(),
+        velocities: Vec::new(),
+        paused: Vec::new(),
+        running: Vec::new(),
+    };
+    for frame in 0..12 {
+        // Publish the simulated sensor readings as the Beacon actor's pose.
+        // The player samples it through the runtime's ordinary actor reporter.
+        let cue = match scenario {
+            Scenario::LateCue if frame >= 3 => STEP,
+            Scenario::LateCue => -1.0,
+            _ if frame >= 1 => 2.0 * STEP,
+            _ => -1.0,
+        };
+        let goal = match scenario {
+            Scenario::PauseAndResume if frame >= 6 => 5.0 * STEP,
+            _ if frame >= 3 => 3.0 * STEP,
+            _ => 0.0,
+        };
+        let mut pose = app.world_mut().get_mut::<PhysicsPose>(beacon).unwrap();
+        pose.0.translation.x = cue as f32;
+        pose.0.translation.y = goal as f32;
+
+        if frame == 2 {
+            let element = match scenario {
+                Scenario::PauseAndResume => Some("pause"),
+                Scenario::Cancel => Some("cancel"),
+                _ => None,
+            };
+            if let Some(element) = element {
+                app.world_mut()
+                    .non_send_mut::<Engine>()
+                    .fire(Event::UiClicked { id: element.into() });
+            }
+        }
+        app.update();
+        let world = app.world();
+        run.positions.push(
+            world
+                .get::<PhysicsPose>(player)
+                .unwrap()
+                .0
+                .translation
+                .truncate(),
+        );
+        run.velocities
+            .push(world.get::<Velocity>(player).unwrap().linear);
+        let engine = world.non_send::<Engine>();
+        assert_eq!(engine.logic.is_some(), native.is_some());
+        run.paused.push(engine.paused);
+        run.running.push(engine.running);
+    }
+    run.dispatches = app.world_mut().remove_resource::<Transcript>().unwrap().0;
+    run
+}
+
+fn check_run(scenario: Scenario, run: &Run) {
+    let labels: Vec<_> = run
+        .dispatches
+        .iter()
+        .flat_map(|dispatch| {
+            dispatch.effects.iter().filter_map(|effect| match effect {
+                Effect::Say { actor, text } => {
+                    Some((dispatch.world, actor.as_str(), text.as_str()))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    let watching = (STEP, "watcher", "watching");
+    let watcher_tick = (4.0 * STEP, "watcher", "watcher tick");
+    let zero = Vec2::ZERO;
+    let forward = Vec2::new(8.0, 0.0);
+    let lateral = Vec2::new(0.0, 8.0);
+
+    match scenario {
+        Scenario::PauseAndResume => {
+            assert_eq!(
+                labels,
+                [
+                    watching,
+                    (3.0 * STEP, "a1", "0.625"),
+                    watcher_tick,
+                    (5.0 * STEP, "a1", "reacquired"),
+                    (8.0 * STEP, "a1", "arrived"),
+                ]
+            );
+            for (frame, dispatch) in run.dispatches.iter().enumerate().take(5).skip(2) {
+                assert_eq!(dispatch.world, 3.0 * STEP);
+                assert_eq!(dispatch.wall, (frame + 1) as f64 * STEP);
+            }
+            assert_eq!(&run.paused[..6], [false, false, true, true, false, false]);
+            assert_eq!(&run.positions[2..=5], [Vec2::new(1.0, 2.0); 4]);
+            assert_eq!(
+                &run.velocities[..7],
+                [forward, lateral, lateral, lateral, lateral, zero, forward]
+            );
+            assert_eq!(run.positions[9..], [Vec2::new(4.0, 2.0); 3]);
+            assert_eq!(run.velocities[9..], [zero; 3]);
+            assert!(run.running.iter().all(|running| *running));
+        }
+        Scenario::LateCue => {
+            assert_eq!(labels, [watching, (4.0 * STEP, "a1", "late cue")]);
+            assert_eq!(&run.velocities[..3], [forward; 3]);
+            assert_eq!(&run.velocities[3..], [zero; 9]);
+            assert_eq!(&run.positions[3..], [Vec2::new(3.0, 0.0); 9]);
+        }
+        Scenario::Cancel => {
+            assert_eq!(labels, [watching, (3.0 * STEP, "a1", "canceled")]);
+            assert!(matches!(
+                run.dispatches[2].effects.as_slice(),
+                [Effect::SetVelocity { velocity, .. }, Effect::Say { .. }, Effect::Stopped]
+                    if *velocity == [0.0; 3]
+            ));
+            // Stop prevents later ticks, but the already-admitted physics step
+            // finishes and the queued zero velocity never reaches this body.
+            assert_eq!(run.positions[1], Vec2::new(1.0, 1.0));
+            assert_eq!(&run.positions[2..], [Vec2::new(1.0, 2.0); 10]);
+            assert_eq!(&run.velocities[2..], [lateral; 10]);
+        }
+        Scenario::LostGoal => {
+            assert_eq!(
+                labels,
+                [watching, watcher_tick, (7.0 * STEP, "a1", "goal expired")]
+            );
+            assert_eq!(&run.velocities[..3], [forward, lateral, lateral]);
+            assert_eq!(&run.velocities[3..], [zero; 9]);
+            assert_eq!(&run.positions[3..], [Vec2::new(1.0, 2.0); 9]);
+        }
+    }
+    if scenario != Scenario::PauseAndResume {
+        let stop = run
+            .running
+            .iter()
+            .position(|running| !*running)
+            .expect("the world stopped");
+        assert_eq!(run.dispatches[stop].effects.last(), Some(&Effect::Stopped));
+        assert!(run.running[stop..].iter().all(|running| !*running));
+        assert!(
+            run.dispatches[stop + 1..]
+                .iter()
+                .all(|dispatch| dispatch.effects.is_empty())
+        );
+    }
+}
+
+#[test]
+fn reactive_lifecycle_runs_through_the_headless_player() {
+    let root =
+        std::env::temp_dir().join(format!("blockloom-reactive-player-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let project = reactive_scene::project();
+    let native = blockloom_core::script::toolchain_version().is_ok();
+    for scenario in [
+        Scenario::PauseAndResume,
+        Scenario::LateCue,
+        Scenario::Cancel,
+        Scenario::LostGoal,
+    ] {
+        let interpreted = replay(&project, scenario, None);
+        check_run(scenario, &interpreted);
+        if native {
+            let compiled = replay(&project, scenario, Some(&root));
+            assert_eq!(interpreted, compiled, "{scenario:?}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

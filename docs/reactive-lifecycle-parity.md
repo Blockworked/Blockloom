@@ -1,6 +1,6 @@
 # Reactive lifecycle on fixed ticks
 
-The Blockloom fixture builds one two-dimensional project in memory at the
+The codegen fixture builds one two-dimensional project in memory at the
 `9bb017b` baseline and its existing Blockstitch pin `efc9544`. The same
 block graph runs through the VM and through generated Rust compiled by the
 existing codegen test harness. Both host adapters read the same fixed schedule
@@ -50,14 +50,42 @@ these as ordinary branches, waits and state updates. It does not require a new
 Blockstitch runner or a dependency change.
 
 Clock domains, observation production, effect application, pause and cleanup
-belong to the host. This test acknowledges cleanup when the simulation applies
+belong to the host. The codegen fixture acknowledges cleanup when the simulation applies
 zero velocity. Blockwork acknowledges it at the controller writer, and an
-already authorized output write can still finish. The Blockloom test exercises
+already authorized output write can still finish. The codegen fixture exercises
 simulation-time expiry, a separate UI clock and cooperative cancellation at
 tick boundaries. It does not test asynchronous in-flight output, input leases,
 wall-time expiry during a world pause, the editor's Step command, Bevy
 physics or the native library ABI. It qualifies a simulation adapter and
 does not complete the roadmap's independent visual portability benchmark.
+
+## Headless player and native library
+
+The runtime fixture reuses the same authored project with a gravity-free
+dynamic body and runs it through the production fixed schedule at 8 Hz. One
+run uses the VM and one loads a library built by `codegen::compile_for`
+through the player's `LoadedLogic` ABI. The test registers the production UI
+effect sink in its usual fixed-schedule slots because plain headless playmode
+tests omit it. It delivers UI events through `Engine::fire` and supplies cue
+and goal timestamps by setting the Beacon actor's input pose. The runtime's
+actor and clock reporters, effect dispatch, Rapier integration and settled
+poses remain in the path. Both engines agree on effects, clocks, pause and
+running state, position and linear velocity across all four scenarios.
+
+| Case | Verified at the runtime boundary |
+| --- | --- |
+| Fresh interruption and pause | The lateral response starts at world 0.250 s. The world clock stays at 0.375 s while the UI clock advances from 0.375 to 0.625 s. Physics takes its second lateral step in the tick that applies pause and holds the settled pose through resume. Neutral velocity reaches the body at world 0.500 s. The later sample resumes forward motion at 0.625 s and the actor settles at (4, 2) with zero velocity at 1.000 s. |
+| Late cue | At world 0.500 s, the cue's sample is 0.375 s old. The actor stops at (3, 0) with zero velocity and emits no lateral response. |
+| Cancellation | At world 0.375 s, both schedulers emit zero velocity and then `Stopped` in the same tick. The runtime ends dispatch immediately. The body completes the physics step already enabled for that tick, moving from (1, 1) to (1, 2) with stored lateral velocity still 8. Every later sample stays at (1, 2) and no strand resumes. A queued zero before `Stop All` does not establish that the body applied it. |
+| Goal lost | Both engines apply zero velocity at 0.500 s and stay at (1, 2) until the acquisition window expires at 0.875 s. The run ends without resuming forward motion. |
+
+The runtime result distinguishes terminal cancellation from cleanup
+acknowledgment. For this body the stop ends future simulation, while the
+same-tick cleanup request never reaches the body. The fixture records that
+host behavior and leaves the runtime's effect order intact. The qualification
+covers the headless runtime and the native logic ABI on Linux. Window input,
+UI rendering, the built player's process-exit path, and an independent visual
+adapter are outside this run.
 
 ## Reproduce
 
@@ -65,6 +93,21 @@ does not complete the roadmap's independent visual portability benchmark.
 just prepare-patched-deps
 cargo test --locked -p blockloom-core --test codegen reactive_
 ```
+
+To run the headless player comparison:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 RUSTFLAGS="-C link-arg=-fuse-ld=lld" \
+  cargo test --locked -p blockloom-runtime --lib --no-default-features \
+  --config 'profile.dev.package."*".opt-level=0' reactive_lifecycle
+```
+
+The verified run disabled optional ray tracing, compressed textures, plugins,
+multiplayer and component-model scripts. The build used the existing Cargo
+target directory, no development debug information or dependency optimization,
+and LLD. It took 1 min 51 s to build and 11.81 s to run the first four cases
+while recompiling the library for each generated project. The retained test
+reuses one authored project and one compiled library.
 
 A working `rustc` is required for the paired comparison. Like the existing
 codegen harness, the tests skip native checks if the toolchain is unavailable.
