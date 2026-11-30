@@ -1,6 +1,8 @@
 //! Effects shared by both dimensions, glides, tweens, the camera and pose smoothing.
 
 use super::*;
+use bevy_rapier2d::prelude::{ExternalImpulse as ExternalImpulse2d, Velocity as Velocity2d};
+use bevy_rapier3d::prelude::{ExternalImpulse as ExternalImpulse3d, Velocity as Velocity3d};
 
 /// The dimension-agnostic effects: anything that's a transform, a scale or a
 /// visibility change.
@@ -19,8 +21,8 @@ pub fn apply_common(
     )>,
     mut controllers_2d: Query<&mut bevy_rapier2d::prelude::KinematicCharacterController>,
     mut controllers_3d: Query<&mut bevy_rapier3d::prelude::KinematicCharacterController>,
-    mut velocities_2d: Query<&mut bevy_rapier2d::prelude::Velocity>,
-    mut velocities_3d: Query<&mut bevy_rapier3d::prelude::Velocity>,
+    mut velocities_2d: Query<(&mut Velocity2d, Has<ExternalImpulse2d>)>,
+    mut velocities_3d: Query<(&mut Velocity3d, Has<ExternalImpulse3d>)>,
 ) {
     if !engine.running || engine.paused {
         return;
@@ -36,9 +38,34 @@ pub fn apply_common(
         })
         .collect();
 
-    for effect in &effects.0 {
+    for (index, effect) in effects.0.iter().enumerate() {
         let Some(actor) = effect_actor(effect) else {
             if let Effect::Stopped = effect {
+                if engine.running {
+                    // Rapier already has a step queued, but stopping skips the
+                    // dimension sinks. Commit explicit velocity writes before it.
+                    for effect in &effects.0[..index] {
+                        let Effect::SetVelocity { actor, velocity } = effect else {
+                            continue;
+                        };
+                        let Some(&entity) = engine.entities.get(actor) else {
+                            continue;
+                        };
+                        let linear = Vec3::from_array(*velocity);
+                        match dimension.0 {
+                            Mode::TwoD => {
+                                if let Ok((mut current, true)) = velocities_2d.get_mut(entity) {
+                                    current.linear = linear.truncate();
+                                }
+                            }
+                            Mode::ThreeD => {
+                                if let Ok((mut current, true)) = velocities_3d.get_mut(entity) {
+                                    current.linear = linear;
+                                }
+                            }
+                        }
+                    }
+                }
                 bridge::send(&RuntimeMessage::Stopped);
                 if bridge::attached() {
                     // The editor's Stop button does the same: the Game view
@@ -169,12 +196,12 @@ pub fn apply_common(
                     let delta = (destination - from3) * rate;
                     match mode {
                         Mode::TwoD => {
-                            if let Ok(mut velocity) = velocities_2d.get_mut(entity) {
+                            if let Ok((mut velocity, _)) = velocities_2d.get_mut(entity) {
                                 velocity.linear = delta.truncate();
                             }
                         }
                         Mode::ThreeD => {
-                            if let Ok(mut velocity) = velocities_3d.get_mut(entity) {
+                            if let Ok((mut velocity, _)) = velocities_3d.get_mut(entity) {
                                 velocity.linear.x = delta.x;
                                 velocity.linear.z = delta.z;
                             }

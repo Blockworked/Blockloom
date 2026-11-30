@@ -154,6 +154,13 @@ themselves `.after`/`.before` the steps they used to sit between, so the order
 is unchanged. A new simulation system is a `SimStep` member; a new
 presentation system that reads an effect goes between two steps in lib.rs.
 
+The physics pipelines decide whether to step at the head of the fixed tick.
+When `stop all` ends an active tick, explicit `set velocity` effects before
+the first stop reach their bodies in queue order before the run ends. The
+already enabled physics step uses those velocities. Other effects keep their
+normal schedule and stop gates. The editor still rebuilds its scene view,
+and the built player still receives its exit request on that tick.
+
 `world/` is split by job: `run` (the editor link, Play and Stop, saves,
 pause), `rebuild`, `scripts`, `sensors`, `ui_input`, `geometry`, `vm`,
 `effects`, `lifetimes`, `status` and `helpers`, each re-exported from

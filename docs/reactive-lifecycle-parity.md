@@ -70,22 +70,27 @@ tests omit it. It delivers UI events through `Engine::fire` and supplies cue
 and goal timestamps by setting the Beacon actor's input pose. The runtime's
 actor and clock reporters, effect dispatch, Rapier integration and settled
 poses remain in the path. Both engines agree on effects, clocks, pause and
-running state, position and linear velocity across all four scenarios.
+running state, position and linear velocity across all four scenarios. In a
+headless built run, terminal scenarios also emit one successful `AppExit` on
+the same tick as `Stopped`.
 
 | Case | Verified at the runtime boundary |
 | --- | --- |
 | Fresh interruption and pause | The lateral response starts at world 0.250 s. The world clock stays at 0.375 s while the UI clock advances from 0.375 to 0.625 s. Physics takes its second lateral step in the tick that applies pause and holds the settled pose through resume. Neutral velocity reaches the body at world 0.500 s. The later sample resumes forward motion at 0.625 s and the actor settles at (4, 2) with zero velocity at 1.000 s. |
 | Late cue | At world 0.500 s, the cue's sample is 0.375 s old. The actor stops at (3, 0) with zero velocity and emits no lateral response. |
-| Cancellation | At world 0.375 s, both schedulers emit zero velocity and then `Stopped` in the same tick. The runtime ends dispatch immediately. The body completes the physics step already enabled for that tick, moving from (1, 1) to (1, 2) with stored lateral velocity still 8. Every later sample stays at (1, 2) and no strand resumes. A queued zero before `Stop All` does not establish that the body applied it. |
+| Cancellation | At world 0.375 s, both schedulers emit zero velocity and then `Stopped` in the same tick. The runtime commits the explicit velocity before closing the run. The physics step already enabled for that tick sees zero velocity, so the body stays at (1, 1). Every later sample keeps that settled pose and no strand resumes. |
 | Goal lost | Both engines apply zero velocity at 0.500 s and stay at (1, 2) until the acquisition window expires at 0.875 s. The run ends without resuming forward motion. |
 
-The runtime result distinguishes terminal cancellation from cleanup
-acknowledgment. For this body the stop ends future simulation, while the
-same-tick cleanup request never reaches the body. The fixture records that
-host behavior and leaves the runtime's effect order intact. The qualification
-covers the headless runtime and the native logic ABI on Linux. Window input,
-UI rendering, the built player's process-exit path, and an independent visual
-adapter are outside this run.
+At baseline `702033e`, the stop closed the run before the velocity sink.
+The already enabled step used the body's old lateral velocity (8), and
+the body moved from (1, 1) to (1, 2) before simulation stopped. The regression
+now checks the body and its settled pose, in addition to the emitted effects.
+A separate 3D case checks that multiple explicit velocity writes before the
+stop take effect in queue order, and a host producer's velocity write appended
+after the stop is skipped. The qualification covers the headless runtime and
+the native logic ABI on Linux. Window input, UI rendering, process shutdown
+after receipt of `AppExit`, and an independent visual adapter are outside
+this run.
 
 ## Reproduce
 

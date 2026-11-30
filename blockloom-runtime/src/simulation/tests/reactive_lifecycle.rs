@@ -41,6 +41,7 @@ struct Run {
     velocities: Vec<Vec2>,
     paused: Vec<bool>,
     running: Vec<bool>,
+    exit_frames: Vec<usize>,
 }
 
 fn replay(project: &Project, scenario: Scenario, native: Option<&std::path::Path>) -> Run {
@@ -75,7 +76,9 @@ fn replay(project: &Project, scenario: Scenario, native: Option<&std::path::Path
         velocities: Vec::new(),
         paused: Vec::new(),
         running: Vec::new(),
+        exit_frames: Vec::new(),
     };
+    let mut exits = app.world().resource::<Messages<AppExit>>().get_cursor();
     for frame in 0..12 {
         // Publish the simulated sensor readings as the Beacon actor's pose.
         // The player samples it through the runtime's ordinary actor reporter.
@@ -108,6 +111,10 @@ fn replay(project: &Project, scenario: Scenario, native: Option<&std::path::Path
         }
         app.update();
         let world = app.world();
+        for exit in exits.read(world.resource::<Messages<AppExit>>()) {
+            assert_eq!(*exit, AppExit::Success);
+            run.exit_frames.push(frame);
+        }
         run.positions.push(
             world
                 .get::<PhysicsPose>(player)
@@ -185,11 +192,11 @@ fn check_run(scenario: Scenario, run: &Run) {
                 [Effect::SetVelocity { velocity, .. }, Effect::Say { .. }, Effect::Stopped]
                     if *velocity == [0.0; 3]
             ));
-            // Stop prevents later ticks, but the already-admitted physics step
-            // finishes and the queued zero velocity never reaches this body.
+            // The last physics step was admitted before Stop All. It uses
+            // the zero velocity already requested by the cancel strand.
             assert_eq!(run.positions[1], Vec2::new(1.0, 1.0));
-            assert_eq!(&run.positions[2..], [Vec2::new(1.0, 2.0); 10]);
-            assert_eq!(&run.velocities[2..], [lateral; 10]);
+            assert_eq!(&run.positions[2..], [Vec2::new(1.0, 1.0); 10]);
+            assert_eq!(&run.velocities[2..], [zero; 10]);
         }
         Scenario::LostGoal => {
             assert_eq!(
@@ -208,12 +215,15 @@ fn check_run(scenario: Scenario, run: &Run) {
             .position(|running| !*running)
             .expect("the world stopped");
         assert_eq!(run.dispatches[stop].effects.last(), Some(&Effect::Stopped));
+        assert_eq!(run.exit_frames, [stop]);
         assert!(run.running[stop..].iter().all(|running| !*running));
         assert!(
             run.dispatches[stop + 1..]
                 .iter()
                 .all(|dispatch| dispatch.effects.is_empty())
         );
+    } else {
+        assert!(run.exit_frames.is_empty());
     }
 }
 
@@ -235,6 +245,117 @@ fn reactive_lifecycle_runs_through_the_headless_player() {
         if native {
             let compiled = replay(&project, scenario, Some(&root));
             assert_eq!(interpreted, compiled, "{scenario:?}");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn stop_all_applies_only_pre_stop_velocity_in_3d() {
+    use bevy_rapier3d::prelude::Velocity;
+    use blockloom_core::blocks::InstructionKind as K;
+    use blockloom_core::components::ActorComponent;
+    use blockloom_core::scene::{BodyKind, Physics};
+    use blockloom_core::value::Value;
+
+    let velocity = |z| K::SetVelocity {
+        x: Value::number(0.0),
+        y: Value::number(0.0),
+        z: Value::number(z),
+    };
+    let mode = Mode::ThreeD;
+    let mut project = Project::starter("Terminal velocity", mode);
+    project.world.fixed_rate = (1.0 / STEP) as f32;
+    let mut actor = Actor::new(
+        "Body",
+        Visual::Cuboid {
+            color: "#FFFFFF".into(),
+            size: [1.0; 3],
+        },
+    );
+    actor.id = "body".into();
+    actor.components.insert(ActorComponent::Body {
+        physics: Physics {
+            body: BodyKind::Dynamic,
+            gravity_scale: 0.0,
+            ..Default::default()
+        },
+    });
+    actor.graph.strands.push(Strand::with_instructions(
+        0,
+        0,
+        [
+            K::WhenStarted,
+            velocity(8.0),
+            K::Wait {
+                duration: Value::number(STEP),
+            },
+            velocity(16.0),
+            velocity(0.0),
+            K::StopAll,
+            velocity(32.0),
+        ]
+        .into_iter()
+        .map(Instruction::new)
+        .collect(),
+    ));
+    project.actors = vec![actor];
+
+    let root = std::env::temp_dir().join(format!(
+        "blockloom-terminal-velocity-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    for native in std::iter::once(None).chain(
+        blockloom_core::script::toolchain_version()
+            .is_ok()
+            .then_some(Some(root.as_path())),
+    ) {
+        let mut app = headless_built(project.clone(), mode, native);
+        app.add_systems(
+            FixedUpdate,
+            (|mut effects: ResMut<PendingEffects>| {
+                if effects.0.iter().any(|e| matches!(e, Effect::Stopped)) {
+                    assert!(matches!(
+                        effects.0.as_slice(),
+                        [Effect::SetVelocity { velocity: first, .. }, Effect::SetVelocity { velocity: last, .. }, Effect::Stopped]
+                            if *first == [0.0, 0.0, 16.0] && *last == [0.0; 3]
+                    ));
+                    // Another host producer can append to the fixed queue.
+                    effects.0.push(Effect::SetVelocity {
+                        actor: "body".into(),
+                        velocity: [0.0, 0.0, 64.0],
+                    });
+                }
+            })
+            .after(SimStep::Scripts)
+            .before(SimStep::SavedData),
+        );
+        app.update();
+        let body = app.world().non_send::<Engine>().entities["body"];
+        app.update();
+        assert_eq!(
+            app.world().get::<Velocity>(body).unwrap().linear,
+            Vec3::Z * 8.0
+        );
+        let moving_pose = app.world().get::<PhysicsPose>(body).unwrap().0.translation;
+        assert_eq!(moving_pose, Vec3::Z);
+        assert!(app.should_exit().is_none());
+
+        for tick in 0..3 {
+            app.update();
+            assert!(!app.world().non_send::<Engine>().running);
+            assert_eq!(
+                app.world().get::<Velocity>(body).unwrap().linear,
+                Vec3::ZERO
+            );
+            assert_eq!(
+                app.world().get::<PhysicsPose>(body).unwrap().0.translation,
+                moving_pose
+            );
+            if tick == 0 {
+                assert_eq!(app.should_exit(), Some(AppExit::Success));
+            }
         }
     }
     std::fs::remove_dir_all(root).unwrap();
