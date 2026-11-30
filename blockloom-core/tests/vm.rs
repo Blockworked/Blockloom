@@ -166,6 +166,25 @@ fn a_started_script_runs_its_body_in_one_frame() {
 }
 
 #[test]
+fn a_strand_yields_at_the_dispatch_limit_and_resumes_on_the_next_tick() {
+    let limit = blockloom_core::vm::STEP_BUDGET;
+    let mut body = vec![move_by(1.0); limit];
+    body.push(say("resumed"));
+    let project = project_with(vec![started(body), started(vec![say("other strand")])]);
+    let mut vm = Harness::started(&project);
+
+    let first = vm.run(1);
+    assert_eq!(moves(&first).len(), limit);
+    assert_eq!(says(&first), ["other strand"]);
+    assert!(vm.vm.is_running());
+
+    let second = vm.run(1);
+    assert!(moves(&second).is_empty());
+    assert_eq!(says(&second), ["resumed"]);
+    assert!(!vm.vm.is_running());
+}
+
+#[test]
 fn a_repeat_loop_runs_one_iteration_per_frame_and_counts_once() {
     let project = project_with(vec![started(vec![InstructionKind::Repeat {
         count: Value::number(3.0),

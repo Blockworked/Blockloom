@@ -16,6 +16,7 @@ use crate::sense;
 use crate::sound::{clamp_pitch, normalize_sound, user_to_gain};
 use crate::ui::{UiElement, UiKind};
 use crate::value::{Evaluated, Op, Value};
+use blockstitch_core::execution::{Deadline, StepBudget};
 use blockstitch_core::graph::{
     DictEntry, DictItem, ListItem, dict_remove, dict_set, list_index, parse_json_array,
     parse_json_object, resolve_dict_reporter, resolve_list_reporter,
@@ -1039,7 +1040,9 @@ impl Vm {
             Status::Run => {}
         }
 
-        for _ in 0..STEP_BUDGET {
+        // The scheduler admits this strand for one dispatch. Its waits use the host clock.
+        let mut budget = StepBudget::new(STEP_BUDGET as u32);
+        while budget.start(Deadline::unbounded(), (), false).is_ok() {
             let pc = script.pc;
             let Some(step) = program.steps.get(pc) else {
                 script.status = Status::Done;
