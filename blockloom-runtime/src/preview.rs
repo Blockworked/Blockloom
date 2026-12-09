@@ -807,5 +807,10 @@ mod tests {
         assert_eq!(parse_key("BracketLeft"), Some(KeyCode::BracketLeft));
         assert_eq!(parse_key("Backquote"), Some(KeyCode::Backquote));
         assert_eq!(parse_key("ShiftRight"), Some(KeyCode::ShiftRight));
+        // F13-F24 arrive from the view too, F23 being the Copilot key's tap.
+        assert_eq!(parse_key("F13"), Some(KeyCode::F13));
+        assert_eq!(parse_key("F23"), Some(KeyCode::F23));
+        assert_eq!(parse_key("F24"), Some(KeyCode::F24));
+        assert_eq!(parse_key("F25"), None);
     }
 }

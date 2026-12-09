@@ -345,6 +345,30 @@ pub(crate) fn key_name(code: &KeyCode) -> Option<String> {
         KeyCode::Digit7 | KeyCode::Numpad7 => "7",
         KeyCode::Digit8 | KeyCode::Numpad8 => "8",
         KeyCode::Digit9 | KeyCode::Numpad9 => "9",
+        KeyCode::F1 => "f1",
+        KeyCode::F2 => "f2",
+        KeyCode::F3 => "f3",
+        KeyCode::F4 => "f4",
+        KeyCode::F5 => "f5",
+        KeyCode::F6 => "f6",
+        KeyCode::F7 => "f7",
+        KeyCode::F8 => "f8",
+        KeyCode::F9 => "f9",
+        KeyCode::F10 => "f10",
+        KeyCode::F11 => "f11",
+        KeyCode::F12 => "f12",
+        KeyCode::F13 => "f13",
+        KeyCode::F14 => "f14",
+        KeyCode::F15 => "f15",
+        KeyCode::F16 => "f16",
+        KeyCode::F17 => "f17",
+        KeyCode::F18 => "f18",
+        KeyCode::F19 => "f19",
+        KeyCode::F20 => "f20",
+        KeyCode::F21 => "f21",
+        KeyCode::F22 => "f22",
+        KeyCode::F23 => "f23",
+        KeyCode::F24 => "f24",
         // Punctuation answers to what it prints on a US layout.
         KeyCode::Minus | KeyCode::NumpadSubtract => "-",
         KeyCode::Equal => "=",
@@ -362,4 +386,43 @@ pub(crate) fn key_name(code: &KeyCode) -> Option<String> {
         _ => return None,
     };
     Some(normalize_key(name))
+}
+
+/// Whether the pressed keys are the Copilot key's chord: it holds Shift and
+/// Super down, then taps F23, so blocks can ask for `copilot` by that name.
+pub(crate) fn is_copilot_chord<'a>(pressed: impl Iterator<Item = &'a KeyCode>) -> bool {
+    let (mut shift, mut super_key, mut f23) = (false, false, false);
+    for code in pressed {
+        match code {
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => shift = true,
+            KeyCode::SuperLeft | KeyCode::SuperRight => super_key = true,
+            KeyCode::F23 => f23 = true,
+            _ => {}
+        }
+    }
+    shift && super_key && f23
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_keys_answer_by_name() {
+        assert_eq!(key_name(&KeyCode::F1).as_deref(), Some("f1"));
+        assert_eq!(key_name(&KeyCode::F13).as_deref(), Some("f13"));
+        assert_eq!(key_name(&KeyCode::F23).as_deref(), Some("f23"));
+        assert_eq!(key_name(&KeyCode::F24).as_deref(), Some("f24"));
+    }
+
+    #[test]
+    fn the_copilot_chord_needs_shift_super_and_f23() {
+        let chord = [KeyCode::ShiftLeft, KeyCode::SuperRight, KeyCode::F23];
+        assert!(is_copilot_chord(chord.iter()));
+        assert!(!is_copilot_chord([KeyCode::F23].iter()));
+        assert!(!is_copilot_chord([KeyCode::ShiftLeft, KeyCode::F23].iter()));
+        assert!(!is_copilot_chord(
+            [KeyCode::ShiftLeft, KeyCode::SuperLeft, KeyCode::F24].iter()
+        ));
+    }
 }
