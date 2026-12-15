@@ -6,7 +6,7 @@ use blockloom_core::{
     scene::Visual,
     wire::from_wire,
 };
-use document_core::graph::new_id;
+use blockstitch_core::graph::new_id;
 use serde_json::Value;
 
 const MISSING: &str = "Actor missing: select an actor in this scene";

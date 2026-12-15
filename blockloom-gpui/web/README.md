@@ -1,10 +1,8 @@
 # Blockloom browser editor
 
-This workspace builds the GPUI editor for a browser. Keep Blockloom,
-blockstitch and blockworked.com beside one another. The browser and native
-workspaces have separate manifests and lockfiles. The build script reads the
-unpublished Blockstitch revision from the sibling Git checkout. Publish that
-commit before building from a standalone checkout or in CI.
+This workspace builds the GPUI editor for a browser. Keep Blockloom and
+blockworked.com beside one another. The native and browser workspaces
+pin the same Blockstitch revision in separate manifests and lockfiles.
 
 From this directory, with Rust 1.100, wasm-bindgen-cli 0.2.128, Git, GNU sed, patch, flock and gzip:
 

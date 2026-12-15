@@ -12,14 +12,6 @@ test "$(wasm-bindgen --version)" = "wasm-bindgen 0.2.128" || {
 
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-# The GPUI pins are unpublished. Keep the redirect local to this command.
-if [[ -d "$workspace/blockstitch/.git" ]]; then
-    export CARGO_NET_GIT_FETCH_WITH_CLI=true
-    index=${GIT_CONFIG_COUNT:-0}
-    export "GIT_CONFIG_KEY_$index=url.file://$workspace/blockstitch.insteadOf"
-    export "GIT_CONFIG_VALUE_$index=https://github.com/Blockworked/blockstitch"
-    export GIT_CONFIG_COUNT=$((index + 1))
-fi
 
 (
     flock 9

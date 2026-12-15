@@ -11,7 +11,7 @@ use blockloom_core::{
     scene::Mode,
     wire::{from_wire, to_wire},
 };
-use document_core::editor::{EditCommand, InstrPath, ValueDestination};
+use blockstitch_core::editor::{EditCommand, InstrPath, ValueDestination};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
