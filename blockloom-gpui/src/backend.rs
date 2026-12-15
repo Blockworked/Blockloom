@@ -54,7 +54,9 @@ pub(crate) fn dispatch(
     Ok(())
 }
 
-pub fn start() -> (
+pub fn start(
+    _route: crate::ring::Route,
+) -> (
     mpsc::Sender<Command>,
     async_channel::Receiver<Reply>,
     std::thread::JoinHandle<()>,
@@ -64,14 +66,15 @@ pub fn start() -> (
     let worker = std::thread::spawn(move || {
         let changed = Arc::new(AtomicBool::new(true));
         let flag = changed.clone();
-        let backend = Backend::start(
-            AppHandle::new(move |event| {
-                if matches!(event, Event::State(_)) {
-                    flag.store(true, Ordering::Release);
-                }
-            })
-            .with_offscreen_preview(),
-        );
+        let handle = AppHandle::new(move |event| {
+            if matches!(event, Event::State(_)) {
+                flag.store(true, Ordering::Release);
+            }
+        })
+        .with_offscreen_preview();
+        #[cfg(target_os = "linux")]
+        let handle = handle.with_frame_sink(move |socket| _route.offer(socket));
+        let backend = Backend::start(handle);
         let mut error = None;
         let mut copied = None;
         let mut last_sync = Instant::now();

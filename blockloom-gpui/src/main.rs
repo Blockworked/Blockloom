@@ -2,6 +2,14 @@ mod actor;
 mod backend;
 mod edits;
 mod game;
+#[cfg(target_os = "linux")]
+mod native;
+#[cfg(target_os = "linux")]
+mod ring;
+#[cfg(not(target_os = "linux"))]
+mod ring {
+    pub type Route = ();
+}
 mod palette;
 mod stream;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
@@ -12,9 +20,13 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{path::Path, rc::Rc, sync::mpsc::Sender};
 
+struct CursorPlatform(Rc<dyn Platform>);
+impl Global for CursorPlatform {}
+
 struct Editor {
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
+    route: ring::Route,
     game: Option<Entity<game::Game>>,
     pending_sync: bool,
     can_paste: bool,
@@ -32,7 +44,8 @@ fn dark(window: &Window) -> bool {
 
 impl Editor {
     fn new(window: &Window, cx: &mut Context<Self>) -> Self {
-        let (commands, replies, worker) = backend::start();
+        let route = ring::Route::default();
+        let (commands, replies, worker) = backend::start(route.clone());
         let stop = commands.clone();
         let mut handle = Some(worker);
         App::on_app_quit(cx, move |_| {
@@ -73,6 +86,7 @@ impl Editor {
         Self {
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
             editor: None,
+            route,
             game: None,
             pending_sync: false,
             can_paste: false,
@@ -298,6 +312,9 @@ impl Editor {
                     .child(project["name"].as_str().unwrap_or_default().to_owned()),
             );
         if let Some(game) = &self.game {
+            if let Some(hint) = game.read(cx).hint {
+                bar = bar.child(div().text_sm().child(hint));
+            }
             if self.state["running"] == true {
                 let paused = self.state["paused"] == true;
                 if paused {
@@ -345,8 +362,12 @@ impl Editor {
                             "Game runtime missing: launch the preview with run-game.sh".into(),
                         );
                     } else {
-                        this.game =
-                            Some(cx.new(|cx| game::Game::new(this.commands.clone(), window, cx)));
+                        let game = cx.new(|cx| {
+                            game::Game::new(this.commands.clone(), &this.route, window, cx)
+                        });
+                        cx.subscribe(&game, |_, _, _: &game::HintChanged, cx| cx.notify())
+                            .detach();
+                        this.game = Some(game);
                         this.request("show_game", json!({}), cx);
                     }
                     cx.notify();
@@ -438,7 +459,15 @@ impl Render for Editor {
                 let port = self.state["preview_port"]
                     .as_u64()
                     .and_then(|n| u16::try_from(n).ok());
-                game.update(cx, |g, cx| g.connect(port, window, cx));
+                game.update(cx, |g, cx| {
+                    g.set_mode(
+                        self.state["running"] == true,
+                        self.state["pointer_locked"] == true,
+                        self.state["project"]["world"]["mode"] == "ThreeD",
+                        cx,
+                    );
+                    g.connect(port, window, cx);
+                });
             } else {
                 self.sync_actor(window, cx);
             }
@@ -498,7 +527,9 @@ impl Render for Editor {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx| {
+    let platform = gpui_platform::current_platform(false);
+    Application::with_platform(platform.clone()).run(move |cx| {
+        cx.set_global(CursorPlatform(platform));
         load_fonts(cx).expect("Load Blockstitch fonts");
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

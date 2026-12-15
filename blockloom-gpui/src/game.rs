@@ -6,7 +6,17 @@ use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
 
+pub struct HintChanged;
+impl EventEmitter<HintChanged> for Game {}
+
 pub struct Game {
+    pub hint: Option<&'static str>,
+    escape_consumed: bool,
+    #[cfg(target_os = "linux")]
+    native: Option<crate::native::Native>,
+    requested: bool,
+    suspended: bool,
+    editing_3d: bool,
     commands: Sender<Command>,
     pub focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -19,17 +29,35 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(commands: Sender<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        commands: Sender<Command>,
+        _route: &crate::ring::Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |game, _, _| game.focus_changed(true))
             .detach();
-        cx.on_blur(&focus, window, |game, _, _| game.focus_changed(false))
-            .detach();
-        cx.observe_window_activation(window, |game, window, _| {
+        cx.on_blur(&focus, window, |game, _, cx| {
+            game.focus_changed(false);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_activation(window, |game, window, cx| {
+            cx.notify();
             game.focus_changed(window.is_window_active() && game.focus.is_focused(window))
         })
         .detach();
         Self {
+            hint: None,
+            escape_consumed: false,
+            #[cfg(target_os = "linux")]
+            native: crate::native::Native::new(window, _route)
+                .map_err(|e| eprintln!("Game view: {e}"))
+                .ok(),
+            requested: false,
+            suspended: false,
+            editing_3d: false,
             commands,
             focus,
             bounds: Default::default(),
@@ -42,6 +70,29 @@ impl Game {
         }
     }
 
+    pub fn set_mode(
+        &mut self,
+        running: bool,
+        requested: bool,
+        three_d: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.requested != requested || self.editing_3d != (!running && three_d) {
+            cx.notify();
+        }
+        if !requested {
+            self.suspended = false;
+        }
+        self.requested = requested;
+        self.editing_3d = !running && three_d;
+    }
+    fn release_lock(&mut self) {
+        self.suspended = true;
+        #[cfg(target_os = "linux")]
+        if let Some(native) = &mut self.native {
+            native.unlock();
+        }
+    }
     pub fn connect(&mut self, port: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
         if port == self.port {
             return;
@@ -96,6 +147,8 @@ impl Game {
 
     fn focus_changed(&mut self, focused: bool) {
         if !focused {
+            self.release_lock();
+            self.escape_consumed = false;
             self.held.fill(false);
             self.modifiers = Modifiers::default();
         }
@@ -197,7 +250,63 @@ fn key_code(key: &str) -> Option<String> {
 }
 
 impl Render for Game {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "linux")]
+        if let Some(native) = &mut self.native {
+            let was_locked = native.locked();
+            let (lost, delta) = native.motion();
+            if lost {
+                self.suspended = true;
+            }
+            let want = !self.suspended
+                && (self.requested || (self.editing_3d && self.held[1]))
+                && self.focus.is_focused(window)
+                && window.is_window_active();
+            let acquiring = if want {
+                native.lock()
+            } else {
+                native.unlock();
+                false
+            };
+            if !was_locked && native.locked() {
+                // Let GPUI restore its own cursor on the first move after release.
+                cx.global::<crate::CursorPlatform>()
+                    .0
+                    .hide_cursor_until_mouse_moves();
+            }
+            let hint = if native.locked() {
+                Some("Esc to release pointer")
+            } else if want && !acquiring {
+                Some("Pointer lock unavailable")
+            } else if self.requested {
+                Some("Click game to capture pointer")
+            } else {
+                None
+            };
+            if self.hint != hint {
+                self.hint = hint;
+                cx.emit(HintChanged);
+            }
+            if native.direct() || acquiring {
+                window.request_animation_frame();
+            }
+            if native.direct() {
+                match native.present(self.bounds.get()) {
+                    Ok(true) => self.status.clear(),
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("Game view: {e}, retrying with MJPEG");
+                        native.fallback();
+                        self.status = "Starting compatibility preview…".into();
+                        let _ = self.commands.send(("close_runtime", json!({})));
+                        let _ = self.commands.send(("show_game", json!({})));
+                    }
+                }
+            }
+            if want && delta != (0., 0.) {
+                self.input(json!({"kind":"mouse_delta","dx":delta.0,"dy":delta.1}));
+            }
+        }
         let mut view = div()
             .relative()
             .size_full()
@@ -212,7 +321,17 @@ impl Render for Game {
                     game.set_modifiers(e.modifiers);
                 }
             }))
-            .on_key_down(cx.listener(|game, e: &KeyDownEvent, _, _| {
+            .on_key_down(cx.listener(|game, e: &KeyDownEvent, _, cx| {
+                #[cfg(target_os = "linux")]
+                if e.keystroke.key == "escape"
+                    && (game.escape_consumed || game.native.as_ref().is_some_and(|n| n.capturing()))
+                {
+                    game.escape_consumed = true;
+                    game.release_lock();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 game.set_modifiers(e.keystroke.modifiers);
                 if !e.is_held
                     && let Some(code) = key_code(&e.keystroke.key)
@@ -226,6 +345,9 @@ impl Render for Game {
                 }
             }))
             .on_key_up(cx.listener(|game, e: &KeyUpEvent, _, _| {
+                if e.keystroke.key == "escape" && std::mem::take(&mut game.escape_consumed) {
+                    return;
+                }
                 if let Some(code) = key_code(&e.keystroke.key) {
                     game.input(json!({"kind":"key","code":code,"down":false}));
                 }
@@ -259,7 +381,9 @@ impl Render for Game {
                         if !game.bounds.get().contains(&e.position) {
                             return;
                         }
+                        game.suspended = false;
                         game.focus.focus(window, cx);
+                        cx.notify();
                         game.held[i] = true;
                         game.pointer(
                             e.position,
@@ -275,6 +399,18 @@ impl Render for Game {
                     button,
                     cx.listener(move |game, e: &MouseUpEvent, _, _| game.release(i, e.position)),
                 );
+        }
+        #[cfg(target_os = "linux")]
+        if self.native.as_ref().is_some_and(|n| n.direct()) {
+            let bounds = self.bounds.clone();
+            return view.child(self.status.clone()).child(
+                canvas(
+                    |_, _, _| (),
+                    move |area, _, _, _| bounds.set(fit(area, 4. / 3.)),
+                )
+                .absolute()
+                .size_full(),
+            );
         }
         let Some(frame) = &self.frame else {
             return view.child(self.status.clone());

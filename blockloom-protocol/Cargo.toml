@@ -10,3 +10,6 @@ blockloom-core = { path = "../blockloom-core" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

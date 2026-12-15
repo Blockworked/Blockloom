@@ -2721,6 +2721,7 @@ version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockloom-plugin-api",
+ "libc",
  "serde",
  "serde_json",
 ]

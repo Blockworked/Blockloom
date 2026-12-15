@@ -877,16 +877,21 @@ dependencies = [
  "async-channel",
  "blockloom-app",
  "blockloom-core",
+ "blockloom-protocol",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=bde68aeb72fd7302ddffd271c5b5189aeaf63e12)",
  "blockstitch-gpui",
  "blockstitch-view",
  "gpui",
  "gpui_platform",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -932,6 +937,7 @@ version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockloom-plugin-api",
+ "libc",
  "serde",
  "serde_json",
 ]

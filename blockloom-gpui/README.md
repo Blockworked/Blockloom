@@ -41,8 +41,13 @@ Choose Game to open the current scene. Play runs the scripts. Click the
 picture to give it keyboard focus. Pause, step, resume or stop from the
 toolbar. Close game ends the runtime and returns to the block editor.
 
-The child process draws to a 960 x 720 Bevy image. GPUI fits its MJPEG
-stream to the available space. The capture interval is 66 ms, so expect
-at most about 15 fps even when the simulation runs faster. This is a
-functional preview. Direct GPU sharing, raw pointer locking and touch
-input remain open. See the [Game view study](../docs/architecture/gpui-game-view.md).
+On Wayland, the compositor displays Bevy's shared Vulkan buffers in the
+Game view. The view fits the 960 x 720 picture to the available space.
+When a game requests pointer lock, press Escape to release it and click
+the picture to capture it again. In the 3D editor, hold the right mouse
+button to look around. Switching windows releases capture.
+
+X11 and systems without compatible buffers use the MJPEG stream at up
+to 15 fps. Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Wayland
+pointer capture also works with this stream. X11 pointer capture and
+touch remain open. See the [Game view study](../docs/architecture/gpui-game-view.md).

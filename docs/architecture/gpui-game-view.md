@@ -1,17 +1,28 @@
 # A Linux Game view in GPUI
 
-The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a child
-process with `--offscreen-preview`. The windowed approach below failed
-in a private KDE Wayland session. The second window stayed mapped and
-Bevy reported an unknown screenshot window. The GPUI host now opts into
-a windowless child. Its world cameras render to a 960 x 720 SDR image and
-the existing sidecar captures that image. The Qt host keeps its launch path.
+The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a
+windowless child. On Wayland, GPUI supplies the parent surface. The Game
+view creates an input-transparent subsurface on the same display and
+uses the compositor's viewport to fit a fixed 960 x 720 image. The
+compositor imports the Vulkan buffers directly. The GPUI renderer never
+downloads, decodes or uploads their pixels. Ordinary GPUI controls must
+stay outside the picture because the subsurface sits above the window.
 
-The first pass exercised 2D and 3D scenes, play controls, keyboard input
-and actor clicks before and after maximizing. The next experiment is to
-measure direct SDR readback against this MJPEG baseline before maintaining
-a GPUI renderer extension. The remaining design notes refer to Blockloom
-`dff463fe7fad9453c0df473c84c6e8d519635` and
+The host offers the compositor's XB24 modifiers over the existing Linux
+frame socket. The runtime sends a ring of dma-bufs via SCM_RIGHTS. The
+Game view presents the latest finished slot on each animation frame.
+A superseded, unattached slot can be reused immediately. An attached
+slot stays busy until Wayland sends wl_buffer.release. The pacing signal
+alone never frees a slot. The fixed viewport keeps input coordinates and
+the ring stable across window resizes.
+
+When sharing is unavailable the child captures the SDR image as MJPEG.
+A failed import or missing first frame restarts the child in this mode,
+which resets any running simulation. Set `BLOCKLOOM_GPUI_MJPEG=1` to
+select this mode at launch. The Qt host keeps its own frame exchange.
+
+The remaining design notes describe the initial alternatives considered at
+Blockloom `dff463fe7fad9453c0df473c84c6e8d519635` and
 [standalone GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
 GPUI paths below are relative to its `crates/`.
 
@@ -49,7 +60,7 @@ GPUI paths below are relative to its `crates/`.
    frames reference the image. Either dimension over 512 device pixels
    gets a dedicated texture. Measure allocation churn and retained memory.
 
-## Embedded path and pacing
+## Alternative in-process readback and pacing
 
 For ordinary projects, supply `Backend::start_embedded` with a Rust
 `EmbeddedRuntime` modeled on `blockloom-qt/src/game_view.rs::Host`.
@@ -124,17 +135,14 @@ path and use `blockloom_protocol::keys::physical_key` (evdev plus 8 on
 Wayland). A logical mapping is provisional. Test a non-US layout and
 verify touch IDs and cancellation separately before claiming parity.
 
-`MouseMoveEvent` gives absolute positions. GPUI lacks a public Linux raw
-relative motion and pointer lock pair. Port the behavior of
-`blockloom-qt/src/pointer_lock.cpp` into the Linux platform integration,
-using the window's own Wayland seat, surface, constraints and relative
-pointer, or an X11 grab with recentering and synthetic motion filtering.
-Require focus and either the runtime's `PointerLock` request or right-drag
-in the 3D editor. Send `MouseDelta` only while acquired. Escape suspends
-until a click, and blur, stop or destruction releases the grab. Until then
-report lock unavailable and keep the Qt path for lock-dependent use.
+The Wayland host uses pointer constraints and relative motion on the GPUI
+surface. Only a focused game requesting capture or a right drag in the 3D
+editor may lock. Raw deltas start after compositor confirmation. Escape
+suspends capture until a click. Blur, stop and teardown release the lock.
+X11 would need a separate grab with recentering and synthetic motion
+filtering.
 
-## What direct GPU import would require
+## Alternative import into GPUI's renderer
 
 Both `gpui_platform_linux/src/linux/{wayland,x11}/window.rs` implementations
 own a private `WgpuRenderer`. The Wayland dma-buf probe in `client.rs`

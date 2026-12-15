@@ -3,9 +3,11 @@
 //! The world runs in its own process (`blockloom-runtime`) because Bevy needs
 //! its own window and event loop, separate from the editor's.
 //! The editor spawns it as a child and the two talk newline-delimited JSON over
-//! its stdin and stdout - no sockets, no ports, and the pipe closing is all the
-//! shutdown handshake either side needs.
+//! its stdin and stdout. Closing the pipe ends the session. On Linux, a
+//! separate optional Unix socket carries frames and their file descriptors.
 
+#[cfg(target_os = "linux")]
+pub mod frames;
 pub mod keys;
 
 use blockloom_core::project::Project;

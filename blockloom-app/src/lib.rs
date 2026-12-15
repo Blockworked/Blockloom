@@ -43,6 +43,8 @@ pub enum Event {
 /// editor forwards them to QML.
 #[derive(Clone)]
 pub struct AppHandle {
+    #[cfg(target_os = "linux")]
+    frame_sink: Option<Arc<dyn Fn(std::os::unix::net::UnixStream) -> bool + Send + Sync>>,
     offscreen_preview: bool,
     sink: Arc<dyn Fn(Event) + Send + Sync>,
 }
@@ -50,6 +52,8 @@ pub struct AppHandle {
 impl AppHandle {
     pub fn new(sink: impl Fn(Event) + Send + Sync + 'static) -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            frame_sink: None,
             offscreen_preview: false,
             sink: Arc::new(sink),
         }
@@ -58,6 +62,16 @@ impl AppHandle {
     /// The host displays the preview stream and owns the only OS window.
     pub fn with_offscreen_preview(mut self) -> Self {
         self.offscreen_preview = true;
+        self
+    }
+
+    /// Offer child frame sockets to a host that does not embed the engine.
+    #[cfg(target_os = "linux")]
+    pub fn with_frame_sink(
+        mut self,
+        sink: impl Fn(std::os::unix::net::UnixStream) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.frame_sink = Some(Arc::new(sink));
         self
     }
 
