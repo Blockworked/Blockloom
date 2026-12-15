@@ -344,7 +344,7 @@ mod tests {
         let id = run("add_actor", json!({"name":"Ball","shape":"Circle"}));
         run("select_actor", json!({"actorId":id}));
         run("create_variable", json!({"name":"score"}));
-        run(
+        let stack = run(
             "add_strand",
             json!({"x":12,"y":22,"instruction":{
                 "type":"Repeat","count":{"kind":"Number","value":3},
@@ -401,7 +401,43 @@ mod tests {
                 .any(|n| has_block(n, "Repeat") && has_block(n, "Move"))
         );
         assert!(nodes.iter().any(|n| has_block(n, "BlockHeader")));
+        let mut clipboard = None;
+        let mut send = |name, args| crate::backend::dispatch(&backend, &mut clipboard, name, args);
+        let copy = json!({"strandId":stack,"path":[{"index":0}],"count":1});
+        send("copy_instructions", copy).unwrap();
         run("select_actor", json!({"actorId":first}));
+        send("paste_fragment", json!({"x":101,"y":202})).unwrap();
+        let pasted = selected()
+            .unwrap()
+            .document
+            .strands
+            .into_iter()
+            .find(|s| s["x"] == 101 && s["y"] == 202)
+            .unwrap();
+        assert_ne!(pasted["id"], stack);
+        assert_eq!(pasted["instructions"][0]["body"][0]["type"], "Move");
+        let cut = blockstitch_gpui::canvas::CanvasEvent::Menu(
+            blockstitch_view::menus::Sent::BlockMenuAction {
+                action: "cut".into(),
+                strand: pasted["id"].as_str().unwrap().into(),
+                path: vec![blockstitch_view::snap::Step {
+                    index: 0,
+                    slot: None,
+                }],
+                instruction: pasted["instructions"][0].clone(),
+            },
+        );
+        let (cmd, args) = crate::edits::command(&cut, &selected().unwrap().document).unwrap();
+        send(cmd, args).unwrap();
+        assert!(
+            selected()
+                .unwrap()
+                .document
+                .strands
+                .iter()
+                .all(|s| s["id"] != pasted["id"])
+        );
+        send("paste_fragment", json!({"x":44,"y":55})).unwrap();
         assert!(selected().unwrap().document.definitions.is_empty());
     }
 }

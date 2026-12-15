@@ -12,7 +12,41 @@ use std::{
 pub type Command = (&'static str, Value);
 pub struct Reply {
     pub state: Result<Value, String>,
+    pub can_paste: bool,
     pub error: Option<String>,
+}
+
+// Keep fragments on the command worker so a cut finishes before the next actor selection.
+pub(crate) fn dispatch(
+    backend: &Backend,
+    copied: &mut Option<Value>,
+    name: &str,
+    mut args: Value,
+) -> Result<(), String> {
+    match name {
+        "copy_instructions" | "cut_instruction" | "cut_strand" => {
+            let fragment = backend.dispatch("copy_instructions", args.clone())?;
+            *copied = Some(fragment);
+            if name == "cut_strand" {
+                backend.dispatch("remove_strand", args)?;
+            } else if name == "cut_instruction" {
+                backend.dispatch("remove_instruction", args)?;
+            }
+        }
+        "paste_fragment" => {
+            args["fragment"] = copied
+                .clone()
+                .ok_or("No blocks copied: copy a block first")?;
+            backend.dispatch(name, args)?;
+        }
+        _ => {
+            backend.dispatch(name, args)?;
+            if name == "close_project" {
+                *copied = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn start() -> (
@@ -31,6 +65,7 @@ pub fn start() -> (
             }
         }));
         let mut error = None;
+        let mut copied = None;
         loop {
             if changed.swap(false, Ordering::AcqRel) || error.is_some() {
                 let state = backend
@@ -39,6 +74,7 @@ pub fn start() -> (
                 if send
                     .send_blocking(Reply {
                         state,
+                        can_paste: copied.is_some(),
                         error: error.take(),
                     })
                     .is_err()
@@ -49,7 +85,7 @@ pub fn start() -> (
             match jobs.recv_timeout(Duration::from_secs(3)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok((name, args)) => {
-                    error = backend.dispatch(name, args).err();
+                    error = dispatch(&backend, &mut copied, name, args).err();
                     changed.store(true, Ordering::Release);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {

@@ -20,7 +20,9 @@ directory to isolate the library. Close the project in Qt before opening it.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
 or a value slot. Drag a block back to the palette to remove it. Undo and
-redo apply to these edits.
+redo apply to these edits. Right-click a block to duplicate, delete, cut,
+copy or annotate it. Paste on the canvas of any actor in the same project.
+Closing the project clears the block clipboard.
 
 Run `node export-palette.mjs` after changing the Qt block groups, defaults
 or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.

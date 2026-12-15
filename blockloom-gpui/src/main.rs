@@ -14,6 +14,7 @@ struct Editor {
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
     pending_sync: bool,
+    can_paste: bool,
     state: Value,
     error: Option<String>,
     commands: Sender<backend::Command>,
@@ -46,6 +47,7 @@ impl Editor {
                 if editor
                     .update(cx, |this, cx| {
                         this.error = reply.error;
+                        this.can_paste = reply.can_paste;
                         match reply.state {
                             Ok(state) => {
                                 this.state = state;
@@ -69,6 +71,7 @@ impl Editor {
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
             editor: None,
             pending_sync: false,
+            can_paste: false,
             commands,
             state: Value::Null,
             error: None,
@@ -86,6 +89,17 @@ impl Editor {
                 return;
             }
         };
+        let menu = blockstitch_view::menus::MenuSetup {
+            offer_clear: false,
+            can_paste: self.can_paste,
+            ..Default::default()
+        };
+        let commented = actor
+            .document
+            .comments
+            .iter()
+            .filter_map(|note| note.attached_to.clone())
+            .collect();
         let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
         if let Some((id, editor)) = &self.editor
             && *id == actor.id
@@ -106,6 +120,8 @@ impl Editor {
                 });
             }
             canvas.update(cx, |canvas, cx| {
+                canvas.set_menu_setup(menu);
+                canvas.set_commented(commented);
                 canvas.set_document(actor.document);
                 cx.notify();
             });
@@ -124,6 +140,8 @@ impl Editor {
                 (32., 32.),
                 cx,
             );
+            canvas.set_commented(commented);
+            canvas.set_menu_setup(menu);
             canvas.accessible_name = Some(format!("{} blocks", actor.name));
             canvas
         });
@@ -136,7 +154,9 @@ impl Editor {
             {
                 return;
             }
-            if let Some((cmd, args)) = edits::command(event) {
+            if let Some((cmd, args)) =
+                edits::command(event, source.read(cx).canvas.read(cx).document())
+            {
                 this.request(cmd, args, cx);
             } else {
                 this.error = Some(
