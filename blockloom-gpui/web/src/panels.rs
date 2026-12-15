@@ -1,7 +1,7 @@
 //! Apply the native actor tree and inspector commands to the active browser scene.
 use blockloom_core::{
     components::ActorComponent,
-    physics::{ComponentId, ConstraintId},
+    physics::ComponentId,
     project::{Actor, Project},
     scene::Visual,
     wire::from_wire,
@@ -12,6 +12,19 @@ use serde_json::Value;
 const MISSING: &str = "Actor missing: select an actor in this scene";
 const UNSUPPORTED: &str = "Unsupported property: choose a transform or render setting";
 const RANGE: &str = "Value outside the web editor range: enter a smaller number";
+
+pub(super) fn refresh_ids(actor: &mut Actor) {
+    actor.refresh_physics_ids();
+    for part in actor.components.iter_mut() {
+        match part {
+            ActorComponent::CharacterController { controller } => {
+                controller.id = ComponentId::generate()
+            }
+            ActorComponent::CharacterMotor { motor } => motor.id = ComponentId::generate(),
+            _ => {}
+        }
+    }
+}
 
 pub(super) fn edit(
     project: &mut Project,
@@ -83,20 +96,7 @@ pub(super) fn edit(
         "duplicate_actor" => {
             let mut copy = project.actor(text("actorId")?).ok_or(MISSING)?.clone();
             copy.id = new_id();
-            for part in copy.components.iter_mut() {
-                match part {
-                    ActorComponent::Constraint { constraint } => {
-                        constraint.id = ConstraintId::generate();
-                    }
-                    ActorComponent::CharacterController { controller } => {
-                        controller.id = ComponentId::generate();
-                    }
-                    ActorComponent::CharacterMotor { motor } => {
-                        motor.id = ComponentId::generate();
-                    }
-                    _ => {}
-                }
-            }
+            refresh_ids(&mut copy);
             // Leave room for the numeric suffix added by the scene.
             while copy.name.encode_utf16().count() > 146 {
                 copy.name.pop();

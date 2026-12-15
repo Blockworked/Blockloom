@@ -49,6 +49,9 @@ impl Draft {
             }
             Edit::Duplicate { id } => {
                 let copy = project.duplicate_scene(&id)?;
+                for actor in &mut project.actors {
+                    super::panels::refresh_ids(actor);
+                }
                 let name = project.active_scene().name.clone();
                 check_name(&name).map_err(|_| {
                     "Name too long: shorten the scene name before duplicating it".to_owned()

@@ -16,8 +16,14 @@ use wasm_bindgen::prelude::*;
 #[path = "flipbook.rs"]
 mod flipbook;
 use flipbook::Player;
+#[path = "flat.rs"]
+mod flat;
+#[path = "native.rs"]
+mod native;
 #[path = "physics.rs"]
 mod physics;
+#[path = "skeleton.rs"]
+mod skeleton;
 #[path = "surface.rs"]
 mod surface;
 #[path = "tilemap.rs"]
@@ -30,7 +36,6 @@ const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and m
 struct Motion {
     player: Player,
     start: [f32; 3],
-    before: [f32; 3],
     checkpoint: Option<[f32; 3]>,
     velocity: [f32; 3],
     driven: [bool; 3],
@@ -38,6 +43,7 @@ struct Motion {
     forces: Vec<(blockloom_core::physics::ForceMode, bool, [f32; 3])>,
     angular_velocity: [f32; 3],
     mass: f32,
+    rebuild: bool,
     grounded: bool,
     touching: HashSet<String>,
     glide: Option<ActiveGlide>,
@@ -45,13 +51,13 @@ struct Motion {
 }
 
 impl Motion {
-    fn for_scene(project: &Project) -> HashMap<String, Self> {
+    fn for_scene(project: &Project, rigs: &skeleton::Rigs) -> HashMap<String, Self> {
         project
             .actors
             .iter()
             .map(|a| {
                 let state = Self {
-                    player: Player::boot(a),
+                    player: Player::boot(a, rigs),
                     start: a.placement().position,
                     ..Default::default()
                 };
@@ -81,6 +87,10 @@ struct FrameActor<'a> {
     sprite_clip: Option<usize>,
     #[serde(rename = "spriteFade", skip_serializing_if = "Option::is_none")]
     sprite_fade: Option<(usize, usize, f32)>,
+    #[serde(rename = "rigPose", skip_serializing_if = "Option::is_none")]
+    rig_pose: Option<skeleton::Pose>,
+    #[serde(rename = "modelPose", skip_serializing_if = "Option::is_none")]
+    model_pose: Option<Vec<(&'a str, f32, f32)>>,
     #[serde(rename = "tileTime", skip_serializing_if = "Option::is_none")]
     tile_time: Option<f64>,
 }
@@ -95,8 +105,10 @@ pub struct Preview {
     tracing_available: bool,
     vm: Vm,
     physics: Option<physics::Simulation>,
+    flat: Option<flat::Simulation>,
     maps: tilemap::Maps,
     controllers: blockloom_core::physics::controller::ControllerState,
+    rigs: skeleton::Rigs,
     motion: HashMap<String, Motion>,
     input: LiveInput,
     connected: [bool; 7],
@@ -119,6 +131,11 @@ impl Preview {
             || project.scenes.iter().any(|s| {
                 s.world.mode != project.world.mode
                     || s.actors.len() > 128
+                    || s.actors
+                        .iter()
+                        .map(|a| a.components.colliders().count())
+                        .sum::<usize>()
+                        > 128
                     || !tilemap::valid(s)
                     || s.actors.iter().any(|a| {
                         a.components
@@ -139,9 +156,11 @@ impl Preview {
         vm.load(&project);
         vm.fire(Event::Started);
         vm.fire(Event::SceneStarted);
-        let motion = Motion::for_scene(&project);
+        let rigs = skeleton::load(&project)?;
+        let motion = Motion::for_scene(&project, &rigs);
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
+            flat: (!project.world.mode.is_3d()).then(Default::default),
             maps: tilemap::Maps::new(&project),
             controllers: Default::default(),
             original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
@@ -152,6 +171,7 @@ impl Preview {
             project,
             vm,
             motion,
+            rigs,
             input: LiveInput::default(),
             connected: [false; 7],
             time: 0.,
@@ -301,6 +321,8 @@ impl Preview {
                                 c.name(),
                                 "Animation"
                                     | "Terrain"
+                                    | "Rigidbody"
+                                    | "Collider"
                                     | "Joint"
                                     | "Constraint"
                                     | "CharacterController"
@@ -312,6 +334,8 @@ impl Preview {
                     sprite: motion.player.index.map(|_| motion.player.frame),
                     sprite_clip: motion.player.index,
                     sprite_fade: motion.player.fading(a),
+                    rig_pose: motion.player.rig_pose(a),
+                    model_pose: motion.player.model_pose(a),
                     tile_time: match a.visual() {
                         Some(Visual::Tilemap { tilemap }) if !tilemap.animations.is_empty() => {
                             Some(self.time)
@@ -422,7 +446,7 @@ impl Preview {
         for a in &self.project.actors {
             let p = a.placement();
             let state = self.motion.get_mut(&a.id).unwrap();
-            state.before = p.position;
+            let props = native::properties(a);
             sensors.actors.insert(
                 a.id.clone(),
                 ActorSense {
@@ -434,9 +458,9 @@ impl Preview {
                     velocity: state.velocity,
                     angular_velocity: state.angular_velocity,
                     mass: state.mass,
-                    trigger: a.physics().trigger,
-                    layer: a.physics().collision_layer,
-                    mask: a.physics().collision_mask,
+                    trigger: props.trigger,
+                    layer: props.collision_layer,
+                    mask: props.collision_mask,
                     visible: a.visible(),
                     grounded: state.grounded,
                     touching: state.touching.clone(),
@@ -449,7 +473,7 @@ impl Preview {
                         .unwrap_or_default(),
                     anim_frame: state.player.index.map_or(0, |_| state.player.frame + 1),
                     anim_playing: state.player.playing,
-                    has_body: a.physics().body != BodyKind::None,
+                    has_body: props.body != BodyKind::None,
                     ..Default::default()
                 },
             );
@@ -457,16 +481,16 @@ impl Preview {
         sense::publish(sensors);
         if let Some(physics) = &mut self.physics {
             physics.joints.publish(&self.project.actors);
-        } else {
-            blockloom_core::physics::joints::reset();
+        } else if let Some(world) = &mut self.flat {
+            world.joints.publish(&self.project.actors);
         }
         let mut effects = Vec::new();
         // The VM also enforces its own STEP_BUDGET per strand.
-        let mut run = || self.vm.tick_at(self.time, self.wall, &mut effects);
+        let run = || self.vm.tick_at(self.time, self.wall, &mut effects);
         if let Some(world) = self.physics.as_mut() {
-            world.with_controllers(&mut self.project, &mut self.motion, dt as f32, run);
-        } else {
-            run();
+            world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
+        } else if let Some(world) = &mut self.flat {
+            world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
         }
         if effects.len() > 4096 || self.vm.pending_events().len() > 128 {
             self.vm.stop_all();
@@ -477,7 +501,14 @@ impl Preview {
         for effect in effects {
             self.apply(effect);
         }
-        self.maps.refresh(&mut self.project.actors);
+        for index in self.maps.refresh(&mut self.project.actors) {
+            if let Some(world) = &mut self.physics {
+                world.invalidate(index);
+            }
+            if let Some(world) = &mut self.flat {
+                world.invalidate(index);
+            }
+        }
         if let Some(index) = switch {
             self.enter_scene(index);
             return Ok(());
@@ -498,9 +529,10 @@ impl Preview {
         self.project.active_scene = self.project.scenes[index].id.clone();
         self.original = Some(self.project.active_scene().clone());
         self.vm.load_scene(&self.project);
-        self.motion = Motion::for_scene(&self.project);
+        self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
+        self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
         blockloom_core::physics::controller::reset();
         blockloom_core::physics::motor::reset();
         self.vm.fire(Event::SceneStarted);
@@ -626,8 +658,12 @@ impl Preview {
         let Some(state) = self.motion.get_mut(id) else {
             return;
         };
-        let mut props = a.physics();
-        let dynamic = self.physics.is_some() && props.body == BodyKind::Dynamic;
+        if native::apply(a, &effect) {
+            state.rebuild = true;
+            return;
+        }
+        let mut props = native::properties(a);
+        let dynamic = props.body == BodyKind::Dynamic;
         let p = a.components.placement_mut();
         match effect {
             PointTowards { .. } if self.physics.is_some() => {
@@ -676,8 +712,13 @@ impl Preview {
                 a.components.set_physics(props);
             }
             ChangePosition { axis, by, .. } if dynamic => state.walk[axis.index()] = Some(by),
-            Move { steps, .. } if self.physics.is_some() => {
-                let direction = physics::rotation(p.rotation) * rapier3d::math::Vector::NEG_Z;
+            Move { steps, .. } => {
+                let direction = if self.physics.is_some() {
+                    physics::rotation(p.rotation) * rapier3d::math::Vector::NEG_Z
+                } else {
+                    let (sin, cos) = p.rotation[2].to_radians().sin_cos();
+                    rapier3d::math::Vector::new(cos, sin, 0.)
+                };
                 for (i, delta) in direction.to_array().into_iter().enumerate() {
                     if dynamic {
                         if delta.abs() > 1e-5 {
@@ -688,14 +729,8 @@ impl Preview {
                     }
                 }
             }
-            Move { steps, .. } => {
-                let (sin, cos) = p.rotation[2].to_radians().sin_cos();
-                p.position[0] += cos * steps;
-                p.position[1] += sin * steps;
-            }
             GoTo { position, .. } => {
                 p.position = position;
-                state.before = position;
                 state.glide = None;
             }
             ChangePosition { axis, by, .. } => p.position[axis.index()] += by,
@@ -745,80 +780,75 @@ impl Preview {
         }
     }
 
-    // Simple axis-aligned platforms for the browser starter, in world units.
     fn advance(&mut self, dt: f32) {
+        for actor in &mut self.project.actors {
+            let state = self.motion.get_mut(&actor.id).unwrap();
+            state.player.advance(actor, &mut self.vm, dt);
+        }
         if let Some(world) = self.physics.as_mut() {
-            world.step(&mut self.project, &mut self.motion, &mut self.vm, dt);
-            return;
+            world.step(
+                &mut self.project,
+                &mut self.motion,
+                &mut self.vm,
+                dt,
+                &self.maps,
+            );
+        } else if let Some(world) = self.flat.as_mut() {
+            world.step(
+                &mut self.project,
+                &mut self.motion,
+                &mut self.vm,
+                dt,
+                &self.maps,
+            );
         }
-        let floors: Vec<_> = self
-            .project
-            .actors
-            .iter()
-            .filter(|a| {
-                a.physics().body == BodyKind::Static
-                    && !a.physics().trigger
-                    && !matches!(a.visual(), Some(Visual::Tilemap { .. }))
-            })
-            .map(|a| (a.placement().position, half_size(a)))
-            .collect();
-        let gravity = self.project.world.gravity;
-        for (index, a) in self.project.actors.iter_mut().enumerate() {
-            let state = self.motion.get_mut(&a.id).unwrap();
-            state.player.advance(a, &mut self.vm, dt);
-            let physics = a.physics();
-            let half = half_size(a);
-            let p = a.components.placement_mut();
-            state.grounded = false;
-            let region = if matches!(physics.body, BodyKind::Dynamic | BodyKind::Kinematic) {
-                self.maps.region(p, half, state, dt)
-            } else {
-                1.
-            };
-            if let Some(g) = &mut state.glide {
-                g.elapsed += dt;
-                let t = g.easing.apply(g.elapsed / g.duration);
-                p.position = std::array::from_fn(|i| g.from[i] + (g.to[i] - g.from[i]) * t);
-                if g.elapsed >= g.duration {
-                    state.glide = None;
-                }
-                continue;
-            }
-            if physics.body != BodyKind::Dynamic {
-                continue;
-            }
-            let bottom = p.position[1] - half[1];
-            for (i, accel) in gravity.into_iter().take(2).enumerate() {
-                state.velocity[i] += dt * accel * physics.gravity_scale * region;
-                p.position[i] += dt * state.velocity[i];
-            }
-            if physics.trigger {
-                continue;
-            }
-            self.maps.collide(index, physics, p, half, state);
-            for (center, size) in &floors {
-                let top = center[1] + size[1];
-                if (p.position[0] - center[0]).abs() < half[0] + size[0]
-                    && bottom >= top - 0.001
-                    && p.position[1] - half[1] <= top
-                    && state.velocity[1] <= 0.
-                {
-                    p.position[1] = top + half[1];
-                    state.velocity[1] = 0.;
-                    state.grounded = true;
-                }
-            }
-        }
-        self.maps
-            .finish(&self.project.actors, &mut self.motion, &mut self.vm);
     }
 }
 
-fn half_size(actor: &Actor) -> [f32; 2] {
-    let k = actor.placement().scale.abs();
+fn half_size(actor: &Actor) -> [f32; 3] {
+    let [x, y, z] = actor.placement().scale3().map(f32::abs);
     match actor.visual() {
-        Some(Visual::Rect { size, .. } | Visual::Image { size, .. }) => size.map(|v| v * k / 2.),
-        Some(Visual::Circle { radius, .. }) => [*radius * k; 2],
-        _ => [0.; 2],
+        Some(Visual::Rect { size, .. } | Visual::Image { size, .. }) => {
+            [size[0] * x / 2., size[1] * y / 2., 0.]
+        }
+        Some(Visual::Circle { radius, .. }) => [radius * x, radius * y, 0.],
+        Some(Visual::Sphere { radius, .. }) => [radius * x.max(y).max(z); 3],
+        Some(Visual::Cuboid { size, .. } | Visual::Model { scale: size, .. }) => [
+            size[0].abs() * x / 2.,
+            size[1].abs() * y / 2.,
+            size[2].abs() * z / 2.,
+        ],
+        Some(Visual::Capsule { radius, height, .. }) => {
+            [radius * x, (radius + height / 2.) * y, radius * z]
+        }
+        _ => [0.; 3],
     }
+}
+
+// Match animate-from-model in the desktop editor without passing vertex data.
+#[wasm_bindgen]
+pub fn model_states(clips: &str, walk: f32, sprint: f32) -> Result<String, JsValue> {
+    use blockloom_core::{animation::AnimationSpec, pipeline::ModelClip};
+    let invalid = "Invalid model clips: choose up to eight unique animations of at most 60 seconds";
+    if clips.len() > 4096 {
+        return Err(invalid.into());
+    }
+    let clips: Vec<ModelClip> = serde_json::from_str(clips).map_err(|_| invalid)?;
+    if clips.is_empty()
+        || clips.len() > 8
+        || clips.iter().any(|clip| {
+            clip.name.is_empty()
+                || clip.name.trim() != clip.name
+                || clip.name.len() > 48
+                || !(0.001..=60.).contains(&clip.seconds)
+        })
+    {
+        return Err(invalid.into());
+    }
+    let mut spec: AnimationSpec = serde_json::from_str("{}").map_err(|_| invalid)?;
+    if spec.add_model_clips(&clips) != clips.len() {
+        return Err(invalid.into());
+    }
+    spec.add_locomotion(walk, sprint);
+    serde_json::to_string(&spec).map_err(|_| invalid.into())
 }

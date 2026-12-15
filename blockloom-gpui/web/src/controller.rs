@@ -1,5 +1,11 @@
 //! The browser VM uses the same controller commands, reporters and fixed-step
 //! rules as desktop. Rapier sweeps read the previous step's collision world.
+use super::super::rapier::{
+    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
+    parry::shape::Capsule,
+    prelude::*,
+};
+use super::super::{MODE, turn_to, vector, xyz};
 use super::{HashMap, Motion, Project, Simulation, rotation};
 use blockloom_core::{
     physics::motor::{self, MotorOwner, MoveSpace},
@@ -15,11 +21,6 @@ use blockloom_core::{
         },
     },
     scene::Mode,
-};
-use rapier3d::{
-    control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
-    parry::shape::Capsule,
-    prelude::*,
 };
 use std::{cell::Cell, collections::BTreeMap};
 
@@ -40,17 +41,14 @@ impl Controllers {
 }
 
 pub(super) fn capsule(spec: &CharacterControllerSpec) -> ColliderBuilder {
-    let up = Vector::from(spec.up_unit(Mode::ThreeD));
+    let up = vector(spec.up_unit(MODE));
     ColliderBuilder::capsule_y(spec.half_segment(), spec.radius)
-        .position(Pose::from_parts(
-            spec.center.into(),
-            Rotation::from_rotation_arc(Vector::Y, up),
-        ))
+        .position(Pose::from_parts(vector(spec.center), turn_to(up)))
         .enabled(spec.enabled && spec.detect_collisions)
 }
 
 impl Simulation {
-    pub(in super::super) fn with_controllers(
+    pub(crate) fn with_services(
         &mut self,
         project: &mut Project,
         motion: &mut HashMap<String, Motion>,
@@ -61,7 +59,7 @@ impl Simulation {
         if self.controllers.tick == 1 {
             for (i, actor) in project.actors.iter().enumerate() {
                 if let Some(spec) = actor.components.character_controller()
-                    && spec.validate(Mode::ThreeD).is_empty()
+                    && spec.validate(MODE).is_empty()
                 {
                     core::register(&actor.id, spec.clone());
                     self.controllers.specs.insert(i, spec.clone());
@@ -73,14 +71,9 @@ impl Simulation {
                     }
                 }
             }
-            if !self.controllers.specs.is_empty() {
-                // A When started move can hit the ground before the first integration.
-                self.sync_bodies(project, motion, dt.max(1e-4));
-                self.world.detect_collisions(&(), &());
-            }
-        }
-        if self.controllers.specs.is_empty() {
-            return run();
+            // When started can move a controller or cast a ray before integration.
+            self.sync_bodies(project, motion, dt.max(1e-4), None);
+            self.world.detect_collisions(&(), &());
         }
         let service = Service {
             world: &self.world,
@@ -111,7 +104,11 @@ impl Simulation {
                 let was = self.controllers.jump_held.insert(i, jump).unwrap_or(false);
                 motor::submit_input(
                     &actor.id,
-                    [x as f32, 0., z as f32],
+                    if MODE.is_3d() {
+                        [x as f32, 0., z as f32]
+                    } else {
+                        [x as f32, -z as f32, 0.]
+                    },
                     jump && !was,
                     jump,
                     held("Sprint", "shift"),
@@ -119,12 +116,23 @@ impl Simulation {
                 );
             });
         }
-        core::with_service(&service, self.controllers.tick, run);
+        let queries = super::queries::Queries {
+            world: &self.world,
+            project,
+            remaining: Cell::new(512),
+        };
+        let tick = self.controllers.tick;
+        self.records.scope(|| {
+            blockloom_core::physics::query::with_service(&queries, tick, || {
+                core::with_service(&service, tick, run)
+            })
+        });
     }
 
     fn drive_motors(&mut self, project: &mut Project, vm: &mut Vm, dt: f32) {
         let camera = &project.world.camera;
-        let forward = Vector::from(camera.look_at) - Vector::from(camera.position);
+        let forward = rapier3d::math::Vector::from(camera.look_at)
+            - rapier3d::math::Vector::from(camera.position);
         let camera_yaw = (-forward.x).atan2(-forward.z);
         for &i in &self.controllers.motors {
             let actor = &project.actors[i];
@@ -137,13 +145,13 @@ impl Simulation {
             };
             let mut carry = Vector::ZERO;
             if let Some(support) = motor::support_of(&actor.id).and_then(|id| project.actor(&id)) {
-                let now = Vector::from(support.placement().position);
+                let now = vector(support.placement().position);
                 if let Some((id, before)) = self
                     .controllers
                     .supports
                     .insert(i, (support.id.clone(), now))
                     && id == support.id
-                    && now.distance(before) <= 5.
+                    && now.distance(before) <= 5. * MODE.units_per_metre()
                 {
                     carry = now - before;
                 }
@@ -157,7 +165,7 @@ impl Simulation {
                 remaining: Cell::new(3),
             };
             let driven = core::with_service(&service, self.controllers.tick, || {
-                motor::drive(&actor.id, yaw, carry.to_array())
+                motor::drive(&actor.id, yaw, xyz(carry))
             });
             if let Ok(m) = driven
                 && let Some(face) = m.face
@@ -209,7 +217,9 @@ impl Simulation {
         for (id, delta) in core::take_pending() {
             if let Some(a) = project.actor_mut(&id) {
                 let p = a.components.placement_mut();
-                p.position = (Vector::from(p.position) + Vector::from(delta)).to_array();
+                for (value, by) in p.position.iter_mut().zip(vector(delta).to_array()) {
+                    *value += by;
+                }
             }
         }
     }
@@ -224,7 +234,7 @@ struct Service<'a> {
 
 impl ControllerService for Service<'_> {
     fn mode(&self) -> Mode {
-        Mode::ThreeD
+        MODE
     }
     fn gravity(&self) -> [f32; 3] {
         self.project.world.gravity
@@ -257,11 +267,10 @@ impl ControllerService for Service<'_> {
             return Err("Missing controller: choose an actor in this scene".into());
         };
         let p = actor.placement();
-        let up = Vector::from(spec.up_unit(Mode::ThreeD));
-        let start = Vector::from(p.position)
-            + Vector::from(r.pending)
-            + rotation(p.rotation) * Vector::from(spec.center);
-        let tilt = Rotation::from_rotation_arc(Vector::Y, up);
+        let up = vector(spec.up_unit(MODE));
+        let start =
+            vector(p.position) + vector(r.pending) + rotation(p.rotation) * vector(spec.center);
+        let tilt = turn_to(up);
         let shape = Capsule::new_y(spec.half_segment(), spec.radius);
         let controller = KinematicCharacterController {
             up,
@@ -279,19 +288,19 @@ impl ControllerService for Service<'_> {
         };
         let membership = Group::from_bits_truncate(1 << spec.layer.saturating_sub(1).min(7));
         let groups = InteractionGroups::new(membership, Group::ALL, Default::default());
-        let allow = |_, c: &Collider| c.is_enabled() && !c.is_sensor() && c.user_data != i as u128;
+        let allow = |_, c: &Collider| c.is_enabled() && !c.is_sensor() && c.user_data as usize != i;
         let queries = self
             .world
             .query_pipeline_with_filter(QueryFilter::default().groups(groups).predicate(&allow));
         let mut outcome = StepOutcome::default();
-        let delta = Vector::from(r.displacement);
+        let delta = vector(r.displacement);
         let mut pose = Pose::from_parts(start, tilt);
         if spec.overlap_recovery || delta == Vector::ZERO {
             let probe = controller.move_shape(r.dt, &queries, &shape, &pose, Vector::ZERO, |_| {});
             outcome.grounded = probe.grounded;
             if spec.overlap_recovery {
                 pose = Pose::from_parts(start + probe.translation, tilt);
-                outcome.recovered = probe.translation.to_array();
+                outcome.recovered = xyz(probe.translation);
             }
         }
         if delta != Vector::ZERO {
@@ -304,13 +313,14 @@ impl ControllerService for Service<'_> {
                         .parent()
                         .filter(|&h| !self.world.bodies[h].is_fixed())
                         .map(|_| hit.id.clone()),
-                    collider: ColliderId::from(hit.id.as_str()),
-                    point: c.hit.witness1.to_array(),
-                    normal: c.hit.normal1.to_array(),
-                    applied: c.translation_applied.to_array(),
+                    collider: super::native::shape(hit, collider.user_data)
+                        .map_or_else(|| ColliderId::from(hit.id.as_str()), |spec| spec.id.clone()),
+                    point: xyz(c.hit.witness1),
+                    normal: xyz(c.hit.normal1),
+                    applied: xyz(c.translation_applied),
                 });
             });
-            outcome.effective = movement.translation.to_array();
+            outcome.effective = xyz(movement.translation);
             outcome.grounded = movement.grounded;
         }
         Ok(outcome)

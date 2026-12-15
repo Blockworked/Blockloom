@@ -1,4 +1,7 @@
 //! Share the native constraint planner, recipes and block registry with the web VM.
+use super::super::{
+    MODE, axis, hinge, load, orientation, quaternion, rapier::prelude::*, vector, xyz,
+};
 use super::{Actor, BodyKind, Event, HashMap, Physics, Vm};
 use blockloom_core::{
     components::{ActorComponent, JointKind, JointSpec},
@@ -6,9 +9,7 @@ use blockloom_core::{
         RigidbodySpec,
         joints::{self, ConstraintPlan, JointStatus, JointVerb, MotorMode},
     },
-    scene::Mode,
 };
-use rapier3d::prelude::*;
 
 type Bodies = HashMap<usize, (RigidBodyHandle, Physics, [f32; 3])>;
 
@@ -32,27 +33,13 @@ enum Spec {
     Planned(Box<ConstraintPlan>),
 }
 
-fn axis(value: joints::JointAxis) -> JointAxis {
-    use joints::JointAxis as A;
-    match value {
-        A::LinX => JointAxis::LinX,
-        A::LinY => JointAxis::LinY,
-        A::LinZ => JointAxis::LinZ,
-        A::AngX => JointAxis::AngX,
-        A::AngY => JointAxis::AngY,
-        A::AngZ => JointAxis::AngZ,
-    }
-}
-
 fn build(spec: &Spec) -> GenericJoint {
     let plan = match spec {
         Spec::Legacy(s) => {
-            let anchor = Vector::from(s.anchor);
+            let anchor = vector(s.anchor);
             return match s.kind {
                 JointKind::Fixed => FixedJointBuilder::new().local_anchor2(anchor).into(),
-                JointKind::Hinge => RevoluteJointBuilder::new(Vector::Z)
-                    .local_anchor2(anchor)
-                    .into(),
+                JointKind::Hinge => hinge(anchor),
                 JointKind::Rope => RopeJointBuilder::new(s.length.max(0.01))
                     .local_anchor2(anchor)
                     .into(),
@@ -60,14 +47,14 @@ fn build(spec: &Spec) -> GenericJoint {
         }
         Spec::Planned(plan) => plan,
     };
-    let recipe = joints::blueprint(&plan.spec, Mode::ThreeD);
+    let recipe = joints::blueprint(&plan.spec, MODE);
     let mut mask = JointAxesMask::empty();
     for lock in recipe.locked {
         mask |= JointAxesMask::from(axis(lock));
     }
     let f = &plan.frames;
     let frame = |point: [f32; 3], rotation: [f32; 4]| {
-        Pose::from_parts(point.into(), Rotation::from_array(rotation).normalize())
+        Pose::from_parts(vector(point), orientation(rotation))
     };
     let mut joint = GenericJointBuilder::new(mask)
         .contacts_enabled(recipe.contacts)
@@ -194,7 +181,9 @@ impl Links {
                 add(i, Some(target), Spec::Legacy(j.clone()));
             }
             let mut components = a.components.clone();
-            if a.physics().body != BodyKind::None {
+            if a.components.rigidbody().is_none()
+                && super::native::properties(a).body != BodyKind::None
+            {
                 components.insert(ActorComponent::Rigidbody {
                     rigidbody: RigidbodySpec::default(),
                 });
@@ -206,7 +195,7 @@ impl Links {
                 graph: blockloom_core::blocks::ActorGraph::new(),
             });
         }
-        for plan in joints::plan_constraints(&view, Mode::ThreeD, &mut Vec::new()) {
+        for plan in joints::plan_constraints(&view, MODE, &mut Vec::new()) {
             let actor = ids[plan.actor.as_str()];
             let target = plan.target.as_deref().map(|id| ids[id]);
             add(actor, target, Spec::Planned(Box::new(plan)));
@@ -271,16 +260,16 @@ impl Links {
             let Some(joint) = item.installed.and_then(|h| world.impulse_joints.get(h)) else {
                 continue;
             };
-            let [x, y, z, ax, ay, az] = joint.impulses;
-            let force = Vector::new(x, y, z).length() / dt;
-            let torque = Vector::new(ax, ay, az).length() / dt;
+            let (linear, angular) = load(joint.impulses);
+            let force = linear / dt;
+            let torque = angular / dt;
             if joints::should_break(&plan.spec, force, torque) {
                 item.snap(world, vm);
                 continue;
             }
             let pose = |h: RigidBodyHandle| {
                 let body = &world.bodies[h];
-                (body.rotation().to_array(), body.translation().to_array())
+                (quaternion(*body.rotation()), xyz(body.translation()))
             };
             let position = joints::measure(
                 &plan.spec,
