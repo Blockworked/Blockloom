@@ -3,6 +3,8 @@
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 mod player;
+#[cfg(not(target_arch = "wasm32"))]
+mod tiles;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
 use blockloom_core::scene::Placement;
@@ -186,6 +188,8 @@ pub struct Inspector {
     cards: std::collections::HashMap<String, physics::Card>,
     #[cfg(not(target_arch = "wasm32"))]
     setup: Option<player::Setup>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tiles: Option<tiles::Panel>,
 }
 
 const CAPTION: f64 = 84.;
@@ -280,6 +284,8 @@ impl Inspector {
             cards: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             setup: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            tiles: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -307,6 +313,8 @@ impl Inspector {
     }
 
     pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_tilemap(state, cx);
         let next = Selection::read(state);
         if next == self.selected {
             return;
@@ -398,7 +406,7 @@ impl Render for Inspector {
         if !self.expanded {
             return panel;
         }
-        let mut body = div()
+        let body = div()
             .id("inspector-fields")
             .track_focus(&self.focus)
             .flex_1()
@@ -429,6 +437,9 @@ impl Render for Inspector {
                 }
                 cx.stop_propagation();
             }));
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.tilemap_controls(body, cx);
+        let mut body = body;
         for row in &self.rows {
             if row.fields[0].0 == Layer && actor.render.is_none() {
                 continue;
