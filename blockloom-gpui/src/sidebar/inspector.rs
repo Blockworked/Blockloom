@@ -2,6 +2,7 @@
 use super::{Actors, Command, Control, ControlEvent, Field, Kit, StitchControl, WIDTH, icon};
 use blockloom_core::scene::Placement;
 use blockstitch_view::controls::Check;
+use blockstitch_view::property_form::shown;
 use gpui::{prelude::*, *};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -99,7 +100,7 @@ fn rows(three_d: bool) -> &'static [Row] {
 impl Number {
     fn text(self, actor: &Selection) -> String {
         let place = &actor.place;
-        match self {
+        let value = match self {
             Position(i) => place.position[i],
             Rotation(i) => place.rotation[i],
             Size => place.scale,
@@ -111,12 +112,18 @@ impl Number {
                     .map(|r| r.layer.to_string())
                     .unwrap_or_default();
             }
-        }
-        .to_string()
+        };
+        shown(Some(&json!(value)))
     }
 
     fn commit(self, actor: &mut Selection, raw: &str) -> Option<Command> {
-        let raw = raw.trim();
+        let raw = match raw.trim() {
+            "" if matches!(self, Size | Stretch(_)) => "1",
+            "" => "0",
+            // Blurring an untouched seven-digit display must preserve the authored f32.
+            text if text == self.text(actor) => return None,
+            text => text,
+        };
 
         let place = &mut actor.place;
         let (slot, path) = match self {
@@ -487,6 +494,33 @@ mod tests {
         assert!(Selection::read(&state).is_none());
         state["selected_actor"] = json!("deleted");
         assert!(Selection::read(&state).is_none());
+    }
+
+    #[test]
+    fn transform_display_preserves_precision_and_clearing_restores_defaults() {
+        let state = json!({"selected_actor":"a","project":{"actors":[
+            {"id":"a","name":"Actor","components":[
+                {"component":"Place","placement":{
+                    "position":[1.2345678,2,3],"rotation":[4,5,6],"scale":1.0000001,"stretch":[2,3,4]
+                }},
+                {"component":"Render","visible":true,"layer":8}
+            ]}
+        ]}});
+        let mut actor = Selection::read(&state).unwrap();
+        let shown = Position(0).text(&actor);
+        assert_eq!(shown, "1.234568");
+        assert!(Position(0).commit(&mut actor, &shown).is_none());
+        assert!(Position(0).commit(&mut actor, "not a number").is_none());
+        assert_eq!(actor.place.position[0], 1.2345678);
+        for field in [Position(1), Rotation(2), Size, Stretch(0), Layer] {
+            assert!(field.commit(&mut actor, "  ").is_some());
+            assert!(field.commit(&mut actor, "").is_none());
+        }
+        assert_eq!(actor.place.position, [1.2345678, 0., 3.]);
+        assert_eq!(actor.place.rotation, [4., 5., 0.]);
+        assert_eq!(actor.place.scale, 1.);
+        assert_eq!(actor.place.stretch, [1., 3., 4.]);
+        assert_eq!(actor.render.unwrap().layer, 0);
     }
 
     #[test]
