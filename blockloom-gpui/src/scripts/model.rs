@@ -52,9 +52,11 @@ fn check_path(root: &Path, relative: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) const MAX_BYTES: usize = 256 * 1024;
+
 // StitchControl lays out the full text area. Very large files belong in the external editor.
 pub(super) fn editable(source: &str) -> Result<(), String> {
-    if source.len() > 256 * 1024 || source.lines().count() > 2500 {
+    if source.len() > MAX_BYTES || source.lines().count() > 2500 {
         return Err(
             "This script is too large for the built-in editor. Open it in your IDE.".into(),
         );
@@ -106,7 +108,7 @@ pub(crate) fn dispatch(backend: &Backend, name: &str, mut args: Value) -> Result
                 check_path(root, path)?;
                 let file = script::source_path(root, path);
                 let meta = fs::metadata(&file).map_err(|e| format!("Cannot open {path}. {e}"))?;
-                if !meta.is_file() || meta.len() > 256 * 1024 {
+                if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
                     return Err("This script cannot open here. Open it in your IDE.".into());
                 }
                 // A failed read_script can otherwise return an indistinguishable empty draft.

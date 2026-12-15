@@ -1,5 +1,6 @@
 //! The script file is its own document. Actor attachments belong to project undo.
 mod model;
+mod search;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -81,6 +82,7 @@ pub(crate) struct Scripts {
     kit: Rc<Kit>,
     width: f64,
     source: Entity<StitchControl>,
+    search: search::Search,
     index: usize,
     saved: Option<String>,
     dirty: bool,
@@ -183,7 +185,17 @@ impl Scripts {
             &source,
             window,
             |this, _, event: &ControlEvent, window, cx| {
+                // The source field drops its selection on blur. Restore the match used to open Find.
+                if matches!(event, ControlEvent::EditingFinished)
+                    && let Some(range) = this.search.seed.take()
+                    && this.search.mode == Some(search::Mode::Find)
+                {
+                    this.source.update(cx, |field, cx| {
+                        field.set_selected_text_range(range, window, cx)
+                    });
+                }
                 if let ControlEvent::Edited(text) = event {
+                    this.search.seed = None;
                     this.dirty = this.saved.as_ref().is_some_and(|s| s != text);
                     this.confirm = None;
                     this.error.clear();
@@ -204,6 +216,7 @@ impl Scripts {
             .unwrap_or(0);
         Self {
             target,
+            search: search::Search::new(&kit, window, cx),
             kit,
             width,
             source,
@@ -257,6 +270,8 @@ impl Scripts {
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
+        self.search.mode = None;
+        self.search.seed = None;
         self.error.clear();
         self.note.clear();
         self.dirty = false;

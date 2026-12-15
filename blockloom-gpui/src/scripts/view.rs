@@ -70,7 +70,13 @@ impl Scripts {
         });
     }
 
-    fn jump(&self, line: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn jump(
+        &self,
+        line: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.source.update(cx, |field, cx| {
             let pos = model::caret(&field.text().unwrap_or_default(), line, column);
             field.focus_handle(cx).focus(window, cx);
@@ -163,6 +169,12 @@ impl Scripts {
             key.modifiers.control
         };
         let in_text = self.source.read(cx).focus_handle(cx).is_focused(window);
+        if self.search_key(key, command, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match key.key.as_str() {
             "s" if command => self.save(Tool::Save, cx),
             "enter" if command => self.save(Tool::Check, cx),
@@ -453,6 +465,9 @@ impl Render for Scripts {
                 cx.notify();
             }
         });
+        if locked && self.search.mode.is_some() {
+            self.focus_editor = true;
+        }
         if self.focus_editor && !locked {
             self.focus_editor = false;
             self.source.read(cx).focus_handle(cx).focus(window, cx);
@@ -491,6 +506,7 @@ impl Render for Scripts {
                         .text_color(kit.c("textDim"))
                         .text_size(px(12.))
                         .child(status)
+                        .when(!locked, |row| row.child(self.search_buttons(cx)))
                         .child(
                             div()
                                 .flex_1()
@@ -500,6 +516,7 @@ impl Render for Scripts {
                                 .child(self.toolchain.clone()),
                         ),
                 )
+                .when(!locked, |body| body.children(self.search_bar(cx)))
                 .child(self.code(cx))
                 .child(self.results(cx));
         } else {
