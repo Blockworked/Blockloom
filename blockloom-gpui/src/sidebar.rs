@@ -6,9 +6,11 @@ use blockstitch_gpui::{
     color,
     controls::{ControlEvent, Kit, StitchControl},
     paint_list,
+    popups::{MenuEvent, StitchMenu},
 };
 use blockstitch_view::{
     controls::{Combo, Control, Field},
+    popups::MenuItem,
     scene::Item,
 };
 use gpui::{prelude::*, *};
@@ -26,6 +28,8 @@ struct Actor {
     name: String,
     terms: String,
     parent: Option<String>,
+    visible: Option<bool>,
+    prefab: bool,
     swatch: Hsla,
     round: bool,
 }
@@ -35,6 +39,8 @@ impl Actor {
         let name = a["name"].as_str().unwrap_or_default().to_owned();
         let mut terms = name.to_lowercase();
         let mut parent = None;
+        let mut visible = None;
+        let mut prefab = false;
         let mut visual = &Value::Null;
         for c in a["components"].as_array().into_iter().flatten() {
             if let Some(kind) = c["component"].as_str() {
@@ -42,6 +48,8 @@ impl Actor {
                 terms.push_str(&kind.to_lowercase());
                 match kind {
                     "Parent" => parent = c["parent"].as_str().map(str::to_owned),
+                    "Render" => visible = c["visible"].as_bool(),
+                    "Prefab" => prefab = true,
                     "Look" => visual = &c["visual"],
                     _ => {}
                 }
@@ -52,9 +60,78 @@ impl Actor {
             name,
             terms,
             parent,
+            visible,
+            prefab,
             swatch: color(visual["color"].as_str().unwrap_or("#8e8e93"), 1.),
             round: matches!(visual["shape"].as_str(), Some("Circle" | "Sphere")),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Rename,
+    Duplicate,
+    Visible(bool),
+    TopLevel,
+    SavePrefab,
+    Delete,
+}
+
+impl Action {
+    fn menu(actor: &Actor) -> Vec<(Option<Self>, MenuItem)> {
+        let mut entries = Vec::new();
+        let mut add = |action, title: &str, icon: &str| {
+            entries.push((
+                Some(action),
+                MenuItem {
+                    text: title.into(),
+                    icon_name: icon.into(),
+                    enabled: true,
+                    danger: action == Self::Delete,
+                    ..Default::default()
+                },
+            ));
+        };
+        add(Self::Rename, "Rename…", "pencil");
+        add(Self::Duplicate, "Duplicate", "copy");
+        if let Some(visible) = actor.visible {
+            add(
+                Self::Visible(!visible),
+                if visible { "Hide actor" } else { "Show actor" },
+                "eye",
+            );
+        }
+        if actor.parent.is_some() {
+            add(Self::TopLevel, "Move to top level", "arrow-left");
+        }
+        if !actor.prefab {
+            add(Self::SavePrefab, "Save as prefab", "package");
+        }
+        add(Self::Delete, "Delete…", "trash-2");
+        entries.insert(entries.len() - 1, (None, MenuItem::separator()));
+        entries
+    }
+
+    fn command(self, actors: &[Actor], id: &str) -> Option<Command> {
+        // Resolve by id again: rows can change while the menu is open.
+        let actor = actors.iter().find(|a| a.id == id)?;
+        Some(match self {
+            Self::Rename => ("rename_actor", json!({"actorId":id,"name":actor.name})),
+            Self::Duplicate => ("duplicate_actor", json!({"actorId":id})),
+            Self::Visible(on) if actor.visible == Some(!on) => (
+                "set_property",
+                json!({
+                    "target":format!("actor:{id}/Render"), "path":"visible", "value":on
+                }),
+            ),
+            Self::TopLevel if actor.parent.is_some() => {
+                ("move_actor", json!({"actorId":id,"parent":"","before":""}))
+            }
+            Self::SavePrefab if !actor.prefab => ("create_prefab", json!({"actorId":id})),
+            Self::Delete => ("remove_actor", json!({"actorId":id,"name":actor.name})),
+            _ => return None,
+        })
     }
 }
 
@@ -235,6 +312,7 @@ pub struct Actors {
     scroll: UniformListScrollHandle,
     three_d: bool,
     inspector: Inspector,
+    menu: Option<Entity<StitchMenu>>,
 }
 
 impl EventEmitter<Command> for Actors {}
@@ -322,6 +400,7 @@ impl Actors {
             add,
             scroll: UniformListScrollHandle::new(),
             three_d,
+            menu: None,
         }
     }
     fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -370,6 +449,60 @@ impl Actors {
         cx.notify();
     }
 
+    fn activate(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
+        let Some(command) = action.command(&self.actors, id) else {
+            return;
+        };
+        if action == Action::Duplicate {
+            self.clear_search(cx);
+        }
+        cx.emit(command);
+    }
+
+    fn open_menu(
+        &mut self,
+        id: &str,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(actor) = self.actors.iter().find(|a| a.id == id) else {
+            return;
+        };
+        let (actions, items): (Vec<_>, _) = Action::menu(actor).into_iter().unzip();
+        let previous = window.focused(cx);
+        let menu = cx.new(|cx| {
+            let mut menu = StitchMenu::new(self.kit.clone(), items, at, window, cx);
+            menu.accessible_name = Some(format!("Actions for {}", actor.name));
+            menu
+        });
+        let id = id.to_owned();
+        cx.subscribe_in(
+            &menu,
+            window,
+            move |this, source, event: &MenuEvent, window, cx| {
+                if this.menu.as_ref() != Some(source) {
+                    return;
+                }
+                this.menu = None;
+                if source.focus_handle(cx).is_focused(window)
+                    && let Some(focus) = &previous
+                {
+                    focus.focus(window, cx);
+                }
+                if let MenuEvent::Triggered(index) = event
+                    && let Some(Some(action)) = actions.get(*index)
+                {
+                    this.activate(&id, *action, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
     fn row(&self, idx: usize, cx: &Context<Self>) -> Stateful<Div> {
         let row = &self.visible[idx];
         let actor = &self.actors[row.index];
@@ -406,6 +539,7 @@ impl Actors {
         let hover = kit.c("hover");
         let accent = kit.c("accent");
         let target = row.index;
+        let menu_id = id.clone();
         let zone = |position: DropAt, y: f32, h: f32| {
             div()
                 .absolute()
@@ -470,6 +604,9 @@ impl Actors {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .when(actor.visible == Some(false), |name| {
+                        name.text_color(kit.c("textDim"))
+                    })
                     .child(actor.name.clone()),
             )
             .when(cx.has_active_drag(), |row| {
@@ -477,6 +614,13 @@ impl Actors {
                     .child(zone(DropAt::Inside, 8., 16.))
                     .child(zone(DropAt::After, 24., 8.))
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(&menu_id, event.position, window, cx);
+                }),
+            )
             .on_click(
                 cx.listener(move |_, _, _, cx| cx.emit(("select_actor", json!({"actorId":id})))),
             )
@@ -544,9 +688,8 @@ impl Render for Actors {
             let actor = &self.actors[self.visible[row].index];
             let id = &actor.id;
             let hover = kit.c("hover");
-            let action = |label: &'static str, cmd: &'static str| {
+            let action = |label: &'static str, action: Action| {
                 let id = id.clone();
-                let name = actor.name.clone();
                 div()
                     .id(label)
                     .rounded(px(6.))
@@ -558,34 +701,112 @@ impl Render for Actors {
                     .cursor_pointer()
                     .bg(kit.c("panelRaised"))
                     .hover(move |s| s.bg(hover))
-                    .when(label == "Delete", |s| s.text_color(kit.c("danger")))
+                    .when(action == Action::Delete, |s| s.text_color(kit.c("danger")))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut args = json!({"actorId":id});
-                        if cmd == "duplicate_actor" {
-                            this.clear_search(cx);
-                        } else {
-                            args["name"] = json!(name);
-                        }
-                        cx.emit((cmd, args));
+                        this.activate(&id, action, cx);
                     }))
             };
             panel = panel.child(
                 div()
                     .flex()
                     .gap_1()
-                    .child(action("Rename", "rename_actor"))
-                    .child(action("Duplicate", "duplicate_actor"))
-                    .child(action("Delete", "remove_actor")),
+                    .child(action("Rename", Action::Rename))
+                    .child(action("Duplicate", Action::Duplicate))
+                    .child(action("Delete", Action::Delete)),
             );
         }
-        self.inspector.append_to(panel, &self.kit, cx)
+        self.inspector
+            .append_to(panel, &self.kit, cx)
+            .children(self.menu.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Actor, HashSet, Row, json, rows};
+    use super::{Action, Actor, HashSet, Row, json, rows};
+
+    #[test]
+    fn actor_menu_tracks_the_clicked_actor_across_filtering_and_reordering() {
+        use Action::*;
+        let mut actors = [
+            json!({"id":"parent","name":"Parent","components":[{"component":"Prefab"}]}),
+            json!({"id":"child","name":"Bird","components":[
+                {"component":"Parent","parent":"parent"},{"component":"Render","visible":true}
+            ]}),
+        ]
+        .map(|actor| Actor::read(&actor));
+        let row = &rows(&actors, "bird", &HashSet::new())[0];
+        let target = &actors[row.index];
+        let id = target.id.clone();
+        let actions = |actor: &Actor| {
+            Action::menu(actor)
+                .into_iter()
+                .filter_map(|(action, item)| {
+                    assert_eq!(item.selectable(), action.is_some());
+                    assert_eq!(item.danger, action == Some(Delete));
+                    action
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            actions(target),
+            [
+                Rename,
+                Duplicate,
+                Visible(false),
+                TopLevel,
+                SavePrefab,
+                Delete
+            ]
+        );
+        assert_eq!(actions(&actors[0]), [Rename, Duplicate, Delete]);
+        actors.swap(0, 1);
+        actors[0].name = "Finch".into();
+        assert_eq!(
+            Rename.command(&actors, &id).unwrap(),
+            ("rename_actor", json!({"actorId":"child","name":"Finch"}))
+        );
+        assert_eq!(
+            Delete.command(&actors, &id).unwrap(),
+            ("remove_actor", json!({"actorId":"child","name":"Finch"}))
+        );
+        assert_eq!(
+            Duplicate.command(&actors, &id).unwrap(),
+            ("duplicate_actor", json!({"actorId":"child"}))
+        );
+        assert_eq!(
+            TopLevel.command(&actors, &id).unwrap(),
+            (
+                "move_actor",
+                json!({"actorId":"child","parent":"","before":""})
+            )
+        );
+        assert_eq!(
+            SavePrefab.command(&actors, &id).unwrap(),
+            ("create_prefab", json!({"actorId":"child"}))
+        );
+        assert_eq!(
+            Visible(false).command(&actors, &id).unwrap(),
+            (
+                "set_property",
+                json!({"target":"actor:child/Render","path":"visible","value":false})
+            )
+        );
+        actors[0].prefab = true;
+        actors[0].visible = Some(false);
+        actors[0].parent = None;
+        assert_eq!(
+            actions(&actors[0]),
+            [Rename, Duplicate, Visible(true), Delete]
+        );
+        for action in [Visible(false), TopLevel, SavePrefab] {
+            assert!(action.command(&actors, &id).is_none());
+        }
+        for action in actions(&actors[0]) {
+            assert!(action.command(&actors[1..], &id).is_none());
+        }
+    }
 
     #[test]
     fn filtering_finds_children_by_name_or_component_under_closed_parents() {
