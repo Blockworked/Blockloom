@@ -1,5 +1,6 @@
 //! Physics edits replace a whole component. Keep the backend snapshot, including
 //! hidden axes and project-specific material data, until the next patch arrives.
+mod brain;
 mod linked;
 pub(super) use linked::LinkKind;
 use linked::Linked;
@@ -557,11 +558,16 @@ impl Inspector {
                 continue;
             }
             let form = cx.new(|_| {
-                StitchPropertyForm::new(
+                let form = StitchPropertyForm::new(
                     self.kit.clone(),
                     component.form(self.three_d),
                     Self::WIDTH - 24.,
-                )
+                );
+                if matches!(component, Part::Linked(link) if link.kind == LinkKind::Brain) {
+                    brain::with_actions(form, self.kit.clone())
+                } else {
+                    form
+                }
             });
             let subscription = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
                 let Some(actor) = &mut this.selected else {

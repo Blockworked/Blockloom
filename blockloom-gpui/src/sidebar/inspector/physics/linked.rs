@@ -1,5 +1,5 @@
 //! Actor references show names in the inspector, but edits always store IDs.
-use super::{Command, Part, Rows};
+use super::{Command, Part, Rows, brain};
 use blockloom_core::{ai::BehaviorNode, physics::ConstraintKind, scene::Mode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, rc::Rc};
@@ -147,7 +147,7 @@ impl Linked {
             }
             LinkKind::Joint => "For separate motors and limits, add a constraint to a Rigidbody.",
             LinkKind::Brain => {
-                "The behavior tree takes JSON. Use a node such as {\"node\":\"Idle\"}."
+                "A selector stops at the first success. A sequence needs every step to succeed. Remove child steps before changing a branch to an action."
             }
         }
     }
@@ -231,7 +231,7 @@ impl Linked {
             let layer = rows.field("layer", "Layer mask", &s["layer"], "int");
             layer["min"] = 0.into();
             layer["max"] = u32::MAX.into();
-            rows.field("tree", "Tree JSON", &s["tree"], "opaque");
+            brain::rows(rows, &s["tree"]);
             return;
         }
         let axes: &[usize] = if three_d { &[0, 1, 2] } else { &[0, 1] };
@@ -390,6 +390,9 @@ impl Linked {
                     self.eligible().find(|t| t.label == label)?.id.as_str()
                 };
                 s[key] = target.into();
+            }
+            path if self.kind == LinkKind::Brain && path.starts_with("/tree/") => {
+                brain::edit(s, path, value)?;
             }
             "tree" => {
                 serde_json::from_value::<BehaviorNode>(value.clone()).ok()?;
