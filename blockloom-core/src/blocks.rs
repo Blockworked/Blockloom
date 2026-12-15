@@ -199,6 +199,37 @@ pub type ActorGraph = BlockGraph<InstructionKind>;
 /// Copied blocks and the notes pinned to them, for the editor's copy buffer.
 pub type Fragment = blockstitch_core::graph::Fragment<InstructionKind>;
 
+/// Turns every call of `block_id` into the kind its new pieces need: a call
+/// with a body per branch, or a plain one. Bodies are matched up afterwards
+/// by `update_block`.
+pub fn match_call_kind(graph: &mut ActorGraph, block_id: &str, branched: bool) {
+    for strand in &mut graph.strands {
+        for instruction in &mut strand.instructions {
+            instruction.walk_mut(&mut |ins| {
+                let kind = match &mut ins.kind {
+                    InstructionKind::CallBlock { block_id: id, args }
+                        if branched && id == block_id =>
+                    {
+                        InstructionKind::BranchCallBlock {
+                            block_id: std::mem::take(id),
+                            args: std::mem::take(args),
+                            branches: Vec::new(),
+                        }
+                    }
+                    InstructionKind::BranchCallBlock {
+                        block_id: id, args, ..
+                    } if !branched && id == block_id => InstructionKind::CallBlock {
+                        block_id: std::mem::take(id),
+                        args: std::mem::take(args),
+                    },
+                    _ => return,
+                };
+                ins.kind = kind;
+            });
+        }
+    }
+}
+
 /// Serialized internally-tagged, so an instruction is the flat
 /// `{"type": "Move", "steps": ...}` object the frontend already speaks (see
 /// [`crate::wire`] for the `id` half).

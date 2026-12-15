@@ -6,7 +6,7 @@ workspaces have separate manifests and lockfiles. The build script reads the
 unpublished Blockstitch revision from the sibling Git checkout. Publish that
 commit before building from a standalone checkout or in CI.
 
-From this directory, with Rust 1.100, wasm-bindgen-cli 0.2.128 and gzip:
+From this directory, with Rust 1.100, wasm-bindgen-cli 0.2.128, Git, GNU sed, patch, flock and gzip:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -17,7 +17,9 @@ npm run dev
 ```
 
 Open http://127.0.0.1:8796. Drag WHEN STARTED onto the canvas. In Motion,
-drag move steps under it, then double-click the number. Switch between
+drag move steps under it, then double-click the number. In Custom, choose
+Make a Block, type a name, add an input and press OK. Drag a call from
+My blocks. Right-click its header to edit the definition. Switch between
 Player and Ground, undo or redo, reload, or download the embedded
 `.blockloom` export. This preview uses one 2D starter project per browser
 origin. Clearing site data removes it. Downloads contain the project in
@@ -26,13 +28,14 @@ external assets. History is in memory and resets on reload.
 
 ## What runs
 
-- `../src/web.rs` is a host for the native `actor`, `palette` and `edits`
+- `../src/web.rs` is a host for the native `actor`, `palette`, `dialogs` and `edits`
   modules and their real Blockstitch GPUI editor, controls, fonts and events.
   The native desktop executable remains independent.
-- `src/backend.rs` uses Blockloom's Project, FrontendView, wire codec and
+- `src/backend.rs` uses Blockloom's Project, wire codec and
   typed graph operations. As on desktop, the graph and GPUI depend on
   different Blockstitch commits. Keep `document-core` at the root project's
-  pin. The canvas crosses that boundary as wire JSON.
+  pin. Only the selected actor and shared collections cross that boundary
+  as wire JSON. Saves still include the entire project.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.
@@ -42,14 +45,29 @@ external assets. History is in memory and resets on reload.
   Only the pin was compiled. Browser clocks, platform-specific primary
   selection and missing system fonts needed fixes in Blockstitch.
 
+## Canvas performance
+
+Run `./build.sh` before invoking Cargo directly in a new checkout. The script
+prepares a private copy of the pinned GPUI renderer in `.patched-deps` from
+Cargo's checkout or a shallow fetch. The browser-only patch uses the first
+WebGPU surface format reported by wgpu when it is RGBA, preserving the
+existing BGRA and WebGL paths otherwise. Remove the patch and Cargo override
+once upstream respects the browser preference. On pin changes, check the
+wgpu capability order and run the host's hardware test.
+
+The renderer and editor hot paths use speed optimization. Blockstitch batches
+the grid into 8 by 8 masks, reuses path commands, skips clipped fields and
+limits hover repaints to affected stacks. Run the host's gesture profile
+to compare callbacks and buffer writes at the same viewport and device scale.
+
 ## Toward the complete editor
 
 1. Move the pure parts of the desktop dispatch handlers into a shared
    engine module. Test the same recorded commands through both hosts.
-   Cover invalid numeric buffers, coalesced undo, clipboard, variables,
-   collections, custom definitions and reporter branches. The web host
-   currently supports ordinary stacks, values, notes and actor selection.
-2. Share the actor panel, inspector, project library, dialogs and shortcuts.
+   Cover invalid numeric buffers, coalesced undo, clipboard, collection
+   contents and reporter branches. The web host handles ordinary stacks,
+   values, notes, actor selection, data creation and custom definitions.
+2. Share the actor panel, inspector, project library and shortcuts.
    Replace filesystem, thread, native menu and process dependencies with
    host services. Replace synchronous whole-document localStorage writes
    and snapshot history with IndexedDB revisions, transactional conflict
@@ -61,5 +79,5 @@ external assets. History is in memory and resets on reload.
    the browser. Start with reviewed VM-only projects. Follow the host's
    isolation design before handling third-party content.
 4. Test on additional browsers, input methods, touch and narrow screens.
-   This first pass targets a desktop-sized Chromium viewport. Profile the
-   WebGPU surface format warning and cold startup before release.
+   This first pass targets a desktop-sized Chromium viewport. Profile cold
+   startup and high-DPI presentation on more devices before release.

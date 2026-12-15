@@ -19,8 +19,12 @@ pub fn definition(existing: Option<&Value>) -> Definition {
         ..Default::default()
     };
     // The shared editor generates piece IDs from a per-draft seed.
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    #[cfg(not(target_arch = "wasm32"))]
+    use std::time;
+    #[cfg(target_arch = "wasm32")]
+    use web_time as time;
+    let seed = time::SystemTime::now()
+        .duration_since(time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
     let mut model = Definition::new(config, seed);

@@ -13,7 +13,8 @@ use blockloom_core::android;
 use blockloom_core::assets;
 use blockloom_core::blocks::{
     ActorGraph, BlockPiece, BlockShape, DictEntry, Fragment, Instruction, InstructionKind,
-    ListItem, normalize_block_color, resolve_dict_reporters, resolve_list_reporters,
+    ListItem, match_call_kind, normalize_block_color, resolve_dict_reporters,
+    resolve_list_reporters,
 };
 use blockloom_core::build;
 use blockloom_core::codegen;
@@ -6635,37 +6636,6 @@ fn check_branches(pieces: &[BlockPiece]) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Turns every call of `block_id` into the kind its new pieces need: a call
-/// with a body per branch, or a plain one. Bodies are matched up afterwards
-/// by `update_block`.
-fn match_call_kind(graph: &mut ActorGraph, block_id: &str, branched: bool) {
-    for strand in &mut graph.strands {
-        for instruction in &mut strand.instructions {
-            instruction.walk_mut(&mut |ins| {
-                let kind = match &mut ins.kind {
-                    InstructionKind::CallBlock { block_id: id, args }
-                        if branched && id == block_id =>
-                    {
-                        InstructionKind::BranchCallBlock {
-                            block_id: std::mem::take(id),
-                            args: std::mem::take(args),
-                            branches: Vec::new(),
-                        }
-                    }
-                    InstructionKind::BranchCallBlock {
-                        block_id: id, args, ..
-                    } if !branched && id == block_id => InstructionKind::CallBlock {
-                        block_id: std::mem::take(id),
-                        args: std::mem::take(args),
-                    },
-                    _ => return,
-                };
-                ins.kind = kind;
-            });
-        }
-    }
 }
 
 pub(crate) fn delete_block(

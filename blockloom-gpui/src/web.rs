@@ -2,6 +2,7 @@
 mod actor;
 #[path = "../web/src/backend.rs"]
 mod backend;
+mod dialogs;
 #[allow(dead_code)]
 mod edits;
 mod palette;
@@ -13,7 +14,7 @@ use blockstitch_gpui::{
     controls::Kit,
     editor::StitchEditor,
     load_fonts,
-    palette::{PaletteEvent, StitchPalette},
+    palette::StitchPalette,
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -31,6 +32,8 @@ struct Editor {
     session: Session,
     kit: Rc<Kit>,
     editor: Entity<StitchEditor>,
+    modal: Option<dialogs::Modal>,
+    focus: FocusHandle,
     error: Option<String>,
 }
 
@@ -71,47 +74,51 @@ impl Editor {
             });
             canvas
         });
-        cx.subscribe(&palette, |this, _, event: &PaletteEvent, cx| {
-            if matches!(event, PaletteEvent::Action(_) | PaletteEvent::Activated(_)) {
-                this.error = Some(
-                    "Drag a block onto the canvas to add it. Creation dialogs are unavailable."
-                        .into(),
-                );
-                cx.notify();
-            }
+        cx.subscribe_in(&palette, window, |this, _, event, window, cx| {
+            this.palette_event(event, window, cx);
         })
         .detach();
         let editor = cx.new(|cx| StitchEditor::new(kit.clone(), palette, canvas, cx));
-        cx.subscribe(&editor, |this, source, event: &CanvasEvent, cx| {
-            if matches!(
-                event,
-                CanvasEvent::PaletteDragStarted { .. }
-                    | CanvasEvent::PaletteDragMoved(_)
-                    | CanvasEvent::PaletteDragEnded(_)
-                    | CanvasEvent::PaletteDragCanceled
-            ) {
-                return;
-            }
-            if let Some(command) = edits::command(event, source.read(cx).canvas.read(cx).document())
-            {
-                this.request(command, cx);
-            } else {
-                this.error = Some("Unavailable in this preview: try another block edit".into());
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, source, event: &CanvasEvent, window, cx| {
+                if this.canvas_dialog(event, window, cx) {
+                    return;
+                }
+                if matches!(
+                    event,
+                    CanvasEvent::PaletteDragStarted { .. }
+                        | CanvasEvent::PaletteDragMoved(_)
+                        | CanvasEvent::PaletteDragEnded(_)
+                        | CanvasEvent::PaletteDragCanceled
+                ) {
+                    return;
+                }
+                if let Some((cmd, args)) =
+                    edits::command(event, source.read(cx).canvas.read(cx).document())
+                {
+                    this.request(cmd, args, cx);
+                } else {
+                    this.error = Some("Unavailable in this preview: try another block edit".into());
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         ready();
         Self {
             session,
             kit,
             editor,
+            focus: cx.focus_handle(),
+            modal: None,
             error: None,
         }
     }
 
-    fn request(&mut self, command: Command, cx: &mut Context<Self>) {
-        if command.0 == "download" {
+    fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
+        if cmd == "download" {
             self.error = serde_json::to_string_pretty(self.session.project())
                 .map_err(|e| e.to_string())
                 .and_then(|json| {
@@ -123,11 +130,17 @@ impl Editor {
             return;
         }
         let previous = self.session.selection().to_owned();
-        let result = self.session.apply(command);
+        let result = self.session.apply((cmd, args));
         self.error = result.as_ref().err().cloned();
         if let Ok(actor) = result.or_else(|_| self.session.canvas()) {
             let canvas = self.editor.read(cx).canvas.clone();
-            if actor.id != previous {
+            let old = canvas.read(cx).document();
+            if actor.id != previous
+                || old.definitions != actor.document.definitions
+                || old.variables != actor.document.variables
+                || old.list_editors != actor.document.list_editors
+                || old.dict_editors != actor.document.dict_editors
+            {
                 let config = palette::config(
                     &canvas.read(cx).registry(),
                     &actor.document,
@@ -141,6 +154,15 @@ impl Editor {
                         palette.config = config;
                         cx.notify();
                     });
+            }
+            let commented = actor
+                .document
+                .comments
+                .iter()
+                .filter_map(|note| note.attached_to.clone())
+                .collect();
+            canvas.update(cx, |canvas, _| canvas.set_commented(commented));
+            if actor.id != previous {
                 self.editor
                     .update(cx, |editor, cx| editor.switch_document(actor.document, cx));
                 canvas.update(cx, |canvas, _| {
@@ -151,6 +173,9 @@ impl Editor {
             } else {
                 canvas.update(cx, |canvas, cx| {
                     canvas.set_document(actor.document);
+                    if cmd == "create_block" && self.error.is_none() {
+                        reveal_new_header(canvas, cx);
+                    }
                     cx.notify();
                 });
             }
@@ -178,7 +203,28 @@ impl Editor {
             .border_color(self.kit.c(if selected { "accent" } else { "panelRaised" }))
             .hover(move |s| s.bg(hover))
             .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.request(cmd.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.request(cmd.0, cmd.1.clone(), cx)))
+    }
+}
+
+// New definitions are appended to the right of the last stack. Keep the
+// current view when the new header fits, including at a fractional zoom.
+fn reveal_new_header(canvas: &mut StitchCanvas, cx: &mut Context<StitchCanvas>) {
+    use blockstitch_view::layout::Kind;
+    let Some(id) = canvas
+        .document()
+        .strands
+        .last()
+        .and_then(|s| s["instructions"][0]["id"].as_str())
+    else {
+        return;
+    };
+    let (width, height) = canvas.view_size();
+    if let Some((x, y, w, h)) =
+        canvas.node_rect(|kind| matches!(kind, Kind::Block {id: block, ..} if block == id))
+        && (x < 0. || y < 0. || x + w > width || y + h > height)
+    {
+        canvas.reveal_instruction(&id.to_owned(), cx);
     }
 }
 
@@ -197,7 +243,13 @@ impl Render for Editor {
                 cx.notify();
             }
         });
-        canvas.update(cx, |c, _| c.set_size(((width - panel).max(1.), height)));
+        let view_size = ((width - panel).max(1.), height);
+        if canvas.read(cx).view_size() != view_size {
+            canvas.update(cx, |c, cx| {
+                c.set_size(view_size);
+                cx.notify();
+            });
+        }
         let mut bar = div()
             .flex()
             .flex_none()
@@ -250,6 +302,7 @@ impl Render for Editor {
         );
         div()
             .size_full()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .font_family(FONT_FAMILY)
@@ -264,6 +317,7 @@ impl Render for Editor {
                     .bg(self.kit.c("canvas"))
                     .child(self.editor.clone()),
             )
+            .children(self.modal.as_ref().map(|m| m.view.clone()))
             .children(self.error.as_ref().map(|message| {
                 div()
                     .absolute()

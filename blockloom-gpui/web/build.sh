@@ -21,7 +21,11 @@ if [[ -d "$workspace/blockstitch/.git" ]]; then
     export GIT_CONFIG_COUNT=$((index + 1))
 fi
 
-flock /tmp/blockworked-gpui-cargo.lock cargo build --release --locked --target wasm32-unknown-unknown
+(
+    flock 9
+    bash prepare-renderer.sh
+    cargo build --release --locked --target wasm32-unknown-unknown
+) 9>/tmp/blockworked-gpui-cargo.lock
 stage=$(mktemp -d "$CARGO_TARGET_DIR/loom.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 RAYON_NUM_THREADS=2 wasm-bindgen --target web --no-typescript --out-dir "$stage" \

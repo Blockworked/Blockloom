@@ -1,6 +1,7 @@
 //! In-memory host for desktop canvas commands. Only a successful save advances history.
 use blockloom_core::{
-    project::{FrontendView, Project},
+    blocks::{BlockPiece, InstructionKind, match_call_kind, normalize_block_color},
+    project::Project,
     scene::Mode,
     wire::{from_wire, to_wire},
 };
@@ -53,6 +54,108 @@ impl Draft {
         let location = || from_wire(args["location"].clone());
         let comment = || text("commentId");
         let changed = match name {
+            "create_block" | "edit_block" => {
+                let pieces: Vec<BlockPiece> = from_wire(args["pieces"].clone())?;
+                let shape = from_wire(args["shape"].clone())?;
+                let color =
+                    normalize_block_color(text("color")?).ok_or("Choose a valid block color")?;
+                let id = if name == "create_block" {
+                    let (x, y) = graph.next_strand_position();
+                    graph.create_block(pieces, shape, color, x, y, |id| {
+                        InstructionKind::BlockHeader {
+                            block_id: id.to_owned(),
+                        }
+                    })
+                } else {
+                    let id = text("blockId")?;
+                    let branched = pieces
+                        .iter()
+                        .any(|p| matches!(p, BlockPiece::Branch { .. }));
+                    match_call_kind(graph, id, branched);
+                    graph.update_block(id, pieces, shape, &color)?;
+                    id.to_owned()
+                };
+                graph.set_block_details(
+                    &id,
+                    text("identifier")?,
+                    text("description")?,
+                    text("icon")?,
+                )?;
+                true
+            }
+            "delete_block" => {
+                graph.remove_block(text("blockId")?);
+                true
+            }
+            "create_variable" | "create_list" | "create_dict" => {
+                let key = text("name")?;
+                match (name, text("scope")? == "global") {
+                    ("create_variable", _) if key.starts_with('~') => {
+                        return Err("Choose a variable name without a leading ~".into());
+                    }
+                    ("create_variable", true) => self.project.create_global(key)?,
+                    ("create_variable", false) => graph.create_variable(key)?,
+                    ("create_list", true) => self.project.create_global_list(key)?,
+                    ("create_list", false) => graph.create_list(key)?,
+                    (_, true) => self.project.create_global_dict(key)?,
+                    (_, false) => graph.create_dict(key)?,
+                };
+                true
+            }
+            "rename_variable" => {
+                let (old, new) = (text("oldName")?, text("newName")?);
+                if new.starts_with('~') {
+                    return Err("Choose a variable name without a leading ~".into());
+                }
+                if graph.variables.iter().any(|v| v.name == old) {
+                    graph.rename_variable(old, new)?;
+                } else {
+                    self.project.rename_global(old, new)?;
+                }
+                true
+            }
+            "delete_variable" => {
+                let key = text("name")?;
+                if graph.variables.iter().any(|v| v.name == key) {
+                    graph.remove_variable(key);
+                } else {
+                    self.project.remove_global(key);
+                }
+                true
+            }
+            "set_list_editor_state" | "set_dict_editor_state" => {
+                let key = text("name")?;
+                let visible = from_wire(args["visible"].clone())?;
+                let (x, y) = xy()?;
+                if name == "set_list_editor_state" {
+                    if graph.lists.iter().any(|v| v.name == key) {
+                        graph.set_list_editor_state(key, visible, x, y)?;
+                    } else {
+                        let list = self
+                            .project
+                            .global_lists
+                            .iter_mut()
+                            .find(|v| v.name == key)
+                            .ok_or("List missing: select another list")?;
+                        list.editor_visible = visible;
+                        list.editor_x = x.max(0);
+                        list.editor_y = y.max(0);
+                    }
+                } else if graph.dicts.iter().any(|v| v.name == key) {
+                    graph.set_dict_editor_state(key, visible, x, y)?;
+                } else {
+                    let dict = self
+                        .project
+                        .global_dicts
+                        .iter_mut()
+                        .find(|v| v.name == key)
+                        .ok_or("Dictionary missing: select another dictionary")?;
+                    dict.editor_visible = visible;
+                    dict.editor_x = x.max(0);
+                    dict.editor_y = y.max(0);
+                }
+                true
+            }
             "add_strand" => {
                 let (x, y) = xy()?;
                 graph.add_strand(x, y, vec![instruction()?]);
@@ -182,15 +285,21 @@ impl Draft {
     }
 
     fn canvas(&self) -> Result<crate::actor::ActorCanvas, String> {
-        let view = FrontendView {
-            project: &self.project,
-            actors: true,
-        };
-        crate::actor::selected_actor(
-            &json!({"project":to_wire(&view)?, "selected_actor":self.selected_actor}),
-        )
-        .map_err(|e| e.to_string())?
-        .ok_or("No actor selected: restore a valid draft".into())
+        // Only the selected graph and shared collections feed the canvas.
+        // Move wire values directly into the snapshot, avoiding a second JSON copy.
+        let actor = self
+            .project
+            .actor(&self.selected_actor)
+            .ok_or("Actor missing: reload the page")?;
+        let mut snapshot = json!({"selected_actor":self.selected_actor,"project":{}});
+        let project = &mut snapshot["project"];
+        project["actors"] = Value::Array(vec![to_wire(actor)?]);
+        project["globals"] = to_wire(&self.project.globals)?;
+        project["global_lists"] = to_wire(&self.project.global_lists)?;
+        project["global_dicts"] = to_wire(&self.project.global_dicts)?;
+        crate::actor::selected_actor(&snapshot)
+            .map_err(|e| e.to_string())?
+            .ok_or("No actor selected: restore a valid draft".into())
     }
 }
 

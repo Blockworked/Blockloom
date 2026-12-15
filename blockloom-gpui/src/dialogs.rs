@@ -14,6 +14,7 @@ use blockstitch_view::{
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub enum Action {
     Create(&'static str),
     RenameVariable(String),
@@ -91,7 +92,7 @@ impl Render for blocks::Details {
             .child(
                 div()
                     .my_2()
-                    .font_family("monospace")
+                    .font_family(blockstitch_gpui::label::mono_family())
                     .text_size(px(12.))
                     .child(self.identifier.clone()),
             )
@@ -334,13 +335,24 @@ impl Editor {
         self.show_dialog(view, Content::Definition(editor), window, cx);
     }
 
+    fn dialog_editor(&self) -> Option<&Entity<blockstitch_gpui::editor::StitchEditor>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Some(&self.editor)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.editor.as_ref().map(|(_, editor)| editor)
+        }
+    }
+
     pub(crate) fn canvas_dialog(
         &mut self,
         event: &CanvasEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (CanvasEvent::Menu(menu), Some((_, editor))) = (event, &self.editor) else {
+        let (CanvasEvent::Menu(menu), Some(editor)) = (event, self.dialog_editor()) else {
             return false;
         };
         let definitions = &editor.read(cx).canvas.read(cx).document().definitions;
@@ -408,7 +420,7 @@ impl Editor {
             PaletteEvent::RenameVariableRequested(name) => Action::RenameVariable(name.clone()),
             PaletteEvent::DeleteVariableRequested(name) => Action::DeleteVariable(name.clone()),
             PaletteEvent::CollectionShown { .. } => {
-                if let Some((_, editor)) = &self.editor
+                if let Some(editor) = self.dialog_editor()
                     && let Some((cmd, args)) = crate::edits::palette_command(
                         event,
                         editor.read(cx).canvas.read(cx).document(),
