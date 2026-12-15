@@ -1,15 +1,20 @@
-//! A virtualized project folder. Disk access stays on the editor command worker.
+//! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
+mod image_info;
+mod thumbnails;
 use crate::{Editor, backend::Command, frame, run_log, workspace::tool};
 use blockloom_core::assets::{AssetEntry, AssetKind, is_valid_name, parent_of};
+use blockloom_core::pipeline::PipelineReport;
 use blockstitch_gpui::controls::{ControlEvent, EditAction, Kit, StitchControl};
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
+use image_info::ImageAction;
 use serde_json::{Value, json};
 use std::{
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+use thumbnails::Thumbnails;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Op {
@@ -17,6 +22,7 @@ enum Op {
     Write,
     CheckDelete,
     Reveal,
+    Image(ImageAction),
 }
 
 enum Action {
@@ -96,7 +102,11 @@ impl Editor {
             self.close_problems();
             self.run_log = None;
             self.profiler = None;
-            let panel = cx.new(|cx| Assets::new(self.kit.clone(), window, cx));
+            let root = self.state["project_path"]
+                .as_str()
+                .unwrap_or_default()
+                .into();
+            let panel = cx.new(|cx| Assets::new(self.kit.clone(), root, window, cx));
             cx.subscribe_in(
                 &panel,
                 window,
@@ -135,6 +145,10 @@ pub(super) struct Assets {
     query: String,
     entries: Vec<AssetEntry>,
     selected: String,
+    selected_image: Option<usize>,
+    thumbnails: Thumbnails,
+    report: Option<PipelineReport>,
+    choose_role: bool,
     scroll: UniformListScrollHandle,
     draft: Option<Draft>,
     error: Option<String>,
@@ -167,7 +181,13 @@ fn field(
 }
 
 impl Assets {
-    fn new(kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        kit: Rc<Kit>,
+        root: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.on_release(|this, cx| this.thumbnails.reset(cx)).detach();
         let search = cx.new(|cx| field(kit.clone(), "Search all assets", 180., window, cx));
         let name = cx.new(|cx| field(kit.clone(), "Name", 222., window, cx));
         cx.subscribe(&search, |this, _, event: &ControlEvent, cx| {
@@ -177,7 +197,7 @@ impl Assets {
                 }
                 this.query = query.clone();
                 this.pending = None;
-                this.entries.clear();
+                this.clear_listing(cx);
                 this.selected.clear();
                 this.error = None;
                 this.debounce = Some(cx.spawn(async move |this, cx| {
@@ -204,6 +224,10 @@ impl Assets {
             query: String::new(),
             entries: vec![],
             selected: String::new(),
+            selected_image: None,
+            thumbnails: Thumbnails::new(root),
+            report: None,
+            choose_role: false,
             scroll: UniformListScrollHandle::new(),
             draft: None,
             error: None,
@@ -211,6 +235,18 @@ impl Assets {
             debounce: None,
             picking: false,
         }
+    }
+
+    fn clear_listing(&mut self, cx: &mut Context<Self>) {
+        self.entries.clear();
+        self.thumbnails.reset(cx);
+        self.select_image(None);
+    }
+
+    fn select_image(&mut self, selected: Option<usize>) {
+        self.selected_image = selected.filter(|&i| self.entries[i].kind == AssetKind::Image);
+        self.report = None;
+        self.choose_role = false;
     }
 
     fn busy(&self) -> bool {
@@ -227,7 +263,27 @@ impl Assets {
         args["_assets"] = token.into();
         self.pending = Some((token, op));
         self.error = None;
-        cx.emit(Action::Request((cmd, args)));
+        let request = Action::Request((cmd, args));
+        if matches!(op, Op::Image(_)) {
+            let check = self
+                .thumbnails
+                .verify(self.selected_image, self.selected.clone(), cx);
+            cx.spawn(async move |view, cx| {
+                let result = check.await;
+                let _ = view.update(cx, |this, cx| {
+                    if this.pending != Some((token, op)) {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => cx.emit(request),
+                        Err(error) => this.receive(token, Err(error.into()), cx),
+                    }
+                });
+            })
+            .detach();
+        } else {
+            cx.emit(request);
+        }
         cx.notify();
     }
 
@@ -251,7 +307,7 @@ impl Assets {
         match result {
             Err(e) => {
                 if op == Op::List {
-                    self.entries.clear();
+                    self.clear_listing(cx);
                     if !self.folder.is_empty() && self.query.trim().is_empty() {
                         self.go(String::new(), cx);
                         return;
@@ -262,8 +318,10 @@ impl Assets {
             Ok(value) => match op {
                 Op::List => match serde_json::from_value::<Vec<AssetEntry>>(value) {
                     Ok(rows) => {
+                        self.thumbnails.reset(cx);
                         self.entries = rows;
                         let selected = self.entries.iter().position(|e| e.path == self.selected);
+                        self.select_image(selected);
                         if selected.is_none() {
                             self.selected.clear();
                         }
@@ -289,6 +347,13 @@ impl Assets {
                             Some("Could not check references. Refresh and try again.".into());
                     }
                 }
+                Op::Image(action) => match action.report(value, &self.selected) {
+                    Ok(report) => {
+                        self.report = Some(report);
+                        self.choose_role = false;
+                    }
+                    Err(error) => self.error = Some(error),
+                },
                 Op::Reveal => {}
             },
         }
@@ -302,7 +367,7 @@ impl Assets {
         self.folder = folder;
         self.search.update(cx, |s, cx| s.set_text("", cx));
         self.query.clear();
-        self.entries.clear();
+        self.clear_listing(cx);
         self.selected.clear();
         self.draft = None;
         self.refresh(cx);
@@ -460,6 +525,22 @@ impl Assets {
         } else {
             path.clone()
         };
+        let icon = match self.thumbnails.get(index) {
+            Some(Ok(preview)) => img(preview.pixels.clone())
+                .object_fit(ObjectFit::Contain)
+                .size(px(24.))
+                .into_any_element(),
+            _ => frame::icon(
+                kit,
+                glyph(entry.kind),
+                16.,
+                if folder || selected {
+                    "accent"
+                } else {
+                    "textDim"
+                },
+            ),
+        };
         let mut row = div()
             .id(("asset", index))
             .h(px(32.))
@@ -473,22 +554,24 @@ impl Assets {
             .cursor_pointer()
             .when(selected, |row| row.bg(kit.c("selection")))
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
-            .child(frame::icon(
-                kit,
-                glyph(entry.kind),
-                16.,
-                if folder || selected {
-                    "accent"
-                } else {
-                    "textDim"
-                },
-            ))
+            .child(
+                div()
+                    .size(px(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon),
+            )
             .child(div().flex_1().min_w_0().truncate().child(name))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.busy() || this.draft.is_some() {
                     return;
                 }
-                this.selected = path.clone();
+                if this.selected != path {
+                    this.select_image(Some(index));
+                    this.selected = path.clone();
+                }
                 if event.click_count() == 2 {
                     if folder {
                         this.go(path.clone(), cx);
@@ -743,7 +826,7 @@ impl Assets {
 impl Render for Assets {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
-        let body = div().flex_1().min_h_0().overflow_hidden();
+        let body = div().flex_1().min_w_0().min_h_0().overflow_hidden();
         let body = if self.entries.is_empty() {
             body.flex()
                 .items_center()
@@ -762,6 +845,12 @@ impl Render for Assets {
                     "asset-rows",
                     self.entries.len(),
                     cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        this.thumbnails.load_visible(
+                            &this.entries,
+                            this.selected_image,
+                            range.clone(),
+                            cx,
+                        );
                         range.map(|i| this.row(i, cx)).collect()
                     }),
                 )
@@ -804,7 +893,16 @@ impl Render for Assets {
                         .child(msg.clone()),
                 )
             })
-            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .when_some(self.selected_image, |row, index| {
+                        row.child(self.image_info(index, window, cx))
+                    }),
+            )
     }
 }
 
