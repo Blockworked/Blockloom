@@ -2520,6 +2520,47 @@ pub(crate) fn animate_from_model(
     Ok(added)
 }
 
+/// A structure change needs its own undo step. Only a single distance
+/// field can vary within a tree while editing a number.
+fn component_edit_session(
+    project: Option<&Project>,
+    actor_id: &str,
+    name: &str,
+    component: &ActorComponent,
+) -> Option<EditSession> {
+    use blockloom_core::ai::BehaviorNode::{Selector, Sequence, TargetNear};
+
+    let mut comment_id = format!("actor-component:{actor_id}:{name}");
+    if let ActorComponent::Brain { brain } = component {
+        let mut old = &project?.actor(actor_id)?.components.brain()?.tree;
+        let mut new = &brain.tree;
+        if old != new {
+            loop {
+                match (old, new) {
+                    (TargetNear { .. }, TargetNear { .. }) => {
+                        comment_id.push_str("/distance");
+                        break;
+                    }
+                    (Selector { children: a }, Selector { children: b })
+                    | (Sequence { children: a }, Sequence { children: b })
+                        if a.len() == b.len() =>
+                    {
+                        let mut changed = a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b);
+                        let (index, pair) = changed.next()?;
+                        if changed.next().is_some() {
+                            return None;
+                        }
+                        comment_id.push_str(&format!("/{index}"));
+                        (old, new) = pair;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    Some(EditSession::Comment { comment_id })
+}
+
 pub(crate) fn set_actor_component(
     state: &SharedState,
     app: &AppHandle,
@@ -2546,12 +2587,8 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
-    push_undo_for(
-        &mut s,
-        Some(EditSession::Comment {
-            comment_id: format!("actor-component:{actor_id}:{name}"),
-        }),
-    );
+    let session = component_edit_session(s.project(), &actor_id, &name, &component);
+    push_undo_for(&mut s, session);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
     };
@@ -7381,6 +7418,59 @@ pub fn build_project_runtime(
         "binary": binary.to_string_lossy(),
         "plugins": crates.iter().map(|c| c.plugin.clone()).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn brain_steps_undo_individually_and_distance_edits_coalesce() {
+    use crate::history::Tracker;
+    use blockloom_core::ai::{BehaviorNode::*, BrainSpec};
+
+    let mut project = Project::starter("Brain", Mode::TwoD);
+    let mut actor = Actor::new(
+        "A",
+        Visual::Circle {
+            color: "#fff".into(),
+            radius: 4.0,
+        },
+    );
+    let id = actor.id.clone();
+    let component = |tree| ActorComponent::Brain {
+        brain: BrainSpec {
+            tree,
+            ..Default::default()
+        },
+    };
+    actor.components.insert(component(Idle));
+    project.add_actor(actor);
+    let mut tracker = Tracker::default();
+    tracker.reset(&project);
+    let step = |distance| Sequence {
+        children: vec![TargetNear { distance }, FleeTarget],
+    };
+    let swapped = Sequence {
+        children: vec![FleeTarget, TargetNear { distance: 7.5 }],
+    };
+    for tree in [step(2.), step(7.), step(7.5), swapped.clone(), Idle] {
+        let edit = component(tree);
+        let session = component_edit_session(Some(&project), &id, "Brain", &edit);
+        tracker.checkpoint(&project, session);
+        project.actor_mut(&id).unwrap().components.insert(edit);
+        tracker.commit(&project);
+    }
+    for expected in [swapped, step(7.5), step(2.), Idle] {
+        assert!(tracker.step(&mut project, true));
+        assert_eq!(
+            project.actor(&id).unwrap().components.brain().unwrap().tree,
+            expected
+        );
+    }
+    assert!(!tracker.step(&mut project, true));
+    assert!(tracker.step(&mut project, false));
+    assert_eq!(
+        project.actor(&id).unwrap().components.brain().unwrap().tree,
+        step(2.)
+    );
 }
 
 #[cfg(test)]
