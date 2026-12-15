@@ -3,7 +3,7 @@ mod forms;
 
 use crate::{Editor, FONT_FAMILY, Kit, sidebar::icon};
 use blockstitch_gpui::{
-    controls::{ControlEvent, StitchControl},
+    controls::{ControlEvent, EditAction, StitchControl},
     popups::{MenuEvent, StitchMenu},
 };
 use blockstitch_view::popups::MenuItem;
@@ -19,6 +19,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Library {
     search: Option<Entity<StitchControl>>,
+    selected: Option<String>,
     menu: Option<Entity<StitchMenu>>,
     form: Option<Form>,
     opening: Option<PathBuf>,
@@ -75,6 +76,48 @@ fn matches(entry: &Value, query: &str) -> bool {
                 .as_str()
                 .is_some_and(|s| s.to_lowercase().contains(query))
         })
+}
+
+#[derive(Clone, Copy)]
+enum Selection {
+    Previous,
+    Next,
+    Open,
+}
+
+// Keep the folder identity across refreshes, but scroll by visible row, including missing folders.
+fn project_selection<'a>(
+    entries: &'a [Value],
+    query: &str,
+    selected: Option<&str>,
+    action: Selection,
+) -> Option<(usize, &'a str)> {
+    let term = query.trim().to_lowercase();
+    let mut rows = entries
+        .iter()
+        .filter(|e| matches(e, &term))
+        .enumerate()
+        .filter(|(_, e)| e["available"] == true)
+        .filter_map(|(row, e)| Some((row, e["path"].as_str().filter(|p| !p.is_empty())?)));
+    let Some(path) = selected else {
+        return match action {
+            Selection::Previous => rows.last(),
+            Selection::Open if term.is_empty() => None,
+            Selection::Open | Selection::Next => rows.next(),
+        };
+    };
+    let mut previous = None;
+    while let Some(item) = rows.next() {
+        if item.1 == path {
+            return match action {
+                Selection::Previous => previous.or(Some(item)),
+                Selection::Next => rows.next().or(Some(item)),
+                Selection::Open => Some(item),
+            };
+        }
+        previous = Some(item);
+    }
+    None
 }
 
 fn status(entry: &Value) -> (String, bool) {
@@ -283,19 +326,94 @@ impl Editor {
         .detach();
     }
 
+    fn search_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<StitchControl> {
+        let search = self.library_field("Search projects", "", 210., window, cx);
+        cx.subscribe(&search, |this, field, event: &ControlEvent, cx| {
+            if this.library.search.as_ref() != Some(&field) {
+                return;
+            }
+            match event {
+                ControlEvent::Edited(_) => {
+                    this.library.selected = None;
+                    this.library.scroll.set_offset(point(px(0.), px(0.)));
+                }
+                ControlEvent::Accepted => this.select_project(Selection::Open, cx),
+                ControlEvent::EditingFinished => this.library.selected = None,
+                _ => return,
+            }
+            cx.notify();
+        })
+        .detach();
+        search
+    }
+
+    fn select_project(&mut self, action: Selection, cx: &mut Context<Self>) {
+        let Some(search) = &self.library.search else {
+            return;
+        };
+        let Some(entries) = self.state["library"].as_array() else {
+            return;
+        };
+        let query = search.read(cx).text().unwrap_or_default();
+        if let Some((row, path)) =
+            project_selection(entries, &query, self.library.selected.as_deref(), action)
+        {
+            if matches!(action, Selection::Open) {
+                self.open_folder(&PathBuf::from(path), cx);
+            } else {
+                self.library.selected = Some(path.to_owned());
+                self.library.scroll.scroll_to_item(row + 1); // Projects heading
+            }
+        } else {
+            self.library.selected = None;
+        }
+        cx.notify();
+    }
+
     pub(super) fn dashboard_key(
         &mut self,
         ev: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library.menu.is_some() {
+        if self.library.menu.is_some() || self.library.opening.is_some() {
             return;
         }
+        let modifiers = ev.keystroke.modifiers;
         match ev.keystroke.key.as_str() {
             "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
             "escape" if self.library.has_form() => self.cancel_form(window, cx),
+            _ if self.library.has_form() => return,
+            "f" if modifiers == Modifiers::secondary_key(cx) => {
+                if self.library.search.is_none() {
+                    self.library.search = Some(self.search_field(window, cx));
+                }
+                if let Some(search) = &self.library.search {
+                    search.focus_handle(cx).focus(window, cx);
+                    search.update(cx, |field, cx| field.edit(EditAction::SelectAll, cx));
+                }
+                cx.notify();
+            }
+            key @ ("up" | "down" | "escape") if !modifiers.modified() => {
+                let Some(search) = &self.library.search else {
+                    return;
+                };
+                if !search.focus_handle(cx).is_focused(window) {
+                    return;
+                }
+                match key {
+                    "up" => self.select_project(Selection::Previous, cx),
+                    "down" => self.select_project(Selection::Next, cx),
+                    _ => {
+                        search.update(cx, |field, cx| field.set_text("", cx));
+                        self.library.selected = None;
+                        self.library.scroll.set_offset(point(px(0.), px(0.)));
+                        self.focus.focus(window, cx);
+                        cx.notify();
+                    }
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -454,6 +572,9 @@ impl Editor {
                 .px_2()
                 .border_1()
                 .border_color(transparent_black())
+                .when(self.library.selected.as_ref() == Some(&path), |s| {
+                    s.bg(hover).border_color(accent)
+                })
                 .focus_visible(move |s| s.border_color(accent))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
@@ -512,15 +633,7 @@ impl Editor {
             .map(Vec::as_slice)
             .unwrap_or_default();
         if entries.len() > 4 && self.library.search.is_none() {
-            let search = self.library_field("Search projects", "", 210., window, cx);
-            cx.subscribe(&search, |this, _, event: &ControlEvent, cx| {
-                if matches!(event, ControlEvent::Edited(_)) {
-                    this.library.scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-            })
-            .detach();
-            self.library.search = Some(search);
+            self.library.search = Some(self.search_field(window, cx));
         }
         let kit = &self.kit;
         let query = self
@@ -643,7 +756,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, opened, short_path, status};
+    use super::{Selection::*, matches, opened, project_selection, short_path, status};
     use serde_json::json;
 
     #[test]
@@ -661,6 +774,48 @@ mod tests {
         assert_eq!(opened(86401, 0), "Never opened");
         assert_eq!(opened(86401, 1), "Opened yesterday");
         assert_eq!(opened(1, 2), "Opened today");
+    }
+
+    #[test]
+    fn keyboard_search_skips_missing_folders_but_counts_their_rows() {
+        let entries = [
+            json!({"name":"Other", "available":true, "path":"/games/other"}),
+            json!({"name":"Pond", "available":true, "path":"/games/a"}),
+            json!({"name":"Pond", "available":false, "path":"/games/b"}),
+            json!({"name":"River", "available":true, "path":"/pond/c", "wrong_editor":true}),
+        ];
+        let select = |path, action| project_selection(&entries, " POND ", path, action);
+        let first = Some((0, "/games/a"));
+        let last = Some((2, "/pond/c"));
+        assert_eq!(select(None, Next), first);
+        assert_eq!(select(None, Previous), last);
+        assert_eq!(select(Some("/games/a"), Next), last);
+        assert_eq!(select(Some("/pond/c"), Previous), first);
+        assert_eq!(select(Some("/games/a"), Previous), first);
+        assert_eq!(select(Some("/pond/c"), Next), last);
+        assert_eq!(select(Some("/pond/c"), Open), last);
+        assert_eq!(select(None, Open), first);
+    }
+
+    #[test]
+    fn enter_never_opens_a_replacement_for_a_lost_selection() {
+        let mut entries = [
+            json!({"path":"/a", "available":true}),
+            json!({"path":"/b", "available":true}),
+        ];
+        assert_eq!(project_selection(&entries, "", None, Open), None);
+        assert_eq!(project_selection(&entries, "absent", None, Open), None);
+        entries.swap(0, 1);
+        assert_eq!(
+            project_selection(&entries, "/", Some("/a"), Open),
+            Some((1, "/a"))
+        );
+        entries[1]["available"] = false.into();
+        assert_eq!(project_selection(&entries, "/", Some("/a"), Open), None);
+        assert_eq!(
+            project_selection(&entries[..1], "/", Some("/a"), Open),
+            None
+        );
     }
 
     #[test]
