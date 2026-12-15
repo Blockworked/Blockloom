@@ -1,5 +1,7 @@
 //! A searchable settings tree. Keep binding drafts across page changes.
 mod actions;
+mod director;
+mod environment;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,9 @@ struct Settings {
     page: usize,
     inputs: Vec<Input>,
     actions: Result<Entity<actions::InputPage>, String>,
+    environment: environment::Asset,
+    director: Option<Result<Entity<director::Panel>, String>>,
+    director_source: Result<blockloom_core::director::Director, String>,
     search: Input,
     query: String,
     width: f64,
@@ -142,6 +147,9 @@ impl Settings {
                     )
                 })
             }),
+            environment: environment::Asset::new(project),
+            director: None,
+            director_source: director::read(project),
             search,
             query: String::new(),
             width,
@@ -157,6 +165,22 @@ impl Settings {
         self.error.clear();
         self.inputs.clear();
         let body_width = self.width - self.nav - 24.;
+        let group = self.pages[index].group;
+        if matches!(group, "director" | "weather") {
+            if self.director.is_none() {
+                self.director = Some(self.director_source.clone().map(|data| {
+                    cx.new(|cx| {
+                        director::Panel::new(self.kit.clone(), data, body_width, window, cx)
+                    })
+                }));
+            }
+            if let Some(Ok(panel)) = &self.director {
+                panel.update(cx, |panel, cx| {
+                    panel.presets = group == "weather";
+                    cx.notify();
+                });
+            }
+        }
         let row_width = if body_width > 360. {
             body_width - 158.
         } else {
@@ -258,14 +282,29 @@ impl Settings {
         cx: &mut Context<Self>,
     ) -> Option<Vec<crate::backend::Command>> {
         let project = &editor.state["project"];
-        if project["active_scene"] != self.scene {
+        if project["active_scene"] != self.scene
+            || editor.state["project_path"]
+                .as_str()
+                .map(std::path::Path::new)
+                != Some(self.folder.as_path())
+        {
             self.error = "The active scene changed. Reopen project settings.".into();
             cx.notify();
             return None;
         }
         let mut commands = vec![];
         for i in 0..self.pages.len() {
-            let result = if self.pages[i].group == "input"
+            let group = self.pages[i].group;
+            let result = if group == "environment" {
+                self.environment
+                    .commands(project, &self.folder, !commands.is_empty())
+            } else if matches!(group, "director" | "weather")
+                && let Some(Ok(panel)) = &self.director
+            {
+                panel.update(cx, |panel, cx| {
+                    panel.commands(project, group == "weather", cx)
+                })
+            } else if self.pages[i].group == "input"
                 && let Ok(actions) = &self.actions
             {
                 actions.read(cx).commands(project, cx)
@@ -273,6 +312,15 @@ impl Settings {
                 model::commands(&self.pages[i], project, &self.folder)
             };
             match result {
+                Ok(cmds)
+                    if editor.state["running"] == true
+                        && !cmds.is_empty()
+                        && matches!(group, "director" | "weather" | "environment") =>
+                {
+                    self.error = "Stop playback before editing the environment.".into();
+                    cx.notify();
+                    return None;
+                }
                 Ok(cmds) => commands.extend(cmds),
                 Err(error) => {
                     self.query.clear();
@@ -385,6 +433,17 @@ impl Render for Settings {
                         .mb_2()
                         .child(page.note),
                 );
+            if page.group == "environment" {
+                body = self.environment_view(body, cx);
+            }
+            if matches!(page.group, "director" | "weather")
+                && let Some(panel) = &self.director
+            {
+                body = match panel {
+                    Ok(panel) => body.child(panel.clone()),
+                    Err(e) => body.child(div().text_color(kit.c("danger")).child(e.clone())),
+                };
+            }
             if page.group == "input" {
                 body = match &self.actions {
                     Ok(actions) => body.child(actions.clone()),

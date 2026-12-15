@@ -431,7 +431,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         let Some(name) = field["name"].as_str() else {
             continue;
         };
-        if matches!(name, "mode" | "interface") {
+        if matches!(name, "mode" | "interface" | "director" | "environment") {
             continue;
         }
         let current = &project["world"][name];
@@ -456,7 +456,33 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         "Changes apply to the open scene. Enter gravity as X, Y, Z.",
         basics,
     ));
+    let mut director = Page::new(
+        "director",
+        "Director",
+        "Insert time of day keys for sun, fog, clouds and exposure. Zero seconds freezes the clock.",
+        vec![],
+    );
+    director
+        .search
+        .push_str(" tracks keyframes tangents dawn noon dusk midnight wind temperature");
+    pages.push(director);
+    pages.push(Page::new(
+        "weather",
+        "Weather presets",
+        "Save a copy, edit its values and use it by name in a weather blend block.",
+        vec![],
+    ));
     pages.extend(world);
+    let mut environment = Page::new(
+        "environment",
+        "Environment asset",
+        "Share this scene's look with a .blockenv file. Choose one action, then Apply.",
+        vec![],
+    );
+    if project["world"]["mode"] == "ThreeD" {
+        environment.search.push_str(" bake cloud noise");
+    }
+    pages.push(environment);
     pages
 }
 
