@@ -1,4 +1,6 @@
 //! Shared editor chrome. Switching tabs keeps the same document and game session.
+mod scenes;
+
 use crate::{Editor, frame, sidebar};
 use blockstitch_gpui::{controls::Kit, resize::SidebarWidth};
 use gpui::{prelude::*, *};
@@ -34,6 +36,7 @@ pub struct Workspace {
     inspector: Option<bool>,
     palette: Option<bool>,
     scene: Scene,
+    scene_popup: Option<scenes::Popup>,
 }
 
 impl Workspace {
@@ -485,45 +488,7 @@ impl Editor {
                 )),
             );
         }
-        let project = &self.state["project"];
-        if let Some(scenes) = project["scenes"].as_array()
-            && let Some(i) = scenes
-                .iter()
-                .position(|s| s["id"] == project["active_scene"])
-        {
-            let dimension = if project["world"]["mode"] == "ThreeD" {
-                "3D"
-            } else {
-                "2D"
-            };
-            let name = scenes[i]["name"].as_str().unwrap_or("Scene");
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_right()
-                    .px_2()
-                    .text_size(px(12.))
-                    .text_color(kit.c("textDim"))
-                    .child(format!("{name}  ·  {dimension}")),
-            );
-            if scenes.len() > 1 && self.state["running"] != true {
-                for (label, glyph, delta) in [
-                    ("Previous scene", "chevron-left", scenes.len() - 1),
-                    ("Next scene", "chevron-right", 1),
-                ] {
-                    let id = scenes[(i + delta) % scenes.len()]["id"].clone();
-                    row = row.child(tool(kit, label, glyph, false, false).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.request("set_active_scene", json!({"sceneId":id}), cx)
-                        },
-                    )));
-                }
-            }
-        } else {
-            row = row.child(div().flex_1());
-        }
+        row = self.scene_selector(row, layout.width, cx);
         row = row.child(divider(kit));
         if self.workspace.editor_shown() && (!self.workspace.split || layout.width >= 710.) {
             let tree = layout.actors > 0.;
@@ -695,7 +660,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let visible = self.workspace.game_shown() && self.modal.is_none();
+        self.sync_scene_popup(window, cx);
+        let visible = self.workspace.game_shown()
+            && self.modal.is_none()
+            && self.workspace.scene_popup.is_none();
         if let Some(game) = &self.game
             && game.read(cx).parked == visible
         {
@@ -774,6 +742,11 @@ impl Editor {
             .child(self.tabs(layout, cx))
             .children(self.error_row(cx))
             .child(row);
+        if let Some(popup) = &self.workspace.scene_popup {
+            page = page
+                .child(popup.view())
+                .on_key_down(|_, _, cx| cx.stop_propagation());
+        }
         // Keep servicing the runtime's frame socket while another tab has focus.
         if !self.workspace.game_shown()
             && let Some(game) = &self.game
