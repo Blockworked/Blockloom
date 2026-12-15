@@ -89,6 +89,7 @@ impl Assets {
             .id(("asset-preview", index))
             .overflow_y_scroll()
             .flex_1()
+            .min_h_0()
             .min_w_0()
             .child(
                 div()
@@ -129,9 +130,18 @@ impl Assets {
         if self.draft.is_some() || self.pending.is_some() || self.picking || entry.protected {
             return pane.child(info);
         }
-        let buttons = div().mt_1().flex().flex_wrap().items_center().gap_1();
+        // Long import warnings scroll independently of the actions. Changing
+        // roles must leave Reimport visible even in the collapsed tray.
+        let details = div().flex_1().min_w_0().flex().flex_col();
+        let buttons = div()
+            .flex_none()
+            .mt_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1();
         let Some(report) = &self.report else {
-            return pane.child(info.child(buttons.child(self.image_button(
+            return pane.child(details.child(info).child(buttons.child(self.image_button(
                 "Inspect import",
                 ImageAction::Inspect,
                 cx,
@@ -167,7 +177,7 @@ impl Assets {
                 }
             }
             return pane.child(
-                info.child(
+                details.child(info).child(
                     roles.child(
                         frame::button(kit, "Cancel", false)
                             .h(px(26.))
@@ -191,7 +201,7 @@ impl Assets {
                     cx.notify();
                 })),
         );
-        pane.child(info.child(if report.dirty {
+        pane.child(details.child(info).child(if report.dirty {
             buttons.child(self.image_button("Reimport", ImageAction::Reimport, cx))
         } else {
             buttons.child(div().text_color(kit.c("textDim")).child("Up to date"))
