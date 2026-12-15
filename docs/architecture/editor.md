@@ -2,6 +2,22 @@
 
 The QML editor's structure, docks, actions, asset tray, projects and Hub coordination. Split out of `CLAUDE.md`; the index there lists every page.
 
+## GPUI preview (`blockloom-gpui/`)
+
+The command worker in `src/backend.rs` decodes the backend's ordered
+`Event::State` messages. `src/updates.rs` applies the initial snapshot and
+subsequent patches in place. It tracks changes to the actor tree, the
+selected script and the Game view separately. An edit to another actor's
+script leaves the active canvas alone. Save runs after 1.5 seconds idle.
+Quit drains queued commands and closes the project before shutting down.
+
+`src/sidebar.rs` caches actor names, component search terms and tree order.
+Only the visible range gets row elements. Actor switches reuse the palette
+and canvas and reset the view. `src/dialogs.rs` handles actor and Data
+actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
+overrides for supported actions. See the [preview guide](../../blockloom-gpui/README.md)
+and [Game view study](gpui-game-view.md) for interaction and runtime details.
+
 ## Frontend (`blockloom-qt/qml/`)
 
 `Start.qml` is the entry point: it adds the Lucide icons blockstitch doesn't

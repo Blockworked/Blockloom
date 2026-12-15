@@ -1,5 +1,6 @@
 mod actor;
 mod backend;
+mod dialogs;
 mod edits;
 mod game;
 #[cfg(target_os = "linux")]
@@ -11,7 +12,10 @@ mod ring {
     pub type Route = ();
 }
 mod palette;
+mod shortcuts;
+mod sidebar;
 mod stream;
+mod updates;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
 use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 
@@ -24,11 +28,18 @@ struct CursorPlatform(Rc<dyn Platform>);
 impl Global for CursorPlatform {}
 
 struct Editor {
+    focus: FocusHandle,
+    shortcuts: shortcuts::Shortcuts,
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
+    actors: Option<Entity<sidebar::Actors>>,
+    sidebar_open: bool,
+    modal: Option<dialogs::Modal>,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
-    pending_sync: bool,
+    dirty: updates::Dirty,
+    editor_3d: bool,
+    registry: Option<Rc<blockstitch_view::rows::Registry>>,
     can_paste: bool,
     state: Value,
     error: Option<String>,
@@ -43,7 +54,9 @@ fn dark(window: &Window) -> bool {
 }
 
 impl Editor {
-    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         let route = ring::Route::default();
         let (commands, replies, worker) = backend::start(route.clone());
         let stop = commands.clone();
@@ -62,14 +75,18 @@ impl Editor {
             while let Ok(reply) = replies.recv().await {
                 if editor
                     .update(cx, |this, cx| {
-                        this.error = reply.error;
-                        this.can_paste = reply.can_paste;
-                        match reply.state {
-                            Ok(state) => {
-                                this.state = state;
-                                this.pending_sync = true;
+                        for message in reply.messages {
+                            this.dirty.apply(&mut this.state, message);
+                        }
+                        if let Some(error) = reply.error {
+                            this.error = Some(error);
+                        }
+                        if this.can_paste != reply.can_paste {
+                            this.can_paste = reply.can_paste;
+                            if let Some((_, editor)) = &this.editor {
+                                let canvas = editor.read(cx).canvas.clone();
+                                canvas.update(cx, |canvas, _| canvas.set_menu_setup(this.menu()));
                             }
-                            Err(error) => this.error = Some(error),
                         }
                         cx.notify();
                     })
@@ -84,11 +101,18 @@ impl Editor {
             let _ = commands.send(("open_project", json!({"path": Path::new(&path)})));
         }
         Self {
+            focus,
+            shortcuts: shortcuts::bindings(&blockloom_app::keymap::overrides()),
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
             editor: None,
+            actors: None,
+            sidebar_open: true,
+            modal: None,
             route,
             game: None,
-            pending_sync: false,
+            dirty: Default::default(),
+            editor_3d: false,
+            registry: None,
             can_paste: false,
             commands,
             state: Value::Null,
@@ -107,11 +131,7 @@ impl Editor {
                 return;
             }
         };
-        let menu = blockstitch_view::menus::MenuSetup {
-            offer_clear: false,
-            can_paste: self.can_paste,
-            ..Default::default()
-        };
+        let menu = self.menu();
         let commented = actor
             .document
             .comments
@@ -119,14 +139,14 @@ impl Editor {
             .filter_map(|note| note.attached_to.clone())
             .collect();
         let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
-        if let Some((id, editor)) = &self.editor
-            && *id == actor.id
-        {
-            let editor = editor.read(cx);
-            let canvas = editor.canvas.clone();
-            let palette = editor.palette.clone();
+        let mode_changed = std::mem::replace(&mut self.editor_3d, three_d) != three_d;
+        if let Some((id, editor)) = &mut self.editor {
+            let changed_actor = *id != actor.id;
+            let canvas = editor.read(cx).canvas.clone();
+            let palette = editor.read(cx).palette.clone();
             let old = canvas.read(cx).document();
-            if old.variables != actor.document.variables
+            if mode_changed
+                || old.variables != actor.document.variables
                 || old.definitions != actor.document.definitions
                 || old.list_editors != actor.document.list_editors
                 || old.dict_editors != actor.document.dict_editors
@@ -137,15 +157,27 @@ impl Editor {
                     cx.notify();
                 });
             }
-            canvas.update(cx, |canvas, cx| {
+            canvas.update(cx, |canvas, _| {
+                canvas.accessible_name = Some(format!("{} blocks", actor.name));
                 canvas.set_menu_setup(menu);
                 canvas.set_commented(commented);
-                canvas.set_document(actor.document);
-                cx.notify();
             });
+            if changed_actor {
+                *id = actor.id;
+                editor.update(cx, |editor, cx| editor.switch_document(actor.document, cx));
+                canvas.update(cx, |canvas, _| {
+                    canvas.set_zoom(1.);
+                    canvas.show_origin((32., 32.));
+                });
+            } else {
+                canvas.update(cx, |canvas, cx| {
+                    canvas.set_document(actor.document);
+                    cx.notify();
+                });
+            }
             return;
         }
-        let registry = actor::registry();
+        let registry = self.registry.get_or_insert_with(actor::registry).clone();
         let config = palette::config(&registry, &actor.document, three_d);
         let palette =
             cx.new(|cx| StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx));
@@ -163,6 +195,16 @@ impl Editor {
             canvas.accessible_name = Some(format!("{} blocks", actor.name));
             canvas
         });
+        cx.subscribe_in(&palette, window, |this, source, event, window, cx| {
+            if this
+                .editor
+                .as_ref()
+                .is_some_and(|(_, e)| e.read(cx).palette == *source)
+            {
+                this.palette_event(event, window, cx);
+            }
+        })
+        .detach();
         let editor = cx.new(|cx| StitchEditor::new(self.kit.clone(), palette, canvas, cx));
         cx.subscribe(&editor, |this, source, event: &CanvasEvent, cx| {
             if !this
@@ -170,6 +212,16 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|(_, active)| *active == source)
             {
+                return;
+            }
+            // StitchEditor already handles the drag. Only its final drop is an edit.
+            if matches!(
+                event,
+                CanvasEvent::PaletteDragStarted { .. }
+                    | CanvasEvent::PaletteDragMoved(_)
+                    | CanvasEvent::PaletteDragEnded(_)
+                    | CanvasEvent::PaletteDragCanceled
+            ) {
                 return;
             }
             if let Some((cmd, args)) =
@@ -188,7 +240,18 @@ impl Editor {
         self.editor = Some((actor.id, editor));
     }
 
+    fn menu(&self) -> blockstitch_view::menus::MenuSetup {
+        blockstitch_view::menus::MenuSetup {
+            offer_clear: false,
+            can_paste: self.can_paste,
+            ..Default::default()
+        }
+    }
+
     fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
+        }
         if self.commands.send((cmd, args)).is_err() {
             self.error = Some("Editor stopped: reopen Blockloom".into());
             cx.notify();
@@ -288,9 +351,59 @@ impl Editor {
             .child(rows)
     }
 
+    fn open_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.game.is_some() {
+            return;
+        }
+        if self.state["runtime_available"] != true {
+            self.error = Some("Game runtime missing: launch the preview with run-game.sh".into());
+        } else {
+            let game = cx.new(|cx| game::Game::new(self.commands.clone(), &self.route, window, cx));
+            cx.subscribe(&game, |_, _, _: &game::HintChanged, cx| cx.notify())
+                .detach();
+            self.game = Some(game);
+            self.dirty.game = true;
+            self.request("show_game", json!({}), cx);
+        }
+        cx.notify();
+    }
+
+    fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state["project"].is_null() || self.modal.is_some() || cx.has_active_drag() {
+            return;
+        }
+        let Some(cmd) = shortcuts::action(&self.shortcuts, &event.keystroke) else {
+            return;
+        };
+        match cmd {
+            "editor.showCode" if self.game.is_some() => {
+                self.close_game(window, cx);
+                self.request("close_runtime", json!({}), cx);
+                cx.notify();
+            }
+            "stop_project" if self.state["running"] == true => self.request(cmd, json!({}), cx),
+            "step_project" if self.state["paused"] == true => self.request(cmd, json!({}), cx),
+            "run_project" if self.state["running"] != true && !event.is_held => {
+                self.open_game(window, cx);
+                if let Some(game) = &self.game {
+                    game.read(cx).focus.clone().focus(window, cx);
+                    self.request(cmd, json!({}), cx);
+                }
+            }
+            _ if self.game.is_some() => return,
+            "editor.showGame" => self.open_game(window, cx),
+            "undo" if self.state["can_undo"] == true => self.request(cmd, json!({}), cx),
+            "redo" if self.state["can_redo"] == true => self.request(cmd, json!({}), cx),
+            "save_project" | "close_project" if !event.is_held => self.request(cmd, json!({}), cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn close_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(game) = self.game.take() {
             game.update(cx, |game, _| game.clear_frame(window));
+            self.focus.focus(window, cx);
         }
     }
 
@@ -355,23 +468,26 @@ impl Editor {
                 .child(div().flex_1().min_h_0().child(game.clone()));
         }
         bar = bar.child(
-            self.button("Game")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.state["runtime_available"] != true {
-                        this.error = Some(
-                            "Game runtime missing: launch the preview with run-game.sh".into(),
-                        );
+            self.button("Actors")
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(sidebar::icon(
+                    kit,
+                    if self.sidebar_open {
+                        "chevron-left"
                     } else {
-                        let game = cx.new(|cx| {
-                            game::Game::new(this.commands.clone(), &this.route, window, cx)
-                        });
-                        cx.subscribe(&game, |_, _, _: &game::HintChanged, cx| cx.notify())
-                            .detach();
-                        this.game = Some(game);
-                        this.request("show_game", json!({}), cx);
-                    }
+                        "chevron-right"
+                    },
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar_open = !this.sidebar_open;
                     cx.notify();
                 })),
+        );
+        bar = bar.child(
+            self.button("Game")
+                .on_click(cx.listener(|this, _, window, cx| this.open_game(window, cx))),
         );
         for (label, cmd) in [("Undo", "undo"), ("Redo", "redo")] {
             if self.state[format!("can_{cmd}")] == true {
@@ -379,51 +495,18 @@ impl Editor {
             }
         }
         bar = bar.child(self.action("Save", "save_project", json!({}), cx));
-        let mut actors = div().id("actors").flex_1().overflow_y_scroll();
-        for (i, actor) in project["actors"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let id = actor["id"].clone();
-            let selected = self.state["selected_actor"] == id;
-            let hover = kit.c("hover");
-            actors = actors.child(
-                div()
-                    .id(i)
-                    .p_2()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(selected, |s| s.bg(kit.c("selection")))
-                    .hover(move |s| s.bg(hover))
-                    .truncate()
-                    .child(actor["name"].as_str().unwrap_or_default().to_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.request("select_actor", json!({"actorId": id}), cx)
-                    })),
-            );
-        }
-        let shape = if project["world"]["mode"] == "ThreeD" {
-            "Cuboid"
-        } else {
-            "Rect"
-        };
-        let sidebar = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .w(px(224.))
-            .bg(kit.c("panel"))
-            .child(
-                div()
-                    .px_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Actors"),
-            )
-            .child(actors)
-            .child(self.action("Add actor", "add_actor", json!({"shape": shape}), cx));
+        let sidebar = self
+            .actors
+            .clone()
+            .filter(|_| self.sidebar_open)
+            .map(|panel| {
+                panel.cached(
+                    StyleRefinement::default()
+                        .w(px(sidebar::WIDTH))
+                        .h_full()
+                        .flex_none(),
+                )
+            });
         div()
             .size_full()
             .flex()
@@ -431,7 +514,7 @@ impl Editor {
             .gap_px()
             .child(bar)
             .child(
-                div().flex().flex_1().min_h_0().child(sidebar).child(
+                div().flex().flex_1().min_h_0().children(sidebar).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -448,14 +531,60 @@ impl Render for Editor {
         if self.kit.dark != dark(window) {
             self.kit = Rc::new(Kit::new(cx, dark(window), None, vec![]));
             self.editor = None;
-            self.pending_sync = true;
+            self.actors = None;
+            self.dirty = updates::Dirty::all();
         }
-        if self.pending_sync {
-            self.pending_sync = false;
+        // Leave canvas edits pending while Game is open. A frame or a pointer
+        // lock change must not re-sync the actor panel or the hidden editor.
+        let sync_canvas = self.game.is_none() && self.dirty.canvas;
+        if self.dirty.actors || sync_canvas {
+            if self.state["project"].is_null() {
+                self.actors = None;
+                self.modal = None;
+            } else {
+                let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
+                if self.actors.is_none() || self.editor_3d != three_d && self.dirty.actors {
+                    let panel =
+                        cx.new(|cx| sidebar::Actors::new(self.kit.clone(), three_d, window, cx));
+                    cx.subscribe_in(
+                        &panel,
+                        window,
+                        |this, _, (cmd, args): &backend::Command, window, cx| {
+                            let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
+                            let name = || args["name"].as_str().unwrap_or_default().to_string();
+                            match *cmd {
+                                "remove_actor" => this.open_dialog(
+                                    dialogs::Action::DeleteActor(actor(), name()),
+                                    window,
+                                    cx,
+                                ),
+                                "rename_actor" => this.open_dialog(
+                                    dialogs::Action::RenameActor(actor(), name()),
+                                    window,
+                                    cx,
+                                ),
+                                _ => this.request(cmd, args.clone(), cx),
+                            }
+                        },
+                    )
+                    .detach();
+                    self.actors = Some(panel);
+                    self.dirty.actors = true;
+                }
+                if let Some(panel) = &self.actors {
+                    panel.update(cx, |panel, cx| {
+                        panel.sync(&self.state, self.dirty.actors, cx)
+                    });
+                }
+            }
+            self.dirty.actors = false;
+        }
+        if self.dirty.game || sync_canvas {
             if self.state["project"].is_null() {
                 self.close_game(window, cx);
             }
             if let Some(game) = &self.game {
+                self.dirty.game = false;
                 let port = self.state["preview_port"]
                     .as_u64()
                     .and_then(|n| u16::try_from(n).ok());
@@ -469,12 +598,24 @@ impl Render for Editor {
                     g.connect(port, window, cx);
                 });
             } else {
-                self.sync_actor(window, cx);
+                self.dirty.game = false;
+                if self.dirty.canvas {
+                    self.dirty.canvas = false;
+                    self.sync_actor(window, cx);
+                }
             }
         }
-        if let Some((_, editor)) = &self.editor {
+        if self.game.is_none()
+            && let Some((_, editor)) = &self.editor
+        {
             let size = window.viewport_size();
-            let width = (f64::from(size.width) - 224.).max(1.);
+            let width = (f64::from(size.width)
+                - if self.sidebar_open {
+                    f64::from(sidebar::WIDTH)
+                } else {
+                    0.
+                })
+            .max(1.);
             let height = (f64::from(size.height) - 47.).max(1.);
             let panel_width = (width * 0.42).clamp(190., 304.);
             let editor = editor.read(cx);
@@ -492,6 +633,8 @@ impl Render for Editor {
             });
         }
         let mut root = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::shortcut))
             .size_full()
             .flex()
             .flex_col()
@@ -522,6 +665,7 @@ impl Render for Editor {
             root.child(self.dashboard(cx))
         } else {
             root.child(self.project(cx))
+                .children(self.modal.as_ref().map(|m| m.view.clone()))
         }
     }
 }

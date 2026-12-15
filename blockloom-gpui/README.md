@@ -14,9 +14,15 @@ This workspace pins Rust 1.100 and standalone GPUI. The Qt workspace and
 its Blockstitch revision are unchanged. The backend and the canvas exchange
 JSON, so the two revisions of Blockstitch do not share Rust types.
 
-The preview uses the real project library and saves edits immediately.
+The preview uses the real project library. It saves after 1.5 seconds of
+inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
+
+Use Actors to hide or show the tree. Search by name or component to find
+actors inside collapsed branches. Drag onto the middle of a row to nest an
+actor, onto an edge to reorder it, or into empty space to return it to the
+top level. The selection controls rename, duplicate or delete an actor.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
 or a value slot. Drag a block back to the palette to remove it. Undo and
@@ -24,10 +30,16 @@ redo apply to these edits. Right-click a block to duplicate, delete, cut,
 copy or annotate it. Paste on the canvas of any actor in the same project.
 Closing the project clears the block clipboard.
 
+In Data, make a variable, list or dictionary for the current actor or
+share it with every actor. Use the checkboxes to show collection cards.
+The editor reads your saved keyboard shortcuts for undo, redo, save,
+close project, Game, Code, play, stop and step.
+
 Run `node export-palette.mjs` after changing the Qt block groups, defaults
 or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
 The Rust vocabulary supplies instruction fields and 3D restrictions.
-The preview omits plugin blocks and data creation dialogs.
+Built-in reporter verbs keep their palette labels on the canvas. Plugin
+blocks are still missing.
 
 ## Game view on Linux
 

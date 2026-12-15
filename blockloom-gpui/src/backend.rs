@@ -1,17 +1,14 @@
+use crate::updates::Message;
 use blockloom_app::{AppHandle, Backend, Event};
 use serde_json::{Value, json};
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 pub type Command = (&'static str, Value);
 pub struct Reply {
-    pub state: Result<Value, String>,
+    pub messages: Vec<Message>,
     pub can_paste: bool,
     pub error: Option<String>,
 }
@@ -64,35 +61,46 @@ pub fn start(
     let (commands, jobs) = mpsc::channel::<Command>();
     let (send, replies) = async_channel::unbounded();
     let worker = std::thread::spawn(move || {
-        let changed = Arc::new(AtomicBool::new(true));
-        let flag = changed.clone();
+        let (publish, incoming) = mpsc::channel();
         let handle = AppHandle::new(move |event| {
-            if matches!(event, Event::State(_)) {
-                flag.store(true, Ordering::Release);
+            if let Event::State(message) = event {
+                let _ = publish.send(message);
             }
         })
         .with_offscreen_preview();
         #[cfg(target_os = "linux")]
         let handle = handle.with_frame_sink(move |socket| _route.offer(socket));
         let backend = Backend::start(handle);
+        backend.save_when_idle(Duration::from_millis(1500));
         let mut error = None;
         let mut copied = None;
+        let mut can_paste = false;
+        let mut messages = Vec::new();
+        match backend
+            .frontend_state()
+            .and_then(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        {
+            Ok(first) => messages.push(first),
+            Err(e) => error = Some(e),
+        }
         let mut last_sync = Instant::now();
         loop {
-            if changed.swap(false, Ordering::AcqRel) || error.is_some() {
-                let state = backend
-                    .state_json()
-                    .and_then(|data| serde_json::from_str(&data).map_err(|e| e.to_string()));
-                if send
-                    .send_blocking(Reply {
-                        state,
-                        can_paste: copied.is_some(),
-                        error: error.take(),
-                    })
-                    .is_err()
-                {
-                    break;
+            // The publisher emits under the backend lock. Decode here so callbacks
+            // stay short and the UI never reparses the entire project after a drag.
+            for json in incoming.try_iter() {
+                match serde_json::from_str(&json) {
+                    Ok(message) => messages.push(message),
+                    Err(e) => error = Some(e.to_string()),
                 }
+            }
+            if !messages.is_empty() || can_paste != copied.is_some() || error.is_some() {
+                can_paste = copied.is_some();
+                // Drain edits queued before quit even if the window has already closed.
+                let _ = send.send_blocking(Reply {
+                    messages: std::mem::take(&mut messages),
+                    can_paste,
+                    error: error.take(),
+                });
             }
             if last_sync.elapsed() >= Duration::from_secs(3) {
                 let _ = backend.dispatch("sync_status", json!({}));
@@ -102,14 +110,153 @@ pub fn start(
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok((name, args)) => {
                     error = dispatch(&backend, &mut copied, name, args).err();
-                    if name != "preview_input" {
-                        changed.store(true, Ordering::Release);
-                    }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
+        if let Err(error) = backend.dispatch("close_project", json!({})) {
+            eprintln!("{error}");
+        }
         backend.shutdown();
     });
     (commands, replies, worker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::updates::Dirty;
+    use std::{env, process};
+
+    #[test]
+    fn ordered_edits_survive_closing_before_the_idle_save() {
+        const CHILD: &str = "BLOCKLOOM_EDIT_TEST";
+        if env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut child = process::Command::new(env::current_exe().unwrap());
+            child.env_clear();
+            for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SystemRoot"] {
+                if let Some(value) = env::var_os(key) {
+                    child.env(key, value);
+                }
+            }
+            let status = child
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .env("BLOCKLOOM_DATA_DIR", dir.path().join("data"))
+                .env(CHILD, "1")
+                .args([
+                    "--exact",
+                    "backend::tests::ordered_edits_survive_closing_before_the_idle_save",
+                    "--nocapture",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(dir.path().join("projects/Test/project.blockloom").is_file());
+            return;
+        }
+        let root = env::current_dir().unwrap();
+        assert_eq!(
+            blockloom_core::project::data_dir(),
+            root.join("data/blockloom")
+        );
+        let (send, replies, worker) = start(Default::default());
+        let mut state = Value::Null;
+        let read = |state: &mut Value| {
+            let reply = replies.recv_blocking().unwrap();
+            assert!(reply.error.is_none(), "{:?}", reply.error);
+            let mut dirty = Dirty::default();
+            for message in reply.messages {
+                dirty.apply(state, message);
+            }
+            dirty
+        };
+        read(&mut state);
+        let dispatch = |cmd, args, state: &mut Value| {
+            send.send((cmd, args)).unwrap();
+            read(state)
+        };
+        dispatch(
+            "create_project",
+            json!({"name":"Test","location":root.join("projects"),"mode":"TwoD"}),
+            &mut state,
+        );
+        let before = state["project"]["actors"].as_array().unwrap().len();
+        dispatch(
+            "add_actor",
+            json!({"name":"Ball","shape":"Circle"}),
+            &mut state,
+        );
+        let actor = state["selected_actor"].clone();
+        assert_eq!(
+            state["project"]["actors"].as_array().unwrap().len(),
+            before + 1
+        );
+        dispatch(
+            "add_strand",
+            json!({"x":10,"y":20,"instruction":{"type":"WhenStarted"}}),
+            &mut state,
+        );
+        let selected = crate::actor::selected_actor(&state).unwrap().unwrap();
+        let strand = &selected.document.strands[0]["id"];
+        let dirty = dispatch(
+            "move_strand",
+            json!({"strandId":strand,"x":123,"y":456}),
+            &mut state,
+        );
+        assert!(dirty.canvas && !dirty.actors);
+        assert_eq!(
+            crate::actor::selected_actor(&state)
+                .unwrap()
+                .unwrap()
+                .document
+                .strands[0]["x"],
+            123
+        );
+        dispatch("duplicate_actor", json!({"actorId":actor}), &mut state);
+        let copy = state["selected_actor"].clone();
+        assert_ne!(actor, copy);
+        dispatch("remove_actor", json!({"actorId":copy}), &mut state);
+        assert_eq!(
+            state["project"]["actors"].as_array().unwrap().len(),
+            before + 1
+        );
+        dispatch("select_actor", json!({"actorId":actor}), &mut state);
+        dispatch(
+            "create_list",
+            json!({"name":"inventory","scope":"global"}),
+            &mut state,
+        );
+        assert_eq!(
+            crate::actor::selected_actor(&state)
+                .unwrap()
+                .unwrap()
+                .document
+                .lists,
+            ["inventory"]
+        );
+        send.send((
+            "rename_actor",
+            json!({"actorId":actor,"name":"Player ball"}),
+        ))
+        .unwrap();
+        send.send(("quit", Value::Null)).unwrap();
+        drop(replies);
+        worker.join().unwrap();
+        let backend = Backend::start(AppHandle::new(|_| {}));
+        backend
+            .dispatch("open_project", json!({"path":root.join("projects/Test")}))
+            .unwrap();
+        let reopened: Value = serde_json::from_str(&backend.frontend_state().unwrap()).unwrap();
+        let ball = reopened["full"]["project"]["actors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == actor)
+            .unwrap();
+        assert_eq!(ball["name"], "Player ball");
+        assert_eq!(ball["strands"][0]["y"], 456);
+        backend.shutdown();
+    }
 }

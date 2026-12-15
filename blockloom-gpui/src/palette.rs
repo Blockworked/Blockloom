@@ -299,6 +299,12 @@ mod tests {
                 let real = &args["value"];
                 assert_eq!(real["op"], "Verb");
                 assert_eq!(real["args"][0]["value"], spec.name);
+                let stored = &registry.tagged_operators[verbs::OPERATOR][spec.name];
+                let draft = registry.operator(&name).unwrap();
+                assert_eq!(stored.result, draft.result);
+                assert_eq!(stored.prefix, draft.prefix);
+                assert_eq!(stored.infix, draft.infix);
+                assert_eq!(stored.suffix, draft.suffix);
                 assert_eq!(
                     &real["args"].as_array().unwrap()[1..],
                     value["args"].as_array().unwrap()

@@ -425,9 +425,13 @@ pub fn registry() -> Rc<Registry> {
                 }
             }
             verbs::Shape::Reporter { returns, .. } => {
+                let layout = verb_operator(spec, returns);
                 registry
-                    .operators
-                    .insert(name, verb_operator(spec, returns));
+                    .tagged_operators
+                    .entry(verbs::OPERATOR.into())
+                    .or_default()
+                    .insert(spec.name.into(), layout.clone());
+                registry.operators.insert(name, layout);
             }
         }
     }
