@@ -331,7 +331,7 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{GAP, HEADER, ShaderGraph, WIDTH, diagram, px};
     use blockloom_core::material::{EffectMode, GraphEffect, GraphNode as Node};
 
     fn check_layout(graph: &ShaderGraph) {

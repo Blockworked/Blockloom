@@ -403,7 +403,7 @@ impl Scripts {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Direction, destination, locate, model, replacement_edit};
 
     #[test]
     fn literal_search_wraps_in_both_directions_with_utf16_ranges() {

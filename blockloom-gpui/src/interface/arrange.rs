@@ -187,7 +187,7 @@ impl Designer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Arrange, Rc, Tree, UiDocument, UiEdit, group, hierarchy};
     use crate::interface::{UiAnchor, UiKind, create};
     use blockloom_core::ui::UiLength;
 
