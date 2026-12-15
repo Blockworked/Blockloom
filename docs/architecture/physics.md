@@ -44,8 +44,7 @@ migration into the editor, and an actor may not have both.
 - Migration (`migrate.rs`): `Scene::physics_migration_preview` shows what each legacy
   `Body` becomes (Rigidbody plus `FromLook` collider plus a stored legacy material,
   ids `{actor}-rigidbody`/`{actor}-collider`); `migrate_physics` applies it
-  idempotently. Only the preview is exposed (`physics-migration-preview`) because
-  the runtime cannot read the result yet.
+  idempotently. See Upgrade, samples and shipping below for the backup and undo path.
 - Commands (`blockloom-app/src/commands/physics.rs`): `add-collider`,
   `set-collider`, `remove-collider`, `fit-collider-to-look`, `set-rigidbody`,
   `remove-rigidbody`, `set-physics-profile`, `add|set|remove-physics-material`, and
@@ -53,9 +52,8 @@ migration into the editor, and an actor may not have both.
   `physics-migration-preview`. A refused edit leaves no undo step. The generic
   `add|set-actor-component` refuse these two components and point at the typed
   commands. The wire spelling is `{"kind": "Shape", "shape": {"kind": "Sphere", ...}}`.
-- Not yet: any UI (the inspector shows an empty card for these components) and
-  verified Unity defaults for the Blockloom-chosen values
-  (`DEFAULT_MAX_LINEAR_VELOCITY` and the sleep and solver defaults).
+- `DEFAULT_MAX_LINEAR_VELOCITY` and the sleep and solver defaults are Blockloom
+  choices. Their Unity equivalents remain unverified.
   Tests: `cargo test -p blockloom-core physics` (`tests/physics_gate.rs` holds the
   gate fixtures) and `cargo test -p blockloom-app --test physics`.
 
@@ -180,6 +178,20 @@ land on the same answers;
 installed a query reports an error and reads as a miss.
 
 ## Physics inspector
+
+The GPUI inspector (`blockloom-gpui/src/sidebar/inspector/physics.rs`) uses
+Blockstitch property forms for legacy Body, Rigidbody and collider cards. A card
+keeps its form while unrelated properties change, keyed by actor and component
+or collider ID. A single field edit updates a copy of the saved spec so hidden
+axes, project material references and collision masks survive the round trip.
+The app validates the result and returns the next snapshot through actor patches.
+
+Creators can add and remove a Rigidbody and multiple colliders, fit simple shapes
+to the look, or switch between following the look and authored primitives. GPUI
+leaves polygon, chain and mesh source data intact when editing other properties.
+Legacy Body actors keep their existing controls until the creator chooses
+**Upgrade physics** for the selected actor. Run the inspector tests with
+`cargo test -p blockloom --bin blockloom sidebar::inspector`.
 
 `RigidbodyForm.qml` and `ColliderForm.qml` are the cards for the two components
 (`InspectorPanel.qml` loads them; a collider is removed by id with `remove_collider`, the

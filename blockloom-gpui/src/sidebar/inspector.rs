@@ -1,4 +1,6 @@
 //! Authored values follow the selected actor, even when the tree is filtered.
+mod physics;
+
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
 use blockloom_core::scene::Placement;
 use blockstitch_view::controls::Check;
@@ -21,6 +23,7 @@ struct Selection {
     name: String,
     place: Placement,
     render: Option<RenderSettings>,
+    physics: Vec<physics::Part>,
 }
 
 impl Selection {
@@ -36,6 +39,7 @@ impl Selection {
             id: id.into(),
             name: actor["name"].as_str()?.into(),
             place: Placement::deserialize(&component("Place")?["placement"]).ok()?,
+            physics: components.iter().filter_map(physics::Part::read).collect(),
             render: component("Render").and_then(|c| RenderSettings::deserialize(c).ok()),
         })
     }
@@ -173,6 +177,8 @@ pub struct Inspector {
     selected: Option<Selection>,
     rows: Vec<InputRow>,
     visible: Entity<StitchControl>,
+    three_d: bool,
+    cards: std::collections::HashMap<String, physics::Card>,
 }
 
 const CAPTION: f64 = 84.;
@@ -261,6 +267,8 @@ impl Inspector {
         let inspector = Self {
             kit: kit.clone(),
             expanded: true,
+            three_d,
+            cards: Default::default(),
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -294,6 +302,7 @@ impl Inspector {
         }
         cx.notify();
         let previous = std::mem::replace(&mut self.selected, next);
+        self.sync_physics(previous.as_ref(), cx);
         let Some(actor) = &self.selected else { return };
         let same = previous.as_ref().filter(|old| old.id == actor.id);
         for (number, input) in self.rows.iter().flat_map(|row| &row.fields) {
@@ -452,12 +461,13 @@ impl Render for Inspector {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
             );
         }
-        panel.child(body)
+        panel.child(self.physics_controls(body, cx))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::physics::{self, Part};
     use super::{Command, Number::*, RenderSettings, Selection, Value, json, rows};
     use crate::{backend, updates::Dirty};
     use blockloom_app::{AppHandle, Backend, Event};
@@ -644,6 +654,40 @@ mod tests {
         );
         assert_eq!(dispatch(("undo", json!({}))).0, without);
 
+        // Repeated colliders are independent, including after removing and undoing one.
+        let (body, _) = dispatch(physics::add(&actor.id, false, false));
+        let spec = body
+            .physics
+            .iter()
+            .find(|p| matches!(p, Part::Rigidbody(_)))
+            .unwrap();
+        let form = spec.form(false);
+        let mut changed = form.value.clone();
+        changed["/constraints/freeze_rotation/2"] = true.into();
+        let (frozen, _) = dispatch(spec.command(&actor.id, &form.value, &changed).unwrap());
+        let Part::Rigidbody(spec) = &frozen.physics[0] else {
+            panic!()
+        };
+        assert_eq!(
+            spec["constraints"]["freeze_rotation"],
+            json!([false, false, true])
+        );
+        let (one, _) = dispatch(physics::add(&actor.id, false, true));
+        let (two, _) = dispatch(physics::add(&actor.id, false, true));
+        let last = two.physics.last().unwrap();
+        let form = last.form(false);
+        let mut changed = form.value.clone();
+        changed["shape"] = "Circle".into();
+        let (round, _) = dispatch(last.command(&actor.id, &form.value, &changed).unwrap());
+        assert_eq!(round.physics[1], one.physics[1]);
+        let Part::Collider(c) = &round.physics[2] else {
+            panic!()
+        };
+        assert_eq!(c["geometry"]["shape"]["kind"], "Circle");
+        assert_eq!(dispatch(round.physics[2].remove(&actor.id)).0, one);
+        assert_eq!(dispatch(("undo", json!({}))).0, round);
+        assert_eq!(dispatch(("redo", json!({}))).0, one);
+
         dispatch((
             "create_project",
             json!({"name":"Stage","mode":"ThreeD","location":root.join("projects")}),
@@ -660,6 +704,20 @@ mod tests {
         }
         assert_eq!(dispatch(("undo", json!({}))).0.place, initial);
         assert_eq!(dispatch(("redo", json!({}))).0, cube);
+        let (solid, _) = dispatch(physics::add(&cube.id, true, true));
+        let form = solid.physics[0].form(true);
+        let mut changed = form.value.clone();
+        changed["/geometry/shape/size/2"] = json!(4.);
+        let (thick, _) = dispatch(
+            solid.physics[0]
+                .command(&cube.id, &form.value, &changed)
+                .unwrap(),
+        );
+        let Part::Collider(c) = &thick.physics[0] else {
+            panic!()
+        };
+        assert_eq!(c["geometry"]["shape"]["size"], json!([1., 1., 4.]));
+        assert_eq!(dispatch(("undo", json!({}))).0, solid);
         backend.shutdown();
     }
 }
