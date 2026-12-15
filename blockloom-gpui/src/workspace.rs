@@ -40,6 +40,9 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub fn scene_popup_open(&self) -> bool {
+        self.scene_popup.is_some()
+    }
     pub fn editor_shown(&self) -> bool {
         matches!(self.tab, Tab::Code | Tab::Game)
     }
@@ -743,9 +746,7 @@ impl Editor {
             .children(self.error_row(cx))
             .child(row);
         if let Some(popup) = &self.workspace.scene_popup {
-            page = page
-                .child(popup.view())
-                .on_key_down(|_, _, cx| cx.stop_propagation());
+            page = page.child(popup.view());
         }
         // Keep servicing the runtime's frame socket while another tab has focus.
         if !self.workspace.game_shown()

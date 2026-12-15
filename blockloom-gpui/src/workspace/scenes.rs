@@ -257,7 +257,13 @@ impl Editor {
                             .child(frame::icon(&self.kit, "chevron-down", 14., "textDim"))
                             .hover(move |s| s.bg(hover))
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                                this.scene_menu(0, event.position(), window, cx)
+                                let y = frame::inset(window) + super::HEADER + super::TABS;
+                                this.scene_menu(
+                                    0,
+                                    point(event.position().x, px(y as f32)),
+                                    window,
+                                    cx,
+                                )
                             }))
                     }),
             ),

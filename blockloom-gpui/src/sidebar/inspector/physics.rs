@@ -55,7 +55,12 @@ impl Part {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn command(&self, actor: &str, before: &Value, after: &Value) -> Option<Command> {
+        self.edited(before, after).map(|part| part.save(actor))
+    }
+
+    fn edited(&self, before: &Value, after: &Value) -> Option<Self> {
         // Each property event carries one edit. Ignore a blur on a rounded display value.
         let (path, value) = after.as_object()?.iter().find(|(k, v)| {
             before[*k] != **v
@@ -117,14 +122,22 @@ impl Part {
             path => next[path] = value.clone(),
         }
         Some(match self {
-            Self::Body(_) => (
+            Self::Body(_) => Self::Body(next),
+            Self::Rigidbody(_) => Self::Rigidbody(next),
+            Self::Collider(_) => Self::Collider(next),
+        })
+    }
+
+    fn save(&self, actor: &str) -> Command {
+        match self {
+            Self::Body(next) => (
                 "set_actor_component",
                 json!({"actorId":actor,"name":"Body",
                 "component":{"component":"Body","physics":next}}),
             ),
-            Self::Rigidbody(_) => ("set_rigidbody", json!({"actorId":actor,"rigidbody":next})),
-            Self::Collider(_) => ("set_collider", json!({"collider":next})),
-        })
+            Self::Rigidbody(next) => ("set_rigidbody", json!({"actorId":actor,"rigidbody":next})),
+            Self::Collider(next) => ("set_collider", json!({"collider":next})),
+        }
     }
 }
 
@@ -527,8 +540,10 @@ impl Inspector {
                 )
             });
             let subscription = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
-                let Some(actor) = &this.selected else { return };
-                let Some(component) = actor.physics.iter().find(|part| {
+                let Some(actor) = &mut this.selected else {
+                    return;
+                };
+                let Some(component) = actor.physics.iter_mut().find(|part| {
                     this.cards
                         .get(part.key())
                         .is_some_and(|card| card.form == form)
@@ -536,11 +551,20 @@ impl Inspector {
                     return;
                 };
                 let PropertyEvent::Changed(after) = event;
-                if let Some(command) =
-                    component.command(&actor.id, &form.read(cx).form.value, after)
-                {
-                    cx.emit(command);
-                }
+                let Some(next) = component.edited(&form.read(cx).form.value, after) else {
+                    return;
+                };
+                // Enter resets the field from form.value on the next paint.
+                // Publish the edit before that paint so a subsequent blur cannot
+                // send the old value while the backend patch is in flight.
+                *component = next;
+                let updated = component.form(this.three_d);
+                form.update(cx, |view, cx| {
+                    view.form.fields = updated.fields;
+                    view.form.value = updated.value;
+                    cx.notify();
+                });
+                cx.emit(component.save(&actor.id));
             });
             self.cards.insert(
                 key,

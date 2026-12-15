@@ -139,6 +139,8 @@ impl Editor {
                             this.focus.focus(window, cx);
                         }
                         if let Some(error) = reply.error {
+                            // Restore any inspector edit the backend rejected.
+                            this.dirty.actors = true;
                             this.project_error(error, window, cx);
                         }
                         if this.can_paste != reply.can_paste {
@@ -371,7 +373,10 @@ impl Editor {
             self.dashboard_key(event, window, cx);
             return;
         }
+        // Let the platform deliver text input to the active scene field.
+        // Stopping key propagation on the popup also suppresses text commits.
         if self.modal.is_some()
+            || self.workspace.scene_popup_open()
             || cx.has_active_drag()
             || (self.workspace.editor_shown()
                 && self
