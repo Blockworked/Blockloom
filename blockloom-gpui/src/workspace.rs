@@ -1,4 +1,5 @@
 //! Shared editor chrome. Switching tabs keeps the same document and game session.
+mod brush;
 mod scenes;
 
 use crate::{Editor, frame, sidebar};
@@ -199,6 +200,8 @@ fn divider(kit: &Kit) -> Div {
 struct Scene {
     camera: bool,
     tool: Tool,
+    brush: blockloom_core::terrain::sculpt::Brush,
+    fields: Vec<Entity<blockstitch_gpui::controls::StitchControl>>,
     snap: bool,
     hide_grid: bool,
     local: bool,
@@ -210,13 +213,15 @@ enum Tool {
     Move,
     Rotate,
     Scale,
+    Brush,
 }
 
 impl Scene {
     fn settings(&self, three_d: bool) -> Value {
         json!({"view":{
             "enabled": !self.camera,
-            "tool": match self.tool { Tool::Move => "move", Tool::Rotate => "rotate", Tool::Scale => "scale" },
+            "tool": match self.tool { Tool::Move => "move", Tool::Rotate => "rotate", Tool::Scale => "scale", Tool::Brush if three_d => "brush", Tool::Brush => "move" },
+            "brush": self.brush,
             "local": three_d && self.local,
             "snap":self.snap, "show_grid":!self.hide_grid, "grid": if three_d {0.5} else {10.}
         }})
@@ -245,6 +250,7 @@ impl Editor {
         }
         let scene = &mut self.workspace.scene;
         match event.keystroke.key.as_str() {
+            "b" if self.state["project"]["world"]["mode"] == "ThreeD" => scene.tool = Tool::Brush,
             "w" => scene.tool = Tool::Move,
             "e" => scene.tool = Tool::Rotate,
             "r" => scene.tool = Tool::Scale,
@@ -573,7 +579,8 @@ impl Editor {
     fn scene_bar(&self, width: f64, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let scene = &self.workspace.scene;
-        let text = width >= 585.;
+        let three = self.state["project"]["world"]["mode"] == "ThreeD";
+        let text = width >= if three { 690. } else { 585. };
         let mut bar = div()
             .h(px(36.))
             .flex_none()
@@ -615,23 +622,32 @@ impl Editor {
                 }),
             ));
         }
-        if self.state["project"]["world"]["mode"] == "ThreeD" && width >= 280. {
+        if three {
+            bar = bar.child(button("Brush", "pencil", scene.tool == Tool::Brush, |s| {
+                s.tool = Tool::Brush
+            }));
+        }
+        if three && width >= 318. {
             bar = bar.child(button("Local", "move-3d", scene.local, |s| {
                 s.local = !s.local
             }));
         }
         bar.child(div().flex_1())
-            .child(button("Snap", "layout-grid", scene.snap, |s| {
-                s.snap = !s.snap
-            }))
+            .when(width >= if three { 266. } else { 234. }, |bar| {
+                bar.child(button("Snap", "layout-grid", scene.snap, |s| {
+                    s.snap = !s.snap
+                }))
+            })
             .child(button("Grid", "hash", !scene.hide_grid, |s| {
                 s.hide_grid = !s.hide_grid
             }))
-            .child(
-                tool(kit, "Frame selected", "crosshair", false, false).on_click(
-                    cx.listener(|this, _, _, cx| this.request("frame_selected", json!({}), cx)),
-                ),
-            )
+            .when(width >= if three { 234. } else { 202. }, |bar| {
+                bar.child(
+                    tool(kit, "Frame selected", "crosshair", false, false).on_click(
+                        cx.listener(|this, _, _, cx| this.request("frame_selected", json!({}), cx)),
+                    ),
+                )
+            })
     }
 
     fn code_pane(&self, layout: &Panels, cx: &Context<Self>) -> Div {
@@ -689,6 +705,7 @@ impl Editor {
             pane
         } else {
             pane.child(self.scene_bar(layout.game, cx))
+                .when(self.brush_active(), |pane| pane.child(self.brush_bar(cx)))
         };
         if let Some(hint) = game.read(cx).hint {
             pane = pane.child(
@@ -709,6 +726,7 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         self.sync_scene_popup(window, cx);
+        self.sync_brush(window, cx);
         let visible = self.workspace.game_shown()
             && self.modal.is_none()
             && self.workspace.scene_popup.is_none();
@@ -833,6 +851,37 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn brush_settings_round_trip_to_the_runtime_and_fall_back_in_2d() {
+        use blockloom_core::terrain::sculpt::{Brush, BrushOp, BrushTarget};
+        let scene = Scene {
+            tool: Tool::Brush,
+            brush: Brush {
+                op: BrushOp::Paint,
+                target: BrushTarget::Grass { layer: 2 },
+                radius: 21.,
+                strength: 0.3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let settings = scene.settings(true);
+        let view = &settings["view"];
+        assert_eq!(view["tool"], "brush");
+        assert_eq!(
+            serde_json::from_value::<Brush>(view["brush"].clone()).unwrap(),
+            scene.brush
+        );
+        assert_eq!(scene.settings(false)["view"]["tool"], "move");
+        #[cfg(target_os = "linux")]
+        {
+            let parsed: blockloom_protocol::SceneView =
+                serde_json::from_value(view.clone()).unwrap();
+            assert_eq!(parsed.tool, blockloom_protocol::SceneTool::Brush);
+            assert_eq!(parsed.brush, scene.brush);
+        }
+    }
+
     #[test]
     fn scene_tools_send_protocol_settings_in_scene_units() {
         let scene = Scene {
