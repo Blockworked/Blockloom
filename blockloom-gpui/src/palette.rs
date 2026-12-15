@@ -1,3 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod plugins;
+#[cfg(not(target_arch = "wasm32"))]
+pub use plugins::Plugins;
+
 use blockloom_core::{verbs, vocabulary::BLOCKS};
 use blockstitch_gpui::canvas::Document;
 use blockstitch_view::{

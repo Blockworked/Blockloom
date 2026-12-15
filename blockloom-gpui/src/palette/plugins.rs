@@ -1,0 +1,577 @@
+//! Active packages contribute schemas, never executable UI.
+use super::{Config, Kind, Operator, Registry, SectionSpec, result_name};
+use blockloom_core::value::PLUGIN_READ;
+use blockstitch_gpui::canvas::{CanvasEvent, Document};
+use blockstitch_view::{
+    layout::Context,
+    measure::Table,
+    palette::Category,
+    rows::{Piece, PieceIndex, Resolver, Row, Shape},
+    value_drag::{Location, value_at},
+};
+use serde_json::{Value, json};
+use std::{collections::HashMap, rc::Rc};
+
+pub struct Plugins {
+    source: Value,
+    registry: Rc<Registry>,
+    palette: Config,
+    reporters: HashMap<String, Reporter>,
+}
+
+// Blockstitch displays the arguments in label order. The runtime starts with
+// two text selectors and expects the remaining arguments in schema order.
+struct Reporter {
+    selectors: [Value; 2],
+    order: Vec<usize>,
+}
+
+fn default_arg(slot: &Value, hat: bool) -> Value {
+    let default = &slot["default"];
+    if hat {
+        return match default {
+            Value::Null => "".into(),
+            Value::String(_) => default.clone(),
+            _ => default.to_string().into(),
+        };
+    }
+    match slot["type"].as_str() {
+        Some("bool") => json!({"kind":"Bool"}),
+        Some("number" | "int") => {
+            let n = if default.is_number() {
+                default.clone()
+            } else if slot["min"].is_number() {
+                slot["min"].clone()
+            } else {
+                0.into()
+            };
+            json!({"kind":"Number","value":n})
+        }
+        Some("choice") => {
+            json!({"kind":"Text","value":default.as_str().or_else(|| slot["options"][0].as_str()).unwrap_or_default()})
+        }
+        _ => json!({"kind":"Text","value":default.as_str().unwrap_or_default()}),
+    }
+}
+
+fn row(hat: bool) -> Row {
+    Row {
+        shape: hat.then_some(Shape::Header),
+        icon: Some("plug-zap".into()),
+        ..Default::default()
+    }
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self::new(&Value::Null)
+    }
+}
+
+impl Plugins {
+    fn new(source: &Value) -> Self {
+        let mut plugins = Self {
+            source: source.clone(),
+            registry: crate::actor::registry(),
+            palette: Config::default(),
+            reporters: HashMap::new(),
+        };
+        let mut rows = HashMap::new();
+        for entry in source.as_array().into_iter().flatten() {
+            plugins.register(entry, &mut rows);
+        }
+        let registry = Rc::make_mut(&mut plugins.registry);
+        registry.rows.insert("WhenPlugin".into(), row(true));
+        registry.rows.insert("PluginBlock".into(), row(false));
+        let original = registry.resolver.take();
+        registry.resolver = Some(Resolver(Rc::new(move |ty, ins| {
+            let hat = match ty {
+                "WhenPlugin" => true,
+                "PluginBlock" => false,
+                _ => return original.as_ref().and_then(|resolve| (resolve.0)(ty, ins)),
+            };
+            let id = format!("{}/{}", ins["plugin"].as_str()?, ins["block"].as_str()?);
+            let reason = match rows.get(&id) {
+                Some((schema, n))
+                    if schema.shape.is_some() == hat
+                        && ins["args"].as_array().map_or(0, Vec::len) == *n =>
+                {
+                    return Some(schema.clone());
+                }
+                Some(_) => "schema changed",
+                None => "not installed",
+            };
+            let mut fallback = row(hat);
+            fallback.head.push(Piece::Label {
+                text: format!("{id} ({reason})"),
+            });
+            Some(fallback)
+        })));
+        plugins
+    }
+
+    pub fn sync(&mut self, blocks: &Value) -> bool {
+        if self.source == *blocks {
+            return false;
+        }
+        *self = Self::new(blocks);
+        true
+    }
+
+    pub fn registry(&self) -> Rc<Registry> {
+        self.registry.clone()
+    }
+
+    pub fn config(&self, registry: &Registry, doc: &Document, three_d: bool) -> Config {
+        let mut config = super::config(registry, doc, three_d);
+        let extra = &self.palette;
+        if !extra.sections.is_empty() {
+            config.app_categories.push(Category {
+                id: "plugins".into(),
+                name: "Plugins".into(),
+                icon: "plug-zap".into(),
+                after: None,
+            });
+            config.sections.extend_from_slice(&extra.sections);
+            config
+                .instruction_types
+                .extend_from_slice(&extra.instruction_types);
+            config.prefabs.extend(extra.prefabs.clone());
+            config
+                .extra_operators
+                .extend_from_slice(&extra.extra_operators);
+        }
+        config
+    }
+
+    fn register(&mut self, entry: &Value, rows: &mut HashMap<String, (Row, usize)>) -> Option<()> {
+        let plugin = entry["plugin"].as_str()?;
+        let schema = &entry["block"];
+        let block = schema["type_id"].as_str()?;
+        let category = schema["category"].as_str()?;
+        let prefix = match schema["kind"].as_str()? {
+            "hat" => "PluginHat",
+            "statement" => "Plugin",
+            "reporter" => PLUGIN_READ,
+            _ => return None,
+        };
+        let id = format!("{plugin}/{block}");
+        let key = format!("{prefix}:{id}");
+        let slots = schema["slots"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut words = Vec::new();
+        let mut order = Vec::new();
+        let mut rest = schema["label"].as_str()?;
+        while let Some((before, tail)) = rest.split_once('{') {
+            words.push(before.trim().to_owned());
+            let (name, after) = tail.split_once('}')?;
+            order.push(slots.iter().position(|s| s["name"] == name)?);
+            rest = after;
+        }
+        words.push(rest.trim().to_owned());
+        if !(0..slots.len()).all(|i| order.contains(&i)) {
+            return None;
+        }
+
+        let registry = Rc::make_mut(&mut self.registry);
+        if prefix == PLUGIN_READ {
+            // An argument can only be edited once. Give repeated placeholders
+            // one editable slot each, keeping all inputs in schema order.
+            if order.len() != slots.len() {
+                words = vec![block.replace('_', " ")];
+                order = (0..slots.len()).collect();
+            }
+            let result = match schema["returns"]["type"].as_str() {
+                Some("bool") => Kind::Bool,
+                Some("number" | "int") => Kind::Number,
+                _ => Kind::Text,
+            };
+            registry.operators.insert(
+                key.clone(),
+                Operator {
+                    prefix: words.remove(0),
+                    suffix: words.pop().unwrap_or_default(),
+                    infix: words,
+                    result,
+                    enum_arg: None,
+                    pick_arg: None,
+                    pick_op: None,
+                },
+            );
+            let args: Vec<_> = order
+                .iter()
+                .map(|&i| default_arg(&slots[i], false))
+                .collect();
+            self.palette
+                .extra_operators
+                .push(json!([key, result_name(result), args.len(), args]));
+            self.reporters.insert(
+                key.clone(),
+                Reporter {
+                    selectors: [
+                        json!({"kind":"Text","value":plugin}),
+                        json!({"kind":"Text","value":block}),
+                    ],
+                    order,
+                },
+            );
+        } else {
+            let hat = prefix == "PluginHat";
+            let mut draft = row(hat);
+            for (at, text) in words.into_iter().enumerate() {
+                if !text.is_empty() {
+                    draft.head.push(Piece::Label {
+                        text: if hat { text.to_uppercase() } else { text },
+                    });
+                }
+                let Some(&i) = order.get(at) else { break };
+                draft.head.push(if hat {
+                    Piece::Text {
+                        key: "args".into(),
+                        index: Some(PieceIndex::List(i)),
+                        placeholder: slots[i]["name"].as_str().map(String::from),
+                        min_width: None,
+                        max_width: None,
+                    }
+                } else {
+                    crate::actor::slot(
+                        &format!("PluginArg:{i}"),
+                        "args",
+                        slots[i]["type"] == "bool",
+                        Some(i),
+                    )
+                });
+            }
+            let args: Vec<_> = slots.iter().map(|s| default_arg(s, hat)).collect();
+            let mut prefab = json!({"plugin":plugin,"block":block,"args":args});
+            if hat {
+                prefab["event"] = schema["event"].as_str()?.into();
+            }
+            rows.insert(id, (draft.clone(), slots.len()));
+            registry.rows.insert(key.clone(), draft);
+            self.palette.instruction_types.push(key.clone());
+            self.palette.prefabs.insert(key.clone(), prefab);
+        }
+        let sections = &mut self.palette.sections;
+        if let Some(section) = sections.iter_mut().find(|s| s.title == category) {
+            section.items.push(key);
+        } else {
+            sections.push(SectionSpec {
+                category: "plugins".into(),
+                title: category.into(),
+                items: vec![key],
+                ..Default::default()
+            });
+        }
+        Some(())
+    }
+
+    pub fn prepare(&self, doc: &mut Document) {
+        if self.reporters.is_empty() {
+            return;
+        }
+        for strand in &mut doc.strands {
+            self.project(strand);
+        }
+        for floating in &mut doc.floating {
+            self.project(&mut floating.value);
+        }
+    }
+
+    fn project(&self, value: &mut Value) {
+        visit_children(value, |child| self.project(child));
+        if value["kind"] != "Op" || value["op"] != PLUGIN_READ {
+            return;
+        }
+        let Some(args) = value["args"].as_array() else {
+            return;
+        };
+        let [plugin, block, slots @ ..] = args.as_slice() else {
+            return;
+        };
+        let (Some(plugin), Some(block)) = (plugin["value"].as_str(), block["value"].as_str())
+        else {
+            return;
+        };
+        let key = format!("{PLUGIN_READ}:{plugin}/{block}");
+        let Some(reporter) = self.reporters.get(&key) else {
+            return;
+        };
+        if slots.len() != reporter.order.len() || args[..2] != reporter.selectors {
+            return;
+        }
+        let args = value["args"].as_array_mut().unwrap();
+        *args = reporter.order.iter().map(|i| args[i + 2].take()).collect();
+        value["op"] = key.into();
+    }
+
+    fn restore(&self, value: &mut Value) {
+        visit_children(value, |child| self.restore(child));
+        if value["kind"] != "Op" {
+            return;
+        }
+        let Some(reporter) = value["op"].as_str().and_then(|key| self.reporters.get(key)) else {
+            return;
+        };
+        let Some(args) = value["args"].as_array_mut() else {
+            return;
+        };
+        if args.len() != reporter.order.len() {
+            return;
+        }
+        let mut wire = Vec::from(reporter.selectors.clone());
+        wire.resize(args.len() + 2, Value::Null);
+        for (&i, arg) in reporter.order.iter().zip(args.drain(..)) {
+            wire[i + 2] = arg;
+        }
+        *args = wire;
+        value["op"] = PLUGIN_READ.into();
+    }
+
+    // An edit can cross several nested reporters, including both ends of a drag.
+    fn wire_path(&self, at: &mut Value, doc: &Document) -> Option<()> {
+        if at["path"].as_array().is_none_or(Vec::is_empty) {
+            return Some(());
+        }
+        let mut location = serde_json::from_value::<Location>(at.clone()).ok()?;
+        let path = match &mut location {
+            Location::Field { path, .. } | Location::Floating { path, .. } => std::mem::take(path),
+        };
+        let mut value = match &location {
+            Location::Floating { floating_id, .. } => {
+                &doc.floating.iter().find(|f| f.id == *floating_id)?.value
+            }
+            Location::Field { .. } => value_at(
+                &Context {
+                    registry: &self.registry,
+                    measure: &Table::default(),
+                    variables: &doc.variables,
+                    lists: &doc.lists,
+                    dicts: &[],
+                    definitions: &doc.definitions,
+                    origin: Default::default(),
+                    look: None,
+                    trail: Default::default(),
+                },
+                &doc.strands,
+                &location,
+            )?,
+        };
+        for (depth, i) in path.into_iter().enumerate() {
+            if let Some(reporter) = value["op"].as_str().and_then(|key| self.reporters.get(key)) {
+                at["path"][depth] = (reporter.order.get(i)? + 2).into();
+            }
+            value = value.get("args")?.get(i)?;
+        }
+        Some(())
+    }
+
+    pub fn command(&self, event: &CanvasEvent, doc: &Document) -> Option<crate::backend::Command> {
+        let (cmd, mut args) = crate::edits::command(event, doc)?;
+        if let Some(ins) = args.get_mut("instruction") {
+            match ins["type"].as_str() {
+                Some(ty) if ty.starts_with("Plugin:") => ins["type"] = "PluginBlock".into(),
+                Some(ty) if ty.starts_with("PluginHat:") => ins["type"] = "WhenPlugin".into(),
+                _ => {}
+            }
+        }
+        if !self.reporters.is_empty() {
+            for key in ["location", "from", "to"] {
+                if let Some(at) = args.get_mut(key) {
+                    self.wire_path(at, doc)?;
+                }
+            }
+            for key in ["instruction", "value"] {
+                if let Some(value) = args.get_mut(key) {
+                    self.restore(value);
+                }
+            }
+        }
+        Some((cmd, args))
+    }
+}
+
+fn visit_children(value: &mut Value, visit: impl FnMut(&mut Value)) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(visit),
+        Value::Object(fields) => fields.values_mut().for_each(visit),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blockloom_core::{blocks::Instruction, wire};
+    use blockstitch_view::{
+        comments::Floating,
+        palette::Palette,
+        palette_drag::Entry,
+        snap::Step,
+        value_drag::{InstructionAt, ValueEdit},
+    };
+
+    fn tally() -> Value {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../plugins/examples/tally/package/schemas/tally.json"
+        ))
+        .unwrap();
+        schema["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| json!({"plugin":"com.example.tally","block":block}))
+            .collect()
+    }
+
+    #[test]
+    fn tally_palette_drops_match_the_runtime_and_refresh_on_package_changes() {
+        let mut plugins = Plugins::default();
+        let mut blocks = tally();
+        assert!(plugins.sync(&blocks));
+        let registry = plugins.registry();
+        assert!(!plugins.sync(&blocks));
+        assert!(Rc::ptr_eq(&registry, &plugins.registry()));
+        let doc = Document::default();
+        let config = plugins.config(&registry, &doc, false);
+        let palette = Palette {
+            registry: &registry,
+            config: &config,
+        };
+        let sections = palette.resolved_sections();
+        let section = sections
+            .iter()
+            .find(|s| s.category == "plugins" && s.title == "Tally")
+            .unwrap();
+        assert_eq!(section.items.len(), 3);
+        for item in &section.items {
+            if item.name == "PluginRead:com.example.tally/count" {
+                let mut value = palette.operator_value(item.spec.as_ref().unwrap());
+                assert_eq!(value["args"][0]["value"], "score");
+                value["args"][0]["value"] = "coins".into();
+                let entry = Entry::Value {
+                    value: value.clone(),
+                    origin: None,
+                };
+                let (cmd, args) = plugins
+                    .command(&CanvasEvent::Palette(entry.add_at(10., 20., &[])), &doc)
+                    .unwrap();
+                assert_eq!(cmd, "create_floating_value");
+                let mut stored = args["value"].clone();
+                assert_eq!(stored["op"], PLUGIN_READ);
+                assert_eq!(stored["args"][0]["value"], "com.example.tally");
+                assert_eq!(stored["args"][1]["value"], "count");
+                assert_eq!(stored["args"][2]["value"], "coins");
+                serde_json::from_value::<blockloom_core::value::Value>(stored.clone()).unwrap();
+                plugins.project(&mut stored);
+                assert_eq!(stored, value);
+            } else {
+                let mut ins = palette.prefab(&item.name);
+                let hat = registry.is_header(&item.name);
+                if hat {
+                    assert_eq!(ins["event"], "changed");
+                    assert_eq!(ins["args"][0], "");
+                    ins["args"][0] = "coins".into();
+                } else {
+                    assert_eq!(ins["args"][0]["value"], 1);
+                    ins["args"][0]["value"] = 5.into();
+                }
+                let entry = Entry::of(&json!({"instruction":ins}), "new").unwrap();
+                let (cmd, args) = plugins
+                    .command(&CanvasEvent::Palette(entry.add_at(1., 2., &[])), &doc)
+                    .unwrap();
+                assert_eq!(cmd, "add_strand");
+                let stored = &args["instruction"];
+                let ty = if hat { "WhenPlugin" } else { "PluginBlock" };
+                assert_eq!(stored["type"], ty);
+                assert_eq!(stored["args"], ins["args"]);
+                assert_eq!(
+                    registry.row(&item.name).unwrap().head,
+                    registry.resolve(ty, stored).unwrap().head
+                );
+                assert_eq!(registry.is_header(ty), hat);
+                wire::from_wire::<Instruction>(stored.clone()).unwrap();
+            }
+        }
+        blocks[0]["block"]["slots"][0]["default"] = 7.into();
+        assert!(plugins.sync(&blocks));
+        assert_eq!(
+            plugins.palette.prefabs["Plugin:com.example.tally/add"]["args"][0]["value"],
+            7
+        );
+        assert!(plugins.sync(&json!([])));
+        assert!(plugins.palette.sections.is_empty());
+        let missing = plugins
+            .registry
+            .resolve(
+                "WhenPlugin",
+                &json!({"plugin":"com.example.tally","block":"changed"}),
+            )
+            .unwrap();
+        assert_eq!(missing.shape, Some(Shape::Header));
+        assert!(matches!(&missing.head[0], Piece::Label{text} if text.contains("not installed")));
+    }
+
+    #[test]
+    fn nested_reporters_restore_selector_arguments_and_remap_both_drag_paths() {
+        let mut blocks = tally();
+        blocks.as_array_mut().unwrap().push(json!({"plugin":"example","block":{
+            "kind":"reporter","type_id":"compare","label":"is {b} above {a}?","category":"Tally",
+            "slots":[{"name":"a","type":"int","min":3},{"name":"b","type":"int"}],
+            "returns":{"type":"bool"}
+        }}));
+        let plugins = Plugins::new(&blocks);
+        let key = "PluginRead:example/compare";
+        assert_eq!(plugins.registry.operator(key).unwrap().result, Kind::Bool);
+        let nested = json!({"kind":"Op","op":"PluginRead","args":[
+            {"kind":"Text","value":"com.example.tally"},{"kind":"Text","value":"count"},{"kind":"Text","value":"score"}
+        ]});
+        let outer = json!({"kind":"Op","op":"PluginRead","args":[
+            {"kind":"Text","value":"example"},{"kind":"Text","value":"compare"},{"kind":"Number","value":3},nested
+        ]});
+        let ins = json!({"type":"PluginBlock","plugin":"com.example.tally","block":"add","args":[outer,{"kind":"Text","value":"score"}]});
+        let mut doc = Document::default();
+        doc.strands.push(json!({"id":"s","instructions":[ins]}));
+        doc.floating.push(Floating {
+            id: "f".into(),
+            x: 1.,
+            y: 1.,
+            value: outer.clone(),
+            origin_block_id: None,
+        });
+        plugins.prepare(&mut doc);
+        let projected = &doc.strands[0]["instructions"][0];
+        assert_eq!(projected["args"][0]["op"], key);
+        assert_eq!(projected["args"][0]["args"][0]["args"][0]["value"], "score");
+        let step = Step {
+            index: 0,
+            slot: None,
+        };
+        let edit = CanvasEvent::InstructionEdited(InstructionAt {
+            strand: "s".into(),
+            path: vec![step.clone()],
+            instruction: projected.clone(),
+        });
+        assert_eq!(plugins.command(&edit, &doc).unwrap().1["instruction"], ins);
+        let from = Location::Field {
+            strand_id: "s".into(),
+            index: vec![step],
+            field_id: "PluginArg:0".into(),
+            path: vec![0, 0],
+        };
+        let to = Location::Floating {
+            floating_id: "f".into(),
+            path: vec![1],
+        };
+        let event = CanvasEvent::Value(ValueEdit::ValueMoveRequested {
+            from,
+            to: Some(to),
+            x: 0.,
+            y: 0.,
+            origin: String::new(),
+        });
+        let (cmd, args) = plugins.command(&event, &doc).unwrap();
+        assert_eq!(cmd, "move_value");
+        assert_eq!(args["from"]["path"], json!([3, 2]));
+        assert_eq!(args["to"]["path"], json!([2]));
+    }
+}

@@ -397,3 +397,83 @@ fn definition_edits_preserve_calls_branches_and_notes() {
         );
     });
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn plugin_hat_statement_and_nested_reporter_keep_their_wire_ids_after_reopen() {
+    isolated(|project| {
+        // Only the schema is needed to edit a script. Never load a plugin module.
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../plugins/examples/tally/package/schemas/tally.json"
+        ))
+        .unwrap();
+        let mut plugins = palette::Plugins::default();
+        let blocks = schema["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| json!({"plugin":"com.example.tally","block":block}))
+            .collect::<Value>();
+        plugins.sync(&blocks);
+        let registry = plugins.registry();
+        let config = plugins.config(&registry, &project.doc(), false);
+        let palette = Palette {
+            config: &config,
+            registry: &registry,
+        };
+        let apply = |event| {
+            let mut doc = project.doc();
+            plugins.prepare(&mut doc);
+            let (cmd, args) = plugins.command(&event, &doc).unwrap();
+            project.run(cmd, args)
+        };
+        let mut hat = palette.prefab("PluginHat:com.example.tally/changed");
+        hat["args"][0] = "points".into();
+        let stack = apply(CanvasEvent::Palette(PaletteEdit::AddStrand {
+            instruction: hat,
+            x: 20.,
+            y: 15.,
+            variable_to_create: None,
+        }));
+        let strand = stack.as_str().unwrap();
+        apply(CanvasEvent::Palette(PaletteEdit::InsertInstruction {
+            strand_id: strand.into(),
+            path: at(1),
+            instruction: palette.prefab("Plugin:com.example.tally/add"),
+            target_y: None,
+            variable_to_create: None,
+        }));
+        let slot = |path| Location::Field {
+            strand_id: strand.into(),
+            index: at(1),
+            field_id: "PluginArg:0".into(),
+            path,
+        };
+        apply(CanvasEvent::Palette(PaletteEdit::PutValue {
+            location: slot(vec![]),
+            value: palette.operator_value(&(
+                "PluginRead:com.example.tally/count".into(),
+                "number".into(),
+                1,
+            )),
+        }));
+        apply(CanvasEvent::Value(ValueEdit::ValueEdited {
+            location: slot(vec![0]),
+            text: "coins".into(),
+        }));
+        let doc = project.reopen();
+        let stack = doc.strands.iter().find(|s| s["id"] == stack).unwrap();
+        let hat = &stack["instructions"][0];
+        assert_eq!(hat["type"], "WhenPlugin");
+        assert_eq!(hat["args"][0], "points");
+        assert_eq!(hat["event"], "changed");
+        let statement = &stack["instructions"][1];
+        assert_eq!(statement["type"], "PluginBlock");
+        assert_eq!(statement["block"], "add");
+        let read = &statement["args"][0];
+        assert_eq!(read["op"], "PluginRead");
+        assert_eq!(read["args"][0]["value"], "com.example.tally");
+        assert_eq!(read["args"][1]["value"], "count");
+        assert_eq!(read["args"][2]["value"], "coins");
+    });
+}
