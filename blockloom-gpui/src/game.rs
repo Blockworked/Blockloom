@@ -129,6 +129,10 @@ impl Game {
         three_d: bool,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if self.capture.running && !running {
+            self.sync_touches(false);
+        }
         self.capture.set_mode(running, requested, three_d);
         self.sync_refresh(cx);
         cx.notify();
@@ -146,6 +150,8 @@ impl Game {
         if port == self.port {
             return;
         }
+        #[cfg(target_os = "linux")]
+        self.sync_touches(false);
         self.reader = None;
         self.port = port;
         self.drop_frame(window);
@@ -172,6 +178,8 @@ impl Game {
                             Ok(frame) => game.frame = Some(frame),
                             Err(e) => {
                                 game.release_lock();
+                                #[cfg(target_os = "linux")]
+                                game.sync_touches(false);
                                 game.bounds.set(Bounds::default());
                                 game.status = format!("{e}. Reconnecting…");
                             }
@@ -241,8 +249,28 @@ impl Game {
             .send(("preview_input", json!({"input":value})));
     }
 
+    #[cfg(target_os = "linux")]
+    fn sync_touches(&mut self, active: bool) -> bool {
+        let Some(crate::native::Native::Wayland(host)) = &mut self.native else {
+            return false;
+        };
+        let inputs = host.touches(active.then(|| self.bounds.get()));
+        let listening = host.listening_for_touch();
+        for input in inputs {
+            if std::env::var_os("BLOCKLOOM_GPUI_TRACE").is_some()
+                && let blockloom_protocol::PreviewInput::Touch { id, phase, .. } = &input
+            {
+                eprintln!("Game view: touch {id} {phase:?}");
+            }
+            self.input(json!(input));
+        }
+        listening
+    }
+
     fn focus_changed(&mut self, focused: bool) {
         if !focused {
+            #[cfg(target_os = "linux")]
+            self.sync_touches(false);
             self.release_lock();
             self.escape_consumed = false;
             self.held.fill(false);
@@ -406,6 +434,18 @@ impl Render for Game {
             }
         }
         #[cfg(target_os = "linux")]
+        if self.sync_touches(
+            self.capture.running
+                && !self.parked
+                && self.focus.is_focused(window)
+                && window.is_window_active()
+                && (self.frame.is_some() || (self.direct() && self.status.is_empty())),
+        ) && !self.direct()
+        {
+            // MJPEG may stop sending frames while paused. Service the guest queue.
+            window.request_animation_frame();
+        }
+        #[cfg(target_os = "linux")]
         if let Some(native) = &mut self.native
             && native.direct()
         {
@@ -426,6 +466,7 @@ impl Render for Game {
                 Ok(false) => {}
                 Err(e) => {
                     native.fallback();
+                    self.sync_touches(false);
                     self.bounds.set(Bounds::default());
                     // A child can exit after a successful import but before its
                     // first frame. Replace the listener before spawning another

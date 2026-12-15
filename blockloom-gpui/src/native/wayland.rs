@@ -1,4 +1,6 @@
 //! Present shared Vulkan images in a transparent-to-input Wayland subsurface.
+mod touch;
+
 use crate::ring::{Images, Route, Session};
 use anyhow::{Result, ensure};
 use gpui::{Bounds, Pixels, Window};
@@ -28,6 +30,7 @@ const FORMAT: u32 = u32::from_le_bytes(*b"XB24");
 #[derive(Default)]
 struct Events {
     has_pointer: bool,
+    touch: touch::Touch,
     modifiers: Vec<u64>,
     buffers: Vec<Option<wl_buffer::WlBuffer>>,
     failed: bool,
@@ -58,6 +61,10 @@ impl Dispatch<wl_seat::WlSeat, ()> for Events {
         } = e
         {
             s.has_pointer = caps.contains(wl_seat::Capability::Pointer);
+            s.touch.available = caps.contains(wl_seat::Capability::Touch);
+            if !s.touch.available {
+                s.touch.release();
+            }
         }
     }
 }
@@ -198,6 +205,7 @@ pub struct Native {
     events: Events,
     parent: wl_surface::WlSurface,
     plane: Option<Plane>,
+    seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     constraints: Option<constraints::ZwpPointerConstraintsV1>,
     manager: Option<manager::ZwpRelativePointerManagerV1>,
@@ -236,11 +244,10 @@ impl Native {
             .ok();
         let mut events = Events::default();
         queue.roundtrip(&mut events)?;
-        let pointer = seat.and_then(|seat| {
-            let pointer = events.has_pointer.then(|| seat.get_pointer(&q, ()));
-            seat.release();
-            pointer
-        });
+        let pointer = seat
+            .as_ref()
+            .filter(|_| events.has_pointer)
+            .map(|seat| seat.get_pointer(&q, ()));
 
         let plane = if let Some(dma) = &dma
             && !events.modifiers.is_empty()
@@ -282,6 +289,7 @@ impl Native {
             events,
             parent,
             plane,
+            seat,
             pointer,
             constraints,
             manager,
@@ -455,6 +463,10 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.unlock();
         self.fallback();
+        self.events.touch.release();
+        if let Some(seat) = self.seat.take() {
+            seat.release();
+        }
         if let Some(pointer) = self.pointer.take() {
             pointer.release();
         }
