@@ -175,6 +175,7 @@ impl Editor {
             }
         } else {
             self.close_problems();
+            self.assets = None;
             self.run_log = None;
             let panel = cx.new(|cx| Profiler::new(self.kit.clone(), &self.state, window, cx));
             cx.subscribe_in(

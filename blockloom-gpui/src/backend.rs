@@ -7,7 +7,13 @@ use std::{
 };
 
 pub type Command = (&'static str, Value);
+pub enum PanelReply {
+    Assets(u64, Result<Value, String>),
+    Plugins(u64, Result<Value, String>),
+}
+
 pub struct Reply {
+    pub panel: Option<PanelReply>,
     pub activate: bool,
     pub messages: Vec<Message>,
     pub can_paste: bool,
@@ -128,6 +134,7 @@ pub fn start(
         let mut device = None;
         let mut build = None;
         let mut problems = None;
+        let mut panel = None;
         // Target discovery invokes external compilers. Keep edits and quit responsive
         // if the dialog closes before a toolchain probe finishes. Only the newest
         // still-open dialog can use the result of a queued scan.
@@ -192,6 +199,7 @@ pub fn start(
                 || can_paste != copied.is_some()
                 || error.is_some()
                 || device.is_some()
+                || panel.is_some()
                 || problems.is_some()
                 || build.is_some()
             {
@@ -205,6 +213,7 @@ pub fn start(
                     device: device.take(),
                     build: build.take(),
                     problems: problems.take(),
+                    panel: panel.take(),
                 });
             }
             if last_sync.elapsed() >= Duration::from_secs(3) {
@@ -213,6 +222,24 @@ pub fn start(
             }
             match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok((name, mut args))
+                    if args.get("_assets").is_some() || args.get("_plugins").is_some() =>
+                {
+                    let assets = args.get("_assets").is_some();
+                    let key = if assets { "_assets" } else { "_plugins" };
+                    if let Some(token) = args
+                        .as_object_mut()
+                        .and_then(|args| args.remove(key))
+                        .and_then(|id| id.as_u64())
+                    {
+                        let result = backend.dispatch(name, args);
+                        panel = Some(if assets {
+                            PanelReply::Assets(token, result)
+                        } else {
+                            PanelReply::Plugins(token, result)
+                        });
+                    }
+                }
                 Ok(("read_problems", token)) => {
                     problems = Some((
                         token.as_u64().unwrap_or_default(),

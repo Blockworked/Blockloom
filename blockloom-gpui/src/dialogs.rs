@@ -73,6 +73,8 @@ pub struct Modal {
 
 pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
+    Plugins(Entity<crate::plugins::Plugins>),
+    #[cfg(not(target_arch = "wasm32"))]
     ProjectSettings,
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
@@ -236,6 +238,8 @@ impl Editor {
                 match (event, &modal.content) {
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Build(form)) if form.read(cx).busy() => {}
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Plugins(form)) if form.read(cx).applying() => {}
                     (DialogEvent::Button(1), Content::Form { .. }) => {
                         this.submit_dialog(window, cx)
                     }
@@ -449,6 +453,12 @@ impl Editor {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Modal {
+    pub(super) fn plugin_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Plugins(form) = &self.content {
+            form.update(cx, |form, cx| form.receive(token, result, cx));
+        }
+    }
+
     pub(super) fn build_reply(&self, reply: crate::build_game::Reply, cx: &mut App) {
         if let Content::Build(form) = &self.content {
             form.update(cx, |form, cx| form.receive(reply, cx));

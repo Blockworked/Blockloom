@@ -25,7 +25,14 @@ and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
 
-The Run log, Problems and Profiler panels are mutually exclusive.
+The Assets, Run log, Problems and Profiler panels are mutually exclusive.
+`src/assets.rs` requests listings on navigation and refresh. Search
+waits for 180 ms of idle time and uses the backend's project-wide
+file search. The list renders visible rows only. The plugin manager
+in `src/plugins.rs` previews package changes before submitting them.
+Both views match command replies by request ID so closing and reopening
+a view cannot apply an older result to the new view.
+
 `src/problems.rs` debounces checks and discards superseded replies.
 `src/profiler.rs` samples runtime status while visible and keeps a
 rolling window of 30 samples. Pausing the profiler leaves playback running.

@@ -4,12 +4,14 @@
 )]
 
 mod actor;
+mod assets;
 mod backend;
 mod build_game;
 mod commands;
 mod devices;
 mod dialogs;
 mod interface;
+mod plugins;
 mod problems;
 mod profiler;
 mod project_settings;
@@ -63,6 +65,7 @@ struct Editor {
     library: library::Library,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
+    assets: Option<Entity<assets::Assets>>,
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
     watching_metrics: bool,
@@ -142,6 +145,19 @@ impl Editor {
                         {
                             panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
                         }
+                        match reply.panel {
+                            Some(backend::PanelReply::Plugins(token, result)) => {
+                                if let Some(modal) = &this.modal {
+                                    modal.plugin_reply(token, result, cx);
+                                }
+                            }
+                            Some(backend::PanelReply::Assets(token, result)) => {
+                                if let Some(panel) = &this.assets {
+                                    panel.update(cx, |p, cx| p.receive(token, result, cx));
+                                }
+                            }
+                            None => {}
+                        }
                         if let Some(reply) = reply.build
                             && let Some(modal) = &this.modal
                         {
@@ -172,6 +188,7 @@ impl Editor {
                             this.editor = None;
                             this.actors = None;
                             this.dirty = updates::Dirty::all();
+                            this.assets = None;
                             this.run_log = None;
                             this.profiler = None;
                             this.close_problems();
@@ -223,6 +240,7 @@ impl Editor {
             library: Default::default(),
             route,
             game: None,
+            assets: None,
             run_log: None,
             profiler: None,
             watching_metrics: false,
@@ -445,6 +463,7 @@ impl Editor {
             self.close_problems();
             self.focus.focus(window, cx);
         } else {
+            self.assets = None;
             self.run_log = None;
             self.profiler = None;
             let panel = cx.new(|cx| Problems::new(self.kit.clone(), window, cx));
@@ -560,7 +579,9 @@ impl Render for Editor {
             self.actors = None;
             self.interface = Default::default();
             self.dirty = updates::Dirty::all();
-            if self.run_log.take().is_some() {
+            if self.assets.take().is_some() {
+                self.toggle_assets(window, cx);
+            } else if self.run_log.take().is_some() {
                 self.toggle_log(window, cx);
             } else if self.profiler.take().is_some() {
                 self.toggle_profiler(window, cx);
@@ -660,12 +681,15 @@ impl Render for Editor {
         if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
-            let log_height =
-                if self.run_log.is_some() || self.profiler.is_some() || self.problems.is_some() {
-                    run_log::height(window)
-                } else {
-                    0.
-                };
+            let log_height = if self.assets.is_some()
+                || self.run_log.is_some()
+                || self.profiler.is_some()
+                || self.problems.is_some()
+            {
+                run_log::height(window)
+            } else {
+                0.
+            };
             let error_height = if self.error.is_some() {
                 ERROR_HEIGHT
             } else {
@@ -729,6 +753,7 @@ impl Render for Editor {
                     .w_full()
                     .child(self.project(&layout, window, cx)),
             )
+            .children(self.assets.clone())
             .children(self.run_log.clone())
             .children(self.profiler.clone())
             .children(self.problems.clone())

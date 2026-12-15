@@ -15,6 +15,7 @@ case "$platform" in
 esac
 input=${PARITY_FAKE_INPUT:-$PWD/../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
 app="$bin/blockloom"
+export health="$PWD/plugins/examples/com.example.health"
 for file in "$input" "$app" "$bin/blockloom-runtime"; do
     [[ -x $file ]] || { echo "Build $file first" >&2; exit 1; }
 done
@@ -165,6 +166,29 @@ spectacle --background --nonotify --fullscreen --output "$out/physics.png"
 "$input" click 458 490 wait 250 click 865 380 press 29 key 30 release 29 text 64 wait 250
 spectacle --background --nonotify --fullscreen --output "$out/settings.png"
 "$input" click 1148 823 wait 600
+# Add a named action and bind the south button. Shift+semicolon types a colon.
+"$input" press 29 key 51 release 29 wait 500 click 462 524 wait 350 click 678 446 wait 350
+"$input" text Dash key 28 wait 350 text pad press 42 key 39 release 42 text south key 28 wait 400
+spectacle --background --nonotify --fullscreen --output "$out/input.png"
+"$input" click 1157 825 wait 650
+# Work inside assets, move a new file, then rename it from a search result.
+"$input" press 29 press 42 key 30 release 42 release 29 wait 430 click 337 787 wait 90 click 337 787 wait 420
+"$input" click 776 752 wait 330 text sprites key 28 wait 500 click 889 753 wait 390 text hello.txt key 28 wait 500
+"$input" move 320 851 wait 230 down wait 230 move 346 846 wait 135 move 343 817 wait 300 up wait 520
+"$input" click 1178 755 text hello wait 500 click 351 788 wait 270 click 1298 785 wait 340 text note.txt key 28 wait 450
+"$input" click 1160 752 press 29 key 30 release 29 text note.txt wait 500
+spectacle --background --nonotify --fullscreen --output "$out/assets.png"
+"$input" click 1337 751 wait 280
+# The declarative example stays inside the disposable project.
+cp -r "$health" projects/Bounce/health
+"$input" press 29 press 42 key 45 release 42 release 29 wait 440 click 600 320 wait 350
+"$input" click 587 424 text health wait 280 click 1016 820 wait 600
+spectacle --background --nonotify --fullscreen --output "$out/preview.png"
+! grep -q 'com.example.health' projects/Bounce/plugins.lock 2>/dev/null || exit 1
+"$input" click 1097 819 wait 750
+grep -q 'path:health' projects/Bounce/plugins.lock
+spectacle --background --nonotify --fullscreen --output "$out/plugins.png"
+"$input" click 1084 407 wait 520 click 1090 820 wait 770 click 1098 819 wait 400
 # Type in the focused scene field, submit, and switch back to the original.
 "$input" click 1141 242 wait 450 click 1130 365 wait 450 text cave key 28 wait 850
 spectacle --background --nonotify --fullscreen --output "$out/created-scene.png"
@@ -186,6 +210,14 @@ scene = json.loads(Path("projects/Bounce/assets/scenes/Scene 1.blockscene").read
 project = json.loads(Path("projects/Bounce/project.blockloom").read_text())
 if abs(project["settings"]["sound"]["master_volume"] - 0.64) > 1e-5:
     raise SystemExit("Project settings did not save the edited master volume")
+actions = project["settings"]["input"]["actions"]
+dash = next(a for a in actions if a["name"] == "Dash")
+if dash["bindings"] != [{"binding": "GamepadButton", "button": "south"}]:
+    raise SystemExit("The Dash binding did not survive closing the project")
+if not Path("projects/Bounce/assets/sprites/note.txt").is_file():
+    raise SystemExit("Moving and renaming the new file failed")
+if json.loads(Path("projects/Bounce/plugins.lock").read_text())["packages"]:
+    raise SystemExit("The example plugin is still installed")
 player = next(a for a in scene["actors"] if a["name"] == "Player")
 body = next(c for c in player["components"] if c["component"] == "Body")
 if body["physics"]["gravity_scale"] != 2:

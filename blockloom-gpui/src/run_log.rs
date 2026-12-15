@@ -121,6 +121,7 @@ impl Editor {
             }
         } else {
             self.close_problems();
+            self.assets = None;
             self.profiler = None;
             let view = cx.new(|cx| RunLog::new(self.kit.clone(), &self.state, window, cx));
             cx.subscribe_in(

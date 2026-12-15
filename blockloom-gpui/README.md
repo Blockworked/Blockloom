@@ -68,8 +68,27 @@ before saving a new binding.
 
 Open Project settings with Ctrl+, and search for a setting such as
 master volume or the startup scene. Apply saves the changes to the
-project and supports Undo. Use the command palette to export the
-project or Ctrl+O to import a `.blockloom` archive.
+project and supports Undo. Under Input actions, select a named action
+or create one. Enter a binding such as `space`, `mouse:left` or
+`gamepad:south` and press Enter. For Move or Look, choose the direction
+first. Apply the changes before starting the next play session.
+
+Use the command palette to export the project or Ctrl+O to import a
+`.blockloom` archive.
+
+Open Assets with Ctrl+Shift+A or the folder button beside the tabs.
+Double-click a folder or scene to open it. Search looks through the
+whole project. Select a row to copy its path, show it in the file
+manager, rename it or check references before deleting. Drag onto a
+folder, the up arrow or the root icon to move it. Clear the search
+to import files or create a folder, file or scene in the current folder.
+Refresh picks up changes from other programs.
+
+Open Plugins with Ctrl+Shift+X to inspect installed packages, check
+diagnostics or preview a package change. For a local plugin, choose
+Add plugin and select the folder containing `plugin.json`. Review
+its identity and permissions before installing. Only add plugins
+from sources you trust.
 
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
@@ -188,6 +207,8 @@ checks keyboard and pointer input, switches tabs, exercises split view,
 closes and reopens Game, and copies speech and project test results from
 the Run log. It checks the palette background with and without the actor
 tree. Before returning to the library, it edits an Interface button, changes
-actor gravity and creates a 3D scene. It checks the saved project on disk.
+actor gravity, binds a gamepad action, moves and renames an asset, and
+creates a 3D scene. It also previews, installs and removes the local
+Health example in the temporary project. It checks the saved files on disk.
 Run `tests/hub.sh` to check the separate Hub and editor processes. Each script lists
 the required tools and prints the directory containing the captures.

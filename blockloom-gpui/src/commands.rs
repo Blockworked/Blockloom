@@ -53,6 +53,8 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.showInterface", "Interface", "View", "layout-grid"),
     action("editor.showDevices", "Devices", "View", "smartphone"),
     action("editor.split", "Game beside the code", "View", "columns-2"),
+    action("editor.assets", "Assets", "View", "folder"),
+    action("editor.plugins", "Plugins…", "Project", "plug-zap"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),
@@ -114,6 +116,8 @@ impl Editor {
             "editor.projectSettings" => self.open_project_settings(window, cx),
             "editor.export" => self.export_project(cx),
             "editor.import" => self.import_project(cx),
+            "editor.assets" => self.toggle_assets(window, cx),
+            "editor.plugins" => self.open_plugins(window, cx),
             "editor.runLog" => self.toggle_log(window, cx),
             "editor.profiler" => self.toggle_profiler(window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
@@ -582,6 +586,8 @@ mod tests {
         };
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
+        assert_eq!(ids("ctrl+shift+a", false), ["editor.assets"]);
+        assert_eq!(ids("ctrl+shift+x", false), ["editor.plugins"]);
         assert_eq!(ids("diagnostics physics", false), ["physics_check"]);
         assert!(ids("xmlnothing", false).is_empty());
         assert!(!ids("", false).contains(&"undo"));

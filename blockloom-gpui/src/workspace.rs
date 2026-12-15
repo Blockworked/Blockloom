@@ -147,7 +147,7 @@ impl Render for Tip {
     }
 }
 
-fn tool(
+pub(super) fn tool(
     kit: &Rc<Kit>,
     label: &'static str,
     glyph: &str,
@@ -510,6 +510,12 @@ impl Editor {
                         cx.notify();
                     },
                 )),
+            );
+        }
+        if layout.width >= 970. {
+            row = row.child(
+                tool(kit, "Assets", "folder", self.assets.is_some(), false)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_assets(window, cx))),
             );
         }
         row = self.scene_selector(row, layout.width, cx);
