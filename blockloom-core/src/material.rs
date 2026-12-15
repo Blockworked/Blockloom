@@ -1981,9 +1981,9 @@ impl Tilemap {
                     tile as u32 % self.sheet_columns.max(1),
                     tile as u32 / self.sheet_columns.max(1),
                 );
-                // Bevy UVs start bottom-left; tileset rows start top-left.
-                let (u0, v0) = (tx as f32 / cols, 1.0 - (ty + 1) as f32 / rows);
-                let (u1, v1) = ((tx + 1) as f32 / cols, 1.0 - ty as f32 / rows);
+                // The bottom vertices sample the lower edge of this top-down sheet row.
+                let (u0, v0) = (tx as f32 / cols, (ty + 1) as f32 / rows);
+                let (u1, v1) = ((tx + 1) as f32 / cols, ty as f32 / rows);
                 let (x0, y0) = (gx as f32 * tw - w / 2.0, h / 2.0 - (gy + 1) as f32 * th);
                 let (x1, y1) = (x0 + tw, y0 + th);
                 let base = mesh.positions.len() as u32;
@@ -2368,14 +2368,39 @@ mod tests {
         assert_eq!(mesh.quads(), 3);
         assert_eq!(mesh.size, [64.0, 64.0]);
         // Tile 0 is the top-left sheet cell: u starts at 0, v near the top.
-        assert_eq!(mesh.uvs[0], [0.0, 0.75]);
-        assert_eq!(mesh.uvs[2], [0.25, 1.0]);
+        assert_eq!(mesh.uvs[0], [0.0, 0.25]);
+        assert_eq!(mesh.uvs[2], [0.25, 0.0]);
         // Quads are centered on the actor: first tile starts left and top.
         assert_eq!(mesh.positions[0], [-32.0, 0.0, 0.0]);
 
         map.resize(3, 1);
         assert_eq!(map.tile_at(0, 0), Some(0));
         assert_eq!(map.tile_at(2, 0), Some(-1));
+    }
+
+    #[test]
+    fn animated_tiles_sample_the_same_sheet_rows_as_the_picker() {
+        let map = Tilemap {
+            width: 1,
+            height: 1,
+            sheet_columns: 4,
+            sheet_rows: 4,
+            tiles: vec![3],
+            animations: vec![TileAnimation {
+                tile: 3,
+                frames: vec![3, 15],
+                fps: 1.,
+            }],
+            ..Tilemap::default()
+        };
+        for (time, top) in [(0., 0.), (1., 0.75)] {
+            let mesh = map.build_mesh_at(time);
+            for (position, uv) in mesh.positions.iter().zip(mesh.uvs) {
+                let u = if position[0] < 0. { 0.75 } else { 1. };
+                let v = if position[1] > 0. { top } else { top + 0.25 };
+                assert_eq!(uv, [u, v]);
+            }
+        }
     }
 
     #[test]
