@@ -38,6 +38,8 @@ pub struct Game {
     escape_consumed: bool,
     #[cfg(target_os = "linux")]
     native: Option<crate::native::Native>,
+    #[cfg(target_os = "linux")]
+    startup_retry: Option<crate::ring::Route>,
     capture: Capture,
     commands: Sender<Command>,
     pub focus: FocusHandle,
@@ -81,6 +83,8 @@ impl Game {
                 eprintln!("Game view: {e:#}, using MJPEG");
                 None
             }),
+            #[cfg(target_os = "linux")]
+            startup_retry: Some(_route.retry()),
             capture: Capture::default(),
             commands,
             focus,
@@ -345,13 +349,32 @@ impl Render for Game {
         {
             window.request_animation_frame();
             match native.present(self.bounds.get(), window.scale_factor()) {
-                Ok(true) => self.status.clear(),
+                Ok(true) => {
+                    self.startup_retry = None;
+                    self.status.clear();
+                }
                 Ok(false) => {}
                 Err(e) => {
-                    eprintln!("Game view: {e:#}, retrying with MJPEG");
                     native.fallback();
                     self.bounds.set(Bounds::default());
-                    self.status = "Starting compatibility preview…".into();
+                    // A child can exit after a successful import but before its
+                    // first frame. Replace the listener before spawning another
+                    // child so it cannot inherit the failed ring's slot state.
+                    if let Some(route) = self.startup_retry.take() {
+                        self.native = None;
+                        self.native =
+                            crate::native::Native::new(window, &route).unwrap_or_else(|err| {
+                                eprintln!("Game view: cannot reopen GPU preview: {err:#}");
+                                None
+                            });
+                    }
+                    if self.native.as_ref().is_some_and(|n| n.direct()) {
+                        eprintln!("Game view: {e:#}, restarting GPU preview");
+                        self.status = "Restarting GPU preview…".into();
+                    } else {
+                        eprintln!("Game view: {e:#}, retrying with MJPEG");
+                        self.status = "Starting compatibility preview…".into();
+                    }
                     let _ = self.commands.send(("close_runtime", json!({})));
                     let _ = self.commands.send(("show_game", json!({})));
                 }

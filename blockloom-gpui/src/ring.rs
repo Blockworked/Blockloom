@@ -1,4 +1,5 @@
 //! A slot belongs to the child until Finished, then to the viewer until GPU use ends.
+use anyhow::Context;
 use blockloom_protocol::frames::{FromView, FromWorld, read_frame, write_frame};
 use std::{
     io,
@@ -8,10 +9,22 @@ use std::{
 };
 
 #[derive(Default, Clone)]
-pub struct Route(Arc<Mutex<Option<mpsc::Sender<UnixStream>>>>);
+pub struct Route {
+    sink: Arc<Mutex<Option<mpsc::Sender<UnixStream>>>>,
+    prefer_linear: bool,
+}
 impl Route {
+    // Keep the backend's sender, but give the new viewer a fresh socket
+    // and avoid drawing into the same tiled format that just failed.
+    pub fn retry(&self) -> Self {
+        Self {
+            sink: self.sink.clone(),
+            prefer_linear: true,
+        }
+    }
+
     pub fn offer(&self, socket: UnixStream) -> bool {
-        self.0
+        self.sink
             .lock()
             .unwrap()
             .as_ref()
@@ -19,7 +32,7 @@ impl Route {
     }
     pub fn listen(&self) -> mpsc::Receiver<UnixStream> {
         let (tx, rx) = mpsc::channel();
-        *self.0.lock().unwrap() = Some(tx);
+        *self.sink.lock().unwrap() = Some(tx);
         rx
     }
 }
@@ -75,6 +88,8 @@ pub struct Session {
     sockets: mpsc::Receiver<UnixStream>,
     pub link: Option<Link>,
     since: Instant,
+    installed: bool,
+    prefer_linear: bool,
 }
 
 impl Session {
@@ -83,36 +98,55 @@ impl Session {
             sockets: route.listen(),
             link: None,
             since: Instant::now(),
+            installed: false,
+            prefer_linear: route.prefer_linear,
         }
     }
 
     pub fn poll(&mut self, modifiers: &[u64], shown: bool) -> anyhow::Result<Option<Images>> {
         if let Ok(socket) = self.sockets.try_recv() {
             anyhow::ensure!(self.link.is_none(), "runtime replaced its frame socket");
-            let tiled = modifiers.iter().copied().filter(|&m| m != 0).collect();
+            let tiled = if self.prefer_linear && modifiers.contains(&0) {
+                Vec::new()
+            } else {
+                modifiers.iter().copied().filter(|&m| m != 0).collect()
+            };
             self.link = Some(Link::start(socket, tiled)?);
             self.since = Instant::now();
         }
-        anyhow::ensure!(
-            shown || self.since.elapsed() < Duration::from_secs(12),
-            "no shared frame received"
-        );
-        let Some(link) = &self.link else {
-            return Ok(None);
-        };
-        link.tick();
-        match link.images.try_recv() {
-            Ok(images) => Ok(Some(images)),
-            Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("frame socket closed"),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
+        if let Some(link) = &self.link {
+            link.tick();
+            match link.images.try_recv() {
+                Ok(Ok(images)) => {
+                    self.installed = true;
+                    self.since = Instant::now();
+                    return Ok(Some(images));
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("frame reader stopped"),
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
+        // Bevy compiles 3D pipelines synchronously after installing the ring.
+        // Keep the short connection watchdog separate from cold shader startup.
+        let timeout = if self.installed { 45 } else { 12 };
+        anyhow::ensure!(
+            shown || self.since.elapsed() < Duration::from_secs(timeout),
+            "no {} within {timeout}s",
+            if self.installed {
+                "first GPU frame"
+            } else {
+                "frame buffers"
+            }
+        );
+        Ok(None)
     }
 }
 
 pub struct Link {
     socket: UnixStream,
     slots: Arc<Mutex<Slots>>,
-    pub images: mpsc::Receiver<Images>,
+    images: mpsc::Receiver<anyhow::Result<Images>>,
     pace: mpsc::SyncSender<()>,
 }
 
@@ -146,60 +180,9 @@ impl Link {
         std::thread::Builder::new()
             .name("preview-ring".into())
             .spawn(move || {
-                // A connection has a fixed-size ring. Reject replacements rather than reuse stale slots.
-                let mut installed = false;
-                while let Ok((msg, fds, _)) = read_frame::<FromWorld>(&mut stream) {
-                    let reply = match msg {
-                        FromWorld::Install {
-                            width,
-                            height,
-                            modifier,
-                            offsets,
-                            strides,
-                        } if !installed
-                            && (width, height) == (960, 720)
-                            && !fds.is_empty()
-                            && offsets.len() == fds.len()
-                            && strides.len() == fds.len() =>
-                        {
-                            installed = true;
-                            ring.lock().unwrap().owners = vec![Owner::Free; fds.len()];
-                            let planes = fds
-                                .into_iter()
-                                .zip(offsets)
-                                .zip(strides)
-                                .map(|((fd, o), s)| (fd, o, s))
-                                .collect();
-                            if tx
-                                .send(Images {
-                                    width,
-                                    height,
-                                    modifier,
-                                    planes,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            FromView::Installed { generation: 1 }
-                        }
-                        FromWorld::Claim { generation: 1 } => FromView::Claimed {
-                            index: ring.lock().unwrap().claim(),
-                        },
-                        FromWorld::Finished {
-                            generation: 1,
-                            index,
-                            ..
-                        } => {
-                            ring.lock().unwrap().finish(index);
-                            continue;
-                        }
-                        FromWorld::Clear if !installed => continue,
-                        _ => break,
-                    };
-                    if tell(reply).is_err() {
-                        break;
-                    }
+                let result = receive_ring(&mut stream, &ring, &tx, tell);
+                if let Err(e) = result {
+                    let _ = tx.send(Err(e));
                 }
             })?;
         Ok(Self {
@@ -219,6 +202,76 @@ impl Link {
         let _ = self.pace.try_send(());
     }
 }
+// Each connection owns one ring. A replacement must not reuse slots that
+// the compositor or an X11 fence still owns.
+fn receive_ring(
+    stream: &mut UnixStream,
+    ring: &Mutex<Slots>,
+    tx: &mpsc::Sender<anyhow::Result<Images>>,
+    tell: impl Fn(FromView) -> io::Result<()>,
+) -> anyhow::Result<()> {
+    let mut installed = false;
+    loop {
+        let (msg, fds, _) =
+            read_frame::<FromWorld>(stream).context("reading the runtime frame socket")?;
+        let reply = match msg {
+            FromWorld::Install {
+                width,
+                height,
+                modifier,
+                offsets,
+                strides,
+            } => {
+                anyhow::ensure!(!installed, "runtime replaced its GPU ring");
+                anyhow::ensure!(
+                    (width, height) == (960, 720)
+                        && !fds.is_empty()
+                        && offsets.len() == fds.len()
+                        && strides.len() == fds.len(),
+                    "invalid GPU ring ({width}x{height}, {} buffers)",
+                    fds.len()
+                );
+                installed = true;
+                ring.lock().unwrap().owners = vec![Owner::Free; fds.len()];
+                let planes = fds
+                    .into_iter()
+                    .zip(offsets)
+                    .zip(strides)
+                    .map(|((fd, o), s)| (fd, o, s))
+                    .collect();
+                if tx
+                    .send(Ok(Images {
+                        width,
+                        height,
+                        modifier,
+                        planes,
+                    }))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                FromView::Installed { generation: 1 }
+            }
+            FromWorld::Claim { generation: 1 } if installed => FromView::Claimed {
+                index: ring.lock().unwrap().claim(),
+            },
+            FromWorld::Finished {
+                generation: 1,
+                index,
+                ..
+            } if installed => {
+                ring.lock().unwrap().finish(index);
+                continue;
+            }
+            FromWorld::Clear if !installed => continue,
+            FromWorld::Clear => anyhow::bail!("runtime cleared its GPU buffers"),
+            FromWorld::Shm { .. } => anyhow::bail!("runtime switched to read-back frames"),
+            _ => anyhow::bail!("unknown frame generation"),
+        };
+        tell(reply).context("replying to the runtime frame socket")?;
+    }
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
@@ -278,6 +331,84 @@ mod tests {
     }
 
     #[test]
+    fn startup_retry_uses_a_new_connection_and_only_offers_supported_buffers() {
+        let route = Route::default();
+        let old = Session::new(&route);
+        for (modifiers, expected) in [(vec![0, 42], vec![]), (vec![42], vec![42])] {
+            let mut session = Session::new(&route.retry());
+            let (socket, mut child) = UnixStream::pair().unwrap();
+            child
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(route.offer(socket));
+            assert!(old.sockets.try_recv().is_err());
+            assert!(session.poll(&modifiers, false).unwrap().is_none());
+            let receive = |s: &mut UnixStream| read_frame::<FromView>(s).unwrap().0;
+            assert!(matches!(receive(&mut child), FromView::Viewport { .. }));
+            assert!(
+                matches!(receive(&mut child), FromView::Offer { modifiers, .. } if modifiers == expected)
+            );
+            assert!(matches!(receive(&mut child), FromView::Presented));
+            drop(child);
+            let error = session
+                .link
+                .as_ref()
+                .unwrap()
+                .images
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .err()
+                .unwrap();
+            assert!(error.is::<io::Error>());
+        }
+    }
+
+    #[test]
+    fn cold_shader_compilation_gets_a_separate_bounded_first_frame_timeout() {
+        use std::os::fd::AsRawFd;
+        let route = Route::default();
+        let mut session = Session::new(&route);
+        let (socket, mut child) = UnixStream::pair().unwrap();
+        child
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(route.offer(socket));
+        assert!(session.poll(&[42], false).unwrap().is_none());
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let install = FromWorld::Install {
+            width: 960,
+            height: 720,
+            modifier: 42,
+            offsets: vec![0],
+            strides: vec![3840],
+        };
+        write_frame(&mut child, &install, &[file.as_raw_fd()], &[]).unwrap();
+        while !matches!(
+            read_frame::<FromView>(&mut child).unwrap().0,
+            FromView::Installed { .. }
+        ) {}
+        // Even a late UI poll must consume the queued buffers before timing out.
+        session.since -= Duration::from_secs(13);
+        assert!(session.poll(&[], false).unwrap().is_some());
+        session.since -= Duration::from_secs(13);
+        assert!(session.poll(&[], false).is_ok());
+        session.since -= Duration::from_secs(33);
+        assert!(session.poll(&[], false).is_err());
+        assert!(session.poll(&[], true).is_ok());
+        write_frame(&mut child, &FromWorld::Clear, &[], &[]).unwrap();
+        let error = session
+            .link
+            .as_ref()
+            .unwrap()
+            .images
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("cleared its GPU buffers"));
+    }
+
+    #[test]
     fn socket_handshake_and_teardown() {
         use std::os::fd::AsRawFd;
         let route = Route::default();
@@ -311,7 +442,7 @@ mod tests {
             receive(&mut child),
             FromView::Installed { generation: 1 }
         ));
-        let images = link.images.try_recv().unwrap();
+        let images = link.images.try_recv().unwrap().unwrap();
         assert_eq!(images.planes.len(), 1);
         let claim = |s: &mut UnixStream| {
             write_frame(s, &FromWorld::Claim { generation: 1 }, &[], &[]).unwrap();

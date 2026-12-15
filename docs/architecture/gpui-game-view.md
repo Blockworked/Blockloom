@@ -27,10 +27,15 @@ Neither host reads pixels back to the CPU.
   drops the socket, EGL context and surface, then the X11 connection
   owning the child and colormap.
 
-When setup fails the child starts with an SDR MJPEG stream. A failed
-import, lost socket, failed swap or 12-second first-frame timeout
-switches to this stream by restarting the child, resetting any running
-simulation. Set `BLOCKLOOM_GPUI_MJPEG=1` to select it at launch.
+The viewer allows 12 seconds for buffer negotiation. Import starts a
+separate 45-second first-frame timeout because the embedded renderer
+compiles pipelines synchronously. A startup failure gets one fresh GPU
+session. When the display supports linear buffers, that attempt asks the
+runtime to copy the rendered frame into a linear dma-buf on the GPU.
+
+If the second attempt fails or a working connection breaks, the viewer
+restarts the child with SDR MJPEG. A restart resets the simulation.
+Set `BLOCKLOOM_GPUI_MJPEG=1` to select the stream at launch.
 The Qt host keeps its own frame exchange.
 
 For an X11 smoke test, use a GPU-backed X server with dma-buf import

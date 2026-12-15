@@ -82,6 +82,21 @@ fn cmsg_space() -> usize {
     unsafe { libc::CMSG_SPACE((MAX_FDS * size_of::<RawFd>()) as u32) as usize }
 }
 
+// Only retry the interrupted syscall. Replaying a whole frame after
+// a short read or write would duplicate its descriptors or lose framing.
+fn retry_interrupted(mut call: impl FnMut() -> isize) -> std::io::Result<usize> {
+    loop {
+        let n = call();
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 fn send_with_fds(socket: &UnixStream, header: &[u8; 8], fds: &[RawFd]) -> std::io::Result<()> {
     if fds.len() > MAX_FDS {
         return Err(std::io::Error::other("too many descriptors"));
@@ -107,15 +122,14 @@ fn send_with_fds(socket: &UnixStream, header: &[u8; 8], fds: &[RawFd]) -> std::i
             (*cmsg).cmsg_len = libc::CMSG_LEN(size as u32) as _;
             std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(cmsg).cast(), fds.len());
         }
-        libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_NOSIGNAL)
+        retry_interrupted(|| libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_NOSIGNAL))?
     };
     match sent {
-        n if n < 0 => Err(std::io::Error::last_os_error()),
-        n if n as usize == header.len() => Ok(()),
+        n if n == header.len() => Ok(()),
         // The descriptors went with the first byte; the rest is plain.
         n => {
             let mut rest = socket;
-            rest.write_all(&header[n as usize..])
+            rest.write_all(&header[n..])
         }
     }
 }
@@ -135,7 +149,9 @@ fn recv_with_fds(socket: &UnixStream, header: &mut [u8; 8]) -> std::io::Result<V
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
         msg.msg_controllen = control.len() as _;
-        let n = libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC);
+        let n = retry_interrupted(|| {
+            libc::recvmsg(socket.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC)
+        })?;
         if n > 0 {
             let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
             while !cmsg.is_null() {
@@ -153,11 +169,10 @@ fn recv_with_fds(socket: &UnixStream, header: &mut [u8; 8]) -> std::io::Result<V
         n
     };
     match received {
-        n if n < 0 => Err(std::io::Error::last_os_error()),
         0 => Err(std::io::ErrorKind::UnexpectedEof.into()),
         n => {
             let mut rest = socket;
-            rest.read_exact(&mut header[n as usize..])?;
+            rest.read_exact(&mut header[n..])?;
             Ok(fds)
         }
     }
