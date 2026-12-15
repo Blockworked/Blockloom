@@ -1,0 +1,242 @@
+//! Keep the registry's shape and visibility rules. Give fixed arrays named axes.
+use blockloom_core::{components::ActorComponent, registry, scene::Mode};
+use blockstitch_view::property_form::{PropertyForm, shown};
+use serde_json::{Value, json};
+
+pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Level",
+        &[
+            ("Room", "Room"),
+            ("Parallax", "Parallax"),
+            ("Camera", "Camera"),
+            ("Persist", "Persist across scenes"),
+        ],
+    ),
+    (
+        "Lighting and sound",
+        &[
+            ("Light2d", "2D light"),
+            ("Light", "Light"),
+            ("Volume", "Environment volume"),
+            ("Probe", "Light probe"),
+            ("SoundZone", "Sound zone"),
+        ],
+    ),
+    (
+        "Motion and effects",
+        &[
+            ("Water", "Water"),
+            ("Buoyancy", "Buoyancy"),
+            ("Conveyor", "Conveyor belt"),
+            ("Hazard", "Hurt volume"),
+            ("Emitter", "Particle emitter"),
+            ("Trail", "Trail"),
+            ("Fracture", "Fracture"),
+        ],
+    ),
+];
+
+pub(super) fn available(tag: &str, three: bool) -> bool {
+    match tag {
+        "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
+        "Light" | "Probe" | "Fracture" => three,
+        _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
+    }
+}
+
+pub(super) fn title(tag: &str) -> &'static str {
+    GROUPS
+        .iter()
+        .flat_map(|g| g.1)
+        .find(|entry| entry.0 == tag)
+        .unwrap()
+        .1
+}
+
+pub(super) struct Spec {
+    pub key: String,
+    fields: Vec<Value>,
+    axes: Vec<String>,
+}
+
+impl Spec {
+    pub fn new(tag: &str, three: bool) -> Self {
+        let mode = if three { Mode::ThreeD } else { Mode::TwoD };
+        let ty = registry::component_type(tag, mode).unwrap();
+        let Some(wrapper) = ty.fields.first() else {
+            return Self {
+                key: String::new(),
+                fields: vec![],
+                axes: vec![],
+            };
+        };
+        let field = json!(wrapper);
+        let mut fields = field["fields"].as_array().cloned().unwrap_or_default();
+        let key = wrapper.name.clone();
+        let mut axes = vec![];
+        adapt(&mut fields, &ty.default[&key], "", &mut axes);
+        fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
+        Self { key, fields, axes }
+    }
+
+    pub fn display(&self, component: &Value) -> Value {
+        let mut body = component[&self.key].clone();
+        for path in &self.axes {
+            if let Some(value) = body.pointer_mut(path)
+                && let Some(items) = value.as_array()
+            {
+                *value = Value::Object(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| (i.to_string(), v.clone()))
+                        .collect(),
+                );
+            }
+        }
+        body
+    }
+
+    pub fn form(&self, component: &Value) -> PropertyForm {
+        let mut form = PropertyForm::new(self.fields.clone(), self.display(component));
+        form.label_width = 92.;
+        form
+    }
+
+    pub fn record(&self, component: &Value, mut next: Value) -> Value {
+        for path in &self.axes {
+            if let Some(value) = next.pointer_mut(path)
+                && let Some(items) = value.as_object()
+            {
+                *value = Value::Array(
+                    (0..items.len())
+                        .map(|i| value[i.to_string()].clone())
+                        .collect(),
+                );
+            }
+        }
+        let mut record = component.clone();
+        record[&self.key] = next;
+        record
+    }
+}
+
+fn adapt(fields: &mut [Value], defaults: &Value, path: &str, axes: &mut Vec<String>) {
+    for field in fields {
+        let name = field["name"].as_str().unwrap_or_default().to_owned();
+        let value = &defaults[&name];
+        let path = format!("{path}/{name}");
+        match field["type"].as_str() {
+            Some("struct") => {
+                field["ui"]["advanced"] = true.into();
+                if let Some(children) = field["fields"].as_array_mut() {
+                    adapt(children, value, &path, axes);
+                }
+            }
+            Some("text")
+                if value
+                    .as_str()
+                    .is_some_and(|s| s.starts_with('#') && matches!(s.len(), 7 | 9)) =>
+            {
+                field["type"] = "color".into();
+            }
+            Some("list" | "vec3")
+                if value.as_array().is_some_and(|a| (2..=4).contains(&a.len()))
+                    && (field["type"] == "vec3"
+                        || field["max_len"].as_u64()
+                            == Some(value.as_array().unwrap().len() as u64)) =>
+            {
+                let mut parts = Vec::new();
+                for (i, v) in value.as_array().unwrap().iter().enumerate() {
+                    let mut part = if field["type"] == "vec3" {
+                        json!({"type":"number"})
+                    } else {
+                        field["item"].clone()
+                    };
+                    part["name"] = i.to_string().into();
+                    part["default"] = v.clone();
+                    part["ui"]["label"] = ["X", "Y", "Z", "W"][i].into();
+                    parts.push(part);
+                }
+                axes.push(path);
+                field["type"] = "struct".into();
+                field["fields"] = parts.into();
+                field["ui"]["advanced"] = false.into();
+            }
+            _ => {}
+        }
+    }
+}
+
+// A late blur must not overwrite a newer sibling field or recreate a removed component.
+pub(super) fn merge(current: &mut Value, before: &Value, after: &Value) -> Result<(), String> {
+    if before == after
+        || (before.is_number() && after.is_number() && shown(Some(before)) == shown(Some(after)))
+    {
+        return Ok(());
+    }
+    if let (Some(base), Some(next)) = (before.as_object(), after.as_object())
+        && base.keys().eq(next.keys())
+        && current.is_object()
+    {
+        for (key, value) in next {
+            if value != &base[key] {
+                merge(&mut current[key], &base[key], value)?;
+            }
+        }
+    } else if let (Some(base), Some(next), Some(live)) =
+        (before.as_array(), after.as_array(), current.as_array_mut())
+        && base.len() == next.len()
+        && live.len() == base.len()
+    {
+        for ((a, b), c) in base.iter().zip(next).zip(live) {
+            merge(c, a, b)?;
+        }
+    } else if current == before || current == after {
+        *current = after.clone();
+    } else {
+        return Err("Component changed: reopen its settings and try again".into());
+    }
+    Ok(())
+}
+
+pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
+    let mut component: ActorComponent = serde_json::from_value(record)
+        .map_err(|e| format!("Invalid component: check the edited field ({e})"))?;
+    use ActorComponent::*;
+    match &mut component {
+        Room { room } => room.normalize(),
+        Parallax { parallax } => parallax.normalize(),
+        Light2d { light2d } => light2d.normalize(),
+        Conveyor { conveyor } => conveyor.normalize(),
+        Hazard { hazard } => hazard.normalize(),
+        Water { water } => water.normalize(),
+        Buoyancy { buoyancy } => buoyancy.normalize(),
+        SoundZone { zone } => zone.normalize(),
+        Emitter { emitter } => emitter.normalize(),
+        Trail { trail } => trail.normalize(),
+        Volume { volume } => {
+            volume.weight = volume.weight.clamp(0., 1.);
+            volume.radius = volume.radius.max(0.01);
+            volume.blend_distance = volume.blend_distance.max(0.);
+            for half in &mut volume.half_extents {
+                *half = half.max(0.01);
+            }
+            volume.fog.normalize();
+            volume.wind.normalize();
+        }
+        Camera { camera } => {
+            camera.fov = camera.fov.clamp(1., 179.);
+            camera.distance = camera.distance.max(0.);
+        }
+        Probe { probe } => {
+            probe.falloff = probe.falloff.clamp(0., 1.);
+            probe.resolution = probe.face_resolution();
+            probe.grid = probe.bricks();
+            probe.intensity = probe.intensity.max(0.);
+        }
+        _ => {}
+    }
+    Ok(component)
+}

@@ -2,6 +2,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod appearance;
 #[cfg(not(target_arch = "wasm32"))]
+mod components;
+#[cfg(not(target_arch = "wasm32"))]
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 mod player;
@@ -194,6 +196,8 @@ pub struct Inspector {
     tiles: Option<tiles::Panel>,
     #[cfg(not(target_arch = "wasm32"))]
     appearance: Option<appearance::Panel>,
+    #[cfg(not(target_arch = "wasm32"))]
+    components: Option<components::Panel>,
 }
 
 const CAPTION: f64 = 84.;
@@ -292,6 +296,8 @@ impl Inspector {
             tiles: None,
             #[cfg(not(target_arch = "wasm32"))]
             appearance: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            components: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -323,6 +329,7 @@ impl Inspector {
         {
             self.sync_tilemap(state, cx);
             self.sync_appearance(state, cx);
+            self.sync_components(state, cx);
         }
         let next = Selection::read(state);
         if next == self.selected {
@@ -411,9 +418,15 @@ impl Render for Inspector {
                 this.expanded = !this.expanded;
                 cx.notify();
             }));
+        #[cfg(not(target_arch = "wasm32"))]
+        let header = self.component_header(header, cx);
         let panel = panel.child(header);
         if !self.expanded {
             return panel;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(components) = self.components.as_ref().filter(|p| p.open) {
+            return components.view(panel, self, cx);
         }
         let body = div()
             .id("inspector-fields")

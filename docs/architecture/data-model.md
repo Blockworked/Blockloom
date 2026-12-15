@@ -161,7 +161,8 @@ default is the container's `Default` where it has one, else its serde
 default.
 
 `blockloom-core/src/registry.rs` lists them: `COMPONENTS` (name, label,
-dimension, repeatable), `default_component(name, mode)`, the world settings
+dimension, repeatable), `default_component(name, mode)`, the single-component
+schema `component_type(name, mode)`, the world settings
 (`world_fields`), the project's game settings (`settings_fields`), `to_json(mode)` (what `type-registry` returns, ids blanked so
 it is stable) and checked writes (`set_component_property`,
 `set_world_property`, `set_settings_property`, paths like `light.beam.motes.count`). The app's

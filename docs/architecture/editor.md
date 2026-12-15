@@ -19,6 +19,13 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
+The native inspector in `src/sidebar/inspector/components.rs` loads one
+component schema on demand. Its property form maps fixed-size arrays to
+named axes. The worker checks the project, scene, selected actor and
+playback state, then merges only changed fields into the latest component.
+Conflicting edits fail without overwriting newer values. Each commit uses
+the backend's existing component commands and undo history.
+
 `src/commands.rs` routes both palette choices and keyboard actions.
 `src/shortcuts.rs` resolves the editor actions against the shared keymap
 and user overrides. The palette sends a fixed set of diagnostic queries

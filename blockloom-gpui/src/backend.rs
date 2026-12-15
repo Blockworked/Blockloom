@@ -52,6 +52,7 @@ pub(crate) fn dispatch(
         }
         "import_project_icon" => crate::project_settings::import_icon(backend, args)?,
         "edit_interface" => crate::interface::dispatch(backend, args)?,
+        "_gpui_component" => crate::sidebar::Inspector::edit_component(backend, args)?,
         "_gpui_appearance" => crate::sidebar::Inspector::edit_appearance(backend, args)?,
         "_gpui_tile_settings" => crate::sidebar::Inspector::edit_tiles(backend, args)?,
         "show_game" => {

@@ -277,6 +277,7 @@ impl Active {
 }
 
 pub(crate) struct Picker {
+    compact: bool,
     kit: Rc<Kit>,
     root: PathBuf,
     active: Option<Active>,
@@ -286,8 +287,16 @@ impl Picker {
     pub(crate) fn new(kit: Rc<Kit>, state: &Value) -> Self {
         Self {
             kit,
+            compact: false,
             root: text(&state["project_path"]).into(),
             active: None,
+        }
+    }
+
+    pub(crate) fn inspector(kit: Rc<Kit>, state: &Value) -> Self {
+        Self {
+            compact: true,
+            ..Self::new(kit, state)
         }
     }
 
@@ -327,7 +336,7 @@ impl Picker {
                 cx,
             );
             input.set_accessible_name(Some(placeholder), cx);
-            input.size = Some((158., 28.));
+            input.size = Some((if self.compact { 104. } else { 158. }, 28.));
             input
         });
         cx.subscribe_in(
@@ -398,7 +407,7 @@ impl Picker {
                         window,
                         cx,
                     );
-                    control.size = Some((136., 26.));
+                    control.size = Some((if self.compact { 116. } else { 136. }, 26.));
                     control.set_accessible_name(Some(CHANNELS[i].into()), cx);
                     control
                 });
@@ -573,15 +582,17 @@ impl Render for Picker {
         }
         let title = label_of(&active.field);
         head = head
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .truncate()
-                    .text_color(kit.c("textDim"))
-                    .child(title),
-            )
+            .when(!self.compact, |head| {
+                head.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_1()
+                        .truncate()
+                        .text_color(kit.c("textDim"))
+                        .child(title),
+                )
+            })
             .child(
                 crate::workspace::tool(kit, "Cancel", "x", false, false)
                     .on_click(cx.listener(|this, _, window, cx| this.close(None, window, cx))),

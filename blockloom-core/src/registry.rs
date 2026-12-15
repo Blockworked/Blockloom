@@ -199,27 +199,33 @@ pub(crate) fn component_fields(name: &str) -> Vec<FieldSchema> {
     }
 }
 
+/// Describe one component without materializing the whole editor catalog.
+pub fn component_type(name: &str, mode: Mode) -> Option<ComponentType> {
+    if !COMPONENTS.contains(&name) {
+        return None;
+    }
+    let default = default_component(name, mode)
+        .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    let mut fields = component_fields(name);
+    fill_field_defaults(&mut fields, &default);
+    for_mode(&mut fields, mode);
+    Some(ComponentType {
+        name: name.to_string(),
+        label: label(name).to_string(),
+        dimension: dimension(name),
+        repeatable: matches!(name, "Custom" | "Collider" | "Constraint" | "Script"),
+        special: matches!(name, "Collider" | "Script" | "Prefab"),
+        fields,
+        default,
+    })
+}
+
 /// Every built-in component kind for a `mode` world.
 pub fn component_types(mode: Mode) -> Vec<ComponentType> {
     COMPONENTS
         .iter()
-        .map(|name| {
-            let default = default_component(name, mode)
-                .map(|c| serde_json::to_value(c).unwrap_or(Value::Null))
-                .unwrap_or(Value::Null);
-            let mut fields = component_fields(name);
-            fill_field_defaults(&mut fields, &default);
-            for_mode(&mut fields, mode);
-            ComponentType {
-                name: name.to_string(),
-                label: label(name).to_string(),
-                dimension: dimension(name),
-                repeatable: matches!(*name, "Custom" | "Collider" | "Constraint" | "Script"),
-                special: matches!(*name, "Collider" | "Script" | "Prefab"),
-                fields,
-                default,
-            }
-        })
+        .filter_map(|name| component_type(name, mode))
         .collect()
 }
 

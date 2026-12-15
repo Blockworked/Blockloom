@@ -93,7 +93,12 @@ impl Dirty {
                 "plugins" if state["plugins"]["blocks"] != value["blocks"] => self.canvas = true,
                 "log" => self.log = true,
                 "status" => self.status = true,
-                "preview_port" | "running" | "pointer_locked" => self.game = true,
+                "running" => {
+                    self.game = true;
+                    // The inspector hides authoring controls during playback.
+                    self.actors |= state["running"] != value;
+                }
+                "preview_port" | "pointer_locked" => self.game = true,
                 _ => {}
             }
             state[key] = value;
@@ -101,6 +106,7 @@ impl Dirty {
         for (key, value) in patch.project.set {
             match key.as_str() {
                 "globals" | "global_lists" | "global_dicts" => self.canvas = true,
+                "active_scene" => self.actors = true,
                 "world" => {
                     if state["project"]["world"]["mode"] != value["mode"] {
                         *self = Self::all();
@@ -178,6 +184,18 @@ impl Dirty {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn start_and_stop_refresh_the_inspector_without_rebuilding_the_canvas() {
+        let mut state = json!({"running":false});
+        for (running, refresh) in [(true, true), (true, false), (false, true)] {
+            let mut dirty = Dirty::default();
+            let patch = json!({"patch":{"set":{"running":running}}});
+            dirty.apply(&mut state, serde_json::from_value(patch).unwrap());
+            assert_eq!(dirty.actors, refresh);
+            assert!(dirty.game && !dirty.canvas);
+        }
+    }
 
     #[test]
     fn live_log_and_clear_do_not_interrupt_the_editor_or_game() {

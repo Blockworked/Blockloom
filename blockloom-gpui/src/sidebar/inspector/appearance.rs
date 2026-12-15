@@ -5,7 +5,7 @@ use super::{Command, Inspector};
 use blockloom_app::Backend;
 use serde_json::{Value, json};
 
-fn selected(state: &Value) -> Option<(Value, &[Value])> {
+pub(super) fn selected(state: &Value) -> Option<(Value, &[Value])> {
     if state["running"] == true {
         return None;
     }
