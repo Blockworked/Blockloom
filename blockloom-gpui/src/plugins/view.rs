@@ -1,6 +1,6 @@
 use super::*;
 
-fn heading(value: impl Into<SharedString>) -> Div {
+pub(super) fn heading(value: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
@@ -226,6 +226,7 @@ impl Render for Plugins {
                 (Page::Add, "Add plugin"),
                 (Page::Diagnostics, "Diagnostics"),
                 (Page::Data, "Project data"),
+                (Page::New, "New plugin"),
             ] {
                 top = top.child(
                     frame::button(kit, name, false)
@@ -309,6 +310,7 @@ impl Render for Plugins {
         } else {
             body = match self.page {
                 Page::Data => self.data_view(body, cx),
+                Page::New => self.create_view(body, cx),
                 Page::Installed => self.installed(body,cx),
                 Page::Diagnostics => self.report(body),
                 Page::Add => body.child(heading("Package source"))
@@ -318,7 +320,10 @@ impl Render for Plugins {
                     .child(self.note("For archive:<zip>, git:<url>#<commit> or registry:<name>, enter the plugin ID below. Leave the source blank to search the project registries.",false))
                     .child(self.id.clone()),
             };
-            footer = footer.child(if self.page == Page::Add {
+            footer = footer.child(if self.page == Page::New {
+                frame::button(kit, "Create plugin", true)
+                    .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
+            } else if self.page == Page::Add {
                 frame::button(kit, "Preview", true)
                     .on_click(cx.listener(|this, _, _, cx| this.add(cx)))
             } else {
@@ -339,6 +344,7 @@ impl Render for Plugins {
                 Page::Installed => "plugins-installed",
                 Page::Data => "plugins-data",
                 Page::Add => "plugins-add",
+                Page::New => "plugins-new",
                 Page::Diagnostics => "plugins-diagnostics",
             }
         };

@@ -1,4 +1,5 @@
 //! Manage packages in the open project through the same transactions as Qt.
+mod create;
 mod model;
 mod records;
 #[cfg(test)]
@@ -34,6 +35,7 @@ enum Page {
     Installed,
     Data,
     Add,
+    New,
     Diagnostics,
 }
 
@@ -46,6 +48,7 @@ pub(crate) struct Plugins {
     kit: Rc<Kit>,
     folder: PathBuf,
     records: records::Records,
+    draft: create::Draft,
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
     page: Page,
@@ -156,6 +159,12 @@ impl Plugins {
             "Plugin ID for an archive, Git or registry source",
             width - 8.,
         );
+        let draft = create::Draft {
+            name: input("Plugin name", width - 8.),
+            id: input("Plugin ID, e.g. com.example.health", width - 8.),
+            parent: input("Parent folder", width - 110.),
+            template: create::Template::Declarative,
+        };
         for field in [&source, &id] {
             cx.subscribe(field, |this, _, event: &ControlEvent, cx| {
                 if matches!(event, ControlEvent::Accepted)
@@ -171,6 +180,7 @@ impl Plugins {
             kit,
             records: records::Records::new(width, cx),
             folder: PathBuf::from(text(&editor.state["project_path"])),
+            draft,
             source,
             id,
             page: Page::Installed,
@@ -190,6 +200,7 @@ impl Plugins {
             matches!(
                 request,
                 Request::Apply(_)
+                    | Request::Create(_)
                     | Request::Record(_)
                     | Request::Inspect {
                         confirm: Some(_),
@@ -278,6 +289,7 @@ impl Plugins {
                         cx.emit(Action::ShowData);
                     }
                 }
+                Request::Create(plugin) => self.created(plugin, &value, cx)?,
                 Request::Record(change) => {
                     self.message = change.message();
                     cx.emit(Action::ShowData);
@@ -317,11 +329,19 @@ impl Plugins {
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
+        let page = self.page;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose a plugin package folder".into()),
+            prompt: Some(
+                if page == Page::New {
+                    "Choose a parent folder"
+                } else {
+                    "Choose a plugin package folder"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |form, cx| {
             let result = picker
@@ -329,18 +349,24 @@ impl Plugins {
                 .map_err(|e| e.to_string())
                 .and_then(|v| v.map_err(|e| e.to_string()));
             let _ = form.update(cx, |this, cx| {
-                if this.page != Page::Add || this.review.is_some() || !this.pending.is_empty() {
+                if this.page != page || this.review.is_some() || !this.pending.is_empty() {
                     return;
                 }
                 match result {
                     Ok(Some(mut paths)) => {
                         if let Some(path) = paths.pop() {
                             if let Some(path) = path.to_str() {
-                                this.source.update(cx, |field, cx| field.set_text(path, cx));
-                                this.id.update(cx, |field, cx| field.set_text("", cx));
+                                if page == Page::New {
+                                    this.draft
+                                        .parent
+                                        .update(cx, |field, cx| field.set_text(path, cx));
+                                } else {
+                                    this.source.update(cx, |field, cx| field.set_text(path, cx));
+                                    this.id.update(cx, |field, cx| field.set_text("", cx));
+                                }
                                 this.error.clear();
                             } else {
-                                this.error = "Choose a package folder with a UTF-8 path.".into();
+                                this.error = "Choose a folder with a UTF-8 path.".into();
                             }
                         }
                     }
