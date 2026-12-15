@@ -1,7 +1,9 @@
 mod actor;
 mod backend;
 mod edits;
+mod palette;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
+use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 
 use blockstitch_gpui::{FONT_FAMILY, controls::Kit, load_fonts};
 use gpui::{prelude::*, *};
@@ -10,7 +12,8 @@ use std::{path::Path, rc::Rc, sync::mpsc::Sender};
 
 struct Editor {
     kit: Rc<Kit>,
-    canvas: Option<(String, Entity<StitchCanvas>)>,
+    editor: Option<(String, Entity<StitchEditor>)>,
+    pending_sync: bool,
     state: Value,
     error: Option<String>,
     commands: Sender<backend::Command>,
@@ -46,7 +49,7 @@ impl Editor {
                         match reply.state {
                             Ok(state) => {
                                 this.state = state;
-                                this.sync_actor(cx);
+                                this.pending_sync = true;
                             }
                             Err(error) => this.error = Some(error),
                         }
@@ -64,37 +67,58 @@ impl Editor {
         }
         Self {
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
-            canvas: None,
+            editor: None,
+            pending_sync: false,
             commands,
             state: Value::Null,
             error: None,
         }
     }
 
-    fn sync_actor(&mut self, cx: &mut Context<Self>) {
+    fn sync_actor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let actor = match actor::selected_actor(&self.state) {
             Ok(Some(actor)) => actor,
             result => {
-                self.canvas = None;
+                self.editor = None;
                 if let Err(err) = result {
                     self.error = Some(format!("{err:#}"));
                 }
                 return;
             }
         };
-        if let Some((id, canvas)) = &self.canvas
+        let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
+        if let Some((id, editor)) = &self.editor
             && *id == actor.id
         {
+            let editor = editor.read(cx);
+            let canvas = editor.canvas.clone();
+            let palette = editor.palette.clone();
+            let old = canvas.read(cx).document();
+            if old.variables != actor.document.variables
+                || old.definitions != actor.document.definitions
+                || old.list_editors != actor.document.list_editors
+                || old.dict_editors != actor.document.dict_editors
+            {
+                let config = palette::config(&canvas.read(cx).registry(), &actor.document, three_d);
+                palette.update(cx, |p, cx| {
+                    p.config = config;
+                    cx.notify();
+                });
+            }
             canvas.update(cx, |canvas, cx| {
                 canvas.set_document(actor.document);
                 cx.notify();
             });
             return;
         }
+        let registry = actor::registry();
+        let config = palette::config(&registry, &actor.document, three_d);
+        let palette =
+            cx.new(|cx| StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx));
         let canvas = cx.new(|cx| {
             let mut canvas = StitchCanvas::new(
                 self.kit.clone(),
-                actor::registry(),
+                registry,
                 actor.document,
                 (800., 600.),
                 (32., 32.),
@@ -103,9 +127,10 @@ impl Editor {
             canvas.accessible_name = Some(format!("{} blocks", actor.name));
             canvas
         });
-        cx.subscribe(&canvas, |this, source, event: &CanvasEvent, cx| {
+        let editor = cx.new(|cx| StitchEditor::new(self.kit.clone(), palette, canvas, cx));
+        cx.subscribe(&editor, |this, source, event: &CanvasEvent, cx| {
             if !this
-                .canvas
+                .editor
                 .as_ref()
                 .is_some_and(|(_, active)| *active == source)
             {
@@ -122,7 +147,7 @@ impl Editor {
             }
         })
         .detach();
-        self.canvas = Some((actor.id, canvas));
+        self.editor = Some((actor.id, editor));
     }
 
     fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
@@ -306,7 +331,7 @@ impl Editor {
                         .min_w_0()
                         .overflow_hidden()
                         .bg(kit.c("canvas"))
-                        .children(self.canvas.as_ref().map(|(_, canvas)| canvas.clone())),
+                        .children(self.editor.as_ref().map(|(_, editor)| editor.clone())),
                 ),
             )
     }
@@ -316,16 +341,30 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.kit.dark != dark(window) {
             self.kit = Rc::new(Kit::new(cx, dark(window), None, vec![]));
-            self.canvas = None;
-            self.sync_actor(cx);
+            self.editor = None;
+            self.pending_sync = true;
         }
-        if let Some((_, canvas)) = &self.canvas {
+        if self.pending_sync {
+            self.pending_sync = false;
+            self.sync_actor(window, cx);
+        }
+        if let Some((_, editor)) = &self.editor {
             let size = window.viewport_size();
+            let width = (f64::from(size.width) - 224.).max(1.);
+            let height = (f64::from(size.height) - 47.).max(1.);
+            let panel_width = (width * 0.42).clamp(190., 304.);
+            let editor = editor.read(cx);
+            let palette = editor.palette.clone();
+            let canvas = editor.canvas.clone();
+            palette.update(cx, |palette, cx| {
+                if (palette.state.width, palette.state.height) != (panel_width, height) {
+                    palette.state.width = panel_width;
+                    palette.state.height = height;
+                    cx.notify();
+                }
+            });
             canvas.update(cx, |canvas, _| {
-                canvas.set_size((
-                    (f64::from(size.width) - 224.).max(1.),
-                    (f64::from(size.height) - 47.).max(1.),
-                ))
+                canvas.set_size((width - panel_width, height))
             });
         }
         let mut root = div()

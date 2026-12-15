@@ -1,4 +1,5 @@
-use blockstitch_gpui::canvas::CanvasEvent;
+use blockstitch_gpui::canvas::{CanvasEvent, TrashEdit};
+use blockstitch_view::palette_drag::PaletteEdit;
 use blockstitch_view::{drag::Edit, value_drag::ValueEdit};
 use serde_json::json;
 
@@ -55,6 +56,54 @@ pub fn command(event: &CanvasEvent) -> Option<crate::backend::Command> {
             "move_floating_value",
             json!({"floatingId":floating,"x":x.round() as i32,"y":y.round() as i32}),
         ),
+        CanvasEvent::Palette(PaletteEdit::InsertInstruction {
+            strand_id,
+            path,
+            instruction,
+            target_y,
+            ..
+        }) => (
+            "add_instruction",
+            json!({"strandId":strand_id,"path":path,"instruction":instruction,
+                "targetY":target_y.map(|y| y.round() as i32)}),
+        ),
+        CanvasEvent::Palette(PaletteEdit::AddStrand {
+            x, y, instruction, ..
+        }) => (
+            "add_strand",
+            json!({"x":x.round() as i32,"y":y.round() as i32,
+                "instruction":instruction}),
+        ),
+        CanvasEvent::Palette(PaletteEdit::PutValue { location, value }) => {
+            ("put_value", json!({"location":location,"value":value}))
+        }
+        CanvasEvent::Palette(PaletteEdit::CreateFloatingValue {
+            x,
+            y,
+            value,
+            origin_block_id,
+        }) => (
+            "create_floating_value",
+            json!({"x":x.round() as i32,"y":y.round() as i32,
+                "value":value,"originBlockId":origin_block_id}),
+        ),
+        CanvasEvent::Trash(TrashEdit::RemoveStrand { strand_id }) => {
+            ("remove_strand", json!({"strandId":strand_id}))
+        }
+        CanvasEvent::Trash(TrashEdit::RemoveInstructions {
+            strand_id,
+            path,
+            count,
+        }) => (
+            "remove_instruction",
+            json!({"strandId":strand_id,"path":path,"count":count}),
+        ),
+        CanvasEvent::Trash(TrashEdit::TakeValue { location }) => {
+            ("take_value", json!({"location":location}))
+        }
+        CanvasEvent::Trash(TrashEdit::RemoveFloatingValue { floating_id }) => {
+            ("remove_floating_value", json!({"floatingId":floating_id}))
+        }
         _ => return None,
     })
 }

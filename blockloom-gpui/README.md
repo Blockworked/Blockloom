@@ -18,8 +18,15 @@ The preview uses the real project library and saves edits immediately.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
 
-The first editor supports actor selection and creation, strand dragging,
-value edits, undo, redo and save. Labels come from the Rust vocabulary.
-Palette insertion, full menus, inspectors, custom pickers and the embedded
+Select an actor, search for blocks, then drag one onto the canvas, a stack
+or a value slot. Drag a block back to the palette to remove it. Undo and
+redo apply to these edits.
+
+Run `node export-palette.mjs` after changing the Qt block groups, defaults
+or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
+The Rust vocabulary supplies instruction fields and 3D restrictions.
+The preview omits plugin blocks and data creation dialogs.
+
+Full menus, inspectors, custom pickers and the embedded
 Game view are still pending. See the [Game view study](../docs/architecture/gpui-game-view.md)
 for the rendering experiments.

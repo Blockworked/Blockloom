@@ -132,7 +132,7 @@ pub fn registry() -> Rc<Registry> {
     for descriptor in blockloom_core::value::host_operator_descriptors() {
         registry.operators.insert(
             descriptor.op,
-            Operator {
+            crate::palette::reporter(&descriptor.kind).unwrap_or_else(|| Operator {
                 prefix: words(&descriptor.kind),
                 infix: Vec::new(),
                 suffix: String::new(),
@@ -140,7 +140,7 @@ pub fn registry() -> Rc<Registry> {
                 enum_arg: None,
                 pick_arg: None,
                 pick_op: None,
-            },
+            }),
         );
     }
     for spec in BLOCKS {
