@@ -23,9 +23,9 @@ serde_json = "1"
 wasm-bindgen = "=0.2.128"
 web-time = "1"
 web-sys = { version = "0.3", features = ["Window", "Storage"] }
-blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "48075732dc6e3f11e0e260e8b9e5b7eec12f5785" }
-blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "48075732dc6e3f11e0e260e8b9e5b7eec12f5785" }
-blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "48075732dc6e3f11e0e260e8b9e5b7eec12f5785" }
+blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "523e82853b325be1c570d517d02cb98a67b80984" }
+blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "523e82853b325be1c570d517d02cb98a67b80984" }
+blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "523e82853b325be1c570d517d02cb98a67b80984" }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", default-features = false }
 document-core = { package = "blockstitch-core", git = "https://github.com/Blockworked/blockstitch", rev = "efc9544a72c0597a974fa6724cf5ae68733f4037" }

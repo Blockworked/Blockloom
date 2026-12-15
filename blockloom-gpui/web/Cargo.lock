@@ -861,7 +861,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "blockloom-core",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=48075732dc6e3f11e0e260e8b9e5b7eec12f5785)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=efc9544a72c0597a974fa6724cf5ae68733f4037)",
  "blockstitch-gpui",
  "blockstitch-view",
@@ -877,7 +877,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=48075732dc6e3f11e0e260e8b9e5b7eec12f5785#48075732dc6e3f11e0e260e8b9e5b7eec12f5785"
+source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
 dependencies = [
  "chrono",
  "rand 0.10.3",
@@ -901,11 +901,11 @@ dependencies = [
 [[package]]
 name = "blockstitch-gpui"
 version = "0.0.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=48075732dc6e3f11e0e260e8b9e5b7eec12f5785#48075732dc6e3f11e0e260e8b9e5b7eec12f5785"
+source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
 dependencies = [
  "accesskit",
  "anyhow",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=48075732dc6e3f11e0e260e8b9e5b7eec12f5785)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
  "blockstitch-view",
  "gpui",
  "gpui_platform",
@@ -917,7 +917,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-view"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=48075732dc6e3f11e0e260e8b9e5b7eec12f5785#48075732dc6e3f11e0e260e8b9e5b7eec12f5785"
+source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
 dependencies = [
  "serde",
  "serde_json",
