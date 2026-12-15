@@ -1,5 +1,7 @@
 //! Authored values follow the selected actor, even when the tree is filtered.
 #[cfg(not(target_arch = "wasm32"))]
+mod appearance;
+#[cfg(not(target_arch = "wasm32"))]
 mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 mod player;
@@ -190,6 +192,8 @@ pub struct Inspector {
     setup: Option<player::Setup>,
     #[cfg(not(target_arch = "wasm32"))]
     tiles: Option<tiles::Panel>,
+    #[cfg(not(target_arch = "wasm32"))]
+    appearance: Option<appearance::Panel>,
 }
 
 const CAPTION: f64 = 84.;
@@ -286,6 +290,8 @@ impl Inspector {
             setup: None,
             #[cfg(not(target_arch = "wasm32"))]
             tiles: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            appearance: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -314,7 +320,10 @@ impl Inspector {
 
     pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.sync_tilemap(state, cx);
+        {
+            self.sync_tilemap(state, cx);
+            self.sync_appearance(state, cx);
+        }
         let next = Selection::read(state);
         if next == self.selected {
             return;
@@ -466,7 +475,15 @@ impl Render for Inspector {
             }
         }
         if actor.render.is_some() {
-            body = body.child(div().flex_none().child(self.visible.clone()));
+            let row = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(self.visible.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            let row = row.children(self.appearance_toggle(cx));
+            body = body.child(row);
         } else {
             let command = actor.add_render();
             body = body.child(
@@ -487,6 +504,8 @@ impl Render for Inspector {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.appearance_controls(body, actor.render.is_none(), cx);
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.physics_controls(self.player_controls(body, cx), cx);
         #[cfg(not(target_arch = "wasm32"))]
