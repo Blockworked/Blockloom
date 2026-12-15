@@ -1,7 +1,9 @@
-//! Project actions that need an actor or collection name.
-use crate::{Editor, backend::Command};
+//! Actor and data actions, custom block definitions and canvas details.
+use crate::{Editor, backend::Command, edits::blocks};
 use blockstitch_gpui::{
+    canvas::CanvasEvent,
     controls::{ControlEvent, StitchControl},
+    definition::{DefinitionEvent, StitchDefinition},
     palette::PaletteEvent,
     popups::{DialogEvent, StitchDialog},
 };
@@ -10,7 +12,7 @@ use blockstitch_view::{
     popups::Dialog,
 };
 use gpui::{prelude::*, *};
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub enum Action {
     Create(&'static str),
@@ -65,8 +67,36 @@ impl Render for Body {
 
 pub struct Modal {
     pub view: Entity<StitchDialog>,
-    body: Entity<Body>,
-    action: Action,
+    content: Content,
+}
+
+enum Content {
+    Form { body: Entity<Body>, action: Action },
+    Definition(Entity<StitchDefinition>),
+    Details(Option<Value>),
+}
+
+impl Render for blocks::Details {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("block-details")
+            .size_full()
+            .overflow_y_scroll()
+            .text_size(px(13.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.name.clone()),
+            )
+            .child(
+                div()
+                    .my_2()
+                    .font_family("monospace")
+                    .text_size(px(12.))
+                    .child(self.identifier.clone()),
+            )
+            .child(self.description.clone())
+    }
 }
 
 impl Editor {
@@ -155,14 +185,18 @@ impl Editor {
                 &field,
                 window,
                 |this, source, event: &ControlEvent, window, cx| {
-                    let Some(modal) = &this.modal else {
+                    let Some(Modal {
+                        view,
+                        content: Content::Form { body, .. },
+                    }) = &this.modal
+                    else {
                         return;
                     };
-                    if modal.body.read(cx).field.as_ref() != Some(source) {
+                    if body.read(cx).field.as_ref() != Some(source) {
                         return;
                     }
                     match event {
-                        ControlEvent::Edited(name) => modal.view.update(cx, |d, cx| {
+                        ControlEvent::Edited(name) => view.update(cx, |d, cx| {
                             d.set_button_enabled(1, !name.trim().is_empty(), cx)
                         }),
                         ControlEvent::Accepted => this.submit_dialog(window, cx),
@@ -172,31 +206,56 @@ impl Editor {
             )
             .detach();
         }
+        self.show_dialog(view, Content::Form { body, action }, window, cx);
+    }
+
+    fn show_dialog(
+        &mut self,
+        view: Entity<StitchDialog>,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe_in(
             &view,
             window,
             |this, source, event: &DialogEvent, window, cx| {
-                if !this.modal.as_ref().is_some_and(|m| m.view == *source) {
+                let Some(modal) = this.modal.as_ref().filter(|m| m.view == *source) else {
                     return;
-                }
-                if *event == DialogEvent::Button(1) {
-                    this.submit_dialog(window, cx);
-                } else {
-                    this.modal = None;
-                    this.focus.focus(window, cx);
-                    cx.notify();
+                };
+                match (event, &modal.content) {
+                    (DialogEvent::Button(1), Content::Form { .. }) => {
+                        this.submit_dialog(window, cx)
+                    }
+                    (DialogEvent::Button(1), Content::Details(Some(def))) => {
+                        let def = def.clone();
+                        this.modal = None;
+                        this.open_definition(Some(&def), window, cx);
+                    }
+                    _ => this.dismiss_dialog(window, cx),
                 }
             },
         )
         .detach();
-        self.modal = Some(Modal { view, body, action });
+        self.modal = Some(Modal { view, content });
         cx.notify();
     }
+
+    fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn submit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &self.modal else {
+        let Some(Modal {
+            content: Content::Form { body, action },
+            ..
+        }) = &self.modal
+        else {
             return;
         };
-        let body = modal.body.read(cx);
+        let body = body.read(cx);
         let name = body
             .field
             .as_ref()
@@ -209,12 +268,129 @@ impl Editor {
             .share
             .as_ref()
             .is_some_and(|f| matches!(&f.read(cx).control,Control::Check(c) if c.checked));
-        let (cmd, args) = modal.action.submit(name.trim(), shared);
-        self.modal = None;
-        self.focus.focus(window, cx);
+        let (cmd, args) = action.submit(name.trim(), shared);
+        self.dismiss_dialog(window, cx);
         self.request(cmd, args, cx);
-        cx.notify();
     }
+
+    fn open_definition(
+        &mut self,
+        def: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_some() {
+            return;
+        }
+        let viewport = window.viewport_size();
+        let spec = Dialog {
+            title: if def.is_some() {
+                "Edit block"
+            } else {
+                "Make a block"
+            }
+            .into(),
+            show_close: true,
+            width: (f64::from(viewport.width) - 32.).clamp(360., 720.),
+            content_height: (f64::from(viewport.height) - 116.).clamp(480., 676.),
+            buttons: vec![],
+        };
+        let size = (spec.width - 44., spec.content_height);
+        let editor = cx.new(|cx| {
+            StitchDefinition::new(self.kit.clone(), blocks::definition(def), size, size, cx)
+        });
+        let view = cx
+            .new(|cx| StitchDialog::new(self.kit.clone(), spec, editor.clone().into(), window, cx));
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, source, event: &DefinitionEvent, window, cx| {
+                let Some(Modal {
+                    content: Content::Definition(active),
+                    ..
+                }) = &this.modal
+                else {
+                    return;
+                };
+                if active != source {
+                    return;
+                }
+                let DefinitionEvent::Sent(sent) = event;
+                match blocks::command(sent) {
+                    Ok(command) => {
+                        this.dismiss_dialog(window, cx);
+                        if let Some((cmd, args)) = command {
+                            this.request(cmd, args, cx);
+                        }
+                    }
+                    Err(error) => source.update(cx, |editor, cx| {
+                        editor.d.fail(&error);
+                        cx.notify();
+                    }),
+                }
+            },
+        )
+        .detach();
+        self.show_dialog(view, Content::Definition(editor), window, cx);
+    }
+
+    pub(crate) fn canvas_dialog(
+        &mut self,
+        event: &CanvasEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (CanvasEvent::Menu(menu), Some((_, editor))) = (event, &self.editor) else {
+            return false;
+        };
+        let definitions = &editor.read(cx).canvas.read(cx).document().definitions;
+        let Some(request) = blocks::request(menu, definitions) else {
+            return false;
+        };
+        if self.modal.is_none() {
+            match request {
+                blocks::Request::Edit(Some(def)) => self.open_definition(Some(&def), window, cx),
+                blocks::Request::Edit(None) => {
+                    self.error = Some(
+                        "Block definition missing: open the actor that defines this block".into(),
+                    );
+                    cx.notify();
+                }
+                blocks::Request::Details(details, def) => {
+                    self.show_details(details, def, window, cx)
+                }
+            }
+        }
+        true
+    }
+
+    fn show_details(
+        &mut self,
+        details: blocks::Details,
+        def: Option<Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut buttons = vec![("Close".into(), false)];
+        if def.is_some() {
+            buttons.push(("Edit block".into(), true));
+        }
+        let spec = Dialog {
+            title: "Details".into(),
+            show_close: true,
+            width: 438.,
+            content_height: if details.description.is_empty() {
+                60.
+            } else {
+                122.
+            },
+            buttons,
+        };
+        let body = cx.new(|_| details);
+        let view = cx.new(|cx| StitchDialog::new(self.kit.clone(), spec, body.into(), window, cx));
+        self.show_dialog(view, Content::Details(def), window, cx);
+    }
+
     pub fn palette_event(
         &mut self,
         event: &PaletteEvent,
@@ -223,6 +399,7 @@ impl Editor {
     ) {
         let action = match event {
             PaletteEvent::Action(name) => match name.as_str() {
+                "makeBlock" => return self.open_definition(None, window, cx),
                 "makeVariable" => Action::Create("variable"),
                 "makeList" => Action::Create("list"),
                 "makeDict" => Action::Create("dict"),

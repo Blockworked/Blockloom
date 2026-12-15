@@ -310,3 +310,90 @@ fn branch_chip_delete_undo_and_cut_paste_survive_reopen() {
         );
     });
 }
+
+#[test]
+fn definition_edits_preserve_calls_branches_and_notes() {
+    isolated(|project| {
+        let submit = |mut draft: blockstitch_view::definition::Definition| {
+            assert!(draft.submit(), "{}", draft.validation_error);
+            let (cmd, args) = blocks::command(&draft.sent.pop().unwrap())
+                .unwrap()
+                .unwrap();
+            project.run(cmd, args)
+        };
+        let mut draft = blocks::definition(None);
+        draft.type_piece("check");
+        draft.add_piece("Input", "Any");
+        draft.type_piece("score");
+        draft.add_piece("Branch", "Any");
+        draft.type_piece("passed");
+        draft.icon = "trophy".into();
+        draft.identifier = "CHECK_SCORE".into();
+        let id = submit(draft);
+        let doc = project.doc();
+        let def = &doc.definitions[0];
+        let header = doc
+            .strands
+            .iter()
+            .find(|s| s["instructions"][0]["block_id"] == id)
+            .unwrap();
+        project.apply(CanvasEvent::RunBranchRequested {
+            strand: header["id"].as_str().unwrap().into(),
+            path: at(0),
+            name: "passed".into(),
+        });
+        let mut call = blockstitch_view::palette::custom_instruction(def);
+        call["args"][0] = json!({"kind":"Number","value":17});
+        call["branches"][0] = json!([{"type":"SetVisible","visible":true,"id":"visible"}]);
+        project.apply(CanvasEvent::Palette(PaletteEdit::AddStrand {
+            instruction: call.clone(),
+            x: 60.,
+            y: 120.,
+            variable_to_create: None,
+        }));
+        project.apply(CanvasEvent::Menu(Sent::CommentForInstructionRequested {
+            instruction: call.clone(),
+        }));
+
+        let mut edit = blocks::definition(Some(def));
+        edit.type_piece("compare");
+        edit.begin_edit(1);
+        edit.type_piece("points");
+        edit.begin_edit(2);
+        edit.type_piece("won");
+        edit.description = "Runs the branch on success.".into();
+        submit(edit);
+        project.run("undo", json!({}));
+        assert_eq!(project.doc().definitions, doc.definitions);
+        project.run("redo", json!({}));
+
+        let reopened = project.reopen();
+        assert_eq!(reopened.definitions.len(), 1);
+        let saved = &reopened.definitions[0];
+        assert_eq!(saved["id"], id);
+        assert_eq!(saved["icon"], "trophy");
+        let details = blocks::details(id.as_str().unwrap(), Some(saved));
+        assert_eq!(details.name, "compare (points)");
+        assert_eq!(details.identifier, "CHECK_SCORE");
+        assert_eq!(details.description, "Runs the branch on success.");
+        let header = reopened
+            .strands
+            .iter()
+            .find(|s| s["id"] == header["id"])
+            .unwrap();
+        assert_eq!(header["instructions"][1]["name"], "won");
+        let placed = reopened
+            .strands
+            .iter()
+            .find(|s| s["instructions"][0]["id"] == call["id"])
+            .unwrap();
+        assert_eq!(placed["instructions"][0]["args"][0]["value"], 17.);
+        assert_eq!(placed["instructions"][0]["branches"][0][0]["id"], "visible");
+        assert!(
+            reopened
+                .comments
+                .iter()
+                .any(|note| note.attached_to.as_deref() == call["id"].as_str())
+        );
+    });
+}

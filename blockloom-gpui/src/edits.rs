@@ -1,3 +1,5 @@
+pub mod blocks;
+
 use blockloom_core::{verbs, vocabulary::BLOCKS};
 use blockstitch_core::editor::REPORTER_BRANCH_PREFIX;
 use blockstitch_gpui::{
