@@ -8,7 +8,7 @@ fn profiles_filter_by_dimension_and_protect_existing_files() {
     let profiles = json!([
         {"name":"Alice","valid":true,"mode":"TwoD"},
         {"name":"Bob","valid":true,"mode":"ThreeD"},
-        {"name":"Future","valid":true,"mode":"TwoD","version":4294967295},
+        {"name":"Future","valid":true,"mode":"TwoD","version":u32::MAX},
         {"name":"Broken","valid":false}
     ]);
     let two = choices(false, &profiles);

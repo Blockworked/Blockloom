@@ -8,6 +8,7 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    Player(u64, Result<Value, String>),
     Assets(u64, Result<Value, String>),
     Plugins(u64, Result<Value, String>),
 }
@@ -238,6 +239,20 @@ pub fn start(
                         } else {
                             PanelReply::Plugins(token, result)
                         });
+                    }
+                }
+                Ok(("_gpui_player", args)) => {
+                    if let (Some(token), Some(cmd)) = (args["token"].as_u64(), args["cmd"].as_str())
+                    {
+                        let result = match cmd {
+                            "preview_player_preset"
+                            | "list_player_profiles"
+                            | "save_player_profile"
+                            | "apply_player_profile"
+                            | "apply_player_preset" => backend.dispatch(cmd, args["args"].clone()),
+                            _ => Err("Unknown player action. Reopen the inspector.".into()),
+                        };
+                        panel = Some(PanelReply::Player(token, result));
                     }
                 }
                 Ok(("read_problems", token)) => {

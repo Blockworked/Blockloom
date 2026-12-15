@@ -146,6 +146,13 @@ impl Editor {
                             panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::Player(token, result)) => {
+                                if let Some(actors) = &this.actors {
+                                    actors.read(cx).inspector.clone().update(cx, |view, cx| {
+                                        view.player_reply(token, result, cx)
+                                    });
+                                }
+                            }
                             Some(backend::PanelReply::Plugins(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.plugin_reply(token, result, cx);
