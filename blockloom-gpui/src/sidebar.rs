@@ -215,7 +215,9 @@ fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
             ("Sphere", "Sphere"),
             ("Capsule", "Capsule"),
             ("Ground plane", "Plane"),
+            #[cfg(not(target_arch = "wasm32"))]
             ("Model", "Model"),
+            #[cfg(not(target_arch = "wasm32"))]
             ("Tilemap", "Tilemap"),
         ]
     } else {

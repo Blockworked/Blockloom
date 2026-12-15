@@ -13,6 +13,7 @@ rustup target add wasm32-unknown-unknown
 ./build.sh
 cd ../../../blockworked.com/apps/loom
 npm ci
+npm run build:3d
 npm run dev
 ```
 
@@ -21,8 +22,9 @@ drag move steps under it, then double-click the number. In Custom, choose
 Make a Block, type a name, add an input and press OK. Drag a call from
 My blocks. Right-click its header to edit the definition. Switch between
 Player and Ground, undo or redo, reload, or download the embedded
-`.blockloom` export. This preview uses one 2D starter project per browser
-origin. Clearing site data removes it. Downloads contain the project in
+`.blockloom` export. Studio stores separate 2D and 3D drafts per browser
+origin. Open `/studio?mode=3d` for the 3D starter. Clearing site data removes
+both drafts. Downloads contain the project in
 the same format as `blockloom_core::project::export_project`. They exclude
 external assets. History is in memory and resets on reload.
 
@@ -47,10 +49,11 @@ Account drafts stay in the studio until the user saves them.
   pin. Only the selected actor and shared collections cross that boundary
   as wire JSON. Saves still include the entire project.
 - `src/preview.rs` hosts the real block VM with keyboard events, motion,
-  dialogue and basic axis-aligned platform physics at a fixed 60 Hz.
-  This single-scene preview does not run the desktop engine, plugins,
-  external assets or 3D. The website renders the scene directly with
-  WebGPU or WebGL2. Stop discards simulation state.
+  dialogue and 2D platform physics at a fixed 60 Hz. For 3D,
+  `src/physics.rs` steps Rapier with metre-scale primitives, collision
+  filters, triggers and block-driven forces. The website renders either
+  scene type with WebGPU or WebGL2. This single-scene preview excludes
+  native plugins and external assets. Stop discards simulation state.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.

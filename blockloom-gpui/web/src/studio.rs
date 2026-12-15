@@ -66,7 +66,14 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
 impl Editor {
     pub(super) fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ROOT.with_borrow_mut(|root| *root = Some((cx.to_async(), cx.weak_entity())));
-        let actors = cx.new(|cx| sidebar::Actors::new(self.kit.clone(), false, window, cx));
+        let actors = cx.new(|cx| {
+            sidebar::Actors::new(
+                self.kit.clone(),
+                self.session.project().world.mode.is_3d(),
+                window,
+                cx,
+            )
+        });
         cx.subscribe_in(
             &actors,
             window,

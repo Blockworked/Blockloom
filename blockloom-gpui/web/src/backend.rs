@@ -33,22 +33,31 @@ struct Draft {
 
 // The static development host has no starter API.
 #[wasm_bindgen]
-pub fn browser_starter() -> Result<String, JsValue> {
-    serde_json::to_string(&Draft::starter().project).map_err(|e| JsValue::from_str(&e.to_string()))
+pub fn browser_starter(three_d: bool) -> Result<String, JsValue> {
+    serde_json::to_string(&Project::starter(
+        "Untitled",
+        if three_d { Mode::ThreeD } else { Mode::TwoD },
+    ))
+    .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 // The shortcut inserts ordinary editable blocks, just like a drag from the palette.
-fn movement_blocks(player: u8) -> Vec<blockloom_core::blocks::Instruction> {
+fn movement_blocks(player: u8, three_d: bool) -> Vec<blockloom_core::blocks::Instruction> {
     use blockloom_core::{
         blocks::{Instruction, InstructionKind as K},
         scene::Axis,
         value::{Op, Value},
     };
+    let (forward, step): (Axis, f64) = if three_d {
+        (Axis::Z, -0.06)
+    } else {
+        (Axis::Y, 4.)
+    };
     let body = [
-        ("left arrow", Axis::X, -4.),
-        ("right arrow", Axis::X, 4.),
-        ("up arrow", Axis::Y, 4.),
-        ("down arrow", Axis::Y, -4.),
+        ("left arrow", Axis::X, -step.abs()),
+        ("right arrow", Axis::X, step.abs()),
+        ("up arrow", forward, step),
+        ("down arrow", forward, -step),
     ]
     .into_iter()
     .map(|(key, axis, by)| {
@@ -96,6 +105,7 @@ impl Draft {
                     if !enabled || !(1..=players).contains(&player) {
                         return Err("Invalid controls: choose a player in this room".into());
                     }
+                    let three_d = self.project.world.mode.is_3d();
                     let graph = &mut self
                         .project
                         .actor_mut(&self.selected_actor)
@@ -106,7 +116,7 @@ impl Draft {
                     } else {
                         graph.next_strand_position()
                     };
-                    graph.add_strand(x, y, movement_blocks(player));
+                    graph.add_strand(x, y, movement_blocks(player, three_d));
                 }
                 return Ok(());
             }

@@ -1,4 +1,4 @@
-//! A local 2D host for the block VM. No plugins, scripts, network or persistent saves.
+//! A local host for the block VM. No plugins, scripts, network or persistent saves.
 use std::collections::{HashMap, HashSet};
 
 use blockloom_core::{
@@ -13,13 +13,22 @@ use blockloom_core::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+#[path = "physics.rs"]
+mod physics;
+
 const DT: f64 = 1. / 60.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
 
 #[derive(Default)]
 struct Motion {
     velocity: [f32; 3],
+    driven: [bool; 3],
+    walk: [Option<f32>; 3],
+    forces: Vec<(blockloom_core::physics::ForceMode, bool, [f32; 3])>,
+    angular_velocity: [f32; 3],
+    mass: f32,
     grounded: bool,
+    touching: HashSet<String>,
     glide: Option<ActiveGlide>,
     say: String,
 }
@@ -44,6 +53,7 @@ struct FrameActor<'a> {
 pub struct Preview {
     project: Project,
     vm: Vm,
+    physics: Option<physics::Simulation>,
     motion: HashMap<String, Motion>,
     input: LiveInput,
     connected: [bool; 7],
@@ -62,8 +72,8 @@ impl Preview {
         }
         let project: Project = serde_json::from_str(project)
             .map_err(|_| JsValue::from_str("Invalid preview project: reopen the draft"))?;
-        if project.scenes.len() != 1 || project.world.mode.is_3d() {
-            return Err("Preview requires a single 2D scene: select a 2D project".into());
+        if project.scenes.len() != 1 {
+            return Err("Preview requires a single scene".into());
         }
         if project.actors.len() > 128
             || project
@@ -85,6 +95,7 @@ impl Preview {
             .map(|a| (a.id.clone(), Motion::default()))
             .collect();
         Ok(Self {
+            physics: project.world.mode.is_3d().then(Default::default),
             project,
             vm,
             motion,
@@ -95,6 +106,15 @@ impl Preview {
             remainder: 0.,
             speed: 1.,
         })
+    }
+
+    // The canvas raycasts locally. Only IDs from this project can trigger a hat.
+    pub fn click(&mut self, actor: &str) {
+        if self.vm.pending_events().len() < 128 && self.motion.contains_key(actor) {
+            self.vm.fire(Event::Click {
+                actor: actor.to_owned(),
+            });
+        }
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
@@ -243,6 +263,14 @@ impl Preview {
             scene_names: vec![self.project.scenes[0].name.clone()],
             ..Default::default()
         };
+        if self.physics.is_some() {
+            let camera = &self.project.world.camera;
+            use rapier3d::math::Vector;
+            sensors.camera.position = camera.position;
+            sensors.camera.forward = (Vector::from(camera.look_at) - Vector::from(camera.position))
+                .normalize_or_zero()
+                .to_array();
+        }
         let input = LiveInput {
             keys: keys.clone(),
             ..Default::default()
@@ -297,8 +325,14 @@ impl Preview {
                     rotation: p.rotation,
                     scale: p.scale,
                     velocity: state.velocity,
+                    angular_velocity: state.angular_velocity,
+                    mass: state.mass,
+                    trigger: a.physics().trigger,
+                    layer: a.physics().collision_layer,
+                    mask: a.physics().collision_mask,
                     visible: a.visible(),
                     grounded: state.grounded,
+                    touching: state.touching.clone(),
                     tweening: state.glide.is_some(),
                     has_body: a.physics().body != BodyKind::None,
                     ..Default::default()
@@ -334,6 +368,13 @@ impl Preview {
             | SetColor { actor, .. }
             | SetVisible { actor, .. }
             | Say { actor, .. }
+            | AddForce { actor, .. }
+            | SetTrigger { actor, .. }
+            | SetDensity { actor, .. }
+            | SetMass { actor, .. }
+            | SetCollisionLayer { actor, .. }
+            | SetCollisionMask { actor, .. }
+            | PointTowards { actor, .. }
             | SetBody { actor, .. }
             | SetVelocity { actor, .. }
             | ApplyImpulse { actor, .. }
@@ -349,14 +390,82 @@ impl Preview {
             }
             _ => return,
         };
+        let target = if let PointTowards { target, .. } = &effect {
+            self.vm
+                .actor_for(id, target)
+                .and_then(|id| self.project.actor(&id))
+                .map(|other| other.placement().position)
+        } else {
+            None
+        };
         let Some(a) = self.project.actor_mut(id) else {
             return;
         };
         let Some(state) = self.motion.get_mut(id) else {
             return;
         };
+        let mut props = a.physics();
+        let dynamic = self.physics.is_some() && props.body == BodyKind::Dynamic;
         let p = a.components.placement_mut();
         match effect {
+            PointTowards { .. } if self.physics.is_some() => {
+                if let Some([x, y, z]) = target {
+                    let [a, b, c] = p.position;
+                    if p.position == [x, y, z] {
+                        return;
+                    }
+                    let pitch = (y - b).atan2((x - a).hypot(z - c));
+                    let yaw = (a - x).atan2(c - z);
+                    let q = rapier3d::math::Rotation::from_euler(
+                        rapier3d::glamx::EulerRot::YXZ,
+                        yaw,
+                        pitch,
+                        0.,
+                    );
+                    let (x, y, z) = q.to_euler(rapier3d::glamx::EulerRot::XYZ);
+                    p.rotation = [x, y, z].map(f32::to_degrees);
+                }
+            }
+            AddForce {
+                mode,
+                vector,
+                torque,
+                ..
+            } if dynamic => state.forces.push((mode, torque, vector)),
+            SetTrigger { trigger, .. } => {
+                props.trigger = trigger;
+                a.components.set_physics(props);
+            }
+            SetDensity { density, .. } => {
+                props.mass = None;
+                props.density = density.clamp(0.001, 1e6);
+                a.components.set_physics(props);
+            }
+            SetMass { mass, .. } => {
+                props.mass = Some(mass.clamp(0.001, 1e6));
+                a.components.set_physics(props);
+            }
+            SetCollisionLayer { layer, .. } => {
+                props.collision_layer = layer.clamp(1, 8);
+                a.components.set_physics(props);
+            }
+            SetCollisionMask { mask, .. } => {
+                props.collision_mask = mask;
+                a.components.set_physics(props);
+            }
+            ChangePosition { axis, by, .. } if dynamic => state.walk[axis.index()] = Some(by),
+            Move { steps, .. } if self.physics.is_some() => {
+                let direction = physics::rotation(p.rotation) * rapier3d::math::Vector::NEG_Z;
+                for (i, delta) in direction.to_array().into_iter().enumerate() {
+                    if dynamic {
+                        if delta.abs() > 1e-5 {
+                            *state.walk[i].get_or_insert(0.) += steps * delta;
+                        }
+                    } else {
+                        p.position[i] += steps * delta;
+                    }
+                }
+            }
             Move { steps, .. } => {
                 let (sin, cos) = p.rotation[2].to_radians().sin_cos();
                 p.position[0] += cos * steps;
@@ -383,8 +492,13 @@ impl Preview {
                 physics.body = body;
                 a.components.set_physics(physics);
             }
-            SetVelocity { velocity, .. } => state.velocity = velocity,
+            SetVelocity { velocity, .. } => {
+                state.velocity = velocity;
+                state.driven = [false; 3];
+                state.walk = [None; 3];
+            }
             ApplyImpulse { impulse, .. } => {
+                state.driven = [false; 3];
                 for (speed, delta) in state.velocity.iter_mut().zip(impulse) {
                     *speed += delta;
                 }
@@ -410,6 +524,10 @@ impl Preview {
 
     // Simple axis-aligned platforms for the browser starter, in world units.
     fn advance(&mut self, dt: f32) {
+        if let Some(world) = self.physics.as_mut() {
+            world.step(&mut self.project, &mut self.motion, &mut self.vm, dt);
+            return;
+        }
         let floors: Vec<_> = self
             .project
             .actors

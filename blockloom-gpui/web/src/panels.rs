@@ -8,7 +8,7 @@ use document_core::graph::new_id;
 use serde_json::Value;
 
 const MISSING: &str = "Actor missing: select an actor in this scene";
-const UNSUPPORTED: &str = "Unsupported property: choose a 2D transform or render setting";
+const UNSUPPORTED: &str = "Unsupported property: choose a transform or render setting";
 const RANGE: &str = "Value outside the web editor range: enter a smaller number";
 
 pub(super) fn edit(
@@ -24,25 +24,58 @@ pub(super) fn edit(
     if matches!(name, "add_actor" | "duplicate_actor") && project.actors.len() >= 128 {
         return Err("Scene full: remove an actor before adding another".into());
     }
+    let three_d = project.world.mode.is_3d();
     match name {
         "add_actor" => {
-            let actor = match text("shape")? {
-                "Rect" => Actor::new(
+            let mut actor = match text("shape")? {
+                "Cuboid" if three_d => Actor::new(
+                    "Box",
+                    Visual::Cuboid {
+                        color: "#4C97FF".into(),
+                        size: [1.; 3],
+                    },
+                ),
+                "Sphere" if three_d => Actor::new(
+                    "Sphere",
+                    Visual::Sphere {
+                        color: "#FFAB19".into(),
+                        radius: 0.5,
+                    },
+                ),
+                "Capsule" if three_d => Actor::new(
+                    "Capsule",
+                    Visual::Capsule {
+                        color: "#59C059".into(),
+                        radius: 0.4,
+                        height: 1.,
+                    },
+                ),
+                "Plane" if three_d => Actor::new(
+                    "Plane",
+                    Visual::Plane {
+                        color: "#687C94".into(),
+                        size: [4., 4.],
+                    },
+                ),
+                "Rect" if !three_d => Actor::new(
                     "Square",
                     Visual::Rect {
                         color: "#4C97FF".into(),
                         size: [60., 60.],
                     },
                 ),
-                "Circle" => Actor::new(
+                "Circle" if !three_d => Actor::new(
                     "Ball",
                     Visual::Circle {
                         color: "#FFAB19".into(),
                         radius: 30.,
                     },
                 ),
-                _ => return Err("Unsupported actor: choose Square or Ball".into()),
+                _ => return Err("Unsupported actor: choose a shape from this scene".into()),
             };
+            if three_d {
+                actor.components.placement_mut().position[1] = 1.;
+            }
             *selected = project.add_actor(actor);
         }
         "duplicate_actor" => {
@@ -126,6 +159,15 @@ pub(super) fn edit(
                 ("Place", "placement.position.1") => {
                     components.placement_mut().position[1] = number(1e6)?
                 }
+                ("Place", "placement.position.2") if three_d => {
+                    components.placement_mut().position[2] = number(1e6)?
+                }
+                ("Place", "placement.rotation.0") if three_d => {
+                    components.placement_mut().rotation[0] = number(1e6)?
+                }
+                ("Place", "placement.rotation.1") if three_d => {
+                    components.placement_mut().rotation[1] = number(1e6)?
+                }
                 ("Place", "placement.rotation.2") => {
                     components.placement_mut().rotation[2] = number(1e6)?
                 }
@@ -148,7 +190,7 @@ pub(super) fn edit(
                 _ => return Err(UNSUPPORTED.into()),
             }
         }
-        _ => return Err("Unsupported actor edit: choose a 2D scene command".into()),
+        _ => return Err("Unsupported actor edit: choose a scene command".into()),
     }
     Ok(())
 }
