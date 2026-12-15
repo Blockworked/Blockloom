@@ -43,7 +43,8 @@ impl Scripts {
         let line = self.line_height();
         let y = prefix.matches('\n').count() as f64 * line + 6.;
         let scroll = self.scroll.clone();
-        window.on_next_frame(move |_, _| {
+        let view = cx.entity_id();
+        window.on_next_frame(move |_, cx| {
             let bounds = scroll.bounds();
             let offset = scroll.offset();
             let show = |value: f64, size: Pixels, offset: Pixels, gap: f64| {
@@ -58,10 +59,14 @@ impl Scripts {
                 };
                 px(-next.max(0.) as f32)
             };
-            scroll.set_offset(point(
+            let next = point(
                 show(x, bounds.size.width, offset.x, 18.),
                 show(y, bounds.size.height, offset.y, line + 8.),
-            ));
+            );
+            if next != offset {
+                scroll.set_offset(next);
+                cx.notify(view);
+            }
         });
     }
 
@@ -76,6 +81,7 @@ impl Scripts {
 
     pub(super) fn clear_suggestions(&mut self) {
         self.complete_token = None;
+        self.reveal_completion = false;
         self.suggestions.clear();
         self.prefix = None;
         self.selected = 0;
@@ -115,6 +121,7 @@ impl Scripts {
             }
         } else {
             self.complete_token = None;
+            self.reveal_completion = true;
             match result {
                 Ok(v) => {
                     self.suggestions = serde_json::from_value(v).unwrap_or_default();
@@ -449,6 +456,11 @@ impl Render for Scripts {
         if self.focus_editor && !locked {
             self.focus_editor = false;
             self.source.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        // Completions shrink the source viewport. Reveal once after layout so
+        // further scrolling stays under the user's control.
+        if std::mem::take(&mut self.reveal_completion) {
+            self.reveal(window, cx);
         }
         let kit = self.kit.clone();
         let mut body = div()
