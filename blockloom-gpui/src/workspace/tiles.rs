@@ -275,8 +275,12 @@ impl Editor {
                 let text = param.format(&tiles.brush);
                 field.update(cx, |f, cx| f.set_text(&text, cx));
                 if old != tiles.brush {
-                    this.apply_scene(cx);
-                    cx.notify();
+                    if matches!(param, Param::Variants) {
+                        this.refresh_variants(cx);
+                    } else {
+                        this.apply_scene(cx);
+                        cx.notify();
+                    }
                 }
             })
             .detach();
@@ -286,6 +290,12 @@ impl Editor {
 
     fn refresh_variants(&mut self, cx: &mut Context<Self>) {
         let tiles = &self.workspace.scene.tiles;
+        if let Some(&first) = tiles.brush.tiles.first()
+            && let Some(actors) = &self.actors
+        {
+            let inspector = actors.read(cx).inspector.clone();
+            inspector.update(cx, |view, _| view.suggest_tile(first));
+        }
         if let Some(field) = tiles.fields.first() {
             let text = Param::Variants.format(&tiles.brush);
             field.update(cx, |f, cx| f.set_text(&text, cx));

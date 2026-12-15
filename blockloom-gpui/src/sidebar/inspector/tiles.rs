@@ -214,7 +214,7 @@ impl Inspector {
                     json!({"component":"Look","visual":{"shape":"Tilemap","tilemap":map}});
                 backend.dispatch(
                     "set_actor_component",
-                    json!({"name":"Look","actorId":actor,"component":component}),
+                    json!({"name":"Look","actorId":actor,"component":component,"separateUndo":true}),
                 )?;
             }
         }

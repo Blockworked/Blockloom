@@ -52,6 +52,7 @@ pub(crate) fn dispatch(
         }
         "import_project_icon" => crate::project_settings::import_icon(backend, args)?,
         "edit_interface" => crate::interface::dispatch(backend, args)?,
+        "_gpui_appearance" => crate::sidebar::Inspector::edit_appearance(backend, args)?,
         "_gpui_tile_settings" => crate::sidebar::Inspector::edit_tiles(backend, args)?,
         "show_game" => {
             backend.dispatch("set_preview_headless", json!({"headless":true}))?;
@@ -114,7 +115,7 @@ pub fn start(
     let (send, replies) = async_channel::unbounded();
     let worker = std::thread::spawn(move || {
         let (publish, incoming) = mpsc::channel();
-        // Hidden profilers should not enqueue or decode status snapshots.
+        // Subscribe only while profiling or inspecting volume blends.
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},

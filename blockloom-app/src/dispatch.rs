@@ -680,6 +680,7 @@ impl Backend {
                     arg(&args, "actorId")?,
                     arg(&args, "name")?,
                     component,
+                    arg::<Option<bool>>(&args, "separateUndo")?.unwrap_or(false),
                 )?)
             }
             "remove_actor_component" => to_json(commands::remove_actor_component(

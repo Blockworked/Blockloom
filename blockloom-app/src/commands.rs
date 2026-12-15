@@ -2567,6 +2567,7 @@ pub(crate) fn set_actor_component(
     actor_id: String,
     name: String,
     mut component: ActorComponent,
+    separate_undo: bool,
 ) -> Result<(), String> {
     physics::refuse_generic(&component)?;
     check_player_camera(&component)?;
@@ -2587,7 +2588,12 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
-    let session = component_edit_session(s.project(), &actor_id, &name, &component);
+    // Inspector actions commit complete edits. Typing into a live field still coalesces.
+    let session = if separate_undo {
+        None
+    } else {
+        component_edit_session(s.project(), &actor_id, &name, &component)
+    };
     push_undo_for(&mut s, session);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
