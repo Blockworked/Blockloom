@@ -1,0 +1,838 @@
+//! Shared editor chrome. Switching tabs keeps the same document and game session.
+use crate::{Editor, frame, sidebar};
+use blockstitch_gpui::{controls::Kit, resize::SidebarWidth};
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+pub const HEADER: f64 = frame::HEADER as f64;
+pub const TABS: f64 = 40.;
+const DIVIDER: f64 = 6.;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Code,
+    Game,
+    Interface,
+    Devices,
+}
+
+const VIEWS: [(Tab, &str, &str); 4] = [
+    (Tab::Code, "Code", "blocks"),
+    (Tab::Game, "Game", "gamepad-2"),
+    (Tab::Interface, "Interface", "layout-grid"),
+    (Tab::Devices, "Devices", "smartphone"),
+];
+
+#[derive(Default)]
+pub struct Workspace {
+    pub tab: Tab,
+    split: bool,
+    split_width: SidebarWidth,
+    actors: Option<bool>,
+    inspector: Option<bool>,
+    palette: Option<bool>,
+    scene: Scene,
+}
+
+impl Workspace {
+    pub fn editor_shown(&self) -> bool {
+        matches!(self.tab, Tab::Code | Tab::Game)
+    }
+    pub fn game_shown(&self) -> bool {
+        self.tab == Tab::Game || (self.tab == Tab::Code && self.split)
+    }
+    pub fn code_shown(&self) -> bool {
+        self.tab == Tab::Code || (self.tab == Tab::Game && self.split)
+    }
+}
+
+pub struct Panels {
+    pub actors: f64,
+    actor_limits: (f64, f64),
+    pub palette: f64,
+    palette_limits: (f64, f64),
+    pub canvas: f64,
+    inspector: bool,
+    center: f64,
+    code: f64,
+    code_limits: (f64, f64),
+    game: f64,
+    width: f64,
+}
+
+impl Panels {
+    pub fn new(width: f64, ws: &Workspace, actors: &SidebarWidth, palette: &SidebarWidth) -> Self {
+        let both = ws.game_shown() && ws.code_shown();
+        let right = sidebar::Inspector::WIDTH;
+        let min_center = if both { 470. } else { 370. };
+        let inspector = ws.editor_shown()
+            && ws
+                .inspector
+                .unwrap_or(width >= if both { 1320. } else { 980. })
+            && width >= min_center + right;
+        let available = width - if inspector { right } else { 0. };
+        let actor_limits = (208., (available - min_center).clamp(208., 480.));
+        let actors = if ws.editor_shown()
+            && ws.actors.unwrap_or(!both || width >= 920.)
+            && available >= min_center + 208.
+        {
+            actors.width(f64::from(sidebar::WIDTH), actor_limits.0, actor_limits.1)
+        } else {
+            0.
+        };
+        let center = available - actors;
+        let code_limits = (220., (center - DIVIDER - 220.).max(220.));
+        let code = if both {
+            ws.split_width
+                .width((center * 0.56).round(), code_limits.0, code_limits.1)
+        } else if ws.code_shown() {
+            center
+        } else {
+            0.
+        };
+        let game = if both {
+            center - code - DIVIDER
+        } else if ws.game_shown() {
+            center
+        } else {
+            0.
+        };
+        let palette_limits = (190., (code - 180.).clamp(190., 600.));
+        let palette = if code >= 370. && ws.palette.unwrap_or(!both || code >= 490.) {
+            palette.width(
+                (code * 0.42).round().min(304.),
+                palette_limits.0,
+                palette_limits.1,
+            )
+        } else {
+            0.
+        };
+        Self {
+            actors,
+            actor_limits,
+            palette,
+            palette_limits,
+            canvas: (code - palette).max(1.),
+            inspector,
+            code,
+            code_limits,
+            game,
+            center,
+            width,
+        }
+    }
+}
+
+struct Tip(Rc<Kit>, &'static str);
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(self.0.c("panelRaised"))
+            .border_1()
+            .border_color(self.0.c("border"))
+            .rounded(px(6.))
+            .px_2()
+            .py_1()
+            .text_color(self.0.c("text"))
+            .text_size(px(12.))
+            .child(self.1)
+    }
+}
+
+fn tool(
+    kit: &Rc<Kit>,
+    label: &'static str,
+    glyph: &str,
+    selected: bool,
+    text: bool,
+) -> Stateful<Div> {
+    let hover = kit.c("hover");
+    let theme = kit.clone();
+    div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .h(px(29.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .when(selected, |s| {
+            s.bg(kit.c("selection")).text_color(kit.c("accent"))
+        })
+        .hover(move |s| s.bg(hover))
+        .child(frame::icon(
+            kit,
+            glyph,
+            16.,
+            if selected { "accent" } else { "text" },
+        ))
+        .when(text, |s| s.px_2().child(label))
+        .when(!text, |s| {
+            s.w(px(30.))
+                .tooltip(move |_, cx| cx.new(|_| Tip(theme.clone(), label)).into())
+        })
+}
+
+fn divider(kit: &Kit) -> Div {
+    div()
+        .w(px(1.))
+        .h(px(18.))
+        .mx_1()
+        .flex_none()
+        .bg(kit.c("border"))
+}
+
+#[derive(Default)]
+struct Scene {
+    camera: bool,
+    tool: Tool,
+    snap: bool,
+    hide_grid: bool,
+    local: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tool {
+    #[default]
+    Move,
+    Rotate,
+    Scale,
+}
+
+impl Scene {
+    fn settings(&self, three_d: bool) -> Value {
+        json!({"view":{
+            "enabled": !self.camera,
+            "tool": match self.tool { Tool::Move => "move", Tool::Rotate => "rotate", Tool::Scale => "scale" },
+            "local": three_d && self.local,
+            "snap":self.snap, "show_grid":!self.hide_grid, "grid": if three_d {0.5} else {10.}
+        }})
+    }
+}
+
+impl Editor {
+    pub(super) fn scene_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let m = event.keystroke.modifiers;
+        if event.is_held
+            || m.control
+            || m.alt
+            || m.platform
+            || self.workspace.scene.camera
+            || !self
+                .game
+                .as_ref()
+                .is_some_and(|g| g.read(cx).editing(window))
+        {
+            return;
+        }
+        let scene = &mut self.workspace.scene;
+        match event.keystroke.key.as_str() {
+            "w" => scene.tool = Tool::Move,
+            "e" => scene.tool = Tool::Rotate,
+            "r" => scene.tool = Tool::Scale,
+            "g" => scene.hide_grid = !scene.hide_grid,
+            "f" => return self.request("frame_selected", json!({}), cx),
+            _ => return,
+        }
+        self.apply_scene(cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_scene(&mut self, cx: &mut Context<Self>) {
+        self.request(
+            "set_scene_view",
+            self.workspace
+                .scene
+                .settings(self.state["project"]["world"]["mode"] == "ThreeD"),
+            cx,
+        );
+    }
+
+    pub(super) fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.tab = tab;
+        if self.workspace.game_shown() {
+            self.open_game(window, cx);
+        }
+        if tab == Tab::Game
+            && let Some(game) = &self.game
+        {
+            game.read(cx).focus.clone().focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.split = !self.workspace.split;
+        let tab = if self.workspace.editor_shown() {
+            self.workspace.tab
+        } else {
+            Tab::Code
+        };
+        self.show_tab(tab, window, cx);
+    }
+
+    fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let name = self.state["project"]["name"]
+            .as_str()
+            .unwrap_or("Blockloom")
+            .to_owned();
+        let mut row = div()
+            .h(px(frame::HEADER))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .pl_4()
+            .pr_2()
+            .bg(kit.c("panel"))
+            .border_b_1()
+            .border_color(kit.c("borderSoft"))
+            .child(frame::logo(window))
+            .child(divider(kit))
+            .child(
+                tool(kit, "All projects", "folder-open", false, false).on_click(
+                    cx.listener(|this, _, _, cx| this.request("close_project", json!({}), cx)),
+                ),
+            )
+            .child(
+                frame::drag_area(window, self.moving.clone()).child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                ),
+            );
+        for (name, label, glyph, enabled) in [
+            ("undo", "Undo", "undo-2", self.state["can_undo"] == true),
+            ("redo", "Redo", "redo-2", self.state["can_redo"] == true),
+            ("save_project", "Save", "save", true),
+        ] {
+            row = row.child(
+                tool(kit, label, glyph, false, false)
+                    .when(!enabled, |b| b.opacity(0.38).cursor(CursorStyle::Arrow))
+                    .when(enabled, |b| {
+                        b.on_click(
+                            cx.listener(move |this, _, _, cx| this.request(name, json!({}), cx)),
+                        )
+                    }),
+            );
+        }
+        row = row.child(divider(kit));
+        if self.game.is_some() {
+            row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.workspace.split = false;
+                    if this.workspace.tab == Tab::Game {
+                        this.workspace.tab = Tab::Code;
+                    }
+                    this.close_game(window, cx);
+                    this.request("close_runtime", json!({}), cx);
+                    cx.notify();
+                }),
+            ));
+        }
+        let running = self.state["running"] == true;
+        if running {
+            let paused = self.state["paused"] == true;
+            if paused {
+                row = row.child(tool(kit, "Step", "step-forward", false, false).on_click(
+                    cx.listener(|this, _, _, cx| this.request("step_project", json!({}), cx)),
+                ));
+            }
+            row = row.child(
+                tool(
+                    kit,
+                    if paused { "Resume" } else { "Pause" },
+                    if paused { "play" } else { "pause" },
+                    false,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.request("pause_project", json!({"paused":!paused}), cx)
+                })),
+            );
+        }
+        let label = if running { "Stop" } else { "Play" };
+        let hover = if running {
+            kit.c("dangerBorder")
+        } else {
+            kit.c("accentHover")
+        };
+        let play = div()
+            .id(label)
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .w(px(78.))
+            .h(px(32.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(kit.c(if running {
+                "dangerBackground"
+            } else {
+                "accent"
+            }))
+            .text_color(if running { kit.c("danger") } else { white() })
+            .hover(move |s| s.bg(hover))
+            .child(frame::icon(
+                kit,
+                if running { "square" } else { "play" },
+                15.,
+                if running { "danger" } else { "#ffffff" },
+            ))
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if running {
+                    this.request("stop_project", json!({}), cx);
+                } else {
+                    this.play(window, cx);
+                }
+            }));
+        frame::finish_header(row.child(play), kit, window)
+    }
+
+    fn tabs(&self, layout: &Panels, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let hover = kit.c("hover");
+        let mut row = div()
+            .flex_none()
+            .h(px(TABS as f32))
+            .flex()
+            .items_center()
+            .px_1()
+            .gap_px()
+            .bg(kit.c("panel"))
+            .border_b_1()
+            .border_color(kit.c("borderSoft"));
+        for (tab, label, glyph) in VIEWS {
+            let active = self.workspace.tab == tab
+                || (self.workspace.split
+                    && self.workspace.editor_shown()
+                    && matches!(tab, Tab::Game | Tab::Code));
+            row = row.child(
+                div()
+                    .id(label)
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .px(px(if layout.width < 780. { 7. } else { 12. }))
+                    .cursor_pointer()
+                    .text_color(kit.c(if active { "text" } else { "textDim" }))
+                    .border_b_2()
+                    .border_color(if active {
+                        kit.c("accent")
+                    } else {
+                        transparent_black().into()
+                    })
+                    .when(active, |s| s.font_weight(FontWeight::SEMIBOLD))
+                    .hover(move |s| s.bg(hover))
+                    .child(frame::icon(
+                        kit,
+                        glyph,
+                        16.,
+                        if active { "accent" } else { "textDim" },
+                    ))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)),
+                    ),
+            );
+        }
+        if self.workspace.editor_shown() {
+            row = row.child(divider(kit)).child(
+                tool(
+                    kit,
+                    "Split Code and Game",
+                    "columns-2",
+                    self.workspace.split,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
+            );
+        }
+        if self.workspace.code_shown() && layout.code >= 370. {
+            let shown = layout.palette > 0.;
+            row = row.child(
+                tool(kit, "Blocks", "panels-top-left", shown, false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.workspace.palette = Some(!shown);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let project = &self.state["project"];
+        if let Some(scenes) = project["scenes"].as_array()
+            && let Some(i) = scenes
+                .iter()
+                .position(|s| s["id"] == project["active_scene"])
+        {
+            let dimension = if project["world"]["mode"] == "ThreeD" {
+                "3D"
+            } else {
+                "2D"
+            };
+            let name = scenes[i]["name"].as_str().unwrap_or("Scene");
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right()
+                    .px_2()
+                    .text_size(px(12.))
+                    .text_color(kit.c("textDim"))
+                    .child(format!("{name}  ·  {dimension}")),
+            );
+            if scenes.len() > 1 && self.state["running"] != true {
+                for (label, glyph, delta) in [
+                    ("Previous scene", "chevron-left", scenes.len() - 1),
+                    ("Next scene", "chevron-right", 1),
+                ] {
+                    let id = scenes[(i + delta) % scenes.len()]["id"].clone();
+                    row = row.child(tool(kit, label, glyph, false, false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.request("set_active_scene", json!({"sceneId":id}), cx)
+                        },
+                    )));
+                }
+            }
+        } else {
+            row = row.child(div().flex_1());
+        }
+        row = row.child(divider(kit));
+        if self.workspace.editor_shown() && (!self.workspace.split || layout.width >= 710.) {
+            let tree = layout.actors > 0.;
+            let inspector = layout.inspector;
+            let layout_narrow = layout.width < if self.workspace.split { 918. } else { 818. };
+            row = row
+                .child(
+                    tool(kit, "Actors", "panel-left", tree, false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.workspace.actors = Some(!tree);
+                            if !tree && inspector && layout_narrow {
+                                this.workspace.inspector = None;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    tool(kit, "Inspector", "sliders-horizontal", inspector, false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.workspace.inspector = Some(!inspector);
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
+        row = row.child(
+            tool(kit, "Run log", "scroll", self.run_log.is_some(), false)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_log(window, cx))),
+        );
+        row
+    }
+
+    fn scene_bar(&self, width: f64, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let scene = &self.workspace.scene;
+        let text = width >= 585.;
+        let mut bar = div()
+            .h(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px_1()
+            .bg(kit.c("panel"))
+            .border_b_1()
+            .border_color(kit.c("borderSoft"));
+        let button = |label, glyph: &str, active, edit: fn(&mut Scene)| {
+            tool(kit, label, glyph, active, text).on_click(cx.listener(move |this, _, _, cx| {
+                edit(&mut this.workspace.scene);
+                this.apply_scene(cx);
+                cx.notify();
+            }))
+        };
+        bar = bar.child(button("Scene", "box", !scene.camera, |s| {
+            s.camera = !s.camera
+        }));
+        if scene.camera {
+            return bar.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(kit.c("textDim"))
+                    .child("Game camera"),
+            );
+        }
+        for (kind, label, glyph) in [
+            (Tool::Move, "Move", "move"),
+            (Tool::Rotate, "Rotate", "rotate-cw"),
+            (Tool::Scale, "Scale", "scale"),
+        ] {
+            bar = bar.child(tool(kit, label, glyph, scene.tool == kind, text).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.workspace.scene.tool = kind;
+                    this.apply_scene(cx);
+                    cx.notify();
+                }),
+            ));
+        }
+        if self.state["project"]["world"]["mode"] == "ThreeD" && width >= 280. {
+            bar = bar.child(button("Local", "move-3d", scene.local, |s| {
+                s.local = !s.local
+            }));
+        }
+        bar.child(div().flex_1())
+            .child(button("Snap", "layout-grid", scene.snap, |s| {
+                s.snap = !s.snap
+            }))
+            .child(button("Grid", "hash", !scene.hide_grid, |s| {
+                s.hide_grid = !s.hide_grid
+            }))
+            .child(
+                tool(kit, "Frame selected", "crosshair", false, false).on_click(
+                    cx.listener(|this, _, _, cx| this.request("frame_selected", json!({}), cx)),
+                ),
+            )
+    }
+
+    fn code_pane(&self, layout: &Panels, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let pane = div()
+            .w(px(layout.code as f32))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .bg(kit.c("canvas"))
+            .relative();
+        let Some((_, editor)) = &self.editor else {
+            return pane
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(kit.c("textDim"))
+                .child("Select an actor to edit its blocks");
+        };
+        if layout.palette == 0. {
+            return pane.child(editor.read(cx).canvas.clone());
+        }
+        pane.child(editor.clone()).child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(layout.palette as f32))
+                .child(self.palette_width.handle(
+                    layout.palette,
+                    layout.palette_limits,
+                    kit.c("accent"),
+                    |editor| &mut editor.palette_width,
+                    cx,
+                )),
+        )
+    }
+
+    fn game_pane(&self, layout: &Panels, cx: &Context<Self>) -> Div {
+        let pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden();
+        let Some(game) = &self.game else {
+            return pane
+                .items_center()
+                .justify_center()
+                .child("Game runtime unavailable");
+        };
+        let mut pane = if self.state["running"] == true {
+            pane
+        } else {
+            pane.child(self.scene_bar(layout.game, cx))
+        };
+        if let Some(hint) = game.read(cx).hint {
+            pane = pane.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(self.kit.c("textDim"))
+                    .px_2()
+                    .child(hint),
+            );
+        }
+        pane.child(div().flex_1().min_h_0().child(game.clone()))
+    }
+
+    pub(super) fn project(
+        &mut self,
+        layout: &Panels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let visible = self.workspace.game_shown() && self.modal.is_none();
+        if let Some(game) = &self.game
+            && game.read(cx).parked == visible
+        {
+            game.update(cx, |game, cx| game.park(!visible, cx));
+        }
+        let body = match self.workspace.tab {
+            Tab::Interface => self.interface_view(window, cx),
+            Tab::Devices => self.devices_view(window, cx),
+            _ => {
+                let mut panes = div().size_full().flex();
+                if self.workspace.code_shown() {
+                    panes = panes.child(self.code_pane(layout, cx));
+                    if self.workspace.game_shown() {
+                        panes = panes.child(
+                            div()
+                                .w(px(DIVIDER as f32))
+                                .h_full()
+                                .relative()
+                                .flex_none()
+                                .bg(self.kit.c("borderSoft"))
+                                .child(self.workspace.split_width.handle(
+                                    layout.code,
+                                    layout.code_limits,
+                                    self.kit.c("accent"),
+                                    |editor| &mut editor.workspace.split_width,
+                                    cx,
+                                )),
+                        );
+                    }
+                }
+                if self.workspace.game_shown() {
+                    panes = panes.child(self.game_pane(layout, cx));
+                }
+                panes.into_any_element()
+            }
+        };
+        let mut row = div().flex().flex_1().min_h_0().w_full();
+        if layout.actors > 0.
+            && let Some(panel) = &self.actors
+        {
+            row = row.child(
+                div()
+                    .relative()
+                    .h_full()
+                    .w(px(layout.actors as f32))
+                    .flex_none()
+                    .child(panel.clone().cached(StyleRefinement::default().size_full()))
+                    .child(self.actor_width.handle(
+                        layout.actors,
+                        layout.actor_limits,
+                        self.kit.c("accent"),
+                        |editor| &mut editor.actor_width,
+                        cx,
+                    )),
+            );
+        }
+        row = row.child(
+            div()
+                .w(px(layout.center as f32))
+                .flex_none()
+                .h_full()
+                .overflow_hidden()
+                .child(body),
+        );
+        if layout.inspector
+            && let Some(panel) = &self.actors
+        {
+            row = row.child(panel.read(cx).inspector.clone());
+        }
+        let mut page = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.header(window, cx))
+            .child(self.tabs(layout, cx))
+            .children(self.error_row(cx))
+            .child(row);
+        // Keep servicing the runtime's frame socket while another tab has focus.
+        if !self.workspace.game_shown()
+            && let Some(game) = &self.game
+        {
+            page = page.child(
+                div()
+                    .absolute()
+                    .size(px(0.))
+                    .overflow_hidden()
+                    .child(game.clone()),
+            );
+        }
+        page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DIVIDER, Panels, Scene, Tab, Tool, Workspace};
+    #[test]
+    fn split_keeps_both_panes_usable_and_never_consumes_the_other_tabs() {
+        let mut ws = Workspace {
+            split: true,
+            ..Default::default()
+        };
+        for tab in [Tab::Code, Tab::Game, Tab::Interface, Tab::Devices] {
+            ws.tab = tab;
+            for width in [620., 765., 900., 1120., 1440., 2000.] {
+                let p = Panels::new(width, &ws, &Default::default(), &Default::default());
+                if matches!(tab, Tab::Interface | Tab::Devices) {
+                    assert_eq!(p.center, width);
+                    assert!(!ws.game_shown() && !ws.code_shown());
+                } else {
+                    assert!(p.canvas >= 180. && p.game >= 220.);
+                    assert_eq!(p.code + DIVIDER + p.game, p.center);
+                    assert_eq!(p.canvas + p.palette, p.code);
+                }
+            }
+        }
+    }
+    #[test]
+    fn scene_tools_send_protocol_settings_in_scene_units() {
+        let scene = Scene {
+            tool: Tool::Rotate,
+            local: true,
+            snap: true,
+            ..Default::default()
+        };
+        for three_d in [false, true] {
+            let data = scene.settings(three_d);
+            assert_eq!(data["view"]["grid"], if three_d { 0.5 } else { 10. });
+            assert_eq!(data["view"]["local"], three_d);
+            #[cfg(target_os = "linux")]
+            {
+                let view: blockloom_protocol::SceneView =
+                    serde_json::from_value(data["view"].clone()).unwrap();
+                assert_eq!(view.tool, blockloom_protocol::SceneTool::Rotate);
+                assert!(view.enabled && view.snap && view.show_grid);
+            }
+        }
+    }
+}

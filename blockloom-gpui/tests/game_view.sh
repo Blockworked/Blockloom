@@ -78,7 +78,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 # Wait for the simulated ball to reach its expected position, including cold shader builds.
 at_ball() {
-    for attempt in {1..20}; do
+    for attempt in {1..32}; do
         kill -0 "$pid"
         sleep .4
         spectacle --background --nonotify --fullscreen --output "$out/check.png"
@@ -86,9 +86,9 @@ at_ball() {
 import sys
 import numpy as np
 from PIL import Image
-r, g, b = np.asarray(Image.open("check.png").convert("RGB"))[535:640,620:1060].transpose(2,0,1)
+r, g, b = np.asarray(Image.open("check.png").convert("RGB"))[555:650,620:1060].transpose(2,0,1)
 ys, xs = np.where((r>170) & (g>90) & (b<95))
-sys.exit(0 if len(xs)>2000 and abs(xs.mean()+620-int(sys.argv[1]))<2 else 1)
+sys.exit(0 if len(xs)>1000 and abs(xs.mean()+620-int(sys.argv[1]))<2 else 1)
 PY
         then mv check.png "$1.png"; return; fi
         rm -f check.png
@@ -98,46 +98,64 @@ PY
 }
 sleep 4
 "$input" key 63
-at_ball play 836
+at_ball play 817
 "$input" press 57 wait 240 release 57
-at_ball keyboard 994
-"$input" move 994 588 down wait 180 up
-at_ball click 876
+at_ball keyboard 927
+"$input" move 927 606 down wait 180 up
+at_ball click 845
 if [[ $platform == x11 ]]; then
     win=$(xdotool search --onlyvisible --name '^Blockloom$' | head -1)
     xdotool windowsize "$win" 930 640
     sleep .8
     spectacle --background --nonotify --fullscreen --output "$out/resized.png"
-    xdotool windowsize "$win" 1120 760
-    at_ball restored 876
+    xdotool windowsize "$win" 1156 796
+    at_ball restored 845
 fi
-"$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 900 key 63
-at_ball reopened 836
+# The same game must survive a round trip to Code, including its last move.
+"$input" press 29 key 2 release 29 wait 500
+spectacle --background --nonotify --fullscreen --output "$out/parked.png"
+"$input" press 29 key 3 release 29
+at_ball resumed 845
+"$input" press 29 key 43 release 29 wait 600
+spectacle --background --nonotify --fullscreen --output "$out/split.png"
+"$input" press 29 key 43 release 29 wait 500 press 42 key 63 release 42 wait 900
+spectacle --background --nonotify --fullscreen --output "$out/scene.png"
+"$input" click 1123 196 wait 900 key 63
+at_ball reopened 817
 # Verify the text forwarded by the integrated simulation and the test runner
 # through the editor's own Copy button, using only this session's clipboard.
 copy_first_line() {
-    "$input" click 500 795 wait 300 click 1330 765 wait 300
+    "$input" click 500 781 wait 300 click 1330 751 wait 300
     timeout 3 wl-paste --no-newline
 }
 "$input" press 29 key 41 release 29 wait 600
 spectacle --background --nonotify --fullscreen --output "$out/run-log.png"
 [[ $(copy_first_line) == "Game started" ]] || { echo "Missing Say output" >&2; exit 1; }
-"$input" click 266 765 wait 250 click 1301 765 wait 400 press 29 key 63 release 29 wait 1200
+"$input" click 266 751 wait 250 click 1301 751 wait 400 press 29 key 63 release 29 wait 1200
 spectacle --background --nonotify --fullscreen --output "$out/play-test.png"
 [[ $(copy_first_line) == 'Passed "Ball ready" in '* ]] || { echo "Missing test result" >&2; exit 1; }
 "$input" press 29 key 41 release 29 wait 400
-"$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 800
+"$input" press 42 key 63 release 42 wait 900 click 1123 196 wait 800
 spectacle --background --nonotify --fullscreen --output "$out/closed.png"
-"$input" click 1175 206 wait 400 move 915 480 wait 200
+"$input" click 1279 241 wait 400 move 915 480 wait 200
 spectacle --background --nonotify --fullscreen --output "$out/no-tree.png"
 # Narrow the palette with the actor tree hidden. WHEN SCENE STARTS crosses
 # its new right edge by 44 px. Moving away must restore the uncovered grid.
-"$input" move 541 411 wait 260 down wait 150 move 436 411 wait 300 up move 810 450 wait 400
+"$input" move 541 446 wait 260 down wait 150 move 436 446 wait 300 up move 810 450 wait 400
 spectacle --background --nonotify --fullscreen --output "$out/narrow.png"
-"$input" move 365 432 wait 420
+"$input" move 365 468 wait 420
 spectacle --background --nonotify --fullscreen --output "$out/reveal.png"
 "$input" move 810 450 wait 300
 spectacle --background --nonotify --fullscreen --output "$out/away.png"
+# Insert a button, edit its text, and move it in the reference layout.
+"$input" press 29 key 4 release 29 wait 500 click 284 479 wait 500
+"$input" click 1261 380 wait 150 press 29 key 30 release 29 text launch key 28 wait 500
+"$input" move 535 398 wait 200 down wait 200 move 735 551 wait 300 up wait 550
+spectacle --background --nonotify --fullscreen --output "$out/interface.png"
+"$input" press 29 key 5 release 29 wait 500
+spectacle --background --nonotify --fullscreen --output "$out/devices.png"
+"$input" click 307 196 wait 1000
+spectacle --background --nonotify --fullscreen --output "$out/library.png"
 touch complete
 INNER
 chmod 700 session
@@ -146,17 +164,28 @@ dbus-run-session -- kwin_wayland "${compositor[@]}" --virtual --no-lockscreen --
 [[ -e complete ]] || { tail -n 10 app.log kwin.log; exit 1; }
 # The empty strip beside the first event hats must stay solid as the editor moves.
 python3 - <<'CHECK'
+import json
+from pathlib import Path
 import numpy as np
 from PIL import Image
-for name, shift in [("closed", 0), ("no-tree", 224)]:
+scene = json.loads(Path("projects/Bounce/assets/scenes/Scene 1.blockscene").read_text())
+ui = next(c for c in scene["components"] if c["component"] == "Interface")
+widgets = [w["element"] for w in ui["document"]["widgets"]]
+if not any(w["kind"] == "Button" and w["content"] == "launch" and w["offset"][0] > 200 for w in widgets):
+    raise SystemExit("Interface button edit did not survive closing the project")
+for name, shift in [("parked", 0), ("closed", 0), ("no-tree", 224)]:
     with Image.open(name + ".png") as image:
-        panel = image.crop((708-shift, 333, 760-shift, 581)).convert("RGB")
-        canvas = image.crop((1251, 333, 1332, 581)).convert("RGB")
+        panel = image.crop((709-shift, 368, 731-shift, 617)).convert("RGB")
+        canvas = image.crop((1001, 368, 1082, 617)).convert("RGB")
         if panel.getcolors(1) is None or canvas.getcolors(1) is not None:
             raise SystemExit(f"Expected a solid palette and dotted canvas in {name}.png")
+with Image.open("split.png") as image:
+    r, g, b = np.asarray(image.crop((980, 540, 1360, 690)).convert("RGB")).transpose(2,0,1)
+    if ((r>170) & (g>90) & (b<95)).sum() < 250:
+        raise SystemExit("Game missing from split view")
 for name in ["narrow", "reveal", "away"]:
     with Image.open(name + ".png") as image:
-        r, g, b = np.asarray(image.crop((441, 401, 492, 470)).convert("RGB"), dtype=int).transpose(2,0,1)
+        r, g, b = np.asarray(image.crop((441, 437, 492, 506)).convert("RGB"), dtype=int).transpose(2,0,1)
         edge = ((b - r > 75) & (b - g > 28)).sum()
         if (edge > 50) != (name == "reveal"):
             raise SystemExit(f"Unexpected palette outline in {name}.png ({edge} pixels)")

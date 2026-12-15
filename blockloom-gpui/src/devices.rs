@@ -4,7 +4,7 @@ mod panel;
 
 use crate::{Editor, backend::Command};
 use blockloom_core::android::{self, Device, EmulatorStatus, Logcat};
-use gpui::{Context, Entity, ScrollHandle, Task, Window};
+use gpui::{AppContext, Context, Entity, ScrollHandle, Task, Window};
 use serde_json::{Value, json};
 use std::{
     sync::{

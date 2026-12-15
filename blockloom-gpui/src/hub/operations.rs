@@ -16,7 +16,7 @@ pub(super) enum Screen {
 impl Screen {
     pub fn load(&self, store: &Store) -> Result<Value> {
         Ok(match self {
-            Self::Projects => Value::Null,
+            Self::Projects => json!(store.projects()?),
             Self::Project(path) => json!({
                 "project": store.project(path)?,
                 "active": store.project_owner(path).is_some(),
@@ -50,6 +50,11 @@ impl Screen {
 #[derive(Clone)]
 pub(super) enum Job {
     Show(Screen),
+    Remember(PathBuf),
+    Forget(PathBuf),
+    Relocate(PathBuf, PathBuf),
+    New,
+    Open(PathBuf),
     Bind(PathBuf, String),
     Backup(PathBuf),
     Restore(PathBuf, String),
@@ -72,7 +77,8 @@ impl Job {
             Self::Bind(..) => "Backing up and changing editor…",
             Self::Backup(_) => "Backing up project…",
             Self::Restore(..) => "Saving a backup and restoring the project…",
-            Self::Launch(_) | Self::Focus(_) => "Opening editor…",
+            Self::Remember(_) | Self::Forget(_) | Self::Relocate(..) => "Updating projects…",
+            Self::New | Self::Open(_) | Self::Launch(_) | Self::Focus(_) => "Opening editor…",
             Self::Register(_) => "Adding repository…",
             Self::Import(_) | Self::InstallBuild(..) => "Installing editor…",
             Self::Download(..) => "Downloading and installing the release…",
@@ -86,6 +92,36 @@ impl Job {
         use Screen::*;
         Ok(match self {
             Self::Show(page) => (page, ""),
+            Self::Remember(path) => {
+                store.remember(&path)?;
+                (Projects, "Project added.")
+            }
+            Self::Forget(path) => {
+                store.forget(&path)?;
+                (Projects, "Removed from the list.")
+            }
+            Self::Relocate(old, new) => {
+                store.relocate(&old, &new)?;
+                (Projects, "Project folder updated.")
+            }
+            Self::New => {
+                start_editor(None)?;
+                (Projects, "")
+            }
+            Self::Open(path) => {
+                // The editor may have released its lock since the last list update.
+                if store.project_active(&path) {
+                    store.focus(&path)?;
+                } else if store.project(&path)?["installation"].is_string()
+                    || store.default_installation()?.is_some()
+                {
+                    store.launch(&path)?;
+                } else {
+                    store.require_idle(&path)?;
+                    start_editor(Some(&path))?;
+                }
+                (Projects, "")
+            }
             Self::Bind(path, id) => {
                 store.bind(&path, &id, true)?;
                 (
@@ -160,10 +196,60 @@ impl Job {
     }
 }
 
+// Unbound projects can use the preview built beside this launcher. Never
+// search PATH or the working directory for a project-provided executable.
+fn start_editor(project: Option<&std::path::Path>) -> Result<()> {
+    let exe = std::env::current_exe()?
+        .with_file_name(format!("blockloom-gpui{}", std::env::consts::EXE_SUFFIX));
+    let mut command = std::process::Command::new(&exe);
+    match project {
+        Some(folder) => {
+            command.arg("--project").arg(folder);
+        }
+        None => {
+            command.arg("--new-project");
+        }
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn launcher_uses_the_shared_registry_and_never_deletes_the_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            Some(temp.path().join("Hub")),
+            Some(temp.path().join("projects.json")),
+        );
+        let path = temp.path().join("World");
+        fs::create_dir(&path).unwrap();
+        fs::write(
+            path.join("project.blockloom"),
+            r#"{"name":"World","world":{"mode":"TwoD"}}"#,
+        )
+        .unwrap();
+        let (screen, _) = Job::Remember(path.clone()).execute(&store).unwrap();
+        assert_eq!(screen, Screen::Projects);
+        assert_eq!(screen.load(&store).unwrap()[0]["name"], "World");
+        let moved = temp.path().join("Moved");
+        fs::rename(&path, &moved).unwrap();
+        assert_eq!(screen.load(&store).unwrap()[0]["available"], false);
+        Job::Relocate(path, moved.clone()).execute(&store).unwrap();
+        assert_eq!(screen.load(&store).unwrap()[0]["available"], true);
+        Job::Forget(moved.clone()).execute(&store).unwrap();
+        assert_eq!(screen.load(&store).unwrap(), json!([]));
+        assert!(moved.join("project.blockloom").exists());
+    }
 
     #[test]
     fn assigning_an_editor_snapshots_the_project_and_protects_the_installation() {

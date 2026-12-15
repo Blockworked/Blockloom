@@ -237,7 +237,9 @@ impl Render for Mirror {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        Bounds, Engine, Input, Phase, STANDARD, decode, fit, point, px, screen, size, touch,
+    };
 
     #[test]
     fn screen_frames_use_the_jpeg_aspect_and_preserve_transport() {

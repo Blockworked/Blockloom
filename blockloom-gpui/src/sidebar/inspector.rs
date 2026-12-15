@@ -1,5 +1,5 @@
 //! Authored values follow the selected actor, even when the tree is filtered.
-use super::{Actors, Command, Control, ControlEvent, Field, Kit, StitchControl, WIDTH, icon};
+use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
 use blockloom_core::scene::Placement;
 use blockstitch_view::controls::Check;
 use blockstitch_view::property_form::shown;
@@ -166,7 +166,8 @@ struct InputRow {
     fields: Vec<(Number, Entity<StitchControl>)>,
 }
 
-pub(super) struct Inspector {
+pub struct Inspector {
+    kit: Rc<Kit>,
     expanded: bool,
     focus: FocusHandle,
     selected: Option<Selection>,
@@ -183,7 +184,7 @@ impl Inspector {
         kit: &Rc<Kit>,
         three_d: bool,
         window: &mut Window,
-        cx: &mut Context<Actors>,
+        cx: &mut Context<Inspector>,
     ) -> Self {
         let mut inputs = Vec::new();
         for &(label, numbers) in rows(three_d) {
@@ -212,7 +213,7 @@ impl Inspector {
                     &input,
                     window,
                     move |this, field, event: &ControlEvent, window, cx| {
-                        let inspector = &mut this.inspector;
+                        let inspector = this;
                         if matches!(
                             event,
                             ControlEvent::Accepted | ControlEvent::EditingFinished
@@ -250,7 +251,7 @@ impl Inspector {
         });
         cx.subscribe(&visible, |this, _, event: &ControlEvent, cx| {
             if let ControlEvent::Toggled(on) = event
-                && let Some(actor) = &mut this.inspector.selected
+                && let Some(actor) = &mut this.selected
                 && let Some(command) = actor.set_visible(*on)
             {
                 cx.emit(command);
@@ -258,17 +259,18 @@ impl Inspector {
         })
         .detach();
         let inspector = Self {
+            kit: kit.clone(),
             expanded: true,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
             visible,
         };
-        inspector.resize(f64::from(WIDTH) - 16., cx);
+        inspector.resize(Self::WIDTH - 24., cx);
         inspector
     }
 
-    pub(super) fn resize(&self, width: f64, cx: &mut Context<Actors>) {
+    pub(super) fn resize(&self, width: f64, cx: &mut Context<Inspector>) {
         for row in &self.rows {
             let n = row.fields.len() as f64;
             let w = if n == 1. {
@@ -285,11 +287,12 @@ impl Inspector {
         }
     }
 
-    pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Actors>) {
+    pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
         let next = Selection::read(state);
         if next == self.selected {
             return;
         }
+        cx.notify();
         let previous = std::mem::replace(&mut self.selected, next);
         let Some(actor) = &self.selected else { return };
         let same = previous.as_ref().filter(|old| old.id == actor.id);
@@ -310,9 +313,30 @@ impl Inspector {
         }
     }
 
-    pub(super) fn append_to(&self, panel: Div, kit: &Kit, cx: &Context<Actors>) -> Div {
+    pub const WIDTH: f64 = 240.;
+}
+
+impl EventEmitter<Command> for Inspector {}
+
+impl Render for Inspector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let panel = div()
+            .w(px(Self::WIDTH as f32))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(kit.c("panel"))
+            .p_3()
+            .gap_2()
+            .text_size(px(13.));
         let Some(actor) = &self.selected else {
-            return panel;
+            return panel.child("Inspector").child(
+                div()
+                    .text_color(kit.c("textDim"))
+                    .child("Select an actor to edit its properties."),
+            );
         };
         let dim = kit.c("textDim");
         let hover = kit.c("hover");
@@ -323,8 +347,6 @@ impl Inspector {
             .gap_1()
             .flex_none()
             .h(px(28.))
-            .border_t_1()
-            .border_color(kit.c("borderSoft"))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .child(icon(
@@ -345,7 +367,7 @@ impl Inspector {
                     .child(actor.name.clone()),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.inspector.expanded = !this.inspector.expanded;
+                this.expanded = !this.expanded;
                 cx.notify();
             }));
         let panel = panel.child(header);
@@ -355,7 +377,7 @@ impl Inspector {
         let mut body = div()
             .id("inspector-fields")
             .track_focus(&self.focus)
-            .max_h(relative(0.45))
+            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
@@ -363,7 +385,7 @@ impl Inspector {
             .gap(px(6.))
             .text_size(px(12.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let inspector = &this.inspector;
+                let inspector = this;
                 match event.keystroke.key.as_str() {
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),

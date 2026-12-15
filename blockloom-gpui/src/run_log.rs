@@ -7,7 +7,8 @@ use serde_json::Value;
 use std::rc::Rc;
 
 pub fn height(window: &Window) -> f64 {
-    (f64::from(window.viewport_size().height) * 0.26).clamp(128., 280.)
+    ((f64::from(window.viewport_size().height) - 2. * crate::frame::inset(window)) * 0.26)
+        .clamp(128., 280.)
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -111,7 +112,9 @@ impl EventEmitter<Action> for RunLog {}
 impl Editor {
     pub(super) fn toggle_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_log.take().is_some() {
-            if let Some(game) = &self.game {
+            if self.workspace.game_shown()
+                && let Some(game) = &self.game
+            {
                 game.read(cx).focus.clone().focus(window, cx);
             } else {
                 self.focus.focus(window, cx);

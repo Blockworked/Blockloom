@@ -187,10 +187,7 @@ impl Editor {
     }
 
     fn refresh_library(&self) {
-        if self.state["project"].is_null()
-            && self.library.opening.is_none()
-            && self.hub.projects_visible()
-        {
+        if self.state["project"].is_null() && self.library.opening.is_none() {
             let _ = self.commands.send(("refresh_library", json!({})));
         }
     }
@@ -431,12 +428,6 @@ impl Editor {
     ) {
         let items = vec![
             MenuItem {
-                text: "Editor and backups…".into(),
-                enabled: true,
-                ..Default::default()
-            },
-            MenuItem::separator(),
-            MenuItem {
                 text: "Remove from list".into(),
                 enabled: true,
                 ..Default::default()
@@ -465,14 +456,9 @@ impl Editor {
                 this.focus.focus(window, cx);
                 match event {
                     MenuEvent::Triggered(0) => {
-                        if let Some(path) = entry["path"].as_str() {
-                            this.manage_project(path, cx);
-                        }
-                    }
-                    MenuEvent::Triggered(2) => {
                         this.request("forget_project", json!({"path": entry["path"]}), cx)
                     }
-                    MenuEvent::Triggered(4) => this.confirm_delete(&entry, window, cx),
+                    MenuEvent::Triggered(2) => this.confirm_delete(&entry, window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -484,29 +470,7 @@ impl Editor {
     }
 
     pub(super) fn library_button(&self, label: &'static str, primary: bool) -> Stateful<Div> {
-        let kit = &self.kit;
-        let hover = kit.c(if primary { "accentHover" } else { "hover" });
-        let accent = kit.c("accent");
-        div()
-            .id(label)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .flex_none()
-            .h(px(34.))
-            .px_3()
-            .text_size(px(13.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(kit.c(if primary { "accent" } else { "border" }))
-            .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
-            .when(primary, |b| b.text_color(white()))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.border_color(if primary { white() } else { accent }))
-            .tab_index(0)
-            .child(label)
+        crate::frame::button(&self.kit, label, primary)
     }
 
     fn project_row(&self, entry: &Value, now: u64, cx: &Context<Self>) -> impl IntoElement {

@@ -431,7 +431,7 @@ impl Designer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Drag, UiEdit, UiWidget, point, px};
     use blockloom_core::ui::UiAnchor;
     #[test]
     fn resizing_a_centred_widget_keeps_the_opposite_corner_still_at_half_scale() {

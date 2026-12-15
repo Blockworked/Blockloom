@@ -19,9 +19,47 @@ inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
 
+## Project library
+
+Launching Blockloom without a project opens its own project library. In the
+editor, use the **All projects** folder beside the project name to return.
+On Linux, drag the project name or empty title bar to move the window,
+double-click to maximize or restore it, and drag the edges to resize it.
+
 In Projects, create a game from a template, import a folder, or locate
 a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
 keys to select a match, Enter to open it, and Escape to clear the search.
+
+## Standalone Blockloom Hub
+
+The Hub is a separate application. Build both executables in the same folder
+so the Hub can start the preview editor for new and unassigned projects.
+
+```sh
+cargo build --locked --bins
+cargo run --locked --bin blockloom-hub-gpui
+```
+
+The Hub uses the same project list, editor installations and backups as the
+Qt Hub. Open uses the assigned editor, then the default installation if the
+project has no assignment. With neither, it starts the adjacent GPUI editor.
+New project opens the creation form in that editor. Editor and backups lets
+you change the assigned editor or restore a backup. Installations manages
+release bundles, development repositories and optional tools.
+
+## Editor
+
+Switch between Code, Game, Interface and Devices with Ctrl+1 through
+Ctrl+4. Use the split button or `Ctrl+\` to put Game beside Code. Drag the
+divider to change the split. The game keeps its state when you change
+tabs. Stop returns to scene editing. Close game ends the runtime.
+When a project has multiple scenes, use the arrows beside the scene
+name to change scenes while stopped.
+
+The title bar groups undo, redo, save and playback. The Run log button
+sits at the right of the tabs beside the Actors and Inspector toggles. Narrow layouts
+fold panels to keep the center usable. In Code, use the panel button
+beside the tabs to toggle the blocks.
 
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
@@ -33,7 +71,7 @@ actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the
 top level. Right-click an actor to rename, duplicate, hide, show or
 delete it, move it to the top level or save it as a prefab.
-Expand the inspector to edit its transform, visibility and 2D draw layer.
+Use the inspector on the right to edit its transform, visibility and 2D draw layer.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
 or a value slot. Drag a block back to the palette to remove it. Undo and
@@ -54,6 +92,18 @@ The Rust vocabulary supplies instruction fields and 3D restrictions.
 Built-in reporter verbs keep their palette labels on the canvas. Plugin
 blocks are still missing.
 
+## Interface and Devices
+
+Stop the game before editing Interface. Click or drag a widget from the
+palette, select it in the hierarchy or on the stage, and use the inspector
+to edit it. Drag a widget in a free layout to reposition it, or drag its
+lower-right handle to resize it. Edits join the project's undo history.
+
+In Devices, start a scan to find Android devices and emulators. Select
+a device to see deployment, screen and log controls. Screen mirroring
+is opt-in. The Android SDK and an authorized device or emulator are
+needed to deploy. Leaving the tab closes the mirror.
+
 ## Game view on Linux
 
 Run `./run-game.sh` from this directory to build the matching debug runtime
@@ -64,8 +114,11 @@ passing one on the command line.
 
 Choose Game to open the current scene. Play (F5) starts the scripts
 directly from Code or Game. Click the picture to give it keyboard focus.
-Pause, step, resume or stop from the
-toolbar. Close game ends the runtime and returns to the block editor.
+Pause, step, resume or stop from the toolbar. In an idle scene, switch
+between the editor camera and game camera with Scene. Use Move, Rotate,
+Scale, Snap, Grid and Frame selected in the scene toolbar. With the scene
+focused, W, E and R select tools, G toggles the grid and F frames the
+selection.
 
 Open Run log (Ctrl + backtick) in either view. Filter by type or search
 by actor or message. Click a line to read or copy the full message.
@@ -95,7 +148,9 @@ works with this stream on Wayland and X11. See the
 After staging the debug binaries, run `tests/game_view.sh wayland` or
 `tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
 fallback. The test opens a temporary project in a private KWin session,
-checks keyboard and pointer input, closes and reopens Game, and copies
-speech and test results from the Run log. It also checks the palette
-background with and without the actor tree. The script lists
+checks keyboard and pointer input, switches tabs, exercises split view,
+closes and reopens Game, and copies speech and project test results from
+the Run log. It checks the palette background with and without the actor
+tree and saves an Interface edit before returning to the editor library.
+Run `tests/hub.sh` to check the separate Hub and editor processes. Each script lists
 the required tools and prints the directory containing the captures.

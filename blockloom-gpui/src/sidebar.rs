@@ -14,7 +14,7 @@ use blockstitch_view::{
     scene::Item,
 };
 use gpui::{prelude::*, *};
-use inspector::Inspector;
+pub use inspector::Inspector;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -310,8 +310,8 @@ pub struct Actors {
     search: Entity<StitchControl>,
     add: Entity<StitchControl>,
     scroll: UniformListScrollHandle,
-    three_d: bool,
-    inspector: Inspector,
+    pub three_d: bool,
+    pub inspector: Entity<Inspector>,
     menu: Option<Entity<StitchMenu>>,
 }
 
@@ -325,7 +325,6 @@ impl Actors {
     pub fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
         let size = Some((width - 16., 28.));
         if self.search.read(cx).size != size {
-            self.inspector.resize(width - 16., cx);
             self.search.update(cx, |field, cx| {
                 field.size = size;
                 cx.notify();
@@ -391,8 +390,13 @@ impl Actors {
             }
         })
         .detach();
+        let inspector = cx.new(|cx| Inspector::new(&kit, three_d, window, cx));
+        cx.subscribe(&inspector, |_, _, command: &Command, cx| {
+            cx.emit(command.clone())
+        })
+        .detach();
         Self {
-            inspector: Inspector::new(&kit, three_d, window, cx),
+            inspector,
             kit,
             actors: vec![],
             collapsed: HashSet::new(),
@@ -446,7 +450,8 @@ impl Actors {
         } else {
             return;
         }
-        self.inspector.sync(state, cx);
+        self.inspector
+            .update(cx, |inspector, cx| inspector.sync(state, cx));
         if selection_changed && let Some(i) = self.selected_row {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
@@ -720,9 +725,7 @@ impl Render for Actors {
                     .child(action("Delete", Action::Delete)),
             );
         }
-        self.inspector
-            .append_to(panel, &self.kit, cx)
-            .children(self.menu.clone())
+        panel.children(self.menu.clone())
     }
 }
 

@@ -123,7 +123,7 @@ impl Editor {
         })
     }
 
-    pub(super) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let default = self.state["default_project_location"]
             .as_str()
             .unwrap_or_default();

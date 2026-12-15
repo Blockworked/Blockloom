@@ -1,7 +1,12 @@
 mod actor;
 mod backend;
+mod devices;
 mod dialogs;
+mod interface;
+mod workspace;
+use workspace::{Panels, Tab, Workspace};
 mod edits;
+use blockloom_gpui::frame;
 mod game;
 mod library;
 #[cfg(target_os = "linux")]
@@ -31,12 +36,15 @@ struct CursorPlatform(Rc<dyn Platform>);
 impl Global for CursorPlatform {}
 
 struct Editor {
+    moving: Rc<std::cell::Cell<bool>>,
     focus: FocusHandle,
     shortcuts: shortcuts::Shortcuts,
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
     actors: Option<Entity<sidebar::Actors>>,
-    sidebar_open: bool,
+    workspace: Workspace,
+    interface: interface::Interface,
+    devices: devices::Devices,
     actor_width: SidebarWidth,
     palette_width: SidebarWidth,
     modal: Option<dialogs::Modal>,
@@ -60,40 +68,6 @@ fn dark(window: &Window) -> bool {
     )
 }
 
-struct Panels {
-    actors: f64,
-    actor_limits: (f64, f64),
-    palette: f64,
-    palette_limits: (f64, f64),
-    canvas: f64,
-}
-
-impl Panels {
-    fn new(width: f64, open: bool, actors: &SidebarWidth, palette: &SidebarWidth) -> Self {
-        // Keep room for both the palette and a usable strip of canvas.
-        let actor_limits = (208., (width - 190. - 180.).clamp(208., 480.));
-        let actors = if open {
-            actors.width(f64::from(sidebar::WIDTH), actor_limits.0, actor_limits.1)
-        } else {
-            0.
-        };
-        let remaining = width - actors;
-        let palette_limits = (190., (remaining - 180.).clamp(190., 600.));
-        let palette = palette.width(
-            (remaining * 0.42).min(304.),
-            palette_limits.0,
-            palette_limits.1,
-        );
-        Self {
-            actors,
-            actor_limits,
-            palette,
-            palette_limits,
-            canvas: (remaining - palette).max(1.),
-        }
-    }
-}
-
 impl Editor {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -112,6 +86,9 @@ impl Editor {
             }
         })
         .detach();
+        let mut args = std::env::args_os().skip(1);
+        let arg = args.next();
+        let mut create = arg.as_deref() == Some(std::ffi::OsStr::new("--new-project"));
         cx.spawn_in(window, async move |editor, cx| {
             while let Ok(reply) = replies.recv().await {
                 if editor
@@ -123,16 +100,32 @@ impl Editor {
                             refresh |= !matches!(message, updates::Message::Log(_));
                             this.dirty.apply(&mut this.state, message);
                         }
+                        // Wait for the backend's default project directory before opening the form.
+                        if create && !this.state.is_null() {
+                            create = false;
+                            this.new_project(window, cx);
+                        }
                         if std::mem::take(&mut this.dirty.log)
                             && let Some(log) = &this.run_log
                         {
                             log.update(cx, |log, cx| log.sync(&this.state, cx));
+                        }
+                        if let Some(result) = reply.device {
+                            this.device_reply(result, cx);
+                            refresh = true;
                         }
                         if !refresh {
                             return;
                         }
                         if on_dashboard != this.state["project"].is_null() {
                             this.library = Default::default();
+                            this.interface = Default::default();
+                            this.devices = Default::default();
+                            this.workspace = Workspace::default();
+                            this.close_game(window, cx);
+                            this.editor = None;
+                            this.actors = None;
+                            this.dirty = updates::Dirty::all();
                             this.run_log = None;
                             this.focus.focus(window, cx);
                         }
@@ -157,12 +150,15 @@ impl Editor {
         .detach();
         Self::watch_library(window, cx);
         let mut editor = Self {
+            moving: Default::default(),
             focus,
             shortcuts: shortcuts::bindings(&blockloom_app::keymap::overrides()),
-            kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
+            kit: frame::kit(cx, dark(window)),
             editor: None,
             actors: None,
-            sidebar_open: true,
+            workspace: Default::default(),
+            devices: Default::default(),
+            interface: Default::default(),
             actor_width: Default::default(),
             palette_width: Default::default(),
             modal: None,
@@ -178,8 +174,14 @@ impl Editor {
             state: Value::Null,
             error: None,
         };
-        if let Some(path) = std::env::args_os().nth(1) {
-            editor.open_folder(Path::new(&path), cx);
+        if let Some(arg) = arg {
+            if arg == "--project" {
+                if let Some(path) = args.next() {
+                    editor.open_folder(Path::new(&path), cx);
+                }
+            } else if !arg.to_string_lossy().starts_with("--") {
+                editor.open_folder(Path::new(&arg), cx);
+            }
         }
         editor
     }
@@ -343,17 +345,6 @@ impl Editor {
             .child(label)
     }
 
-    fn action(
-        &self,
-        label: &'static str,
-        cmd: &'static str,
-        args: Value,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        self.button(label)
-            .on_click(cx.listener(move |this, _, _, cx| this.request(cmd, args.clone(), cx)))
-    }
-
     fn open_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.game.is_some() {
             return;
@@ -366,6 +357,7 @@ impl Editor {
                 .detach();
             self.game = Some(game);
             self.dirty.game = true;
+            self.apply_scene(cx);
             self.request("show_game", json!({}), cx);
         }
         cx.notify();
@@ -378,8 +370,7 @@ impl Editor {
         }
         if self.modal.is_some()
             || cx.has_active_drag()
-            || (self.sidebar_open
-                && self.game.is_none()
+            || (self.workspace.editor_shown()
                 && self
                     .actors
                     .as_ref()
@@ -388,23 +379,22 @@ impl Editor {
             return;
         }
         let Some(cmd) = shortcuts::action(&self.shortcuts, &event.keystroke) else {
+            self.scene_key(event, window, cx);
             return;
         };
         match cmd {
             "editor.runLog" if !event.is_held => self.toggle_log(window, cx),
             "run_tests" if !event.is_held => self.run_tests(window, cx),
-            "editor.showCode" if self.game.is_some() => {
-                self.close_game(window, cx);
-                self.request("close_runtime", json!({}), cx);
-                cx.notify();
-            }
+            "editor.showCode" => self.show_tab(Tab::Code, window, cx),
+            "editor.showGame" => self.show_tab(Tab::Game, window, cx),
+            "editor.showInterface" => self.show_tab(Tab::Interface, window, cx),
+            "editor.showDevices" => self.show_tab(Tab::Devices, window, cx),
+            "editor.split" if !event.is_held => self.toggle_split(window, cx),
             "stop_project" if self.state["running"] == true => self.request(cmd, json!({}), cx),
             "step_project" if self.state["paused"] == true => self.request(cmd, json!({}), cx),
             "run_project" if self.state["running"] != true && !event.is_held => {
                 self.play(window, cx)
             }
-            _ if self.game.is_some() => return,
-            "editor.showGame" => self.open_game(window, cx),
             "undo" if self.state["can_undo"] == true => self.request(cmd, json!({}), cx),
             "redo" if self.state["can_redo"] == true => self.request(cmd, json!({}), cx),
             "save_project" | "close_project" if !event.is_held => self.request(cmd, json!({}), cx),
@@ -414,7 +404,7 @@ impl Editor {
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_game(window, cx);
+        self.show_tab(Tab::Game, window, cx);
         if let Some(game) = &self.game {
             game.read(cx).focus.clone().focus(window, cx);
             self.request("run_project", json!({}), cx);
@@ -427,179 +417,69 @@ impl Editor {
             self.focus.focus(window, cx);
         }
     }
+}
 
-    fn project(&self, layout: &Panels, cx: &Context<Self>) -> impl IntoElement {
-        let project = &self.state["project"];
-        let kit = &self.kit;
-        let mut bar = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_2()
-            .bg(kit.c("panel"))
-            .child(self.action("Projects", "close_project", json!({}), cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(project["name"].as_str().unwrap_or_default().to_owned()),
-            );
-        bar = bar.child(
-            self.button("Run log")
-                .when(self.run_log.is_some(), |s| s.text_color(kit.c("accent")))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_log(window, cx))),
-        );
-        let play = || {
-            self.button("Play")
+const ERROR_HEIGHT: f64 = 40.;
+
+impl Editor {
+    fn error_row(&self, cx: &Context<Self>) -> Option<Div> {
+        let error = self.error.as_ref()?;
+        Some(
+            div()
                 .flex()
+                .flex_none()
+                .h(px(ERROR_HEIGHT as f32))
                 .items_center()
-                .gap_1()
-                .child(sidebar::icon(kit, "play"))
-                .on_click(cx.listener(|this, _, window, cx| this.play(window, cx)))
-        };
-        if let Some(game) = &self.game {
-            if let Some(hint) = game.read(cx).hint {
-                bar = bar.child(div().text_sm().child(hint));
-            }
-            if self.state["running"] == true {
-                let paused = self.state["paused"] == true;
-                if paused {
-                    bar = bar.child(self.action("Step", "step_project", json!({}), cx));
-                }
-                bar = bar
-                    .child(self.action(
-                        if paused { "Resume" } else { "Pause" },
-                        "pause_project",
-                        json!({"paused":!paused}),
-                        cx,
-                    ))
-                    .child(self.action("Stop", "stop_project", json!({}), cx));
-            } else if self.state["runtime_open"] == true {
-                bar = bar.child(play());
-            } else {
-                bar = bar.child(self.action("Retry", "show_game", json!({}), cx));
-            }
-            bar = bar.child(self.button("Close game").on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.close_game(window, cx);
-                    this.request("close_runtime", json!({}), cx);
-                    cx.notify();
-                },
-            )));
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(bar)
-                .child(div().flex_1().min_h_0().child(game.clone()));
-        }
-        bar = bar.child(play()).child(
-            self.button("Actors")
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(sidebar::icon(
-                    kit,
-                    if self.sidebar_open {
-                        "chevron-left"
-                    } else {
-                        "chevron-right"
-                    },
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_open = !this.sidebar_open;
-                    cx.notify();
-                })),
-        );
-        bar = bar.child(
-            self.button("Game")
-                .on_click(cx.listener(|this, _, window, cx| this.open_game(window, cx))),
-        );
-        for (label, cmd) in [("Undo", "undo"), ("Redo", "redo")] {
-            if self.state[format!("can_{cmd}")] == true {
-                bar = bar.child(self.action(label, cmd, json!({}), cx));
-            }
-        }
-        bar = bar.child(self.action("Save", "save_project", json!({}), cx));
-        let sidebar = self
-            .actors
-            .clone()
-            .filter(|_| self.sidebar_open)
-            .map(|panel| {
-                div()
-                    .relative()
-                    .h_full()
-                    .w(px(layout.actors as f32))
-                    .flex_none()
-                    .child(panel.cached(StyleRefinement::default().size_full()))
-                    .child(self.actor_width.handle(
-                        layout.actors,
-                        layout.actor_limits,
-                        kit.c("accent"),
-                        |editor| &mut editor.actor_width,
-                        cx,
-                    ))
-            });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_px()
-            .child(bar)
-            .child(
-                div().flex().flex_1().min_h_0().children(sidebar).child(
+                .px_3()
+                .gap_2()
+                .bg(self.kit.c("dangerBackground"))
+                .child(
                     div()
+                        .id("error-message")
                         .flex_1()
                         .min_w_0()
-                        .overflow_hidden()
-                        .bg(kit.c("canvas"))
-                        .relative()
-                        .children(self.editor.as_ref().map(|(_, editor)| editor.clone()))
-                        .when(self.editor.is_some(), |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(layout.palette as f32))
-                                    .child(self.palette_width.handle(
-                                        layout.palette,
-                                        layout.palette_limits,
-                                        kit.c("accent"),
-                                        |editor| &mut editor.palette_width,
-                                        cx,
-                                    )),
-                            )
-                        }),
+                        .max_h(px(36.))
+                        .overflow_y_scroll()
+                        .child(error.clone()),
+                )
+                .child(
+                    self.button("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        })),
                 ),
-            )
+        )
     }
 }
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.kit.dark != dark(window) {
-            self.kit = Rc::new(Kit::new(cx, dark(window), None, vec![]));
+            self.kit = frame::kit(cx, dark(window));
             self.editor = None;
             self.actors = None;
+            self.interface = Default::default();
             self.dirty = updates::Dirty::all();
             if self.run_log.take().is_some() {
                 self.toggle_log(window, cx);
             }
         }
-        // Leave canvas edits pending while Game is open. A frame or a pointer
-        // lock change must not re-sync the actor panel or the hidden editor.
-        let sync_canvas = self.game.is_none() && self.dirty.canvas;
-        if self.dirty.actors || sync_canvas {
+        let open = !self.state["project"].is_null();
+        self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
+        let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;
+        if self.dirty.actors || self.dirty.selection || sync_canvas {
+            self.dirty.selection = false;
             if self.state["project"].is_null() {
                 self.actors = None;
                 self.modal = None;
             } else {
                 let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
-                if self.actors.is_none() || self.editor_3d != three_d && self.dirty.actors {
+                if self
+                    .actors
+                    .as_ref()
+                    .is_none_or(|a| a.read(cx).three_d != three_d)
+                {
                     let panel =
                         cx.new(|cx| sidebar::Actors::new(self.kit.clone(), three_d, window, cx));
                     cx.subscribe_in(
@@ -635,46 +515,40 @@ impl Render for Editor {
             }
             self.dirty.actors = false;
         }
-        if self.dirty.game || sync_canvas {
-            if self.state["project"].is_null() {
-                self.close_game(window, cx);
-            }
-            if let Some(game) = &self.game {
-                self.dirty.game = false;
-                let port = self.state["preview_port"]
-                    .as_u64()
-                    .and_then(|n| u16::try_from(n).ok());
-                game.update(cx, |g, cx| {
-                    g.set_mode(
-                        self.state["running"] == true,
-                        self.state["pointer_locked"] == true,
-                        self.state["project"]["world"]["mode"] == "ThreeD",
-                        cx,
-                    );
-                    g.connect(port, window, cx);
-                });
-            } else {
-                self.dirty.game = false;
-                if self.dirty.canvas {
-                    self.dirty.canvas = false;
-                    self.sync_actor(window, cx);
-                }
-            }
+        if sync_canvas {
+            self.dirty.canvas = false;
+            self.sync_actor(window, cx);
+        }
+        if std::mem::take(&mut self.dirty.game)
+            && let Some(game) = &self.game
+        {
+            let port = self.state["preview_port"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok());
+            game.update(cx, |g, cx| {
+                g.set_mode(
+                    self.state["running"] == true,
+                    self.state["pointer_locked"] == true,
+                    self.state["project"]["world"]["mode"] == "ThreeD",
+                    cx,
+                );
+                g.connect(port, window, cx);
+            });
         }
         let size = window.viewport_size();
+        let gutter = 2. * frame::inset(window);
         let layout = Panels::new(
-            f64::from(size.width),
-            self.sidebar_open,
+            f64::from(size.width) - gutter,
+            &self.workspace,
             &self.actor_width,
             &self.palette_width,
         );
-        if self.game.is_none()
-            && self.sidebar_open
+        if layout.actors > 0.
             && let Some(actors) = &self.actors
         {
             actors.update(cx, |actors, cx| actors.set_width(layout.actors, cx));
         }
-        if self.game.is_none()
+        if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
             let log_height = if self.run_log.is_some() {
@@ -682,7 +556,18 @@ impl Render for Editor {
             } else {
                 0.
             };
-            let height = (f64::from(size.height) - 47. - log_height).max(1.);
+            let error_height = if self.error.is_some() {
+                ERROR_HEIGHT
+            } else {
+                0.
+            };
+            let height = (f64::from(size.height)
+                - error_height
+                - gutter
+                - workspace::HEADER
+                - workspace::TABS
+                - log_height)
+                .max(1.);
             let panel_width = layout.palette;
             let editor = editor.read(cx);
             let palette = editor.palette.clone();
@@ -696,7 +581,7 @@ impl Render for Editor {
             });
             canvas.update(cx, |canvas, _| canvas.set_size((layout.canvas, height)));
         }
-        let mut root = div()
+        let root = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::shortcut))
             .size_full()
@@ -704,42 +589,40 @@ impl Render for Editor {
             .flex_col()
             .font_family(FONT_FAMILY)
             .text_size(px(14.))
-            .bg(self.kit.c("window"))
+            .relative()
             .text_color(self.kit.c("text"));
-        if let Some(error) = &self.error
-            && !self.library.has_form()
-        {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .p_2()
-                    .bg(self.kit.c("dangerBackground"))
-                    .child(div().flex_1().child(error.clone()))
-                    .child(
-                        self.button("Dismiss")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
+        if let Some(modal) = &self.modal {
+            let margin = frame::inset(window);
+            if modal.view.read(cx).dim_margin != margin {
+                modal.view.update(cx, |view, cx| {
+                    view.dim_margin = margin;
+                    view.dim_radius = f64::from(frame::corner(window));
+                    cx.notify();
+                });
+            }
         }
-        if self.state.is_null() {
-            root.child("Loading projects…")
+        let page = if self.state.is_null() {
+            root.child(frame::simple_header(&self.kit, self.moving.clone(), window))
+                .children(self.error_row(cx))
+                .child("Loading projects…")
         } else if self.state["project"].is_null() {
-            root.child(self.dashboard(window, cx))
+            root.child(frame::simple_header(&self.kit, self.moving.clone(), window))
+                .when(!self.library.has_form(), |page| {
+                    page.children(self.error_row(cx))
+                })
+                .child(div().flex_1().min_h_0().child(self.dashboard(window, cx)))
         } else {
             root.child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.project(&layout, cx)),
+                    .child(self.project(&layout, window, cx)),
             )
             .children(self.run_log.clone())
             .children(self.modal.as_ref().map(|m| m.view.clone()))
-        }
+        };
+        frame::frame(page.into_any_element(), &self.kit, window)
     }
 }
 
@@ -754,18 +637,8 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
         cx.open_window(
-            WindowOptions {
-                app_id: Some("com.blockworked.Blockloom.GPUI".into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Blockloom".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(620.), px(420.))),
-                ..Default::default()
-            },
+            frame::options("Blockloom", "com.blockworked.Blockloom.GPUI", cx),
             |window, cx| cx.new(|cx| Editor::new(window, cx)),
         )
         .detach_and_log_err(cx);

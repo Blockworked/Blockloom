@@ -44,6 +44,7 @@ struct Actors {
 pub struct Dirty {
     pub canvas: bool,
     pub actors: bool,
+    pub selection: bool,
     pub game: bool,
     pub log: bool,
 }
@@ -53,6 +54,7 @@ impl Dirty {
         Self {
             canvas: true,
             actors: true,
+            selection: true,
             game: true,
             log: true,
         }
@@ -76,7 +78,10 @@ impl Dirty {
         for (key, value) in patch.set {
             match key.as_str() {
                 "project" => *self = Self::all(),
-                "selected_actor" => self.canvas = true,
+                "selected_actor" => {
+                    self.canvas = true;
+                    self.selection = true;
+                }
                 "log" => self.log = true,
                 "preview_port" | "running" | "pointer_locked" => self.game = true,
                 _ => {}

@@ -386,7 +386,11 @@ impl Native {
         let Some(p) = &mut self.plane else {
             return Ok(false);
         };
-        if let Some(images) = p.session.poll(&self.events.modifiers, p.shown)? {
+        if let Some(images) = p.session.poll(
+            &self.events.modifiers,
+            p.shown,
+            f32::from(b.size.width) <= 0.,
+        )? {
             self.import(images)?;
         }
         let p = self.plane.as_mut().unwrap();
@@ -399,6 +403,13 @@ impl Native {
         let [x, y, w, h] = [b.origin.x, b.origin.y, b.size.width, b.size.height]
             .map(|v| f32::from(v).round() as i32);
         if w <= 0 || h <= 0 {
+            // Unmap without closing the ring. The session has still shown its first frame.
+            if p.geometry != [0; 4] {
+                p.geometry = [0; 4];
+                p.child.attach(None, 0, 0);
+                p.child.commit();
+                self.conn.flush()?;
+            }
             return Ok(p.shown);
         }
         let moved = p.geometry != [x, y, w, h];

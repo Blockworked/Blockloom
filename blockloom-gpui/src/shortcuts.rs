@@ -20,6 +20,9 @@ pub fn bindings(overrides: &keymap::Overrides) -> Shortcuts {
                 | "step_project"
                 | "editor.showCode"
                 | "editor.showGame"
+                | "editor.showInterface"
+                | "editor.showDevices"
+                | "editor.split"
         ) {
             continue;
         }
@@ -69,6 +72,15 @@ mod tests {
         ]));
         assert_eq!(map.get("ctrl+`"), Some(&"editor.runLog"));
         assert_eq!(map.get("ctrl+f5"), Some(&"run_tests"));
+        for (key, view) in [
+            ("ctrl+1", "editor.showCode"),
+            ("ctrl+2", "editor.showGame"),
+            ("ctrl+3", "editor.showInterface"),
+            ("ctrl+4", "editor.showDevices"),
+            ("ctrl+\\", "editor.split"),
+        ] {
+            assert_eq!(map.get(key), Some(&view));
+        }
         assert_eq!(map.get("ctrl+u"), Some(&"undo"));
         assert!(!map.contains_key("ctrl+z") && !map.contains_key("ctrl+y"));
         assert_eq!(

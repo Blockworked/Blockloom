@@ -3,17 +3,24 @@ resolver = "2"
 
 [package]
 name = "blockloom-gpui"
+default-run = "blockloom-gpui"
 edition = "2024"
 version = "0.0.1"
 license = "AGPL-3.0-or-later"
 rust-version = "1.100"
 publish = false
 
+[[bin]]
+name = "blockloom-hub-gpui"
+path = "src/hub_main.rs"
+
 [dependencies]
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
+blockloom-hub-state = { path = "../blockloom-hub-state" }
 anyhow = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

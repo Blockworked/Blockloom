@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    Backend, Deserialize, Tree, UiDocument, UiEdit, UiKind, Value, create, dispatch, duplicate,
+    edit_request, fields, json,
+};
 use blockloom_app::AppHandle;
 use fields::Property::*;
 use std::{env, process::Command, time::Duration};
@@ -108,18 +111,19 @@ fn scene_interface_round_trips_through_transactions_undo_and_disk() {
             json!({"name":"Hud","mode":"TwoD","location":root.join("projects")}),
         )
         .unwrap();
-    let send = |edit: UiEdit| {
-        dispatch(
-            &backend,
-            json!({"revision":state()["sync"]["revision"],"edit":edit}),
-        )
-    };
+    let send = |edit: UiEdit| dispatch(&backend, edit_request(&state(), &edit));
     send(create(&UiDocument::default(), None, UiKind::Label)).unwrap();
     let doc = document();
     let w = &doc.widgets[0];
     assert!(send(Width.edit(w, "-1").unwrap()).is_err());
     send(Content.edit(w, "Coins").unwrap()).unwrap();
-    send(X.edit(w, "112").unwrap()).unwrap();
+    // Save advances the on-disk revision without changing the edited document.
+    let before = state();
+    let change = edit_request(&before, &X.edit(w, "112").unwrap());
+    backend.dispatch("save_project", json!({})).unwrap();
+    assert_ne!(before["sync"]["revision"], state()["sync"]["revision"]);
+    dispatch(&backend, change.clone()).unwrap();
+    assert!(dispatch(&backend, change).is_err());
     send(Width.edit(&document().widgets[0], "220").unwrap()).unwrap();
     send(UiEdit::Delete {
         id: w.element.id.clone(),

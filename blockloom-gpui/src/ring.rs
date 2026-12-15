@@ -103,7 +103,12 @@ impl Session {
         }
     }
 
-    pub fn poll(&mut self, modifiers: &[u64], shown: bool) -> anyhow::Result<Option<Images>> {
+    pub fn poll(
+        &mut self,
+        modifiers: &[u64],
+        shown: bool,
+        hidden: bool,
+    ) -> anyhow::Result<Option<Images>> {
         if let Ok(socket) = self.sockets.try_recv() {
             anyhow::ensure!(self.link.is_none(), "runtime replaced its frame socket");
             let tiled = if self.prefer_linear && modifiers.contains(&0) {
@@ -126,6 +131,10 @@ impl Session {
                 Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("frame reader stopped"),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
+        }
+        // A hidden Game tab can import its ring before it ever presents a frame.
+        if self.installed && hidden {
+            self.since = Instant::now();
         }
         // Bevy compiles 3D pipelines synchronously after installing the ring.
         // Keep the short connection watchdog separate from cold shader startup.
@@ -314,7 +323,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         assert!(route.offer(socket));
-        assert!(session.poll(&[0, 42], false).unwrap().is_none());
+        assert!(session.poll(&[0, 42], false, false).unwrap().is_none());
         let receive = |s: &mut UnixStream| read_frame::<FromView>(s).unwrap().0;
         assert!(matches!(receive(&mut child), FromView::Viewport { .. }));
         assert!(
@@ -322,10 +331,10 @@ mod tests {
         );
         assert!(matches!(receive(&mut child), FromView::Presented));
         session.since -= Duration::from_secs(13);
-        assert!(session.poll(&[], true).is_ok());
-        assert!(session.poll(&[], false).is_err());
+        assert!(session.poll(&[], true, false).is_ok());
+        assert!(session.poll(&[], false, false).is_err());
         assert!(route.offer(UnixStream::pair().unwrap().0));
-        assert!(session.poll(&[], true).is_err());
+        assert!(session.poll(&[], true, false).is_err());
         drop(session);
         assert!(!route.offer(UnixStream::pair().unwrap().0));
     }
@@ -342,7 +351,7 @@ mod tests {
                 .unwrap();
             assert!(route.offer(socket));
             assert!(old.sockets.try_recv().is_err());
-            assert!(session.poll(&modifiers, false).unwrap().is_none());
+            assert!(session.poll(&modifiers, false, false).unwrap().is_none());
             let receive = |s: &mut UnixStream| read_frame::<FromView>(s).unwrap().0;
             assert!(matches!(receive(&mut child), FromView::Viewport { .. }));
             assert!(
@@ -373,7 +382,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         assert!(route.offer(socket));
-        assert!(session.poll(&[42], false).unwrap().is_none());
+        assert!(session.poll(&[42], false, false).unwrap().is_none());
         let file = std::fs::File::open("/dev/null").unwrap();
         let install = FromWorld::Install {
             width: 960,
@@ -389,12 +398,15 @@ mod tests {
         ) {}
         // Even a late UI poll must consume the queued buffers before timing out.
         session.since -= Duration::from_secs(13);
-        assert!(session.poll(&[], false).unwrap().is_some());
+        assert!(session.poll(&[], false, false).unwrap().is_some());
         session.since -= Duration::from_secs(13);
-        assert!(session.poll(&[], false).is_ok());
+        assert!(session.poll(&[], false, false).is_ok());
         session.since -= Duration::from_secs(33);
-        assert!(session.poll(&[], false).is_err());
-        assert!(session.poll(&[], true).is_ok());
+        assert!(session.poll(&[], false, true).is_ok());
+        assert!(session.poll(&[], false, false).is_ok());
+        session.since -= Duration::from_secs(46);
+        assert!(session.poll(&[], false, false).is_err());
+        assert!(session.poll(&[], true, false).is_ok());
         write_frame(&mut child, &FromWorld::Clear, &[], &[]).unwrap();
         let error = session
             .link

@@ -90,9 +90,11 @@ impl Plane {
     }
 
     pub fn present(&mut self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
-        let images = self
-            .session
-            .poll(&self.egl.modifiers, self.current.is_some())?;
+        let images = self.session.poll(
+            &self.egl.modifiers,
+            self.current.is_some(),
+            f32::from(bounds.size.width) <= 0.,
+        )?;
         let Some(link) = &self.session.link else {
             return Ok(false);
         };

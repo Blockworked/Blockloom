@@ -16,13 +16,45 @@ use serde_json::{Value, json};
 use stage::{Drag, Tree};
 use std::{cell::Cell, rc::Rc};
 
+fn edit_request(state: &Value, edit: &UiEdit) -> Value {
+    let project = &state["project"];
+    json!({
+        "revision":state["sync"]["revision"], "edit":edit,
+        "folder":state["project_path"], "project":project["id"],
+        "scene":project["active_scene"], "source":project["world"]["interface"]
+    })
+}
+
 pub(crate) fn dispatch(backend: &Backend, args: Value) -> Result<(), String> {
-    let token = backend.dispatch("begin_interface_edit", json!({"revision":args["revision"]}))?;
+    match transact(backend, &args["edit"], &args["revision"]) {
+        Err(e) if e == "Stale interface revision" || e == "Stale interface transaction" => {
+            // An idle save can advance the revision before the next gesture arrives.
+            // Retry once only if the source of that gesture is still current.
+            let current: Value =
+                serde_json::from_str(&backend.state_json()?).map_err(|e| e.to_string())?;
+            let project = &current["project"];
+            if project.is_null()
+                || args["folder"] != current["project_path"]
+                || args["project"] != project["id"]
+                || args["scene"] != project["active_scene"]
+                || args["source"] != project["world"]["interface"]
+                || current["sync"]["revision"] != current["sync"]["disk_revision"]
+            {
+                return Err(e);
+            }
+            transact(backend, &args["edit"], &current["sync"]["revision"])
+        }
+        other => other,
+    }
+}
+
+fn transact(backend: &Backend, edit: &Value, revision: &Value) -> Result<(), String> {
+    let token = backend.dispatch("begin_interface_edit", json!({"revision":revision}))?;
     let result = backend
         .dispatch(
             "update_interface_edit",
             json!({
-                "token":token, "edit":args["edit"], "patch":true
+                "token":token, "edit":edit, "patch":true
             }),
         )
         .and_then(|_| backend.dispatch("commit_interface_edit", json!({"token":token})));
@@ -55,11 +87,7 @@ impl Editor {
         let designer = self.interface.0.get_or_insert_with(|| {
             let designer = cx.new(|cx| Designer::new(self.kit.clone(), window, cx));
             cx.subscribe(&designer, |this, _, edit: &UiEdit, cx| {
-                this.request(
-                    "edit_interface",
-                    json!({"revision":this.state["sync"]["revision"], "edit":edit}),
-                    cx,
-                );
+                this.request("edit_interface", edit_request(&this.state, edit), cx);
             })
             .detach();
             designer

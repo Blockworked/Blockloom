@@ -34,6 +34,8 @@ impl Capture {
 }
 
 pub struct Game {
+    pub parked: bool,
+    idle_refresh: Option<Task<()>>,
     pub hint: Option<&'static str>,
     escape_consumed: bool,
     #[cfg(target_os = "linux")]
@@ -76,6 +78,8 @@ impl Game {
         })
         .detach();
         Self {
+            parked: false,
+            idle_refresh: None,
             hint: None,
             escape_consumed: false,
             #[cfg(target_os = "linux")]
@@ -106,6 +110,7 @@ impl Game {
         cx: &mut Context<Self>,
     ) {
         self.capture.set_mode(running, requested, three_d);
+        self.sync_refresh(cx);
         cx.notify();
     }
 
@@ -159,6 +164,41 @@ impl Game {
                 }
             }
         }));
+    }
+
+    pub fn editing(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+            && !self.parked
+            && !self.capture.running
+            && !(self.capture.editing_3d && self.held[1])
+    }
+
+    pub fn park(&mut self, parked: bool, cx: &mut Context<Self>) {
+        self.parked = parked;
+        self.sync_refresh(cx);
+        if parked {
+            self.focus_changed(false);
+            self.bounds.set(Bounds::default());
+        }
+        cx.notify();
+    }
+
+    // An idle background scene needs to service the socket, but not at display rate.
+    fn sync_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.parked || self.capture.running {
+            self.idle_refresh = None;
+        } else if self.idle_refresh.is_none() {
+            self.idle_refresh = Some(cx.spawn(async move |game, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(200))
+                        .await;
+                    if game.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
     }
 
     pub fn clear_frame(&mut self, window: &mut Window) {
@@ -347,7 +387,9 @@ impl Render for Game {
         if let Some(native) = &mut self.native
             && native.direct()
         {
-            window.request_animation_frame();
+            if self.idle_refresh.is_none() {
+                window.request_animation_frame();
+            }
             match native.present(self.bounds.get(), window.scale_factor()) {
                 Ok(true) => {
                     self.startup_retry = None;
@@ -379,6 +421,9 @@ impl Render for Game {
                     let _ = self.commands.send(("show_game", json!({})));
                 }
             }
+        }
+        if self.parked {
+            return div().size_full();
         }
         let mut view = div()
             .relative()

@@ -1,10 +1,12 @@
-//! An integrated Hub. Projects open locally unless the user chooses their installed editor.
+//! Standalone Hub views. Opening a project hands it to its editor.
 mod operations;
 
-use crate::{Editor, sidebar::icon};
+use crate::{Launcher, frame};
+use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use operations::{Job, Screen};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -15,6 +17,9 @@ pub(super) struct Hub {
     notice: String,
     error: String,
     scroll: ScrollHandle,
+    revision: u64,
+    refreshing: bool,
+    search: Option<Entity<StitchControl>>,
 }
 
 impl Hub {
@@ -54,23 +59,46 @@ fn heading(label: impl Into<SharedString>) -> Div {
         .child(label.into())
 }
 
-impl Editor {
-    pub(super) fn manage_project(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.hub_run(Job::Show(Screen::Project(path.into())), cx);
+impl Launcher {
+    pub(super) fn load_projects(&mut self, cx: &mut Context<Self>) {
+        self.hub_run(Job::Show(Screen::Projects), cx);
+    }
+
+    // Keep the rows mounted while focus returns from the editor or a file picker.
+    // A newer action must always win over a slow registry read.
+    pub(super) fn refresh_projects(&mut self, cx: &mut Context<Self>) {
+        if self.hub.refreshing || !self.hub.projects_visible() {
+            return;
+        }
+        self.hub.refreshing = true;
+        let revision = self.hub.revision;
+        let read = cx.background_spawn(async {
+            Screen::Projects.load(&blockloom_hub_state::Hub::new(None, None))
+        });
+        cx.spawn(async move |launcher, cx| {
+            let rows = read.await;
+            let _ = launcher.update(cx, |this, cx| {
+                this.hub.refreshing = false;
+                if this.hub.revision == revision {
+                    match rows {
+                        Ok(data) if data == this.hub.data => return,
+                        Ok(data) => this.hub.data = data,
+                        Err(error) => this.hub.error = error.to_string(),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn hub_run(&mut self, job: Job, cx: &mut Context<Self>) {
-        if self.hub.busy.is_some() || !self.state["project"].is_null() {
+        if self.hub.busy.is_some() {
             return;
         }
+        self.hub.revision += 1;
         self.hub.notice.clear();
         self.hub.error.clear();
-        if matches!(job, Job::Show(Screen::Projects)) {
-            self.hub = Hub::default();
-            self.request("refresh_library", json!({}), cx);
-            cx.notify();
-            return;
-        }
         self.hub.busy = Some(job.progress());
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -84,7 +112,7 @@ impl Editor {
             let result = task.await;
             let _ = editor.update(cx, |this, cx| {
                 let hub = &mut this.hub;
-                if hub.busy.take().is_none() || !this.state["project"].is_null() {
+                if hub.busy.take().is_none() {
                     return;
                 }
                 match result {
@@ -110,7 +138,7 @@ impl Editor {
     }
 
     fn hub_button(&self, label: &'static str, job: Job, cx: &Context<Self>) -> Stateful<Div> {
-        self.library_button(label, false)
+        frame::button(&self.kit, label, false)
             .on_click(cx.listener(move |this, _, _, cx| this.hub_run(job.clone(), cx)))
     }
 
@@ -121,69 +149,69 @@ impl Editor {
         job: Job,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.library_button(label, false)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let answer =
-                    window.prompt(PromptLevel::Warning, &message, None, &["Cancel", label], cx);
-                let job = job.clone();
-                let screen = this.hub.screen.clone();
-                cx.spawn(async move |editor, cx| {
-                    if let Ok(1) = answer.await {
-                        let _ = editor.update(cx, |this, cx| {
-                            if this.hub.screen == screen {
-                                this.hub_run(job, cx);
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }))
+        frame::button(&self.kit, label, false).on_click(cx.listener(move |this, _, window, cx| {
+            let answer =
+                window.prompt(PromptLevel::Warning, &message, None, &["Cancel", label], cx);
+            let job = job.clone();
+            let screen = this.hub.screen.clone();
+            cx.spawn(async move |editor, cx| {
+                if let Ok(1) = answer.await {
+                    let _ = editor.update(cx, |this, cx| {
+                        if this.hub.screen == screen {
+                            this.hub_run(job, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        }))
     }
 
     fn hub_pick(
         &self,
         label: &'static str,
-        select: fn(PathBuf) -> Job,
+        select: impl Fn(PathBuf) -> Job + Clone + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.library_button(label, false)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                let picker = cx.prompt_for_paths(PathPromptOptions {
-                    files: false,
-                    directories: true,
-                    multiple: false,
-                    prompt: Some(label.into()),
+        frame::button(&self.kit, label, false).on_click(cx.listener(move |this, _, _, cx| {
+            let select = select.clone();
+            let origin = this.hub.screen.clone();
+            let picker = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(label.into()),
+            });
+            cx.spawn(async move |editor, cx| {
+                let result = picker
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                let _ = editor.update(cx, |this, cx| {
+                    if this.hub.screen != origin {
+                        return;
+                    }
+                    match result {
+                        Ok(Some(paths)) => {
+                            if let Some(path) = paths.into_iter().next() {
+                                this.hub_run(select(path), cx);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            this.hub.error = error;
+                            cx.notify();
+                        }
+                    }
                 });
-                cx.spawn(async move |editor, cx| {
-                    let result = picker
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map_err(|e| e.to_string()));
-                    let _ = editor.update(cx, |this, cx| {
-                        if this.hub.screen != Screen::Installations {
-                            return;
-                        }
-                        match result {
-                            Ok(Some(paths)) => {
-                                if let Some(path) = paths.into_iter().next() {
-                                    this.hub_run(select(path), cx);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(error) => {
-                                this.hub.error = error;
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
-            }))
+            })
+            .detach();
+        }))
     }
 
     fn hub_folder(&self, path: &str, cx: &Context<Self>) -> Stateful<Div> {
         let folder = PathBuf::from(path);
-        self.library_button("Show folder", false)
+        frame::button(&self.kit, "Show folder", false)
             .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&folder)))
     }
 
@@ -215,6 +243,101 @@ impl Editor {
                             .child(detail.to_owned()),
                     ),
             )
+    }
+
+    fn hub_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let field = self
+            .hub
+            .search
+            .get_or_insert_with(|| {
+                let field = cx.new(|cx| {
+                    let mut input = StitchControl::new(
+                        Control::Field(Field {
+                            placeholder_text: "Search projects".into(),
+                            enabled: true,
+                            ..Default::default()
+                        }),
+                        self.kit.clone(),
+                        window,
+                        cx,
+                    );
+                    input.size = Some((210., 34.));
+                    input.set_accessible_name(Some("Search projects".into()), cx);
+                    input
+                });
+                cx.subscribe(&field, |this, _, event: &ControlEvent, cx| {
+                    if matches!(event, ControlEvent::Edited(_)) {
+                        this.hub.scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                })
+                .detach();
+                field
+            })
+            .clone();
+        let query = field
+            .read(cx)
+            .text()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let mut view = div().child(
+            actions()
+                .child(
+                    frame::button(&self.kit, "New project", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.hub_run(Job::New, cx))),
+                )
+                .child(self.hub_pick("Add existing project…", Job::Remember, cx))
+                .child(div().flex_1())
+                .child(field),
+        );
+        let mut empty = true;
+        for entry in rows(&self.hub.data) {
+            let path = text(&entry["path"]);
+            let name = text(&entry["name"]);
+            if !name.to_lowercase().contains(&query) && !path.to_lowercase().contains(&query) {
+                continue;
+            }
+            empty = false;
+            let mut row = self.hub_row(path, name, path);
+            if entry["available"] == true {
+                row = row.child(self.hub_button(
+                    "Editor and backups",
+                    Job::Show(Screen::Project(path.into())),
+                    cx,
+                ));
+                let label = if entry["active"] == true {
+                    "Switch to editor"
+                } else {
+                    "Open"
+                };
+                row = row.child(self.hub_button(label, Job::Open(path.into()), cx));
+            } else {
+                let old = PathBuf::from(path);
+                row = row.child(self.hub_pick(
+                    "Locate folder…",
+                    move |new| Job::Relocate(old.clone(), new),
+                    cx,
+                ));
+            }
+            row = row.child(self.confirm_hub(
+                "Remove",
+                format!("Remove {name} from the project list? The folder will stay on disk."),
+                Job::Forget(path.into()),
+                cx,
+            ));
+            view = view.child(row);
+        }
+        if empty {
+            view = view.child(div().pt_6().text_color(self.kit.c("textDim")).child(
+                if query.is_empty() {
+                    "Create a project or add an existing project folder."
+                } else {
+                    "No matching projects."
+                },
+            ));
+        }
+        view
     }
 
     fn hub_installations(&self, cx: &Context<Self>) -> Div {
@@ -450,7 +573,7 @@ impl Editor {
             );
             let file = PathBuf::from(text(&backup["path"]));
             row = row.child(
-                self.library_button("Show file", false)
+                frame::button(&self.kit, "Show file", false)
                     .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&file))),
             );
             if !active {
@@ -462,24 +585,23 @@ impl Editor {
     }
 
     pub(super) fn hub_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.library.has_form() {
-            return self.dashboard(window, cx).into_any_element();
-        }
         let projects = matches!(self.hub.screen, Screen::Projects | Screen::Project(_));
         let mut header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
-            .px_6()
-            .h(px(64.))
+            .pl_4()
+            .pr_2()
+            .h(px(frame::HEADER))
             .border_b_1()
             .border_color(self.kit.c("borderSoft"))
             .bg(self.kit.c("panel"))
+            .child(frame::logo(window))
             .child(
                 div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
                     .mr_3()
                     .child("Blockloom Hub"),
             );
@@ -517,7 +639,7 @@ impl Editor {
                     }),
             );
         }
-        header = header.child(div().flex_1());
+        header = header.child(frame::drag_area(window, self.moving.clone()));
         if window.viewport_size().width > px(740.) {
             header = header.child(
                 div()
@@ -527,10 +649,10 @@ impl Editor {
                     .child(env!("CARGO_PKG_VERSION")),
             );
         }
-        if self.hub.busy.is_none() {
+        if self.hub.busy.is_none() && window.viewport_size().width >= px(736.) {
             header = header.child(
                 self.hub_button("Refresh", Job::Show(self.hub.screen.clone()), cx)
-                    .child(icon(&self.kit, "refresh-cw")),
+                    .child(frame::icon(&self.kit, "refresh-cw", 15., "text")),
             );
         }
         let mut page = div()
@@ -539,7 +661,7 @@ impl Editor {
             .flex()
             .flex_col()
             .text_size(px(13.))
-            .child(header);
+            .child(frame::finish_header(header, &self.kit, window));
         for (message, tone) in [(&self.hub.notice, "textDim"), (&self.hub.error, "danger")] {
             if !message.is_empty() {
                 page = page.child(
@@ -558,11 +680,7 @@ impl Editor {
             return page.child(div().p_6().child(status)).into_any_element();
         }
         let body = match &self.hub.screen {
-            Screen::Projects => {
-                return page
-                    .child(div().flex_1().min_h_0().child(self.dashboard(window, cx)))
-                    .into_any_element();
-            }
+            Screen::Projects => self.hub_projects(window, cx),
             Screen::Project(path) => self.hub_project(path, cx),
             Screen::Installations => self.hub_installations(cx),
             Screen::Editor(id) => self.hub_editor(id, cx),
@@ -587,16 +705,26 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.hub.projects_visible() {
-            self.dashboard_key(event, window, cx);
-            return;
-        }
         if self.hub.busy.is_some() {
             return;
         }
         match event.keystroke.key.as_str() {
             "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
+            "f" if event.keystroke.modifiers == Modifiers::secondary_key(cx)
+                && self.hub.projects_visible() =>
+            {
+                if let Some(field) = &self.hub.search {
+                    field.focus_handle(cx).focus(window, cx);
+                }
+            }
+            "escape" if self.hub.projects_visible() => {
+                if let Some(field) = &self.hub.search {
+                    field.update(cx, |field, cx| field.set_text("", cx));
+                }
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
             "escape" => {
                 let target = match self.hub.screen {
                     Screen::Editor(_) | Screen::Releases => Screen::Installations,
