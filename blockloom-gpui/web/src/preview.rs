@@ -20,6 +20,8 @@ use flipbook::Player;
 mod physics;
 #[path = "surface.rs"]
 mod surface;
+#[path = "tilemap.rs"]
+mod tilemap;
 
 const DT: f64 = 1. / 60.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
@@ -27,6 +29,9 @@ const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and m
 #[derive(Default)]
 struct Motion {
     player: Player,
+    start: [f32; 3],
+    before: [f32; 3],
+    checkpoint: Option<[f32; 3]>,
     velocity: [f32; 3],
     driven: [bool; 3],
     walk: [Option<f32>; 3],
@@ -45,10 +50,11 @@ impl Motion {
             .actors
             .iter()
             .map(|a| {
-                let mut state = Self::default();
-                if let Some(clip) = Player::clip(a) {
-                    state.player = Player::start(clip, 1.);
-                }
+                let state = Self {
+                    player: Player::boot(a),
+                    start: a.placement().position,
+                    ..Default::default()
+                };
                 (a.id.clone(), state)
             })
             .collect()
@@ -71,6 +77,12 @@ struct FrameActor<'a> {
     say: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     sprite: Option<usize>,
+    #[serde(rename = "spriteClip", skip_serializing_if = "Option::is_none")]
+    sprite_clip: Option<usize>,
+    #[serde(rename = "spriteFade", skip_serializing_if = "Option::is_none")]
+    sprite_fade: Option<(usize, usize, f32)>,
+    #[serde(rename = "tileTime", skip_serializing_if = "Option::is_none")]
+    tile_time: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -83,6 +95,7 @@ pub struct Preview {
     tracing_available: bool,
     vm: Vm,
     physics: Option<physics::Simulation>,
+    maps: tilemap::Maps,
     controllers: blockloom_core::physics::controller::ControllerState,
     motion: HashMap<String, Motion>,
     input: LiveInput,
@@ -106,6 +119,12 @@ impl Preview {
             || project.scenes.iter().any(|s| {
                 s.world.mode != project.world.mode
                     || s.actors.len() > 128
+                    || !tilemap::valid(s)
+                    || s.actors.iter().any(|a| {
+                        a.components
+                            .animation()
+                            .is_some_and(|spec| !flipbook::within_limits(spec))
+                    })
                     || s.actors.iter().map(|a| a.strands.len()).sum::<usize>() > 256
             })
         {
@@ -123,6 +142,7 @@ impl Preview {
         let motion = Motion::for_scene(&project);
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
+            maps: tilemap::Maps::new(&project),
             controllers: Default::default(),
             original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
             pending: None,
@@ -267,27 +287,38 @@ impl Preview {
             .project
             .actors
             .iter()
-            .map(|a| FrameActor {
-                id: &a.id,
-                name: &a.name,
-                // Keep solver configuration out of the frame. The host restores static terrain.
-                components: a
-                    .components
-                    .iter()
-                    .filter(|c| {
-                        !matches!(
-                            c.name(),
-                            "Animation"
-                                | "Terrain"
-                                | "Joint"
-                                | "Constraint"
-                                | "CharacterController"
-                                | "CharacterMotor"
-                        )
-                    })
-                    .collect(),
-                say: &self.motion[&a.id].say,
-                sprite: Player::clip(a).map(|_| self.motion[&a.id].player.frame),
+            .map(|a| {
+                let motion = &self.motion[&a.id];
+                FrameActor {
+                    id: &a.id,
+                    name: &a.name,
+                    // Keep solver configuration out of the frame. The host restores static terrain.
+                    components: a
+                        .components
+                        .iter()
+                        .filter(|c| {
+                            !matches!(
+                                c.name(),
+                                "Animation"
+                                    | "Terrain"
+                                    | "Joint"
+                                    | "Constraint"
+                                    | "CharacterController"
+                                    | "CharacterMotor"
+                            )
+                        })
+                        .collect(),
+                    say: &motion.say,
+                    sprite: motion.player.index.map(|_| motion.player.frame),
+                    sprite_clip: motion.player.index,
+                    sprite_fade: motion.player.fading(a),
+                    tile_time: match a.visual() {
+                        Some(Visual::Tilemap { tilemap }) if !tilemap.animations.is_empty() => {
+                            Some(self.time)
+                        }
+                        _ => None,
+                    },
+                }
             })
             .collect();
         serde_json::to_string(&frame)
@@ -387,9 +418,11 @@ impl Preview {
             );
         }
         self.input = input;
+        self.maps.publish(&self.project.actors, &mut sensors.level);
         for a in &self.project.actors {
             let p = a.placement();
-            let state = &self.motion[&a.id];
+            let state = self.motion.get_mut(&a.id).unwrap();
+            state.before = p.position;
             sensors.actors.insert(
                 a.id.clone(),
                 ActorSense {
@@ -408,13 +441,14 @@ impl Preview {
                     grounded: state.grounded,
                     touching: state.touching.clone(),
                     tweening: state.glide.is_some(),
-                    anim_clip: state.player.name.clone(),
-                    anim_frame: if state.player.name.is_empty() {
-                        0
-                    } else {
-                        state.player.frame + 1
-                    },
-                    anim_playing: state.player.speed > 0.,
+                    anim_clip: state
+                        .player
+                        .index
+                        .and_then(|i| a.components.animation()?.clips.get(i))
+                        .map(|c| c.name.clone())
+                        .unwrap_or_default(),
+                    anim_frame: state.player.index.map_or(0, |_| state.player.frame + 1),
+                    anim_playing: state.player.playing,
                     has_body: a.physics().body != BodyKind::None,
                     ..Default::default()
                 },
@@ -443,6 +477,7 @@ impl Preview {
         for effect in effects {
             self.apply(effect);
         }
+        self.maps.refresh(&mut self.project.actors);
         if let Some(index) = switch {
             self.enter_scene(index);
             return Ok(());
@@ -464,6 +499,7 @@ impl Preview {
         self.original = Some(self.project.active_scene().clone());
         self.vm.load_scene(&self.project);
         self.motion = Motion::for_scene(&self.project);
+        self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         blockloom_core::physics::controller::reset();
         blockloom_core::physics::motor::reset();
@@ -486,6 +522,10 @@ impl Preview {
         }
         use Effect::*;
         let id = match &effect {
+            PaintTile { .. } => {
+                self.maps.paint(&self.project.actors, &self.vm, &effect);
+                return;
+            }
             Move { actor, .. }
             | GoTo { actor, .. }
             | ChangePosition { actor, .. }
@@ -523,24 +563,33 @@ impl Preview {
             }
             StopAnimation { actor } => {
                 if let Some(state) = self.motion.get_mut(actor) {
-                    state.player.speed = 0.;
+                    state.player.playing = false;
                 }
                 return;
             }
             SetAnimationSpeed { actor, speed } => {
-                if let Some(state) = self.motion.get_mut(actor)
-                    && !state.player.name.is_empty()
+                if let Some(state) = self.motion.get_mut(actor) {
+                    state.player.set_speed(*speed);
+                }
+                return;
+            }
+            FireAnimationTrigger { actor, name } => {
+                if self.speed > 0.
+                    && !self.vm.is_paused()
+                    && let Some(state) = self.motion.get_mut(actor)
                 {
-                    state.player.speed = speed.clamp(0., 16.);
+                    state.player.trigger(name);
                 }
                 return;
             }
             PlayAnimation { actor, clip, speed } => {
-                if let Some(sheet) = self.project.actor(actor).and_then(Player::clip)
-                    && sheet.name.eq_ignore_ascii_case(clip.trim())
+                if let Some(spec) = self
+                    .project
+                    .actor(actor)
+                    .and_then(|a| a.components.animation())
                     && let Some(state) = self.motion.get_mut(actor)
                 {
-                    state.player = Player::start(sheet, *speed);
+                    state.player.play(spec, clip, *speed);
                     return;
                 }
                 if let Some(a) = self.project.actor_mut(actor)
@@ -646,6 +695,7 @@ impl Preview {
             }
             GoTo { position, .. } => {
                 p.position = position;
+                state.before = position;
                 state.glide = None;
             }
             ChangePosition { axis, by, .. } => p.position[axis.index()] += by,
@@ -705,17 +755,26 @@ impl Preview {
             .project
             .actors
             .iter()
-            .filter(|a| a.physics().body == BodyKind::Static && !a.physics().trigger)
+            .filter(|a| {
+                a.physics().body == BodyKind::Static
+                    && !a.physics().trigger
+                    && !matches!(a.visual(), Some(Visual::Tilemap { .. }))
+            })
             .map(|a| (a.placement().position, half_size(a)))
             .collect();
         let gravity = self.project.world.gravity;
-        for a in &mut self.project.actors {
+        for (index, a) in self.project.actors.iter_mut().enumerate() {
             let state = self.motion.get_mut(&a.id).unwrap();
             state.player.advance(a, &mut self.vm, dt);
             let physics = a.physics();
             let half = half_size(a);
             let p = a.components.placement_mut();
             state.grounded = false;
+            let region = if matches!(physics.body, BodyKind::Dynamic | BodyKind::Kinematic) {
+                self.maps.region(p, half, state, dt)
+            } else {
+                1.
+            };
             if let Some(g) = &mut state.glide {
                 g.elapsed += dt;
                 let t = g.easing.apply(g.elapsed / g.duration);
@@ -730,12 +789,13 @@ impl Preview {
             }
             let bottom = p.position[1] - half[1];
             for (i, accel) in gravity.into_iter().take(2).enumerate() {
-                state.velocity[i] += dt * accel * physics.gravity_scale;
+                state.velocity[i] += dt * accel * physics.gravity_scale * region;
                 p.position[i] += dt * state.velocity[i];
             }
             if physics.trigger {
                 continue;
             }
+            self.maps.collide(index, physics, p, half, state);
             for (center, size) in &floors {
                 let top = center[1] + size[1];
                 if (p.position[0] - center[0]).abs() < half[0] + size[0]
@@ -749,6 +809,8 @@ impl Preview {
                 }
             }
         }
+        self.maps
+            .finish(&self.project.actors, &mut self.motion, &mut self.vm);
     }
 }
 

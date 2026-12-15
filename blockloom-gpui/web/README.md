@@ -53,13 +53,20 @@ Account drafts stay in the studio until the user saves them.
   `src/physics.rs` steps Rapier with metre-scale primitives, collision
   filters, triggers and block-driven forces. The website renders either
   scene type with WebGPU or WebGL2. Stop discards simulation state.
-- `src/flipbook.rs` runs a sprite sheet through the native animation cursor.
-  The VM emits marker and clip completion events and exposes the current
-  clip, frame and playing state. A frame update includes just the cell
-  index. The host retains image pixels, sheet metadata and thumbnails.
+- `src/flipbook.rs` runs sprite sheets through the native animation cursor
+  and state machine. Frames carry clip and frame indices, plus the outgoing
+  indices and opacity during crossfades. The host retains image pixels,
+  sheet metadata and thumbnails.
 - `src/scenes.rs` applies scene edits through the project session. Up to
   16 scenes share one dimension. The browser player boots the default
   scene. The host keeps static grids and embedded geometry between frames.
+- `src/tilemap.rs` uses native brushes, autotile rules and tile sensors for
+  2D maps. Each scene supports 4,096 cells across its maps and up to 1,024
+  tiles per sheet. **Paint tile** changes the running copy. **Tile at**
+  reads the new cell next tick, including on rotated and scaled maps.
+  The browser sweeps dynamic actors' axis-aligned boxes against merged
+  solid tiles, skipping passable cells. Spawn, checkpoint, kill, water and
+  ladder regions use the same priority and inset bounds as desktop.
 - `src/terrain.rs` uses the shared sculpt operations and stores 129 by 129
   grids inline. Desktop reads them through the core terrain store. Terrain
   collisions use the same heights and holes as the web renderer.
@@ -82,6 +89,28 @@ Account drafts stay in the studio until the user saves them.
   [2a7091b](https://github.com/zed-industries/gpui/blob/2a7091bc5a639d0160bac2f48595009d9dbdab42/crates/gpui_platform/src/gpui_platform.rs).
   Only the pin was compiled. Browser clocks, platform-specific primary
   selection and missing system fonts needed fixes in Blockstitch.
+
+## Sprite animation
+
+Apply an image to a 2D actor and add clips in Appearance. Each clip can use
+a different range and grid on that image. With no states, the first clip
+plays automatically. With states, playback starts in the initial state or
+waits for a **play animation** block if that field is empty. The block looks
+up a state first, then a state using the named clip, then a standalone clip.
+
+Add transitions in priority order. Each 60 Hz tick takes the first matching
+clip end, marker, trigger or variable comparison. **Fire animation trigger**
+lasts one tick. **After clip ends** is the fallback for a Once clip. A blank
+transition blend uses the animation's crossfade. Root motion moves the
+actor by the clip's local X and Y distances per pass, scaled and rotated
+with the actor. Marker and end hats still fire when a transition is taken.
+The reporters read the active clip, its one-based frame and whether it plays.
+
+The web editor supports 16 clips and 16 states per actor, 16 transitions
+per state and 128 frames per clip. Rig animation, blend spaces and skeletal
+layers remain desktop features. After building, run
+`node --test test/animations-vm.test.js test/assets.test.js` from
+`blockworked.com/apps/loom` to check the VM against saved project data.
 
 ## Multiplayer
 
