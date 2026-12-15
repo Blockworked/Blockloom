@@ -1,0 +1,297 @@
+//! In-memory host for desktop canvas commands. Only a successful save advances history.
+use blockloom_core::{
+    project::{FrontendView, Project},
+    scene::Mode,
+    wire::{from_wire, to_wire},
+};
+use document_core::editor::{EditCommand, InstrPath, ValueDestination};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+pub type Command = (&'static str, Value);
+const KEY: &str = "blockloom.draft.v1";
+const STORAGE_ERROR: &str =
+    "Cannot save this edit: enable site storage or free space and try again";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Draft {
+    project: Project,
+    selected_actor: String,
+}
+
+impl Draft {
+    fn starter() -> Self {
+        let project = Project::starter("Untitled", Mode::TwoD);
+        Self {
+            selected_actor: project.actors[0].id.clone(),
+            project,
+        }
+    }
+
+    fn edit(&mut self, (name, args): Command) -> Result<(), String> {
+        if name == "select_actor" {
+            self.selected_actor = from_wire(args["actorId"].clone())?;
+            return Ok(());
+        }
+        let graph = &mut self
+            .project
+            .actor_mut(&self.selected_actor)
+            .ok_or("Actor missing: reload the page")?
+            .graph;
+        let text = |key: &str| {
+            args[key]
+                .as_str()
+                .ok_or_else(|| format!("Missing {key}: retry the edit"))
+        };
+        let xy = || -> Result<(i32, i32), String> {
+            Ok((from_wire(args["x"].clone())?, from_wire(args["y"].clone())?))
+        };
+        let strand = || text("strandId");
+        let path = || from_wire::<InstrPath>(args["path"].clone());
+        let instruction = || from_wire(args["instruction"].clone());
+        let location = || from_wire(args["location"].clone());
+        let comment = || text("commentId");
+        let changed = match name {
+            "add_strand" => {
+                let (x, y) = xy()?;
+                graph.add_strand(x, y, vec![instruction()?]);
+                true
+            }
+            "move_strand" => {
+                let (x, y) = xy()?;
+                graph.move_strand(strand()?, x, y)
+            }
+            "remove_strand" => graph.remove_strand(strand()?),
+            "split_strand" | "delete_instruction" => {
+                let (x, y) = xy()?;
+                if name == "split_strand" {
+                    graph.split_strand(strand()?, &path()?, x, y)?;
+                } else {
+                    graph.delete_instruction(strand()?, &path()?, x, y)?;
+                }
+                true
+            }
+            "merge_tail" | "merge_strand" | "add_instruction" => {
+                let target = if name == "add_instruction" {
+                    strand()?
+                } else {
+                    text("targetId")?
+                };
+                let at = if name == "merge_tail" {
+                    from_wire(args["targetPath"].clone())?
+                } else {
+                    path()?
+                };
+                match name {
+                    "merge_tail" => {
+                        graph.merge_tail(strand()?, &path()?, target, &at)?;
+                    }
+                    "merge_strand" => {
+                        graph.merge_strand(text("draggedId")?, target, &at)?;
+                    }
+                    _ => {
+                        graph.insert_instruction(target, &at, instruction()?)?;
+                    }
+                }
+                if at.len() == 1
+                    && at[0].index == 0
+                    && let Some(y) = from_wire::<Option<i32>>(args["targetY"].clone())?
+                    && let Some(stack) = graph.strand_mut(target)
+                {
+                    stack.y = y;
+                }
+                true
+            }
+            "edit_instruction" => graph.replace_instruction(strand()?, &path()?, instruction()?),
+            "put_value" => graph.put_value(&location()?, from_wire(args["value"].clone())?),
+            "take_value" => graph.take_value(&location()?).is_some(),
+            "create_floating_value" => {
+                let (x, y) = xy()?;
+                graph.add_floating_value(
+                    x,
+                    y,
+                    from_wire(args["value"].clone())?,
+                    from_wire(args["originBlockId"].clone())?,
+                );
+                true
+            }
+            "move_floating_value" => {
+                let (x, y) = xy()?;
+                graph.move_floating_value(text("floatingId")?, x, y)
+            }
+            "remove_floating_value" => graph.remove_floating_value(text("floatingId")?),
+            "create_comment" => {
+                let (x, y) = xy()?;
+                graph.add_comment(
+                    x,
+                    y,
+                    text("text")?.into(),
+                    from_wire(args["attachedTo"].clone())?,
+                );
+                true
+            }
+            "move_comment" => {
+                let (x, y) = xy()?;
+                graph.move_comment(comment()?, x, y)
+            }
+            "edit_comment_text" => graph.set_comment_text(comment()?, text("text")?.into()),
+            "set_comment_collapsed" => {
+                graph.set_comment_collapsed(comment()?, from_wire(args["collapsed"].clone())?)
+            }
+            "remove_comment" => graph.remove_comment(comment()?),
+            _ => {
+                let edit = match name {
+                    "duplicate_instruction" => EditCommand::DuplicateInstruction {
+                        strand_id: strand()?.into(),
+                        path: path()?,
+                    },
+                    "remove_instruction" => EditCommand::RemoveInstructions {
+                        strand_id: strand()?.into(),
+                        path: path()?,
+                        count: from_wire(args["count"].clone())?,
+                    },
+                    "edit_value_field" => EditCommand::EditFieldText {
+                        location: location()?,
+                        text: text("text")?.into(),
+                    },
+                    "move_value" => {
+                        let (x, y) = xy()?;
+                        let to = match from_wire(args["to"].clone())? {
+                            Some(slot) => ValueDestination::Slot(slot),
+                            None => ValueDestination::Canvas {
+                                x,
+                                y,
+                                origin_block_id: from_wire(args["originBlockId"].clone())?,
+                            },
+                        };
+                        EditCommand::MoveValue {
+                            from: from_wire(args["from"].clone())?,
+                            to,
+                        }
+                    }
+                    _ => return Err("Unavailable in this preview: try another block edit".into()),
+                };
+                graph.apply_edit(edit, &Default::default())?;
+                true
+            }
+        };
+        changed
+            .then_some(())
+            .ok_or("Block missing: select it again".into())
+    }
+
+    fn canvas(&self) -> Result<crate::actor::ActorCanvas, String> {
+        let view = FrontendView {
+            project: &self.project,
+            actors: true,
+        };
+        crate::actor::selected_actor(
+            &json!({"project":to_wire(&view)?, "selected_actor":self.selected_actor}),
+        )
+        .map_err(|e| e.to_string())?
+        .ok_or("No actor selected: restore a valid draft".into())
+    }
+}
+
+pub struct Session {
+    draft: Draft,
+    saved: String,
+    storage: web_sys::Storage,
+    undo: VecDeque<Draft>,
+    redo: Vec<Draft>,
+}
+
+impl Session {
+    pub fn open() -> Result<Self, String> {
+        let storage = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .ok_or(STORAGE_ERROR)?;
+        let (draft, saved) = match storage.get_item(KEY).map_err(|_| STORAGE_ERROR)? {
+            Some(saved) => {
+                let draft: Draft = serde_json::from_str(&saved)
+                    .map_err(|_| "Unreadable draft: back up site data before clearing it")?;
+                (draft, saved)
+            }
+            None => {
+                let draft = Draft::starter();
+                let saved = serde_json::to_string(&draft).map_err(|e| e.to_string())?;
+                storage.set_item(KEY, &saved).map_err(|_| STORAGE_ERROR)?;
+                (draft, saved)
+            }
+        };
+        Ok(Self {
+            draft,
+            saved,
+            storage,
+            undo: Default::default(),
+            redo: vec![],
+        })
+    }
+
+    pub fn canvas(&self) -> Result<crate::actor::ActorCanvas, String> {
+        self.draft.canvas()
+    }
+    pub fn project(&self) -> &Project {
+        &self.draft.project
+    }
+    pub fn selection(&self) -> &str {
+        &self.draft.selected_actor
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn apply(&mut self, command: Command) -> Result<crate::actor::ActorCanvas, String> {
+        let name = command.0;
+        let next = match name {
+            "undo" => self.undo.back().cloned().ok_or("Nothing to undo")?,
+            "redo" => self.redo.last().cloned().ok_or("Nothing to redo")?,
+            _ => {
+                let mut next = self.draft.clone();
+                next.edit(command)?;
+                next
+            }
+        };
+        let canvas = next.canvas()?;
+        if self
+            .storage
+            .get_item(KEY)
+            .map_err(|_| STORAGE_ERROR)?
+            .as_ref()
+            != Some(&self.saved)
+        {
+            return Err("Draft changed in another tab: reload to continue".into());
+        }
+        let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        if saved != self.saved {
+            self.storage
+                .set_item(KEY, &saved)
+                .map_err(|_| STORAGE_ERROR)?;
+            self.saved = saved;
+            let previous = std::mem::replace(&mut self.draft, next);
+            match name {
+                "undo" => {
+                    self.undo.pop_back();
+                    self.redo.push(previous);
+                }
+                "select_actor" => {}
+                _ => {
+                    if name == "redo" {
+                        self.redo.pop();
+                    } else {
+                        self.redo.clear();
+                    }
+                    self.undo.push_back(previous);
+                    if self.undo.len() > 40 {
+                        self.undo.pop_front();
+                    }
+                }
+            }
+        }
+        Ok(canvas)
+    }
+}
