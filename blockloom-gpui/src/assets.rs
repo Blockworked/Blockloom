@@ -1,5 +1,6 @@
 //! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
 mod image_info;
+pub(crate) mod references;
 pub(crate) mod thumbnails;
 use crate::{Editor, backend::Command, frame, run_log, workspace::tool};
 use blockloom_core::assets::{AssetEntry, AssetKind, is_valid_name, parent_of};
@@ -144,6 +145,7 @@ pub(super) struct Assets {
     folder: String,
     query: String,
     entries: Vec<AssetEntry>,
+    references: Option<references::Index>,
     selected: String,
     selected_image: Option<usize>,
     thumbnails: Thumbnails,
@@ -196,6 +198,10 @@ impl Assets {
                     return;
                 }
                 this.query = query.clone();
+                if this.references.is_some() {
+                    this.filter_references(cx);
+                    return;
+                }
                 this.pending = None;
                 this.clear_listing(cx);
                 this.selected.clear();
@@ -223,6 +229,7 @@ impl Assets {
             folder: String::new(),
             query: String::new(),
             entries: vec![],
+            references: None,
             selected: String::new(),
             selected_image: None,
             thumbnails: Thumbnails::new(root),
@@ -438,10 +445,11 @@ impl Assets {
 }
 
 #[derive(Clone)]
-struct Drag {
+pub(crate) struct Drag {
     entry: AssetEntry,
     kit: Rc<Kit>,
-    source: EntityId,
+    source: WeakEntity<Assets>,
+    index: usize,
 }
 
 impl Render for Drag {
@@ -499,7 +507,7 @@ impl Assets {
                 }
             })
             .on_drop(cx.listener(move |this, drag: &Drag, _, cx| {
-                if drag.source == cx.entity_id()
+                if drag.source.entity_id() == cx.entity_id()
                     && !drag.entry.protected
                     && can_move(&drag.entry.path, &path)
                 {
@@ -563,7 +571,22 @@ impl Assets {
                     .justify_center()
                     .child(icon),
             )
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(if self.references.is_some() {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(14.))
+                    .child(div().truncate().child(entry.name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(kit.c("textDim"))
+                            .child(parent_of(&entry.path)),
+                    )
+            } else {
+                div().flex_1().min_w_0().truncate().child(name)
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if this.busy() || this.draft.is_some() {
                     return;
@@ -572,7 +595,7 @@ impl Assets {
                     this.select_image(Some(index));
                     this.selected = path.clone();
                 }
-                if event.click_count() == 2 {
+                if event.click_count() == 2 && this.references.is_none() {
                     if folder {
                         this.go(path.clone(), cx);
                     } else if scene {
@@ -589,10 +612,14 @@ impl Assets {
                 Drag {
                     entry: entry.clone(),
                     kit: kit.clone(),
-                    source: cx.entity_id(),
+                    source: cx.weak_entity(),
+                    index,
                 },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
+                |drag, _, window, cx| drag.begin(window, cx),
             );
+        }
+        if self.references.is_some() {
+            return row;
         }
         if folder {
             row = self.target(row, entry.path.clone(), cx);
@@ -858,6 +885,9 @@ impl Render for Assets {
                 .size_full(),
             )
         };
+        if self.references.is_some() {
+            return self.reference_view(body, cx);
+        }
         div()
             .id("assets-panel")
             .h(px(run_log::height(window) as f32))

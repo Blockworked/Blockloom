@@ -614,6 +614,12 @@ mod tests {
         }
         let schema_file = dir.join("schemas/health.json");
         let mut schema: Value = serde_json::from_slice(&fs::read(&schema_file).unwrap()).unwrap();
+        schema["resources"][0]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "name":"icon","type":"asset","kind":"image","default":""
+            }));
         schema["panels"] = json!([{
             "name":"settings", "title":"Difficulty", "items":[
                 {"kind":"text", "text":"Choose the damage scale."},
@@ -682,10 +688,50 @@ mod tests {
         );
         run("undo", json!({}));
         assert!(target(resource).original.is_none());
-        apply(target(resource), Some(json!({"damage_scale":1.5})));
+        // Dropping an asset into a resource edits the draft. Save sends its relative path.
+        use blockstitch_view::property_form::{Input, Step, Target as FieldTarget, What};
+        let path = "assets/hero.png";
+        fs::create_dir_all(project.join("assets")).unwrap();
+        fs::write(
+            project.join(path),
+            include_bytes!("../../../res/icons/blockloom.png"),
+        )
+        .unwrap();
+        let entry = crate::assets::references::files(&project, "image")
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.path == path)
+            .unwrap();
+        let initial = target(resource);
+        let mut form = property_form(&state(), resource, &initial);
+        let icon = form
+            .fields
+            .iter()
+            .find(|f| f["name"] == "icon")
+            .unwrap()
+            .clone();
+        let field = FieldTarget {
+            steps: vec![Step::Field(icon.clone())],
+            field: icon,
+            value: json!(""),
+            what: What::Host,
+        };
+        form.value["damage_scale"] = json!(1.5);
+        let dropped = form
+            .input(&field, Input::Edited(entry.path.into()))
+            .unwrap();
+        assert!(target(resource).original.is_none());
+        apply(initial, Some(dropped));
+        let saved_icon = || target(resource).original.unwrap()["payload"]["icon"].clone();
+        assert_eq!(saved_icon(), path);
+        run("undo", json!({}));
+        assert!(target(resource).original.is_none());
+        run("redo", json!({}));
+        assert_eq!(saved_icon(), path);
         run("save_project", json!({}));
         run("close_project", json!({}));
         run("open_project", json!({"path":project}));
+        assert_eq!(saved_icon(), path);
         assert_eq!(hp(), 85);
         assert_eq!(
             target(resource).original.unwrap()["payload"]["damage_scale"],

@@ -1,6 +1,10 @@
 //! Move the same forms between the plugin manager and the bottom workspace tray.
 use super::*;
-use crate::{run_log, workspace::tool};
+use crate::{
+    assets::{Assets, references},
+    run_log,
+    workspace::tool,
+};
 
 // Reserve room for the tray and panel insets, and the gap between columns.
 fn paired_width(width: f64, panel: Option<&Value>) -> Option<f64> {
@@ -98,7 +102,8 @@ impl Editor {
         body.update(cx, |panel, cx| {
             panel.dialog = Some(id);
             let content_width = width - 44.;
-            panel.resize_forms(content_width, cx);
+            panel.dialog_width = content_width;
+            panel.resize_forms(panel.form_width(content_width), cx);
             for (field, inset) in [
                 (&panel.id, 8.),
                 (&panel.source, 110.),
@@ -186,7 +191,62 @@ impl Editor {
     }
 }
 
+fn has_asset(field: &Value) -> bool {
+    field["type"] == "asset"
+        || ["item", "inner"]
+            .iter()
+            .any(|key| field.get(key).is_some_and(has_asset))
+        || ["fields", "variants"]
+            .iter()
+            .any(|key| rows(&field[*key]).iter().any(has_asset))
+}
+
 impl Plugins {
+    pub(super) fn assets_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        if !matches!(self.page, Page::Panels | Page::Data)
+            || self.review.is_some()
+            || !self.pending.is_empty()
+            || (self.assets.is_none()
+                && !self
+                    .records
+                    .views()
+                    .chain(self.panels.views())
+                    .any(|view| view.read(cx).form.fields.iter().any(has_asset)))
+        {
+            return None;
+        }
+        Some(
+            tool(&self.kit, "Assets", "folder", self.assets.is_some(), true).on_click(cx.listener(
+                |this, _, window, cx| {
+                    if this.assets.take().is_none() {
+                        this.assets = Some(cx.new(|cx| {
+                            Assets::references(this.kit.clone(), this.folder.clone(), window, cx)
+                        }));
+                    }
+                    cx.notify();
+                },
+            )),
+        )
+    }
+
+    pub(super) fn form_width(&self, full: f64) -> f64 {
+        if self.assets.is_some() {
+            full - references::WIDTH - 8.
+        } else {
+            full
+        }
+    }
+
+    pub(super) fn with_assets(&self, content: Stateful<Div>) -> Div {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .children(self.assets.clone())
+            .child(content.min_w_0().h_full())
+    }
+
     pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
         self.records.focus.contains_focused(window, cx) && !self.records.focus.is_focused(window)
     }
@@ -199,7 +259,7 @@ impl Plugins {
         self.load_panels(state, cx);
     }
 
-    fn resize_forms(&mut self, width: f64, cx: &mut Context<Self>) {
+    pub(super) fn resize_forms(&mut self, width: f64, cx: &mut Context<Self>) {
         if self.records.width == width {
             return;
         }
@@ -227,6 +287,7 @@ impl Plugins {
         fresh.draft.template = self.draft.template;
         self.kit = fresh.kit;
         self.picker = fresh.picker;
+        self.assets = None;
         self.source = fresh.source;
         self.id = fresh.id;
         self.draft = fresh.draft;
@@ -245,8 +306,9 @@ impl Plugins {
 
     pub(super) fn dock_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let width = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
-        let column = paired_width(width, self.panels.definitions.get(self.panels.selected));
-        self.resize_forms(column.map_or(width - 16., |w| w + 16.).max(240.), cx);
+        let available = self.form_width(width);
+        let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
+        self.resize_forms(column.map_or(available - 16., |w| w + 16.).max(240.), cx);
         let kit = &self.kit;
         let hover = kit.c("hover");
         let mut tabs = div()
@@ -301,6 +363,7 @@ impl Plugins {
                         .child(self.message.clone()),
                 )
             })
+            .children(self.assets_button(cx))
             .child(
                 tool(kit, "Undock", "maximize", false, true)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Undock))),
@@ -338,12 +401,14 @@ impl Plugins {
             .overflow_hidden()
             .child(bar)
             .child(
-                div()
-                    .id(("docked-panel", self.panels.selected))
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(body),
+                self.with_assets(
+                    div()
+                        .id(("docked-panel", self.panels.selected))
+                        .min_h_0()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(body),
+                ),
             )
             .child(self.picker.clone())
     }
@@ -351,8 +416,22 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::paired_width;
+    use super::{has_asset, paired_width};
     use serde_json::json;
+
+    #[test]
+    fn asset_browser_finds_references_inside_nested_form_types() {
+        let field = json!({"type":"enum","variants":[{"name":"Plain"},{"name":"List",
+            "inner":{"type":"list","item":{"type":"struct","fields":[
+                {"type":"optional","inner":{"type":"asset","kind":"image"}}
+            ]}}
+        }]});
+        assert!(has_asset(&field));
+        assert!(!has_asset(&json!({"type":"choice","options":["asset"]})));
+        assert!(!has_asset(
+            &json!({"type":"text","default":{"type":"asset"}})
+        ));
+    }
 
     #[test]
     fn dock_pairs_controls_only_when_both_fit_and_keeps_text_full_width() {

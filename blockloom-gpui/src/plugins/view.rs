@@ -218,6 +218,10 @@ impl Render for Plugins {
         if self.dialog.is_none() {
             return self.dock_view(window, cx);
         }
+        if !matches!(self.page, Page::Panels | Page::Data) {
+            self.assets = None;
+        }
+        self.resize_forms(self.form_width(self.dialog_width), cx);
         let kit = &self.kit;
         let busy = !self.pending.is_empty();
         let mut top = div().flex_none().flex().flex_wrap().gap_2();
@@ -259,7 +263,8 @@ impl Render for Plugins {
             .flex()
             .items_center()
             .justify_end()
-            .gap_2();
+            .gap_2()
+            .children(self.assets_button(cx));
         let mut body = div().w_full().flex().flex_col().gap_2();
         if !self.error.is_empty() {
             body = body.child(div().text_color(kit.c("danger")).child(self.error.clone()));
@@ -375,12 +380,14 @@ impl Render for Plugins {
             .text_size(px(13.))
             .child(top)
             .child(
-                div()
-                    .id(id)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body),
+                self.with_assets(
+                    div()
+                        .id(id)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                ),
             )
             .child(footer)
             .child(self.picker.clone())

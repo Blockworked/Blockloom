@@ -154,6 +154,10 @@ impl Thumbnails {
         }
     }
 
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn reset(&mut self, cx: &mut App) {
         self.listing += 1;
         for (_, preview) in self.rows.drain(..) {

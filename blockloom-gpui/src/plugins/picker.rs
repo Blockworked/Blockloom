@@ -1,6 +1,9 @@
 //! Keep the chooser inside its pane so the native game surface cannot cover it.
 use super::{Control, ControlEvent, Field, Kit, StitchControl, frame, rows, text};
-use blockloom_core::assets::{self, AssetKind};
+use crate::assets::{
+    Drag,
+    references::{accepts, files},
+};
 use blockstitch_gpui::property_form::{PropertyEdit, StitchPropertyForm};
 use blockstitch_view::{
     controls::Slider,
@@ -50,44 +53,41 @@ fn recolor(value: &str, preset: &str) -> String {
     format!("{preset}{alpha}")
 }
 
-fn accepts(kind: &str, path: &str) -> bool {
-    if path.is_empty() || assets::normalize(path).as_deref() != Some(path) {
-        return false;
-    }
-    let ty = assets::kind_of(path);
-    match kind {
-        "" | "any" => true,
-        "sound" => ty == AssetKind::Audio,
-        _ => {
-            serde_json::to_value(ty).is_ok_and(|v| v == kind)
-                || path
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(kind))
-        }
-    }
+fn project_files(root: &Path, kind: &str) -> Result<Vec<String>, String> {
+    files(root, kind).map(|files| files.into_iter().map(|file| file.path).collect())
 }
 
-fn project_files(root: &Path, kind: &str) -> Result<Vec<String>, String> {
-    if root.as_os_str().is_empty() {
-        return Err("Open a saved project to browse files.".into());
+fn asset_target(
+    mut row: Stateful<Div>,
+    picker: &Entity<Picker>,
+    kind: &str,
+    edit: PropertyEdit,
+    kit: &Kit,
+    cx: &App,
+) -> Stateful<Div> {
+    let root = &picker.read(cx).root;
+    let accent = kit.c("accent");
+    let danger = kit.c("danger");
+    let selection = kit.c("selection");
+    if Drag::current(cx).is_some_and(|drag| drag.read(cx).matches(root, kind, cx)) {
+        row = row.border_color(accent);
     }
-    let mut files = Vec::new();
-    let mut folders = vec![String::new()];
-    while let Some(folder) = folders.pop() {
-        for entry in assets::list(root, &folder)? {
-            let path = root.join(&entry.path);
-            if entry.protected || path.is_symlink() {
-                continue;
-            }
-            if entry.kind == AssetKind::Folder {
-                folders.push(entry.path);
-            } else if accepts(kind, &entry.path) && path.is_file() {
-                files.push(entry.path);
-            }
+    let target = picker.clone();
+    let accept = kind.to_owned();
+    let picker = picker.clone();
+    let kind = kind.to_owned();
+    row.drag_over::<Drag>(move |style, drag, _, cx| {
+        if drag.matches(&target.read(cx).root, &accept, cx) {
+            style.border_2().border_color(accent).bg(selection)
+        } else {
+            style.border_2().border_color(danger)
         }
-    }
-    files.sort_by_cached_key(|s| s.to_lowercase());
-    Ok(files)
+    })
+    .on_drop(move |drag: &Drag, _, cx| {
+        if let Some(path) = drag.reference(&picker.read(cx).root, &kind, cx) {
+            edit.submit(path.into(), cx);
+        }
+    })
 }
 
 pub(crate) fn form(
@@ -100,7 +100,7 @@ pub(crate) fn form(
     for kind in ["actor", "asset", "choice", "color"] {
         let picker = picker.clone();
         let kit = kit.clone();
-        view = view.with_editor(kind, 30., move |target, edit, _, _| {
+        view = view.with_editor(kind, 30., move |target, edit, _, cx| {
             let value = text(&target.value);
             let name = display(&target.field, value);
             let accent = kit.c("accent");
@@ -121,6 +121,16 @@ pub(crate) fn form(
                 .aria_label(format!("{}  {name}", label_of(&target.field)))
                 .hover(move |s| s.border_color(accent))
                 .focus_visible(move |s| s.border_color(accent));
+            if kind == "asset" {
+                row = asset_target(
+                    row,
+                    &picker,
+                    text(&target.field["kind"]),
+                    edit.clone(),
+                    &kit,
+                    cx,
+                );
+            }
             if kind == "color"
                 && let Some(rgb) = hex(value)
             {

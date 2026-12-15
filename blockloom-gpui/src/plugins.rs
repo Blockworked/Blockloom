@@ -56,6 +56,8 @@ pub(crate) struct Plugins {
     folder: PathBuf,
     records: records::Records,
     picker: Entity<picker::Picker>,
+    assets: Option<Entity<crate::assets::Assets>>,
+    dialog_width: f64,
     panels: panels::Panels,
     draft: create::Draft,
     source: Entity<StitchControl>,
@@ -127,6 +129,8 @@ impl Plugins {
         }
         Self {
             picker: cx.new(|_| picker::Picker::new(kit.clone(), &editor.state)),
+            assets: None,
+            dialog_width: width,
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),
