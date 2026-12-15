@@ -1,7 +1,7 @@
 # A Linux Game view in GPUI
 
 The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a
-windowless child. Both Linux hosts use the same 960 x 720 Vulkan ring.
+windowless child. Both Linux hosts start with a 960 x 720 Vulkan ring.
 The host offers tiled XB24 modifiers over the frame socket. The runtime
 sends dma-bufs via SCM_RIGHTS, using a linear copy when it cannot draw
 into a shared tiled image. The Game view takes the latest finished slot
@@ -9,9 +9,17 @@ on each animation frame. A superseded, unused slot is free immediately.
 Pacing alone never frees a displayed slot.
 
 Both hosts fit the picture to the same logical rectangle GPUI uses for
-mouse input. Resizing leaves the runtime and ring alone. The native
-picture sits above the GPUI window, so controls must stay outside it.
-Neither host reads pixels back to the CPU.
+mouse input. The native picture sits above the GPUI window, so controls
+must stay outside it. Neither host reads pixels back to the CPU.
+
+With a fixed resolution, resizing the window only scales the picture down
+to fit. Free resolution follows the visible pane and its device scale once
+the size has been stable for 120 ms. The pacing thread sends each changed
+viewport over the existing socket. The runtime replaces the ring without
+restarting the world. Each install gets its own generation and slot table.
+Stale claims receive no slot and stale completions are ignored. Wayland
+retires old buffer proxies and X11 retires the previous textures and fences
+before the new slots can be displayed.
 
 - On Wayland an input-transparent subsurface shares GPUI's display.
   The compositor imports the buffers and scales them with a viewport.

@@ -111,7 +111,10 @@ package. Select a parent folder. Blockloom creates a new subfolder named
 after the plugin ID. Follow the generated README for any build and sealing
 steps. Preview and installation are separate actions. In **Project data**,
 edit the selected actor's plugin components and the project's resources
-using the fields provided by installed plugins.
+using the fields provided by installed plugins. Click an actor, choice or
+asset field to search its options. Actors show both name and ID. Asset lists
+match the requested file type and also accept typed paths. Color fields
+offer swatches, RGBA sliders and hex input. Enter accepts and Escape cancels.
 
 **Panels** shows the text, resource fields and commands a plugin contributes.
 Save any resource edits before running a panel command. Review its arguments
@@ -133,6 +136,13 @@ delete it, move it to the top level or save it as a prefab.
 Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
 upgrade an individual actor.
+
+Open **Appearance** beside Visible to change the actor's Look, set sprite
+effects, or edit animation clips and states. In **Clips**, add a clip and
+choose individual frame files or a sprite sheet. Set its rows, columns,
+first cell and count. Step through the preview or play it at the clip rate.
+In **States**, assign clips, choose the initial state and enter transitions
+such as `idle on end` or `run if speed > 2`.
 
 ### Actor and scene tools
 
@@ -262,9 +272,11 @@ Use **View options** beside the grid to adjust snapping in pixels or metres,
 rotation and scale. **Display** shows exposure, clipping, bloom and other
 render passes. **Physics** draws colliders, bounding boxes, contacts, joints
 and axes. In 3D, **Lighting** controls volume bounds, blend diagnostics
-and the reference path tracer on supported devices. Leaving scene editing
-turns off tracing and releases the frozen blend. **Save EXR** captures
-linear output under the project's screenshots folder.
+and the reference path tracer on supported devices. Check each volume's
+priority, weight and overrides at the camera. **Freeze blend** shows how
+each property changes from its project value through the active volumes.
+Leaving scene editing turns off tracing and releases the frozen blend.
+**Save EXR** captures linear output under the project's screenshots folder.
 
 Stop playback and select a Tilemap actor in a 2D or 3D scene. Expand
 **Tilemap** in the inspector to choose an image, import a Tiled tileset,
@@ -272,6 +284,12 @@ set sheet and map dimensions or configure collision. Press T in Game
 or choose **Tiles**. Open **Tile sheet** to choose a tile. Shift-click to
 add variants and raise Jitter to mix them. You can also enter tile numbers
 starting at 0.
+
+In the Tilemap inspector, choose **Animate a tile**. Enter the base tile,
+frames per second and a sequence such as `0, 3, 15, 3`. Play the preview
+before applying. **Mark a region tile** assigns a region to a tile. The
+same tile can have both a region and an animation.
+
 Paint, erase, fill, draw lines or rectangles, scatter or pick a tile
 from the map. **Overlays** shows collision, regions, rooms, parallax
 and 2D guides.
@@ -296,8 +314,14 @@ to inspect the latest, average and peak values over up to 30 samples.
 Run log, Problems and Profiler share the same panel space.
 
 On Wayland and X11, the Game view fits Bevy's shared Vulkan buffers to
-the available space. The picture stays at 960 x 720 as you resize the
-window. On Wayland the compositor scales it. On X11 an input-transparent
+the available space. In **View options > Frame**, choose an aspect ratio
+and resolution. The default is 960 × 720. Fixed resolutions use one device
+pixel per game pixel when space allows and scale down in smaller panes.
+Choose **Free** resolution to follow the pane size. Selecting a different
+aspect clears an incompatible resolution. Changes apply to the current
+Game session. MJPEG keeps its own frame size.
+
+On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling
 go to the same GPUI controls on both systems.
 
@@ -317,9 +341,10 @@ works with this stream on Wayland and X11. See the
 After staging the debug binaries, run `tests/game_view.sh wayland` or
 `tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
 fallback. The test opens a temporary project in a private KWin session,
-checks keyboard and pointer input, switches tabs, exercises split view,
-closes and reopens Game, and copies speech and project test results from
-the Run log. It checks the palette background with and without the actor
+checks keyboard and pointer input, switches tabs and exercises split view.
+On the direct GPU path it changes the resolution while the scene is open.
+It then closes and reopens Game and copies speech and project test results
+from the Run log. It checks the palette background with and without the actor
 tree. Before returning to the library, it edits an Interface button, changes
 actor gravity, binds a gamepad action, moves and renames an asset, and
 creates a 3D scene. It also previews, installs and removes the local

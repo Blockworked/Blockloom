@@ -122,6 +122,26 @@ at_ball resumed 845
 spectacle --background --nonotify --fullscreen --output "$out/split.png"
 "$input" press 29 key 43 release 29 wait 500 press 42 key 63 release 42 wait 900
 spectacle --background --nonotify --fullscreen --output "$out/scene.png"
+if [[ $mode == direct ]]; then
+    # Reallocate the Vulkan targets on the same connection. A stretched
+    # 4:3 frame or a fallback to the stream must not pass this check.
+    "$input" click 1069 279 wait 350 click 759 316 wait 400 click 578 349 wait 470 click 614 380
+    for attempt in {1..30}; do
+        grep -Eq 'imported .*dma-bufs, .*1280x720$' app.log && break
+        sleep .2
+    done
+    grep -Eq 'imported .*dma-bufs, .*1280x720$' app.log || { tail app.log; exit 1; }
+    sleep .8
+    spectacle --background --nonotify --fullscreen --output "$out/wide.png"
+    python3 - <<'WIDE'
+import numpy as np
+from PIL import Image
+r, g, b = np.asarray(Image.open("wide.png").convert("RGB"))[605:720,730:854].transpose(2,0,1)
+if ((r>170) & (g>90) & (b<95)).sum() < 250:
+    raise SystemExit("The Game view lost its 2D scene after switching to 1280 x 720")
+WIDE
+    "$input" click 1069 279 wait 400
+fi
 "$input" click 1123 196 wait 900 key 63
 at_ball reopened 817
 # Verify the text forwarded by the integrated simulation and the test runner
