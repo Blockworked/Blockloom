@@ -690,7 +690,8 @@ impl Editor {
             .p_6()
             .text_size(px(13.))
             .when(self.state["runtime_available"] != true, |page| {
-                let note = "Game runtime missing: launch the preview with run-game.sh to use Play.";
+                let note =
+                    "Game runtime missing. Place blockloom-runtime beside the editor to use Play.";
                 page.child(
                     div()
                         .bg(kit.c("warningBackground"))

@@ -726,8 +726,9 @@ fn action(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Command, Part, geometry};
     use blockloom_core::physics::{ColliderGeometry, ColliderSpec, RigidbodySpec};
+    use serde_json::{Value, json};
 
     fn edit(part: &Part, three_d: bool, path: &str, value: Value) -> Command {
         let form = part.form(three_d);

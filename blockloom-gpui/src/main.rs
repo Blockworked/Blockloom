@@ -306,10 +306,7 @@ impl Editor {
                 {
                     this.request(cmd, args, cx);
                 } else {
-                    this.error = Some(
-                        "This action is unavailable in the preview. Open the project in Qt to use it."
-                            .into(),
-                    );
+                    this.error = Some("This action is available in the Qt editor.".into());
                     cx.notify();
                 }
             },
@@ -355,7 +352,8 @@ impl Editor {
             return;
         }
         if self.state["runtime_available"] != true {
-            self.error = Some("Game runtime missing: launch the preview with run-game.sh".into());
+            self.error =
+                Some("Game runtime missing. Place blockloom-runtime beside the editor.".into());
         } else {
             let game = cx.new(|cx| game::Game::new(self.commands.clone(), &self.route, window, cx));
             cx.subscribe(&game, |_, _, _: &game::HintChanged, cx| cx.notify())

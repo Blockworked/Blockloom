@@ -515,7 +515,8 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Action, active, rows};
+    use serde_json::{Value, json};
 
     #[test]
     fn protects_running_projects_the_last_scene_and_invalid_names() {
