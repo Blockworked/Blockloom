@@ -2798,6 +2798,7 @@ dependencies = [
  "image",
  "khronos-egl",
  "raw-window-handle",
+ "rodio",
  "serde",
  "serde_json",
  "tempfile",

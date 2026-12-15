@@ -53,9 +53,8 @@ fn number(input: &Input, label: &str, cx: &App) -> Result<f32, String> {
         .ok_or_else(|| format!("Enter a number for {label}."))
 }
 
-fn toggle(name: &str, checked: bool) -> Control {
+fn toggle(checked: bool) -> Control {
     Control::Switch(Switch {
-        name: name.into(),
         checked,
         enabled: true,
         ..Default::default()
@@ -91,8 +90,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut make = |spec, label, w| control(kit.clone(), spec, label, w, window, cx);
-        let enabled = make(toggle("Director", data.enabled), "Director", 46.);
-        let repeat = make(toggle("Loop day", data.loop_enabled), "Loop day", 46.);
+        let enabled = make(toggle(data.enabled), "Director", 46.);
+        let repeat = make(toggle(data.loop_enabled), "Loop day", 46.);
         let clock = make(field(&data.time_of_day.to_string(), ""), "Start hour", 84.);
         let length = make(
             field(&data.day_length.to_string(), ""),
@@ -104,11 +103,7 @@ impl Panel {
             "Track",
             width.min(224.),
         );
-        let track_loop = make(
-            toggle("Loop past midnight", false),
-            "Loop past midnight",
-            46.,
-        );
+        let track_loop = make(toggle(false), "Loop past midnight", 46.);
         let key = KEY_LABELS.map(|label| make(field("", ""), label, 90.));
         cx.subscribe(&enabled, |this, _, e: &ControlEvent, cx| {
             if let ControlEvent::Toggled(on) = e {

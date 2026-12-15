@@ -32,6 +32,14 @@ and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
 
+The Assets panel verifies the project, scene and material target on its
+worker before placing prefabs or assigning shared assets. Plugin status
+runs on demand. Audio uses a Rodio player on a dedicated thread that
+releases its output when the selection changes or the panel closes.
+The Director and linked environment controls live under
+`src/project_settings/`. The material editor in `src/scene_tools/` keeps
+preview generation and shader checks separate from applying scene edits.
+
 The Assets, Run log, Problems and Profiler panels are mutually exclusive.
 `src/assets.rs` requests listings on navigation and refresh. Search
 waits for 180 ms of idle time and uses the backend's project-wide

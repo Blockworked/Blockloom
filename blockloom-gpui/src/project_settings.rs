@@ -58,7 +58,6 @@ fn field(text: &str, placeholder: &str) -> Control {
 fn spec(setting: &Setting) -> Control {
     match &setting.kind {
         Kind::Toggle => Control::Switch(Switch {
-            name: setting.label.clone(),
             checked: setting.draft == "true",
             enabled: true,
             ..Default::default()

@@ -52,6 +52,7 @@ pub(crate) fn dispatch(
         }
         "import_project_icon" => crate::project_settings::import_icon(backend, args)?,
         "edit_interface" => crate::interface::dispatch(backend, args)?,
+        "_gpui_prefab" => crate::sidebar::Inspector::edit_prefab(backend, args)?,
         "_gpui_component" => crate::sidebar::Inspector::edit_component(backend, args)?,
         "_gpui_appearance" => crate::sidebar::Inspector::edit_appearance(backend, args)?,
         "_gpui_tile_settings" => crate::sidebar::Inspector::edit_tiles(backend, args)?,
@@ -239,7 +240,11 @@ pub fn start(
                         .and_then(|args| args.remove(key))
                         .and_then(|id| id.as_u64())
                     {
-                        let result = backend.dispatch(name, args);
+                        let result = if name == "_gpui_use_asset" {
+                            crate::assets::use_asset::apply(&backend, args)
+                        } else {
+                            backend.dispatch(name, args)
+                        };
                         panel = Some(if assets {
                             PanelReply::Assets(token, result)
                         } else {

@@ -1,7 +1,10 @@
 //! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
+mod audio;
 mod image_info;
+mod imports;
 pub(crate) mod references;
 pub(crate) mod thumbnails;
+pub(crate) mod use_asset;
 use crate::{Editor, backend::Command, frame, run_log, workspace::tool};
 use blockloom_core::assets::{AssetEntry, AssetKind, is_valid_name, parent_of};
 use blockloom_core::pipeline::PipelineReport;
@@ -24,11 +27,17 @@ enum Op {
     CheckDelete,
     Reveal,
     Image(ImageAction),
+    Assign,
+    ReadExposure,
+    Exposure,
+    Imports,
+    Reimport,
 }
 
 enum Action {
     Request(Command),
     Scene(String),
+    Assign(String),
     Close,
 }
 
@@ -37,6 +46,8 @@ enum Draft {
     Folder,
     File,
     Scene,
+    Lighting,
+    Exposure,
     Rename,
     Delete(usize),
 }
@@ -45,6 +56,15 @@ impl Draft {
     fn command(self, parent: &str, path: &str, text: &str) -> Result<Command, &'static str> {
         if let Self::Delete(_) = self {
             return Ok(("delete_asset", json!({"path":path})));
+        }
+        if self == Self::Exposure {
+            let ev = text
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| (-16.0..=16.0).contains(v))
+                .ok_or("Enter a number from -16 to 16 EV.")?;
+            return Ok(("set_exposure_bias", json!({"path":path,"ev":ev})));
         }
         let mut name = text.trim().to_owned();
         if !is_valid_name(&name) {
@@ -56,6 +76,9 @@ impl Draft {
             _ => {
                 if self == Self::Scene && !name.to_lowercase().ends_with(".blockscene") {
                     name.push_str(".blockscene");
+                }
+                if self == Self::Lighting && !name.to_lowercase().ends_with(".blocklighting") {
+                    name.push_str(".blocklighting");
                 }
                 Ok(("create_asset", json!({"parent":parent,"name":name})))
             }
@@ -118,6 +141,16 @@ impl Editor {
                     match action {
                         Action::Close => this.toggle_assets(window, cx),
                         Action::Request((name, args)) => this.request(name, args.clone(), cx),
+                        Action::Assign(path) => {
+                            let request = use_asset::command(&this.state, path);
+                            source.update(cx, |panel, cx| match request {
+                                Ok(cmd) => panel.send(Op::Assign, cmd, cx),
+                                Err(error) => {
+                                    panel.error = Some(error);
+                                    cx.notify();
+                                }
+                            });
+                        }
                         Action::Scene(path) => {
                             if let Some((name, args)) = scene_command(&this.state, path) {
                                 this.request(name, args, cx);
@@ -148,6 +181,8 @@ pub(super) struct Assets {
     references: Option<references::Index>,
     selected: String,
     selected_image: Option<usize>,
+    playback: Option<audio::Playback>,
+    imports: Option<imports::Imports>,
     thumbnails: Thumbnails,
     report: Option<PipelineReport>,
     choose_role: bool,
@@ -232,6 +267,8 @@ impl Assets {
             references: None,
             selected: String::new(),
             selected_image: None,
+            playback: None,
+            imports: None,
             thumbnails: Thumbnails::new(root),
             report: None,
             choose_role: false,
@@ -251,6 +288,7 @@ impl Assets {
     }
 
     fn select_image(&mut self, selected: Option<usize>) {
+        self.playback = None;
         self.selected_image = selected.filter(|&i| self.entries[i].kind == AssetKind::Image);
         self.report = None;
         self.choose_role = false;
@@ -331,6 +369,12 @@ impl Assets {
                         self.select_image(selected);
                         if selected.is_none() {
                             self.selected.clear();
+                        } else if selected.is_some_and(|i| self.entries[i].kind == AssetKind::Hdr) {
+                            self.send(
+                                Op::ReadExposure,
+                                ("inspect_asset", json!({"path":self.selected})),
+                                cx,
+                            );
                         }
                         self.scroll
                             .scroll_to_item(selected.unwrap_or(0), ScrollStrategy::Top);
@@ -361,6 +405,14 @@ impl Assets {
                     }
                     Err(error) => self.error = Some(error),
                 },
+                Op::Assign => self.refresh(cx),
+                Op::ReadExposure | Op::Exposure => {
+                    self.draft = None;
+                    if let Ok(report) = serde_json::from_value::<PipelineReport>(value) {
+                        self.report = Some(report);
+                    }
+                }
+                Op::Imports | Op::Reimport => self.import_reply(op, value, cx),
                 Op::Reveal => {}
             },
         }
@@ -381,7 +433,17 @@ impl Assets {
     }
 
     fn begin(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        self.playback = None;
+        let exposure = self
+            .report
+            .as_ref()
+            .filter(|r| r.path == self.selected)
+            .map(|r| r.exposure_bias)
+            .unwrap_or_default()
+            .to_string();
         let text = match draft {
+            Draft::Lighting => "New Lighting",
+            Draft::Exposure => &exposure,
             Draft::Folder => "New folder",
             Draft::Scene => "New Scene",
             Draft::File => "notes.txt",
@@ -404,7 +466,15 @@ impl Assets {
         };
         let text = self.name.read(cx).text().unwrap_or_default();
         match draft.command(&self.folder, &self.selected, &text) {
-            Ok(command) => self.send(Op::Write, command, cx),
+            Ok(command) => self.send(
+                if draft == Draft::Exposure {
+                    Op::Exposure
+                } else {
+                    Op::Write
+                },
+                command,
+                cx,
+            ),
             Err(e) => {
                 self.error = Some(e.into());
                 cx.notify();
@@ -527,6 +597,7 @@ impl Assets {
         let folder = entry.kind == AssetKind::Folder;
         let scene = entry.kind == AssetKind::Scene;
         let selected = path == self.selected;
+        let kind = entry.kind;
         let hover = kit.c("hover");
         let name = if self.query.trim().is_empty() {
             entry.name.clone()
@@ -594,12 +665,22 @@ impl Assets {
                 if this.selected != path {
                     this.select_image(Some(index));
                     this.selected = path.clone();
+                    this.error = None;
+                    if kind == AssetKind::Hdr && this.references.is_none() {
+                        this.send(
+                            Op::ReadExposure,
+                            ("inspect_asset", json!({"path":path})),
+                            cx,
+                        );
+                    }
                 }
                 if event.click_count() == 2 && this.references.is_none() {
                     if folder {
                         this.go(path.clone(), cx);
                     } else if scene {
                         cx.emit(Action::Scene(path.clone()));
+                    } else if kind == AssetKind::Audio {
+                        this.toggle_audio(cx);
                     }
                 }
                 cx.notify();
@@ -641,7 +722,36 @@ impl Assets {
                     .into_any_element()
             });
         }
-        if folder || scene {
+        if let Some((title, icon)) = use_asset::button(kind) {
+            row = row.child(tool(kit, title, icon, false, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Action::Assign(this.selected.clone()));
+                },
+            )));
+        } else if kind == AssetKind::Audio {
+            let playing = self.playback.is_some();
+            let (label, icon) = if playing {
+                ("Stop preview", "square")
+            } else {
+                ("Play sound", "play")
+            };
+            row = row.child(tool(kit, label, icon, playing, true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_audio(cx);
+                },
+            )));
+        } else if kind == AssetKind::Hdr && self.report.is_some() {
+            row = row.child(
+                tool(kit, "Exposure bias", "sun", false, true).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.begin(Draft::Exposure, window, cx);
+                    },
+                )),
+            );
+        } else if folder || scene {
             row = row.child(
                 tool(
                     kit,
@@ -709,7 +819,7 @@ impl Assets {
 
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let wide = f32::from(window.viewport_size().width) > 940.;
+        let wide = f32::from(window.viewport_size().width) > 1050.;
         let mut bar = div()
             .h(px(38.))
             .flex_none()
@@ -749,6 +859,8 @@ impl Assets {
                     .child(match draft {
                         Draft::Folder => "New folder",
                         Draft::Scene => "New scene",
+                        Draft::Exposure => "Exposure bias (EV)",
+                        Draft::Lighting => "New lighting",
                         Draft::Rename => "Rename",
                         _ => "New file",
                     })
@@ -757,6 +869,8 @@ impl Assets {
             }
             let accept = if delete {
                 "Delete"
+            } else if draft == Draft::Exposure {
+                "Apply"
             } else if draft == Draft::Rename {
                 "Rename"
             } else {
@@ -823,6 +937,7 @@ impl Assets {
                 (Draft::Folder, "New folder", "folder-plus"),
                 (Draft::File, "New file", "file-plus"),
                 (Draft::Scene, "New scene", "map"),
+                (Draft::Lighting, "New lighting", "sun"),
             ] {
                 bar = bar.child(tool(kit, title, icon, false, wide).on_click(
                     cx.listener(move |this, _, window, cx| this.begin(mode, window, cx)),
@@ -838,15 +953,19 @@ impl Assets {
                     .on_click(cx.listener(|this, _, _, cx| this.go(this.folder.clone(), cx))),
             );
         }
-        bar.child(self.search.clone())
-            .child(
-                tool(kit, "Refresh assets", "refresh-cw", false, false)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .child(
-                tool(kit, "Close assets", "x", false, false)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
-            )
+        bar.child(
+            tool(kit, "Plugin imports", "plug-zap", false, wide)
+                .on_click(cx.listener(|this, _, _, cx| this.open_imports(cx))),
+        )
+        .child(self.search.clone())
+        .child(
+            tool(kit, "Refresh assets", "refresh-cw", false, false)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+        )
+        .child(
+            tool(kit, "Close assets", "x", false, false)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
+        )
     }
 }
 
@@ -902,7 +1021,11 @@ impl Render for Assets {
             .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !this.busy() {
-                    if this.draft.take().is_some() {
+                    if this.imports.is_some() {
+                        this.close_imports(cx);
+                    } else if this.playback.take().is_some() {
+                        cx.notify();
+                    } else if this.draft.take().is_some() {
                         this.error = None;
                         cx.notify();
                     } else if !this.query.is_empty() {
@@ -913,7 +1036,12 @@ impl Render for Assets {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.toolbar(window, cx))
+            .when_some(self.imports.as_ref(), |panel, imports| {
+                panel.child(self.import_view(imports, cx))
+            })
+            .when(self.imports.is_none(), |panel| {
+                panel.child(self.toolbar(window, cx))
+            })
             .when_some(self.error.as_ref(), |s, msg| {
                 s.child(
                     div()
@@ -923,16 +1051,18 @@ impl Render for Assets {
                         .child(msg.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .when_some(self.selected_image, |row, index| {
-                        row.child(self.image_info(index, window, cx))
-                    }),
-            )
+            .when(self.imports.is_none(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .when_some(self.selected_image, |row, index| {
+                            row.child(self.image_info(index, window, cx))
+                        }),
+                )
+            })
     }
 }
 
@@ -940,6 +1070,24 @@ impl Render for Assets {
 mod tests {
     use super::{Draft, can_move, listing, scene_command};
     use serde_json::json;
+
+    #[test]
+    fn lighting_and_exposure_drafts_preserve_names_and_require_finite_stops() {
+        assert_eq!(
+            Draft::Lighting.command("assets", "", "Dawn").unwrap(),
+            (
+                "create_asset",
+                json!({"parent":"assets","name":"Dawn.blocklighting"})
+            )
+        );
+        assert_eq!(
+            Draft::Exposure.command("", "sky.exr", "-1.5").unwrap(),
+            ("set_exposure_bias", json!({"path":"sky.exr","ev":-1.5}))
+        );
+        for invalid in ["NaN", "inf", "17", ""] {
+            assert!(Draft::Exposure.command("", "sky.exr", invalid).is_err());
+        }
+    }
 
     #[test]
     fn moves_reject_current_folder_and_descendants_but_allow_similar_names() {

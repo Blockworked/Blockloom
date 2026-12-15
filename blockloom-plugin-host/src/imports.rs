@@ -344,6 +344,21 @@ fn state_of(project_dir: &Path, source: &str, record: &ImportRecord) -> ImportSt
     let Some(hash) = hash_file(project_dir, source) else {
         return ImportState::SourceMissing;
     };
+    // A stale input must never hide a hand-edited output from batch reimport.
+    let mut missing = None;
+    for output in &record.outputs {
+        match hash_file(project_dir, &output.path) {
+            None => {
+                missing.get_or_insert(&output.path);
+            }
+            Some(hash) if hash != output.hash => {
+                return ImportState::OutputEdited {
+                    path: output.path.clone(),
+                };
+            }
+            Some(_) => {}
+        }
+    }
     if hash != record.source_hash {
         return ImportState::SourceChanged;
     }
@@ -354,20 +369,8 @@ fn state_of(project_dir: &Path, source: &str, record: &ImportRecord) -> ImportSt
             };
         }
     }
-    for output in &record.outputs {
-        match hash_file(project_dir, &output.path) {
-            None => {
-                return ImportState::OutputMissing {
-                    path: output.path.clone(),
-                };
-            }
-            Some(hash) if hash != output.hash => {
-                return ImportState::OutputEdited {
-                    path: output.path.clone(),
-                };
-            }
-            Some(_) => {}
-        }
+    if let Some(path) = missing {
+        return ImportState::OutputMissing { path: path.clone() };
     }
     ImportState::Fresh
 }
@@ -524,6 +527,12 @@ mod tests {
             status(dir.path())[0].state,
             ImportState::OutputEdited { .. }
         ));
+        std::fs::write(dir.path().join("assets/p.gpl"), b"changed").unwrap();
+        assert!(matches!(
+            status(dir.path())[0].state,
+            ImportState::OutputEdited { .. }
+        ));
+        std::fs::write(dir.path().join("assets/p.gpl"), b"source").unwrap();
         std::fs::remove_file(dir.path().join("assets/p.gpl.imported/out.png")).unwrap();
         assert!(matches!(
             status(dir.path())[0].state,

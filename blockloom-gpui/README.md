@@ -94,7 +94,16 @@ whole project. Select a row to copy its path, show it in the file
 manager, rename it or check references before deleting. Drag onto a
 folder, the up arrow or the root icon to move it. Clear the search
 to import files or create a folder, file or scene in the current folder.
-Refresh picks up changes from other programs.
+Refresh picks up changes from other programs. Use **New lighting** for
+a `.blocklighting` asset. Double-click audio or choose **Play sound** to
+preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
+to adjust its exposure bias from -16 to 16 EV.
+
+Select a prefab to **Place in scene**, a material to **Use on selected
+actor**, or an environment to **Use in open scene**. Stop playback first.
+**Plugin imports** shows the status of each imported source. Update stale
+imports in bulk or confirm a single reimport to replace generated files
+you edited by hand.
 
 Select a PNG or JPEG to preview it. **Inspect import** shows how the
 pipeline processes it. Use **Change role** to set its purpose, then
@@ -143,6 +152,11 @@ Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
 upgrade an individual actor.
 
+For a prefab instance, the inspector lists changes relative to the prefab.
+Revert one field or all the selected actor's overrides. Applying to the
+prefab replaces the shared file and updates its other instances. Unpack
+keeps the entire instance as independent actors.
+
 With playback stopped, select **Components** in the inspector header.
 Click a plus to add a component and open its settings. Click an existing
 component to edit it. The list reflects the scene dimension, with 2D
@@ -190,6 +204,24 @@ erosion. Use project-relative paths for files.
 In the inspector, choose **Add brain** to build a behavior tree. Use the
 plus button on a Selector or Sequence to insert a child. The arrows move a
 step and its children together. Each structural change has its own undo step.
+
+### Environments and materials
+
+In Project settings, choose **Director** to set the clock, add a time of
+day preset, or edit a track. Click the graph to insert a key, drag to
+move it or double-click to remove it. You can also select keys with
+Previous and Next and edit their time, value and tangents. **Weather
+presets** lets you make an editable copy. Under **Environment asset**,
+save or link a scene look, revert local changes, update the shared asset
+or unlink. In 3D you can also bake cloud noise.
+
+Under **Material**, change the glow strength and emissive color or check
+a draft WESL shader. Play to verify engine-provided imports. In **Normal
+map**, choose a height image up to 8 MB and 16 megapixels. Preview and
+drag to move the light. Bake creates a new PNG beside the source, even
+if you cancel the dialog. In 3D, assign the texture and apply the material.
+For a linked material, revert individual overrides or confirm replacement
+of the shared file.
 
 ### Shader graphs
 

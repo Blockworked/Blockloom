@@ -478,6 +478,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Build call it first (`plugins::refresh_imports`, owner only), and the asset
   tray marks imported files and offers it. A package
   that is only importers and hooks is an editor tool and is not shipped.
+  An edited output takes priority over changed inputs in the status report.
+  Batch refresh skips it even when the source changed too.
   `plugins/examples/palette` imports GIMP `.gpl` palettes as a one-row
   `palette.png` (stored-deflate PNG, no compressor) plus `palette.json`, and
   its `cook` hook fails a build that has an unimported palette.

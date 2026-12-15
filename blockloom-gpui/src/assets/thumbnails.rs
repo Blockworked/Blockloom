@@ -35,6 +35,21 @@ fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 pub(crate) fn source(root: &Path, relative: &str) -> Result<Vec<u8>, &'static str> {
+    let (file, size) = open_media(root, relative).map_err(|_| UNAVAILABLE)?;
+    if size > MAX_PREVIEW_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX_PREVIEW_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| UNAVAILABLE)?;
+    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+        return Err(TOO_LARGE);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn open_media(root: &Path, relative: &str) -> Result<(File, u64), &'static str> {
     if root.as_os_str().is_empty() || normalize(relative).as_deref() != Some(relative) {
         return Err(UNAVAILABLE);
     }
@@ -59,19 +74,8 @@ pub(crate) fn source(root: &Path, relative: &str) -> Result<Vec<u8>, &'static st
     if !metadata.is_file() {
         return Err(UNAVAILABLE);
     }
-    if metadata.len() > MAX_PREVIEW_BYTES {
-        return Err(TOO_LARGE);
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)
-        .map_err(|_| UNAVAILABLE)?
-        .take(MAX_PREVIEW_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| UNAVAILABLE)?;
-    if bytes.len() as u64 > MAX_PREVIEW_BYTES {
-        return Err(TOO_LARGE);
-    }
-    Ok(bytes)
+    let file = File::open(path).map_err(|_| UNAVAILABLE)?;
+    Ok((file, metadata.len()))
 }
 
 fn verify_source(root: &Path, path: &str, expected: Option<u64>) -> Result<(), &'static str> {
@@ -85,7 +89,7 @@ pub(crate) fn read_image(root: &Path, relative: &str) -> Decoded {
     decode(&source(root, relative)?)
 }
 
-fn decode(bytes: &[u8]) -> Decoded {
+pub(crate) fn decode_source(bytes: &[u8]) -> Result<DynamicImage, &'static str> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| UNSUPPORTED)?;
@@ -113,7 +117,12 @@ fn decode(bytes: &[u8]) -> Decoded {
     {
         return Err(TOO_LARGE);
     }
-    let source = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    DynamicImage::from_decoder(decoder).map_err(image_error)
+}
+
+fn decode(bytes: &[u8]) -> Decoded {
+    let source = decode_source(bytes)?;
+    let (width, height) = (source.width(), source.height());
     let mut rgba = if width.max(height) > EDGE {
         source.thumbnail(EDGE, EDGE).into_rgba8()
     } else {
