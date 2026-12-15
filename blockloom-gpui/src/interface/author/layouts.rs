@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const FILE: &str = "Layout name";
 const PATH: &str = "Project path";
+const SLOT: &str = "Slot name";
+pub(super) const SLOT_CONTENT: &str = "Widget to move";
 const COMPONENT: &str = "Component name";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,6 +20,7 @@ enum Operation {
 pub(super) struct Layouts {
     pending: Option<(u64, Operation)>,
     pub(super) confirm: Option<String>,
+    pub(super) content: String,
     paths: Vec<String>,
     notice: String,
 }
@@ -71,6 +74,31 @@ fn reset_field(instance: &str, description: &str) -> Option<UiEdit> {
         widget: widget.into(),
         path: path.into(),
     })
+}
+
+fn slot_sources(doc: &UiDocument, instance: &str) -> Vec<String> {
+    let mut ancestors = std::collections::HashSet::<&str>::new();
+    let mut id = instance;
+    while !id.is_empty() && ancestors.insert(id) {
+        let Some(w) = doc.widgets.iter().find(|w| w.element.id == id) else {
+            break;
+        };
+        id = &w.element.parent;
+    }
+    doc.widgets
+        .iter()
+        .filter(|w| {
+            w.element.parent.is_empty()
+                && w.world_actor.is_empty()
+                && !ancestors.contains(w.element.id.as_str())
+                && !doc.prefabs.values().any(|members| {
+                    members
+                        .iter()
+                        .any(|source| source.element.id == w.element.id)
+                })
+        })
+        .map(|w| w.element.id.clone())
+        .collect()
 }
 
 impl Interface {
@@ -286,6 +314,22 @@ impl Designer {
                 format!("Insert inside {parent}.")
             }));
         }
+        let can_expose =
+            |w: &UiWidget| w.element.id == self.selected && super::super::can_parent(w);
+        if self
+            .document
+            .prefabs
+            .values()
+            .any(|widgets| widgets.iter().any(can_expose))
+        {
+            let field = self.entry(SLOT, 212., "", window, cx);
+            panel = panel
+                .child(self.hint(format!(
+                    "Expose {} as a slot for instance content.",
+                    self.selected
+                )))
+                .child(field);
+        }
         for (index, (name, members)) in self.document.prefabs.iter().enumerate() {
             let key = name.clone();
             let mut actions = row().child(self.tool_button("Insert", cx, move |this, cx| {
@@ -322,6 +366,27 @@ impl Designer {
                         Ok(())
                     }));
             }
+            if members
+                .iter()
+                .any(|w| w.element.id == self.selected && super::super::can_parent(w))
+            {
+                let key = name.clone();
+                actions = actions.child(self.tool_button("Expose slot", cx, move |this, cx| {
+                    let name = this.author.text(SLOT, cx);
+                    this.submit(
+                        UiEdit::ExposeSlot {
+                            prefab: key.clone(),
+                            name,
+                            widget: this.selected.clone(),
+                        },
+                        cx,
+                    );
+                    if this.problem.is_none() {
+                        fill(&this.author.inputs, SLOT, "", cx);
+                    }
+                    Ok(())
+                }));
+            }
             let key = name.clone();
             actions = actions.child(
                 self.tool_button("Delete", cx, move |this, cx| {
@@ -340,6 +405,70 @@ impl Designer {
                     .child(div().truncate().child(name.clone()))
                     .child(actions),
             );
+            if let Some(exports) = self.document.exports.get(name) {
+                for (i, slot) in exports.iter().enumerate().filter(|(_, e)| e.slot) {
+                    let edit = UiEdit::Unexpose {
+                        prefab: name.clone(),
+                        name: slot.name.clone(),
+                    };
+                    panel = panel.child(
+                        row()
+                            .id((SharedString::from(format!("slot-{index}")), i))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(format!("{} in {}", slot.name, slot.widget)),
+                            )
+                            .child(self.tool_button("Unexpose", cx, move |this, cx| {
+                                this.submit(edit.clone(), cx);
+                                Ok(())
+                            })),
+                    );
+                }
+            }
+        }
+        let slots: Vec<_> = self
+            .selected()
+            .and_then(|w| self.document.exports.get(&w.instance_of))
+            .into_iter()
+            .flatten()
+            .filter(|e| e.slot)
+            .map(|e| e.name.clone())
+            .collect();
+        if !slots.is_empty() {
+            panel = panel.child(title("Instance slots"));
+            let mut sources = slot_sources(&self.document, &self.selected);
+            sources.retain(|s| !self.hierarchy.flags.locked.contains(s));
+            if sources.is_empty() {
+                panel =
+                    panel.child(self.hint("Add a widget at the scene root to move into a slot."));
+            } else {
+                let index = sources
+                    .iter()
+                    .position(|id| *id == self.author.layouts.content)
+                    .unwrap_or(0);
+                let source = sources[index].clone();
+                panel = panel
+                    .child(self.hint("Move a root widget and its children into this instance."))
+                    .child(self.choose(SLOT_CONTENT, sources, index, window, cx));
+                for (i, slot) in slots.into_iter().enumerate() {
+                    let edit = UiEdit::FillSlot {
+                        instance: self.selected.clone(),
+                        slot: slot.clone(),
+                        widget: source.clone(),
+                    };
+                    panel = panel.child(
+                        row()
+                            .id(("fill-slot", i))
+                            .child(div().flex_1().min_w_0().child(slot))
+                            .child(self.tool_button("Move here", cx, move |this, cx| {
+                                this.submit(edit.clone(), cx);
+                                Ok(())
+                            })),
+                    );
+                }
+            }
         }
         if let Some(w) = self.selected().filter(|w| !w.instance_of.is_empty()) {
             panel = panel
@@ -432,6 +561,57 @@ mod tests {
         doc.apply_edit(&UiEdit::DetachInstance { id: root.clone() })
             .unwrap();
         assert!(doc.instance_overrides(&root).is_err());
+    }
+
+    #[test]
+    fn instance_slot_moves_the_widget_without_mutating_the_source_or_its_sibling() {
+        let mut doc = UiDocument::default();
+        doc.apply_edit(&create(&doc, None, UiKind::Canvas)).unwrap();
+        doc.apply_edit(&create(&doc, doc.widgets.first(), UiKind::VerticalBox))
+            .unwrap();
+        doc.apply_edit(&UiEdit::SavePrefab {
+            name: "Menu".into(),
+            root: "canvas1".into(),
+            update_instances: false,
+        })
+        .unwrap();
+        doc.apply_edit(&UiEdit::ExposeSlot {
+            prefab: "Menu".into(),
+            widget: "verticalbox1".into(),
+            name: "items".into(),
+        })
+        .unwrap();
+        let (add, instance) = insert(&doc, "Menu", "").unwrap();
+        doc.apply_edit(&add).unwrap();
+        doc.apply_edit(&insert(&doc, "Menu", "").unwrap().0)
+            .unwrap();
+        doc.apply_edit(&create(&doc, None, UiKind::Button)).unwrap();
+        let choices = super::slot_sources(&doc, &instance);
+        assert!(choices.contains(&"button1".to_string()));
+        assert!(!choices.contains(&instance));
+        assert!(!choices.contains(&"canvas1".to_string()));
+        doc.apply_edit(&UiEdit::FillSlot {
+            instance,
+            slot: "items".into(),
+            widget: "button1".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            doc.widgets
+                .iter()
+                .find(|w| w.element.id == "button1")
+                .unwrap()
+                .element
+                .parent,
+            "i1.verticalbox1"
+        );
+        assert_eq!(doc.prefabs["Menu"].len(), 2);
+        doc.apply_edit(&UiEdit::Unexpose {
+            prefab: "Menu".into(),
+            name: "items".into(),
+        })
+        .unwrap();
+        assert!(!doc.exports.contains_key("Menu"));
     }
 
     #[test]

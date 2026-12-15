@@ -89,7 +89,12 @@ impl Designer {
                     && let Control::Combo(c) = &field.read(cx).control
                     && let Some(name) = c.model.get(*index).cloned()
                 {
-                    this.pick_timeline(label, *index, name, cx);
+                    if label == layouts::SLOT_CONTENT {
+                        this.author.layouts.content = name;
+                        cx.notify();
+                    } else {
+                        this.pick_timeline(label, *index, name, cx);
+                    }
                 }
             })
             .detach();

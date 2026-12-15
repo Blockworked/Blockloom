@@ -1,4 +1,5 @@
 //! A reference-size layout for placing scene widgets without starting a game.
+mod rotation;
 use super::{Designer, UiDocument, UiEdit, UiKind, UiWidget};
 use blockloom_core::ui::{UiLength, UiScale, UiTheme};
 use gpui::{prelude::*, *};
@@ -183,6 +184,7 @@ impl Designer {
         i: usize,
         w: &UiWidget,
         scale: f32,
+        rotation: Option<(rotation::Pose, rotation::Hits)>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let e = &w.element;
@@ -279,7 +281,7 @@ impl Designer {
                 (style.border_width.unwrap_or(1.) * scale).clamp(1., 32.)
             }))
             .border_color(if selected { accent } else { border })
-            .when(!locked, |item| {
+            .when(!locked && rotation.is_none(), |item| {
                 item.hover(move |s| s.border_color(accent))
                     .cursor(if free {
                         CursorStyle::OpenHand
@@ -328,13 +330,34 @@ impl Designer {
         } else {
             item = item.items_center().justify_center();
         }
-        if !e.content.is_empty() || !super::can_parent(w) {
-            let text = if e.content.is_empty() {
-                format!("{:?}", e.kind)
-            } else {
-                e.content.clone()
+        let label = if e.content.is_empty() && !super::can_parent(w) {
+            format!("{:?}", e.kind)
+        } else {
+            e.content.clone()
+        };
+        if let Some((pose, hits)) = rotation {
+            let paint = rotation::Paint {
+                index: i,
+                interactive: !locked,
+                rotation: w.fx.rotation,
+                background: bg,
+                stroke: if selected { accent } else { border },
+                width: if selected {
+                    2.
+                } else {
+                    (style.border_width.unwrap_or(1.) * scale).clamp(1., 32.)
+                },
+                radius: (style.radius.unwrap_or(5.) * scale).clamp(0., 200.),
+                label,
+                font_size: (style.text_size.unwrap_or(16.) * scale).clamp(8., 128.),
+                color: text,
             };
-            item = item.child(div().truncate().child(text));
+            item = item
+                .bg(transparent_black())
+                .border_color(transparent_black())
+                .child(pose.layer(paint, hits));
+        } else if !label.is_empty() {
+            item = item.child(div().truncate().child(label));
         }
         item
     }
@@ -381,6 +404,18 @@ impl Designer {
         let mut containers = HashMap::<&str, Vec<Stateful<Div>>>::new();
         #[cfg(not(target_arch = "wasm32"))]
         let samples = self.timeline_samples();
+        let hits = rotation::Hits::default();
+        let mut poses = HashMap::<&str, rotation::Pose>::new();
+        for row in &self.tree.rows {
+            let w = &self.document.widgets[row.index];
+            #[cfg(not(target_arch = "wasm32"))]
+            let w = samples.get(&row.index).unwrap_or(w);
+            if let Some(parent) = poses.get(w.element.parent.as_str()) {
+                poses.insert(&w.element.id, parent.child());
+            } else if w.fx.rotation.rem_euclid(360.) != 0. {
+                poses.insert(&w.element.id, rotation::Pose::default());
+            }
+        }
         for row in self.tree.rows.iter().rev() {
             let w = &self.document.widgets[row.index];
             if self.hierarchy.flags.hidden.contains(&w.element.id) {
@@ -389,11 +424,15 @@ impl Designer {
             }
             #[cfg(not(target_arch = "wasm32"))]
             let w = samples.get(&row.index).unwrap_or(w);
-            let mut item = self.stage_widget(row.index, w, scale, cx);
+            let pose = poses.remove(w.element.id.as_str());
+            let rotated = pose.is_some();
+            let mut item =
+                self.stage_widget(row.index, w, scale, pose.map(|p| (p, hits.clone())), cx);
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }
-            if self.selected == w.element.id
+            if !rotated
+                && self.selected == w.element.id
                 && self.tree.free(w)
                 && self.hierarchy.extra.is_empty()
                 && !self.hierarchy.flags.locked.contains(&w.element.id)
@@ -464,7 +503,14 @@ impl Designer {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.select(String::new(), window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(index) = hits.at(event.position) {
+                        let id = this.document.widgets[index].element.id.clone();
+                        this.select(id, window, cx)
+                    } else {
+                        this.select(String::new(), window, cx)
+                    }
+                }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(drag) = &mut this.drag {

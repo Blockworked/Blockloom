@@ -700,7 +700,7 @@ impl Designer {
         for i in 0..a.tracks.len() {
             lanes = lanes.child(self.lane(Some(i), a, cx));
         }
-        let mut bar = row()
+        let bar = row()
             .child(self.tool_button(
                 if preview { "Stop preview" } else { "Preview" },
                 cx,
@@ -712,13 +712,6 @@ impl Designer {
                 },
             ))
             .child(self.hint("Drag the ruler to preview. Drag a key to move it."));
-        if preview
-            && a.tracks
-                .iter()
-                .any(|track| track.property == UiProp::Rotation)
-        {
-            bar = bar.child(self.hint("Check rotation in Game."));
-        }
         Some(
             div()
                 .flex_none()
