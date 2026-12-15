@@ -282,6 +282,21 @@ it matches on five of six entries; playground-3d's stacked crates land about
 2 cm apart, most likely because the drawing world's interpolated transforms,
 put back by `restore_poses`, read to Rapier as moved bodies there.
 
+### Multiplayer input in the browser preview
+
+The browser preview runs the project's VM on the host. Each simulation
+tick samples local keys for player 1 and a separate control set for
+player 2. A change in occupancy fires `PlayerJoined(2)` or `PlayerLeft(2)`
+once. Only the host can trigger ordinary key hats. Both the web VM and
+the native runtime publish `Sensors::guest_players` for the player count
+and connection reporters.
+
+`PlayerKeyDown` checks the selected seat on the current snapshot. Browser
+guest keys stay local to the VM and are skipped during serialization.
+Native LAN uses its existing seat actions, mapping the directions to the
+signed axes of `Move P2` and Space to `Jump P2`, and likewise for later seats.
+Native projects need those player action copies for guest controls.
+
 ## Per-frame cost
 
 `publish_sensors` rebuilds the snapshot every frame, so it is the first thing

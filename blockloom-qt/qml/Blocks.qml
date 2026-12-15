@@ -40,6 +40,7 @@ QtObject {
     readonly property var atmosphereOptions: opts(["sun x","sun y","sun z","sun brightness","wind x","wind y","wind z","wind speed","wind gust","wind direction","storm","fog density","cloud cover","rain","snow","wetness","temperature","exposure","luminance","hdr","peak brightness","ray tracing","ray tracing available","aurora","lightning","time of day","sun elevation"])
     readonly property var motorEventOptions: [{value:"Jump",label:"jump"},{value:"Land",label:"land"},{value:"LeftGround",label:"leave the ground"},{value:"HeadHit",label:"hit my head"},{value:"StanceChanged",label:"change stance"}]
     readonly property var particleEventOptions: [{value:"Spawn",label:"spawn"},{value:"Die",label:"die"},{value:"Collide",label:"collide"}]
+    readonly property var playerKeyOptions: opts(["left arrow","right arrow","up arrow","down arrow","space"])
     readonly property var axisOptions: [{value:"X",label:"x"},{value:"Y",label:"y"},{value:"Z",label:"z"}]
     readonly property var bodyOptions: [{value:"None",label:"none (blocks only)"},{value:"Static",label:"static"},{value:"Dynamic",label:"dynamic"},{value:"Kinematic",label:"kinematic"}]
     readonly property var triggerOptions: [{value:"false",label:"solid"},{value:"true",label:"a trigger"}]
@@ -813,6 +814,7 @@ QtObject {
         GamepadConnected: { prefix: "gamepad connected?", result: "bool" },
         PlayerCount: { prefix: "player count", result: "number" },
         PlayerConnected: { prefix: "player", suffix: "connected?", result: "bool" },
+        PlayerKeyDown: { prefix: "player", suffix: "down?", result: "bool", enumArg: { index: 1, options: playerKeyOptions } },
         GamepadAxis: { prefix: "gamepad axis", result: "number", enumArg: { index: 0, options: gamepadAxisOptions } },
         GamepadButtonDown: { prefix: "gamepad button", suffix: "down?", result: "bool", enumArg: { index: 0, options: gamepadButtonOptions } },
         IsTrigger: { prefix: "is", suffix: "a trigger?", result: "bool" },
@@ -905,6 +907,7 @@ QtObject {
         {"kind":"GamepadConnected","op":"GamepadConnected","arity":0,"args":[],"host":true},
         {"kind":"PlayerCount","op":"PlayerCount","arity":0,"args":[],"host":true},
         {"kind":"PlayerConnected","op":"PlayerConnected","arity":1,"args":[{"type":"number","default":{"kind":"Number","value":2.0}}],"host":true},
+        {"kind":"PlayerKeyDown","op":"PlayerKeyDown","arity":2,"args":[{"type":"number","default":{"kind":"Number","value":2.0}},{"type":"text","default":{"kind":"Text","value":"right arrow"}}],"host":true},
         {"kind":"GamepadAxis","op":"GamepadAxis","arity":1,"args":[{"type":"text","default":{"kind":"Text","value":"LeftStickX"}}],"host":true},
         {"kind":"GamepadButtonDown","op":"GamepadButtonDown","arity":1,"args":[{"type":"text","default":{"kind":"Text","value":"South"}}],"host":true},
         {"kind":"IsTweening","op":"IsTweening","arity":0,"args":[],"host":true},
@@ -1036,7 +1039,7 @@ QtObject {
         { category: "events", title: "In the world", items: ["WhenCollision", "WhenEnterRoom", "WhenWeather", "WhenQualityDrops", "WhenParticles", "WhenMotor", "WhenAnimationEnds", "WhenAnimationMarker"] },
         { category: "events", title: "Cutscenes", items: ["WhenCutsceneSignal", "WhenCutsceneEnds"] },
         { category: "events", title: "Testing", items: ["WhenTestRuns"] },
-        { category: "events", title: "Players", items: ["WhenPlayerJoins", "WhenPlayerLeaves", "PlayerCount", "PlayerConnected"] },
+        { category: "events", title: "Players", items: ["WhenPlayerJoins", "WhenPlayerLeaves", "PlayerCount", "PlayerConnected", "PlayerKeyDown"] },
         { category: "events", title: "Interface", items: ["WhenUiEvent", "WhenUiClicked", "WhenUiChanged"] },
         { category: "control", title: "", items: ["Wait", "WaitUntil", "If", "IfElse", "Repeat", "Forever", "While", "EscapeLoop", "ContinueLoop", "StopAll", "Return", "Timer"] },
         { category: "control", title: "Scenes and cutscenes", items: ["SwitchScene", "CurrentScene", "SceneNames", "PlayCutscene", "SkipCutscene", "IsCutscenePlaying", "CutsceneTime"] },

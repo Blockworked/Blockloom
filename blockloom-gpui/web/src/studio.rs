@@ -41,6 +41,11 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
                     }
                     "undo" => this.request("undo", Value::Null, cx),
                     "redo" => this.request("redo", Value::Null, cx),
+                    "multiplayer" => this.request(
+                        "multiplayer",
+                        serde_json::from_str(data).map_err(|e| e.to_string())?,
+                        cx,
+                    ),
                     "scene" => this.request(
                         "scene_edit",
                         serde_json::from_str(data).map_err(|e| e.to_string())?,

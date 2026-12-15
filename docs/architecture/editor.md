@@ -49,6 +49,16 @@ actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
 overrides for supported actions. See the [GPUI guide](../../blockloom-gpui/README.md)
 and [Game view study](gpui-game-view.md) for interaction and runtime details.
 
+### Multiplayer blocks
+
+The browser lists **Multiplayer** under Events, after Input. This is
+the native Players section with LAN verbs omitted. The join and leave
+hats take a player number or a blank field for any guest. The same section
+contains player count, player connected and player key down. The number
+slot accepts a reporter, and the key menu offers the arrows and Space.
+The GPUI palette snapshot comes from `node blockloom-gpui/export-palette.mjs`
+after updating the sensing descriptors and rows in `Blocks.qml`.
+
 ## Optional Qt frontend (`blockloom-qt/qml/`)
 
 `Start.qml` is the entry point: it adds the Lucide icons blockstitch doesn't

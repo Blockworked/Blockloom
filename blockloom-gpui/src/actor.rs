@@ -326,6 +326,26 @@ pub fn registry() -> Rc<Registry> {
         );
     }
     effect_rows(&mut registry);
+    for (event, verb) in [("WhenPlayerJoins", "JOINS"), ("WhenPlayerLeaves", "LEAVES")] {
+        registry.rows.insert(
+            event.into(),
+            Row {
+                shape: Some(Shape::Header),
+                head: vec![
+                    label("WHEN PLAYER".into()),
+                    Piece::Text {
+                        key: "player".into(),
+                        index: None,
+                        placeholder: Some("any".into()),
+                        min_width: Some(36.0),
+                        max_width: None,
+                    },
+                    label(verb.into()),
+                ],
+                ..Row::default()
+            },
+        );
+    }
     for spec in BLOCKS {
         let ty = spec.r#type;
         if registry.row(ty).is_some()

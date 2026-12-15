@@ -46,6 +46,7 @@ pub struct Preview {
     vm: Vm,
     motion: HashMap<String, Motion>,
     input: LiveInput,
+    guest_connected: bool,
     time: f64,
     wall: f64,
     remainder: f64,
@@ -88,6 +89,7 @@ impl Preview {
             vm,
             motion,
             input: LiveInput::default(),
+            guest_connected: false,
             time: 0.,
             wall: 0.,
             remainder: 0.,
@@ -96,6 +98,53 @@ impl Preview {
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
+        self.step_frame(seconds, keys, None)
+    }
+
+    // The trusted host passes an empty array for an idle guest and null for an empty seat.
+    #[wasm_bindgen(js_name = stepOnline)]
+    pub fn step_online(
+        &mut self,
+        seconds: f64,
+        keys: &str,
+        guest_keys: &str,
+    ) -> Result<String, JsValue> {
+        if !self.project.multiplayer.enabled {
+            return Err("Multiplayer is off: enable it before starting an online game".into());
+        }
+        let guest = parse_guest(guest_keys)
+            .ok_or_else(|| JsValue::from_str("Invalid guest controls: reconnect the player"))?;
+        self.step_frame(seconds, keys, guest)
+    }
+}
+
+fn parse_guest(source: &str) -> Option<Option<HashSet<String>>> {
+    if source.len() > 128 {
+        return None;
+    }
+    let Some(codes) = serde_json::from_str::<Option<Vec<String>>>(source).ok()? else {
+        return Some(None);
+    };
+    let mut keys = HashSet::new();
+    for code in codes {
+        if !matches!(
+            code.as_str(),
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space"
+        ) || !keys.insert(key_name(&code))
+        {
+            return None;
+        }
+    }
+    Some(Some(keys))
+}
+
+impl Preview {
+    fn step_frame(
+        &mut self,
+        seconds: f64,
+        keys: &str,
+        guest: Option<HashSet<String>>,
+    ) -> Result<String, JsValue> {
         if !seconds.is_finite() || keys.len() > 4096 {
             return Err("Invalid preview input: restart the preview".into());
         }
@@ -106,7 +155,7 @@ impl Preview {
         self.remainder = (self.remainder + seconds.max(0.)).min(4. * DT);
         while self.remainder >= DT {
             self.remainder -= DT;
-            self.tick(&keys)?;
+            self.tick(&keys, guest.as_ref())?;
         }
         let frame: Vec<_> = self
             .project
@@ -142,7 +191,11 @@ fn key_name(code: &str) -> String {
 }
 
 impl Preview {
-    fn tick(&mut self, keys: &HashSet<String>) -> Result<(), JsValue> {
+    fn tick(
+        &mut self,
+        keys: &HashSet<String>,
+        guest: Option<&HashSet<String>>,
+    ) -> Result<(), JsValue> {
         self.wall += DT;
         let dt = if self.vm.is_paused() {
             0.
@@ -163,6 +216,18 @@ impl Preview {
             keys: keys.clone(),
             ..Default::default()
         };
+        if let Some(keys) = guest {
+            sensors.guest_players.push(2);
+            sensors.guest_keys.insert(2, keys.clone());
+        }
+        if self.guest_connected != guest.is_some() {
+            self.guest_connected = guest.is_some();
+            self.vm.fire(if self.guest_connected {
+                Event::PlayerJoined(2)
+            } else {
+                Event::PlayerLeft(2)
+            });
+        }
         for key in keys.difference(&self.input.keys) {
             self.vm.fire(Event::Key(key.clone()));
         }

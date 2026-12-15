@@ -15,6 +15,63 @@ fn every_reporter_has_a_slot_per_arg() {
 }
 
 #[test]
+fn player_keys_use_the_selected_seat_and_ignore_disconnected_controls() {
+    use blockloom_core::{
+        input::ActionSense,
+        sense::{self, Sensors},
+        value::{Evaluated, Op, Value},
+    };
+    register_blockloom_operators();
+    let descriptor = host_operator_descriptors()
+        .into_iter()
+        .find(|d| d.kind == "PlayerKeyDown")
+        .unwrap();
+    let down = |n, key: &str| {
+        Value::op(
+            Op::from_name("PlayerKeyDown"),
+            vec![Value::number(n), Value::text(key)],
+        )
+        .eval()
+        .unwrap()
+    };
+    let mut snapshot = Sensors::default();
+    snapshot.keys.insert("space".into());
+    snapshot.guest_players.push(2);
+    snapshot.guest_keys.insert(2, ["right arrow".into()].into());
+    sense::publish(snapshot.clone());
+    assert_eq!(descriptor.fresh_value().eval(), Ok(Evaluated::Bool(true)));
+    assert_eq!(down(1., "space"), Evaluated::Bool(true));
+    assert_eq!(down(2., "space"), Evaluated::Bool(false));
+    assert_eq!(down(1., "right arrow"), Evaluated::Bool(false));
+    assert_eq!(down(2.5, "right arrow"), Evaluated::Bool(false));
+    snapshot.guest_players.clear();
+    sense::publish(snapshot.clone());
+    assert_eq!(down(2., "right arrow"), Evaluated::Bool(false));
+
+    snapshot.guest_players.push(2);
+    snapshot.guest_keys.clear();
+    snapshot.actions.insert(
+        "Move P2".into(),
+        ActionSense {
+            vector: [-1., 1.],
+            ..Default::default()
+        },
+    );
+    snapshot.actions.insert(
+        "Jump P2".into(),
+        ActionSense {
+            held: true,
+            ..Default::default()
+        },
+    );
+    sense::publish(snapshot);
+    assert_eq!(down(2., "left arrow"), Evaluated::Bool(true));
+    assert_eq!(down(2., "down arrow"), Evaluated::Bool(false));
+    assert_eq!(down(2., "up arrow"), Evaluated::Bool(true));
+    assert_eq!(down(2., "space"), Evaluated::Bool(true));
+}
+
+#[test]
 fn blocks_qml_carries_the_current_table() {
     register_blockloom_operators();
     let path = concat!(

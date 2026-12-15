@@ -68,6 +68,19 @@ fn result_name(kind: Kind) -> &'static str {
 // Each verb has its own palette entry and editable draft. Drops use the shared wire type.
 fn add_verbs(config: &mut Config, registry: &Registry) {
     for spec in verbs::VERBS {
+        // The browser host manages invites. LAN sockets are native only.
+        #[cfg(target_arch = "wasm32")]
+        if matches!(
+            spec.name,
+            "host_lan"
+                | "close_lan"
+                | "join_lan"
+                | "lan_game_count"
+                | "lan_game_name"
+                | "hosting_lan"
+        ) {
+            continue;
+        }
         let name = verb_name(spec);
         let result = if spec.is_reporter() {
             let Some(operator) = registry.operator(&name) else {
@@ -116,6 +129,17 @@ fn add_verbs(config: &mut Config, registry: &Registry) {
 
 pub fn config(registry: &Registry, doc: &Document, three_d: bool) -> Config {
     let mut config = CATALOG.palette.clone();
+    #[cfg(target_arch = "wasm32")]
+    if let Some(index) = config.sections.iter().position(|s| s.title == "Players") {
+        let mut players = config.sections.remove(index);
+        players.title = "Multiplayer".into();
+        let after_input = config
+            .sections
+            .iter()
+            .position(|s| s.category == "events" && s.title == "Input")
+            .map_or(index, |i| i + 1);
+        config.sections.insert(after_input, players);
+    }
     for descriptor in blockloom_core::value::host_operator_descriptors() {
         let Some(op) = CATALOG.reporters.get(&descriptor.kind) else {
             continue;

@@ -60,6 +60,20 @@ Account drafts stay in the studio until the user saves them.
   Only the pin was compiled. Browser clocks, platform-specific primary
   selection and missing system fonts needed fixes in Blockstitch.
 
+## Multiplayer
+
+Under Events, find Multiplayer. To move a second actor, make a WHEN STARTED
+stack with a forever loop. Inside it, put an if with **player [2] [right
+arrow] down?** as its condition and change X by 4 in its body. Change the
+player number to 1 to use the host's keys. Use WHEN PLAYER [2] JOINS and
+WHEN PLAYER [2] LEAVES to show and hide the guest actor.
+
+`Preview.stepOnline(seconds, keysJson, guestKeysJson)` requires a project
+with `multiplayer.enabled`. Both inputs are JSON strings. An idle guest
+sends `[]`, a disconnected seat sends `null`, and the guest's held
+keys can include ArrowLeft, ArrowRight, ArrowUp, ArrowDown and Space.
+The regular `step` method runs solo. The preview never opens a socket.
+
 ## Canvas performance
 
 Run `./build.sh` before invoking Cargo directly in a new checkout. The script

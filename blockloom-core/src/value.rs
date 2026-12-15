@@ -302,7 +302,7 @@ static OPERATORS: &[ExtOperator] = &[
         op: "PlayerCount",
         arity: 0,
         default_args: Vec::new,
-        // The host plus every LAN guest playing.
+        // The host plus every guest playing.
         eval: |_| {
             Ok(Evaluated::Number(
                 1.0 + sense::read(|s| s.guest_players.len()) as f64,
@@ -314,12 +314,25 @@ static OPERATORS: &[ExtOperator] = &[
         op: "PlayerConnected",
         arity: 1,
         default_args: || vec![number(2.0)],
-        // Player 1 is the host and always here; 2 and up are LAN guests.
+        // Player 1 is the host and always here. Guests start at 2.
         eval: |args| {
             let n = args[0].as_number().unwrap_or(0.0);
             Ok(Evaluated::Bool(
                 n == 1.0 || sense::read(|s| s.guest_players.iter().any(|p| f64::from(*p) == n)),
             ))
+        },
+    },
+    ExtOperator {
+        kind: "PlayerKeyDown",
+        op: "PlayerKeyDown",
+        arity: 2,
+        default_args: || vec![number(2.0), text("right arrow")],
+        eval: |args| {
+            let player = args[0].as_number().unwrap_or(0.0);
+            let key = sense::normalize_key(&args[1].as_text());
+            Ok(Evaluated::Bool(sense::read(|s| {
+                s.player_key_down(player, &key)
+            })))
         },
     },
     ExtOperator {

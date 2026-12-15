@@ -37,6 +37,39 @@ pub fn browser_starter() -> Result<String, JsValue> {
     serde_json::to_string(&Draft::starter().project).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+// The shortcut inserts ordinary editable blocks, just like a drag from the palette.
+fn movement_blocks(player: u8) -> Vec<blockloom_core::blocks::Instruction> {
+    use blockloom_core::{
+        blocks::{Instruction, InstructionKind as K},
+        scene::Axis,
+        value::{Op, Value},
+    };
+    let body = [
+        ("left arrow", Axis::X, -4.),
+        ("right arrow", Axis::X, 4.),
+        ("up arrow", Axis::Y, 4.),
+        ("down arrow", Axis::Y, -4.),
+    ]
+    .into_iter()
+    .map(|(key, axis, by)| {
+        Instruction::new(K::If {
+            condition: Value::op(
+                Op::from_name("PlayerKeyDown"),
+                vec![Value::number(f64::from(player)), Value::text(key)],
+            ),
+            body: vec![Instruction::new(K::ChangePosition {
+                axis,
+                by: Value::number(by),
+            })],
+        })
+    })
+    .collect();
+    vec![
+        Instruction::new(K::WhenStarted),
+        Instruction::new(K::Forever { body }),
+    ]
+}
+
 impl Draft {
     fn starter() -> Self {
         let project = Project::starter("Untitled", Mode::TwoD);
@@ -48,6 +81,27 @@ impl Draft {
 
     fn edit(&mut self, (name, args): Command) -> Result<(), String> {
         match name {
+            "multiplayer" => {
+                let enabled = from_wire::<bool>(args["enabled"].clone())?;
+                self.project.multiplayer.enabled = enabled;
+                if let Some(player) = from_wire::<Option<u8>>(args["controls"].clone())? {
+                    if !enabled || !(1..=2).contains(&player) {
+                        return Err("Invalid controls: choose player 1 or 2".into());
+                    }
+                    let graph = &mut self
+                        .project
+                        .actor_mut(&self.selected_actor)
+                        .ok_or("Actor missing: select an actor")?
+                        .graph;
+                    let (x, y) = if graph.strands.is_empty() {
+                        (32, 32)
+                    } else {
+                        graph.next_strand_position()
+                    };
+                    graph.add_strand(x, y, movement_blocks(player));
+                }
+                return Ok(());
+            }
             "scene_edit" => {
                 *self = from_wire(args)?;
                 return Ok(());

@@ -164,6 +164,8 @@ impl Editor {
             return;
         }
         let previous = self.session.selection().to_owned();
+        let new_stack =
+            cmd == "create_block" || (cmd == "multiplayer" && !args["controls"].is_null());
         let result = self.session.apply((cmd, args));
         if matches!(
             cmd,
@@ -224,7 +226,7 @@ impl Editor {
             } else {
                 canvas.update(cx, |canvas, cx| {
                     canvas.set_document(actor.document);
-                    if cmd == "create_block" && self.error.is_none() {
+                    if new_stack && self.error.is_none() {
                         reveal_new_header(canvas, cx);
                     }
                     cx.notify();
