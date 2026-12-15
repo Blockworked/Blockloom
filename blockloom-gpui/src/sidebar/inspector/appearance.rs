@@ -120,6 +120,7 @@ pub(super) struct Panel {
     active: Option<Tab>,
     index: usize,
     picture: Option<Entity<preview::Picture>>,
+    overlay: preview::collider::Overlay,
     form: Entity<StitchPropertyForm>,
     _edited: Subscription,
 }
@@ -140,6 +141,7 @@ impl Panel {
                 cx.notify();
             });
         }
+        self.overlay = self.preview_overlay(cx);
         self.refresh_preview(cx);
         cx.notify();
     }
@@ -185,13 +187,17 @@ impl Inspector {
             }
             return;
         };
+        let overlay = preview::collider::Overlay::read(components, self.three_d);
         let names = ["Look", "Sprite", "Animation"];
-        if let Some(panel) = self.appearance.as_ref().filter(|p| p.scope == scope)
+        if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope)
             && names.iter().all(|&name| match component(components, name) {
                 Some(raw) if raw["shape"] == "Tilemap" => panel.parts[name]["shape"] == "Tilemap",
                 raw => raw == panel.parts.get(name),
             })
         {
+            if panel.overlay.sync(overlay) && panel.active == Some(Tab::Clips) {
+                panel.refresh_preview(cx);
+            }
             return;
         }
         let mut parts = json!({});
@@ -207,6 +213,7 @@ impl Inspector {
         }
         if let Some(panel) = self.appearance.as_mut().filter(|p| p.scope == scope) {
             panel.parts = parts;
+            panel.overlay.sync(overlay);
             panel.refresh(self.three_d, cx);
             return;
         }
@@ -230,6 +237,7 @@ impl Inspector {
             active: None,
             index: 0,
             picture: None,
+            overlay,
             form,
             _edited: edited,
         });
