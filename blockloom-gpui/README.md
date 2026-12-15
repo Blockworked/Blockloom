@@ -143,6 +143,14 @@ Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
 upgrade an individual actor.
 
+With playback stopped, select **Components** in the inspector header.
+Click a plus to add a component and open its settings. Click an existing
+component to edit it. The list reflects the scene dimension, with 2D
+lights and conveyor belts in 2D, and light probes and fracture in 3D.
+Open **Advanced** for nested properties such as environment overrides.
+Use the back arrow to choose another component or **Done** to return
+to the inspector. Additions, changes and removals support Undo.
+
 Open **Appearance** beside Visible to change the actor's Look, set sprite
 effects, or edit animation clips and states. In **Clips**, add a clip and
 choose individual frame files or a sprite sheet. Set its rows, columns,
@@ -162,8 +170,11 @@ Stop playback and select an actor. The inspector includes physics constraints,
 legacy joints and behavior trees. Press Ctrl+K to find the following tools.
 
 - **Rust scripts** opens the actor's scripts. Press Ctrl+Space for suggestions,
-  Ctrl+S to save or Ctrl+Enter to save and check. Click a diagnostic to jump
-  to its location. Open larger files in your IDE.
+  Ctrl+F to find literal, case-sensitive text or Ctrl+H to replace it.
+  F3 and Shift+F3 cycle through matches. Ctrl+G accepts a line number or
+  `line:column`. Escape returns focus to the source. Replacements stay
+  in the draft until you save with Ctrl+S or save and check with Ctrl+Enter.
+  Click a diagnostic to jump to its location. Open larger files in your IDE.
 - **Material** edits the surface, textures, masks and shader settings. Save
   a new material asset or link an existing one. Revert discards local
   overrides. Unlink keeps the current appearance.
@@ -184,8 +195,10 @@ step and its children together. Each structural change has its own undo step.
 
 Open **Material > Node graph**. The graph starts from the current built-in
 effect or loads the nodes saved with a generated shader. Choose **Add node**
-to insert an input or operation. To wire a node, select it, click an input
-such as A or B, then select the source from the list. **Use as output**
+to insert an input or operation. Click an input such as A or B, then
+click the source node's header to connect it. Drag the canvas to pan.
+**Find output** brings the output back into view. The editor arranges
+nodes automatically. **Show list** opens the compact editor. **Use as output**
 chooses which node colors the surface. The preview samples a thumbnail
 of the actor's image or albedo texture with its tint and UV settings.
 If a texture cannot load, the preview shows a warning and falls back to
@@ -249,7 +262,10 @@ Middle-drag to pan, Ctrl-scroll to zoom at the pointer and choose **Fit**
 to return to the whole stage. Edits join the project's undo history.
 Search the hierarchy by widget ID or text. Double-click a row or press F2
 to edit its ID. Ctrl-click to select several widgets for moving, duplication
-or deletion. The eye and lock buttons affect only the design view.
+or deletion. To align widgets, select two or more unrotated, visible,
+unlocked siblings in a free layout. Select at least three for even gaps
+across or down. One Undo reverses the whole arrangement. The eye and
+lock buttons affect only the design view.
 
 Use **Timeline** to key widget properties, move keys and scrub the animation.
 Preview rotation directly on the stage. Use **Layouts** to save and reuse
@@ -340,8 +356,10 @@ go to the same GPUI controls on both systems.
 When a game locks the mouse, press Escape to release it. Click the
 picture to capture it again. Switching windows also releases capture.
 In the 3D editor, hold the right mouse button to look around. On X11,
-movement follows the desktop pointer speed and acceleration. Touch
-input is still missing.
+movement follows the desktop pointer speed and acceleration. On Wayland,
+a focused, running Game accepts multiple touches in the picture, including
+when using MJPEG. Losing focus cancels active touches. X11 supports mouse
+input only for these gestures.
 
 If the runtime disconnects before the first frame, the view tries a
 fresh GPU connection once. Systems without compatible buffers use

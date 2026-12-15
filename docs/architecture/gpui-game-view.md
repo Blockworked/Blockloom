@@ -161,6 +161,13 @@ separately. Focus on click, suppress conflicting editor shortcuts and send
 See `blockloom-protocol/src/lib.rs::PreviewInput` and
 `blockloom-runtime/src/preview.rs::drain_preview_inputs`.
 
+On Wayland, `src/native/wayland/touch.rs` uses the guest event queue to
+listen for touches on the GPUI parent surface while Game has focus and
+a running preview. Both presentation paths filter new contacts by the
+picture bounds. Each contact retains its last position and frame for
+release. Focus or seat capability loss cancels active IDs. X11 does
+not yet forward touch contacts.
+
 GPUI's `KeyDownEvent` exposes a logical `Keystroke` and repeat state.
 For physical parity expose Linux XKB keycodes through the platform event
 path and use `blockloom_protocol::keys::physical_key` (evdev plus 8 on
