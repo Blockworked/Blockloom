@@ -1,5 +1,10 @@
 //! Physics edits replace a whole component. Keep the backend snapshot, including
 //! hidden axes and project-specific material data, until the next patch arrives.
+mod linked;
+pub(super) use linked::LinkKind;
+use linked::Linked;
+pub(super) use linked::parts;
+
 use super::{Command, Inspector, Kit, icon, player::Kind};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::{PropertyForm, shown};
@@ -13,6 +18,7 @@ pub(super) enum Part {
     Rigidbody(Value),
     Collider(Value),
     Player(Kind, Value),
+    Linked(Linked),
 }
 
 impl Part {
@@ -31,6 +37,7 @@ impl Part {
     fn key(&self) -> &str {
         match self {
             Self::Player(kind, _) => kind.tag(),
+            Self::Linked(link) => &link.key,
             Self::Body(_) => "Body",
             Self::Rigidbody(_) => "Rigidbody",
             Self::Collider(c) => c["id"].as_str().unwrap_or_default(),
@@ -41,6 +48,7 @@ impl Part {
         let mut rows = Rows::default();
         match self {
             Self::Player(kind, spec) => return kind.form(spec, three_d),
+            Self::Linked(link) => link.rows(&mut rows, three_d),
             Self::Body(body) => rows.legacy(body, three_d),
             Self::Rigidbody(body) => rows.rigidbody(body, three_d),
             Self::Collider(c) => rows.collider(c, three_d),
@@ -53,6 +61,7 @@ impl Part {
     pub(super) fn remove(&self, actor: &str) -> Command {
         match self {
             Self::Player(kind, _) => kind.remove(actor),
+            Self::Linked(link) => link.remove(actor),
             Self::Body(_) => (
                 "remove_actor_component",
                 json!({"actorId":actor, "name":"Body"}),
@@ -76,6 +85,7 @@ impl Part {
                     && shown(Some(v)) == shown(Some(&before[*k])))
         })?;
         let mut next = match self {
+            Self::Linked(link) => return link.edited(path, value).map(Self::Linked),
             Self::Body(spec)
             | Self::Rigidbody(spec)
             | Self::Collider(spec)
@@ -132,6 +142,7 @@ impl Part {
             path => next[path] = value.clone(),
         }
         Some(match self {
+            Self::Linked(_) => unreachable!(),
             Self::Player(kind, _) => Self::Player(*kind, next),
             Self::Body(_) => Self::Body(next),
             Self::Rigidbody(_) => Self::Rigidbody(next),
@@ -142,6 +153,7 @@ impl Part {
     fn save(&self, actor: &str) -> Command {
         match self {
             Self::Player(kind, next) => kind.save(actor, next),
+            Self::Linked(link) => link.save(actor),
             Self::Body(next) => (
                 "set_actor_component",
                 json!({"actorId":actor,"name":"Body",
@@ -577,6 +589,7 @@ impl Inspector {
                     cx.notify();
                 });
                 cx.emit(component.save(&actor.id));
+                cx.notify();
             });
             self.cards.insert(
                 key,
@@ -602,6 +615,7 @@ impl Inspector {
         let mut legacy = false;
         let mut rigidbody = false;
         let mut count = 0;
+        let mut constraints = 0;
         for component in &actor.physics {
             let key = component.key().to_owned();
             let Some(card) = self.cards.get(&key) else {
@@ -609,6 +623,12 @@ impl Inspector {
             };
             let label = match component {
                 Part::Player(kind, _) => kind.label().into(),
+                Part::Linked(link) => {
+                    if link.kind == LinkKind::Constraint {
+                        constraints += 1;
+                    }
+                    link.label(constraints)
+                }
                 Part::Rigidbody(_) => {
                     rigidbody = true;
                     "Rigidbody".to_owned()
@@ -692,6 +712,14 @@ impl Inspector {
                 continue;
             }
             body = body.child(div().flex_none().child(card.form.clone()));
+            if let Part::Linked(link) = component {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .text_color(kit.c("textDim"))
+                        .child(link.hint()),
+                );
+            }
             if let Part::Collider(c) = component {
                 let kind = c["geometry"]["shape"]["kind"].as_str();
                 if matches!(
@@ -711,6 +739,26 @@ impl Inspector {
                     ));
                 }
             }
+        }
+        for (name, label) in [
+            (LinkKind::Brain, "Add brain"),
+            (LinkKind::Joint, "Add joint"),
+        ] {
+            if !actor
+                .physics
+                .iter()
+                .any(|p| matches!(p, Part::Linked(link) if link.kind == name))
+            {
+                body = body.child(action(kit, label, name.add(&actor.id, self.three_d), cx));
+            }
+        }
+        if rigidbody {
+            body = body.child(action(
+                kit,
+                "Add constraint",
+                LinkKind::Constraint.add(&actor.id, self.three_d),
+                cx,
+            ));
         }
         if legacy {
             return body

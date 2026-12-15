@@ -33,10 +33,8 @@ struct Selection {
 impl Selection {
     fn read(state: &Value) -> Option<Self> {
         let id = state["selected_actor"].as_str()?;
-        let actor = state["project"]["actors"]
-            .as_array()?
-            .iter()
-            .find(|a| a["id"] == id)?;
+        let actors = state["project"]["actors"].as_array()?;
+        let actor = actors.iter().find(|a| a["id"] == id)?;
         let components = actor["components"].as_array()?;
         let component = |name: &str| components.iter().find(|c| c["component"] == name);
         Some(Self {
@@ -44,7 +42,7 @@ impl Selection {
             name: actor["name"].as_str()?.into(),
             place: Placement::deserialize(&component("Place")?["placement"]).ok()?,
             #[cfg(not(target_arch = "wasm32"))]
-            physics: components.iter().filter_map(physics::Part::read).collect(),
+            physics: physics::parts(components, actors, id),
             render: component("Render").and_then(|c| RenderSettings::deserialize(c).ok()),
         })
     }
@@ -480,6 +478,26 @@ impl Render for Inspector {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.physics_controls(self.player_controls(body, cx), cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = {
+            let mut tools = div().flex_none().flex().flex_wrap().gap_1();
+            for (name, action) in [
+                ("Rust script", "editor.scripts"),
+                ("Material", "editor.material"),
+                ("Terrain", "editor.terrain"),
+            ] {
+                tools = tools.child(
+                    crate::frame::button(kit, name, false)
+                        .h(px(28.))
+                        .px_2()
+                        .text_size(px(12.))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(("_gpui_open", json!(action)))),
+                        ),
+                );
+            }
+            body.child(tools)
+        };
         panel.child(body)
     }
 }
@@ -706,6 +724,40 @@ mod tests {
         assert_eq!(dispatch(round.physics[2].remove(&actor.id)).0, one);
         assert_eq!(dispatch(("undo", json!({}))).0, round);
         assert_eq!(dispatch(("redo", json!({}))).0, one);
+
+        // The second constraint survives edits to the first and vice versa.
+        let add = physics::LinkKind::Constraint.add(&actor.id, false);
+        let (first, _) = dispatch(add.clone());
+        let (both, _) = dispatch(add);
+        let hinge = both.physics.last().unwrap();
+        let before = hinge.form(false).value;
+        let mut after = before.clone();
+        after["name"] = "Lift".into();
+        let (named, dirty) = dispatch(hinge.command(&actor.id, &before, &after).unwrap());
+        assert!(dirty.actors);
+        assert_eq!(
+            named.physics.last().unwrap().form(false).value["name"],
+            "Lift"
+        );
+        assert_eq!(dispatch(hinge.remove(&actor.id)).0, first);
+        assert_eq!(dispatch(("undo", json!({}))).0, named);
+        assert_eq!(dispatch(("redo", json!({}))).0, first);
+
+        for kind in [physics::LinkKind::Joint, physics::LinkKind::Brain] {
+            let (added, _) = dispatch(kind.add(&actor.id, false));
+            let part = added.physics.last().unwrap();
+            let before = part.form(false).value;
+            let mut after = before.clone();
+            let (path, value) = if kind == physics::LinkKind::Joint {
+                ("kind", json!("Rope"))
+            } else {
+                ("speed", json!(9))
+            };
+            after[path] = value;
+            let (updated, _) = dispatch(part.command(&actor.id, &before, &after).unwrap());
+            assert_ne!(updated, added);
+            assert_eq!(dispatch(part.remove(&actor.id)).0, first);
+        }
 
         dispatch((
             "create_project",
