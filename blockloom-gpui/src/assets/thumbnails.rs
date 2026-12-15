@@ -19,7 +19,7 @@ const TOO_LARGE: &str = "Image too large to preview. Use an image up to 8 MB and
 const UNAVAILABLE: &str = "Cannot read this image. Check the project file and refresh.";
 const UNSUPPORTED: &str = "Preview unavailable. Check the image format or use PNG or JPEG.";
 
-pub(super) struct Preview {
+pub(crate) struct Preview {
     pub pixels: Arc<RenderImage>,
     pub width: u32,
     pub height: u32,
@@ -34,7 +34,7 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     hash.finish()
 }
 
-fn source(root: &Path, relative: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn source(root: &Path, relative: &str) -> Result<Vec<u8>, &'static str> {
     if root.as_os_str().is_empty() || normalize(relative).as_deref() != Some(relative) {
         return Err(UNAVAILABLE);
     }
@@ -81,7 +81,7 @@ fn verify_source(root: &Path, path: &str, expected: Option<u64>) -> Result<(), &
     Ok(())
 }
 
-fn read_image(root: &Path, relative: &str) -> Decoded {
+pub(crate) fn read_image(root: &Path, relative: &str) -> Decoded {
     decode(&source(root, relative)?)
 }
 

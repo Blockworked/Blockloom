@@ -1,6 +1,6 @@
 //! A virtualized project folder. Listing and thumbnail I/O stay off the UI thread.
 mod image_info;
-mod thumbnails;
+pub(crate) mod thumbnails;
 use crate::{Editor, backend::Command, frame, run_log, workspace::tool};
 use blockloom_core::assets::{AssetEntry, AssetKind, is_valid_name, parent_of};
 use blockloom_core::pipeline::PipelineReport;
