@@ -134,6 +134,7 @@ struct Designer {
     search: Entity<StitchControl>,
     query: String,
     area: Size<Pixels>,
+    viewport: stage::Viewport,
     frame: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
     problem: Option<String>,
@@ -278,6 +279,7 @@ impl Designer {
             search,
             query: String::new(),
             area: Default::default(),
+            viewport: Default::default(),
             frame: Default::default(),
             drag: None,
             problem: None,
@@ -659,7 +661,14 @@ impl Render for Designer {
             .flex_none()
             .items_center()
             .gap_2()
-            .child(title("Scene layout").flex_1());
+            .child(title("Scene layout").flex_1())
+            .when(self.viewport.changed(), |header| {
+                header.child(self.action("Fit").on_click(cx.listener(|this, _, _, cx| {
+                    this.viewport = Default::default();
+                    this.drag = None;
+                    cx.notify();
+                })))
+            });
         #[cfg(not(target_arch = "wasm32"))]
         let header = self.author_header(header, cx);
         center = center.child(

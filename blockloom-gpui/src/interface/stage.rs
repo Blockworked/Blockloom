@@ -1,4 +1,5 @@
 //! A reference-size layout for placing scene widgets without starting a game.
+mod resize;
 mod rotation;
 use super::{Designer, UiDocument, UiEdit, UiKind, UiWidget};
 use blockloom_core::ui::{UiLength, UiScale, UiTheme};
@@ -58,12 +59,57 @@ impl Tree {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Viewport {
+    zoom: Option<f32>,
+    pan: Point<Pixels>,
+    panning: Option<Point<Pixels>>,
+}
+impl Viewport {
+    pub fn changed(&self) -> bool {
+        self.zoom.is_some() || self.pan != Point::default()
+    }
+
+    fn scroll(
+        &mut self,
+        ev: &ScrollEvent,
+        center: Point<Pixels>,
+        fit: f32,
+        drag: Option<&mut Drag>,
+    ) {
+        let delta = ev.delta.pixel_delta(px(40.));
+        if ev.modifiers.control || ev.modifiers.platform {
+            let old = self.zoom.unwrap_or(fit);
+            let next = (old * (f32::from(delta.y) * 0.0045).exp()).clamp(0.1, 8.);
+            let ratio = next / old;
+            self.zoom = Some(next);
+            self.pan = self.pan + (ev.position - center) * (1. - ratio);
+            if let Some(drag) = drag {
+                drag.start = ev.position + (drag.start - ev.position) * ratio;
+                drag.scale *= ratio;
+                drag.position = ev.position;
+            }
+        } else {
+            let pan = if ev.modifiers.shift && delta.y != px(0.) {
+                point(delta.y, px(0.))
+            } else {
+                delta
+            };
+            self.pan = self.pan + pan;
+            if let Some(drag) = drag {
+                drag.start = drag.start + pan;
+                drag.position = ev.position;
+            }
+        }
+    }
+}
+
 pub(super) struct Drag {
     start: Point<Pixels>,
     position: Point<Pixels>,
     parent: TransformationMatrix,
     scale: f32,
-    resize: bool,
+    resize: Option<resize::Grip>,
     targets: BTreeSet<usize>,
 }
 
@@ -83,24 +129,13 @@ impl Drag {
         if d[0].abs().max(d[1].abs()) < 2. {
             return None;
         }
-        let mut offset = w.element.offset;
-        let mut size = w.element.size;
-        let anchor = w.element.anchor.fractions();
-        let id = w.element.id.clone();
-        for i in 0..2 {
-            let step = (d[i] / self.scale).round();
-            if self.resize {
-                let original = size[i];
-                size[i] = (original + step).max(8.);
-                offset[i] += (size[i] - original) * anchor[i];
-            } else {
-                offset[i] += step;
-            }
+        if let Some(grip) = self.resize {
+            return grip.change(w, self.position - self.start, self.scale);
         }
-        Some(if self.resize {
-            UiEdit::Resize { id, offset, size }
-        } else {
-            UiEdit::Move { id, offset }
+        let offset = std::array::from_fn(|i| w.element.offset[i] + (d[i] / self.scale).round());
+        Some(UiEdit::Move {
+            id: w.element.id.clone(),
+            offset,
         })
     }
 }
@@ -119,7 +154,7 @@ impl Designer {
     fn begin_drag(
         &mut self,
         index: usize,
-        resize: bool,
+        resize: Option<resize::Grip>,
         scale: f32,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -141,7 +176,7 @@ impl Designer {
             cx.stop_propagation();
             return;
         }
-        if !self.picked(&id) || resize {
+        if !self.picked(&id) || resize.is_some() {
             self.select(id, window, cx);
         } else {
             self.focus.focus(window, cx);
@@ -201,6 +236,7 @@ impl Designer {
             .as_ref()
             .filter(|d| d.targets.contains(&i))
             .and_then(|d| d.change(w));
+        let resizing = matches!(draft, Some(UiEdit::Resize { .. }));
         match draft {
             Some(UiEdit::Move { offset: o, .. }) => offset = o,
             Some(UiEdit::Resize {
@@ -216,7 +252,7 @@ impl Designer {
         let mut position = [px(0.); 2];
         let mut dimensions = [px(0.); 2];
         let mut percent = [0.; 2];
-        let anchor = e.anchor.fractions();
+        let anchor = resize::anchor(w);
         for axis in 0..2 {
             let base = if size[axis] > 0. {
                 size[axis]
@@ -225,7 +261,7 @@ impl Designer {
             } else {
                 32.
             };
-            let length = if selected && self.drag.as_ref().is_some_and(|d| d.resize) {
+            let length = if resizing {
                 UiLength::Px(base)
             } else {
                 lengths[axis]
@@ -295,7 +331,7 @@ impl Designer {
                         item.on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event, window, cx| {
-                                this.begin_drag(i, false, scale, event, window, cx)
+                                this.begin_drag(i, None, scale, event, window, cx)
                             }),
                         )
                     })
@@ -380,6 +416,7 @@ impl Designer {
         let fit = (f32::from(area.width) / w)
             .min(f32::from(area.height) / h)
             .max(0.001);
+        let fit = self.viewport.zoom.unwrap_or(fit);
         let [left, top, right, bottom] = self.document.safe_area;
         let inner_w = (w - left - right).max(1.);
         let inner_h = (h - top - bottom).max(1.);
@@ -391,6 +428,8 @@ impl Designer {
         let frame = self.frame.clone();
         let mut scene = div()
             .relative()
+            .left(self.viewport.pan.x)
+            .top(self.viewport.pan.y)
             .flex_none()
             .w(px(w * fit))
             .h(px(h * fit))
@@ -429,6 +468,7 @@ impl Designer {
             }
         }
         let mixed = !poses.is_empty();
+        let overlay = resize::Overlay::default();
         for row in self.tree.rows.iter().rev() {
             let w = &self.document.widgets[row.index];
             if self.hierarchy.flags.hidden.contains(&w.element.id) {
@@ -438,37 +478,28 @@ impl Designer {
             #[cfg(not(target_arch = "wasm32"))]
             let w = samples.get(&row.index).unwrap_or(w);
             let pose = poses.remove(w.element.id.as_str());
-            let rotated = pose.is_some();
-            let mut item =
-                self.stage_widget(row.index, w, scale, pose, mixed.then(|| hits.clone()), cx);
+
+            let mut item = self.stage_widget(
+                row.index,
+                w,
+                scale,
+                pose.clone(),
+                mixed.then(|| hits.clone()),
+                cx,
+            );
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }
-            if !rotated
-                && self.selected == w.element.id
+            if self.selected == w.element.id
                 && self.tree.free(w)
                 && self.hierarchy.extra.is_empty()
                 && !self.hierarchy.flags.locked.contains(&w.element.id)
             {
-                let index = row.index;
-                item = item.child(
-                    div()
-                        .absolute()
-                        .size(px(10.))
-                        .right(px(-4.))
-                        .bottom(px(-4.))
-                        .bg(self.kit.c("accent"))
-                        .border_1()
-                        .border_color(white())
-                        .rounded(px(2.))
-                        .cursor(CursorStyle::ResizeUpLeftDownRight)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event, window, cx| {
-                                this.begin_drag(index, true, scale, event, window, cx)
-                            }),
-                        ),
-                );
+                let draft = self.drag.as_ref().and_then(|drag| match drag.change(w) {
+                    Some(UiEdit::Resize { size, .. }) => Some(size),
+                    _ => None,
+                });
+                item = item.child(overlay.clone().measure(row.index, w, pose, scale, draft));
             }
             containers.entry(&w.element.parent).or_default().push(item);
         }
@@ -488,6 +519,7 @@ impl Designer {
                 });
         }
         let view = cx.entity().downgrade();
+        scene = scene.child(overlay.layer(scale, self.kit.c("accent"), view.clone()));
         div()
             .id("ui-stage")
             .flex()
@@ -497,6 +529,28 @@ impl Designer {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let center = this.frame.get().origin
+                    + point(px((w / 2. - left) * fit), px((h / 2. - top) * fit));
+                this.viewport.scroll(ev, center, fit, this.drag.as_mut());
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    this.viewport.panning = Some(ev.position);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| this.viewport.panning = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| this.viewport.panning = None),
+            )
             .on_drop(
                 cx.listener(move |this, drag: &super::PaletteDrag, window, cx| {
                     let at = window.mouse_position();
@@ -518,7 +572,7 @@ impl Designer {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if let Some(hit) = hits.at(event.position) {
-                        this.begin_drag(hit.index, false, scale, event, window, cx);
+                        this.begin_drag(hit.index, None, scale, event, window, cx);
                         if let Some(drag) = &mut this.drag {
                             drag.parent = hit.parent;
                         }
@@ -528,6 +582,14 @@ impl Designer {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(previous) = this.viewport.panning.take()
+                    && event.pressed_button == Some(MouseButton::Middle)
+                {
+                    this.viewport.pan = this.viewport.pan + (event.position - previous);
+                    this.viewport.panning = Some(event.position);
+                    cx.notify();
+                    return;
+                }
                 if let Some(drag) = &mut this.drag {
                     if event.dragging() {
                         drag.position = event.position;
@@ -576,7 +638,7 @@ mod tests {
             position: point(px(31.), px(60.)),
             parent: Default::default(),
             scale: 0.5,
-            resize: false,
+            resize: None,
             targets: [0, 2].into(),
         };
         assert_eq!(drag.edit(&doc), None);
@@ -600,7 +662,7 @@ mod tests {
             parent: gpui::TransformationMatrix::unit()
                 .rotate(gpui::Radians(std::f32::consts::FRAC_PI_2)),
             scale: 0.5,
-            resize: false,
+            resize: None,
             targets: Default::default(),
         };
         assert_eq!(
@@ -610,6 +672,44 @@ mod tests {
                 offset: [44., 18.]
             })
         );
+    }
+
+    #[test]
+    fn zoom_at_pointer_preserves_active_resize_and_scrolling_adjusts_its_origin() {
+        let mut widget = UiWidget::default();
+        widget.element.size = [60., 120.];
+        let mut drag = Drag {
+            start: point(px(440.), px(120.)),
+            position: point(px(453.), px(128.)),
+            scale: 0.5,
+            targets: Default::default(),
+            parent: Default::default(),
+            resize: Some(super::resize::Grip {
+                direction: [1., 1.],
+                size: widget.element.size,
+                pose: Default::default(),
+                rotation: 0.,
+            }),
+        };
+        let before = drag.change(&widget);
+        let mut viewport = super::Viewport::default();
+        let center = point(px(348.), px(164.));
+        let mut scroll = gpui::ScrollEvent {
+            position: drag.position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(55.))),
+            ..Default::default()
+        };
+        scroll.modifiers.control = true;
+        viewport.scroll(&scroll, center, 0.5, Some(&mut drag));
+        assert_eq!(before, drag.change(&widget));
+        let error = (scroll.position - center) * (drag.scale / 0.5) + viewport.pan + center
+            - scroll.position;
+        assert!(f32::from(error.x).abs() < 0.001 && f32::from(error.y).abs() < 0.001);
+        scroll.modifiers.control = false;
+        scroll.modifiers.shift = true;
+        let start = drag.start;
+        viewport.scroll(&scroll, center, 0.5, Some(&mut drag));
+        assert_eq!(drag.start, start + point(px(55.), px(0.)));
     }
 
     #[test]
@@ -623,7 +723,12 @@ mod tests {
             position: point(px(50.), px(65.)),
             parent: Default::default(),
             scale: 0.5,
-            resize: true,
+            resize: Some(super::resize::Grip {
+                direction: [1., 1.],
+                size: w.element.size,
+                pose: Default::default(),
+                rotation: 0.,
+            }),
             targets: Default::default(),
         };
         assert_eq!(
@@ -634,7 +739,7 @@ mod tests {
                 offset: [20., 5.]
             })
         );
-        drag.resize = false;
+        drag.resize = None;
         assert_eq!(
             drag.change(&w),
             Some(UiEdit::Move {

@@ -276,5 +276,29 @@ fn scene_interface_round_trips_through_transactions_undo_and_disk() {
     assert!(document().animations.is_empty());
     backend.dispatch("redo", json!({})).unwrap();
     assert_eq!(document().animations["Pulse"], animation);
+    // A completed rotated gesture is one resize transaction for both axes
+    // and the adjusted anchor, regardless of how many pointer moves preceded it.
+    let widget = document().widgets.remove(0);
+    let id = widget.element.id;
+    let mut fx = widget.fx;
+    fx.rotation = 90.;
+    send(UiEdit::SetProperty {
+        id: id.clone(),
+        property: blockloom_core::ui::UiPropertyEdit::Fx(fx),
+    })
+    .unwrap();
+    let original = document();
+    send(UiEdit::Resize {
+        id,
+        offset: [87., 35.],
+        size: [260., 50.],
+    })
+    .unwrap();
+    let resized = document();
+    assert_eq!(resized.widgets[0].element.size, [260., 50.]);
+    backend.dispatch("undo", json!({})).unwrap();
+    assert_eq!(document(), original);
+    backend.dispatch("redo", json!({})).unwrap();
+    assert_eq!(document(), resized);
     backend.shutdown();
 }

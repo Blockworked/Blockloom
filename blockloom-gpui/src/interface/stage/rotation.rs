@@ -86,6 +86,9 @@ pub(super) struct Paint {
 }
 
 impl Pose {
+    pub fn matrix(&self) -> TransformationMatrix {
+        self.matrix.get()
+    }
     pub fn child(&self) -> Self {
         Self {
             parent: Some(self.matrix.clone()),
