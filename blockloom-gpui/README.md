@@ -19,6 +19,10 @@ inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
 
+Drag the right edge of the actor tree or block palette to resize it.
+Double-click the edge to restore the default width. Pause over a clipped
+block to see the rest of it over the canvas.
+
 Use Actors to hide or show the tree. Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the

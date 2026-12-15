@@ -17,6 +17,7 @@ mod sidebar;
 mod stream;
 mod updates;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
+use blockstitch_gpui::resize::SidebarWidth;
 use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 
 use blockstitch_gpui::{FONT_FAMILY, controls::Kit, load_fonts};
@@ -34,6 +35,8 @@ struct Editor {
     editor: Option<(String, Entity<StitchEditor>)>,
     actors: Option<Entity<sidebar::Actors>>,
     sidebar_open: bool,
+    actor_width: SidebarWidth,
+    palette_width: SidebarWidth,
     modal: Option<dialogs::Modal>,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
@@ -51,6 +54,40 @@ fn dark(window: &Window) -> bool {
         window.appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     )
+}
+
+struct Panels {
+    actors: f64,
+    actor_limits: (f64, f64),
+    palette: f64,
+    palette_limits: (f64, f64),
+    canvas: f64,
+}
+
+impl Panels {
+    fn new(width: f64, open: bool, actors: &SidebarWidth, palette: &SidebarWidth) -> Self {
+        // Keep room for both the palette and a usable strip of canvas.
+        let actor_limits = (208., (width - 190. - 180.).clamp(208., 480.));
+        let actors = if open {
+            actors.width(f64::from(sidebar::WIDTH), actor_limits.0, actor_limits.1)
+        } else {
+            0.
+        };
+        let remaining = width - actors;
+        let palette_limits = (190., (remaining - 180.).clamp(190., 600.));
+        let palette = palette.width(
+            (remaining * 0.42).min(304.),
+            palette_limits.0,
+            palette_limits.1,
+        );
+        Self {
+            actors,
+            actor_limits,
+            palette,
+            palette_limits,
+            canvas: (remaining - palette).max(1.),
+        }
+    }
 }
 
 impl Editor {
@@ -107,6 +144,8 @@ impl Editor {
             editor: None,
             actors: None,
             sidebar_open: true,
+            actor_width: Default::default(),
+            palette_width: Default::default(),
             modal: None,
             route,
             game: None,
@@ -407,7 +446,7 @@ impl Editor {
         }
     }
 
-    fn project(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn project(&self, layout: &Panels, cx: &Context<Self>) -> impl IntoElement {
         let project = &self.state["project"];
         let kit = &self.kit;
         let mut bar = div()
@@ -500,12 +539,19 @@ impl Editor {
             .clone()
             .filter(|_| self.sidebar_open)
             .map(|panel| {
-                panel.cached(
-                    StyleRefinement::default()
-                        .w(px(sidebar::WIDTH))
-                        .h_full()
-                        .flex_none(),
-                )
+                div()
+                    .relative()
+                    .h_full()
+                    .w(px(layout.actors as f32))
+                    .flex_none()
+                    .child(panel.cached(StyleRefinement::default().size_full()))
+                    .child(self.actor_width.handle(
+                        layout.actors,
+                        layout.actor_limits,
+                        kit.c("accent"),
+                        |editor| &mut editor.actor_width,
+                        cx,
+                    ))
             });
         div()
             .size_full()
@@ -520,7 +566,25 @@ impl Editor {
                         .min_w_0()
                         .overflow_hidden()
                         .bg(kit.c("canvas"))
-                        .children(self.editor.as_ref().map(|(_, editor)| editor.clone())),
+                        .relative()
+                        .children(self.editor.as_ref().map(|(_, editor)| editor.clone()))
+                        .when(self.editor.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(layout.palette as f32))
+                                    .child(self.palette_width.handle(
+                                        layout.palette,
+                                        layout.palette_limits,
+                                        kit.c("accent"),
+                                        |editor| &mut editor.palette_width,
+                                        cx,
+                                    )),
+                            )
+                        }),
                 ),
             )
     }
@@ -605,19 +669,24 @@ impl Render for Editor {
                 }
             }
         }
+        let size = window.viewport_size();
+        let layout = Panels::new(
+            f64::from(size.width),
+            self.sidebar_open,
+            &self.actor_width,
+            &self.palette_width,
+        );
+        if self.game.is_none()
+            && self.sidebar_open
+            && let Some(actors) = &self.actors
+        {
+            actors.update(cx, |actors, cx| actors.set_width(layout.actors, cx));
+        }
         if self.game.is_none()
             && let Some((_, editor)) = &self.editor
         {
-            let size = window.viewport_size();
-            let width = (f64::from(size.width)
-                - if self.sidebar_open {
-                    f64::from(sidebar::WIDTH)
-                } else {
-                    0.
-                })
-            .max(1.);
             let height = (f64::from(size.height) - 47.).max(1.);
-            let panel_width = (width * 0.42).clamp(190., 304.);
+            let panel_width = layout.palette;
             let editor = editor.read(cx);
             let palette = editor.palette.clone();
             let canvas = editor.canvas.clone();
@@ -628,9 +697,7 @@ impl Render for Editor {
                     cx.notify();
                 }
             });
-            canvas.update(cx, |canvas, _| {
-                canvas.set_size((width - panel_width, height))
-            });
+            canvas.update(cx, |canvas, _| canvas.set_size((layout.canvas, height)));
         }
         let mut root = div()
             .track_focus(&self.focus)
@@ -664,7 +731,7 @@ impl Render for Editor {
         } else if self.state["project"].is_null() {
             root.child(self.dashboard(cx))
         } else {
-            root.child(self.project(cx))
+            root.child(self.project(&layout, cx))
                 .children(self.modal.as_ref().map(|m| m.view.clone()))
         }
     }

@@ -236,6 +236,17 @@ pub struct Actors {
 impl EventEmitter<Command> for Actors {}
 
 impl Actors {
+    pub fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        let size = Some((width - 16., 28.));
+        if self.search.read(cx).size != size {
+            self.search.update(cx, |field, cx| {
+                field.size = size;
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     pub fn new(kit: Rc<Kit>, three_d: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut field = StitchControl::new(
@@ -472,7 +483,7 @@ impl Render for Actors {
             .flex()
             .flex_col()
             .h_full()
-            .w(px(WIDTH))
+            .w_full()
             .flex_none()
             .p_2()
             .gap_2()

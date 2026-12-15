@@ -104,6 +104,14 @@ at_ball reopened 836
 spectacle --background --nonotify --fullscreen --output "$out/closed.png"
 "$input" click 1175 206 wait 400 move 915 480 wait 200
 spectacle --background --nonotify --fullscreen --output "$out/no-tree.png"
+# Narrow the palette with the actor tree hidden. WHEN SCENE STARTS crosses
+# its new right edge by 44 px. Moving away must restore the uncovered grid.
+"$input" move 541 411 wait 260 down wait 150 move 436 411 wait 300 up move 810 450 wait 400
+spectacle --background --nonotify --fullscreen --output "$out/narrow.png"
+"$input" move 365 432 wait 420
+spectacle --background --nonotify --fullscreen --output "$out/reveal.png"
+"$input" move 810 450 wait 300
+spectacle --background --nonotify --fullscreen --output "$out/away.png"
 touch complete
 INNER
 chmod 700 session
@@ -112,6 +120,7 @@ dbus-run-session -- kwin_wayland "${compositor[@]}" --virtual --no-lockscreen --
 [[ -e complete ]] || { tail -n 10 app.log kwin.log; exit 1; }
 # The empty strip beside the first event hats must stay solid as the editor moves.
 python3 - <<'CHECK'
+import numpy as np
 from PIL import Image
 for name, shift in [("closed", 0), ("no-tree", 224)]:
     with Image.open(name + ".png") as image:
@@ -119,6 +128,12 @@ for name, shift in [("closed", 0), ("no-tree", 224)]:
         canvas = image.crop((1251, 333, 1332, 581)).convert("RGB")
         if panel.getcolors(1) is None or canvas.getcolors(1) is not None:
             raise SystemExit(f"Expected a solid palette and dotted canvas in {name}.png")
+for name in ["narrow", "reveal", "away"]:
+    with Image.open(name + ".png") as image:
+        r, g, b = np.asarray(image.crop((441, 401, 492, 470)).convert("RGB"), dtype=int).transpose(2,0,1)
+        edge = ((b - r > 75) & (b - g > 28)).sum()
+        if (edge > 50) != (name == "reveal"):
+            raise SystemExit(f"Unexpected palette outline in {name}.png ({edge} pixels)")
 CHECK
 imports=$(grep -c 'Game view: .*imported .*dma-bufs' app.log || true)
 if [[ $mode == direct ]]; then
