@@ -447,7 +447,8 @@ impl Plugins {
 #[cfg(test)]
 mod tests {
     use super::{Change, Target, property_form, record};
-    use blockloom_app::{AppHandle, Backend};
+    use crate::updates::Dirty;
+    use blockloom_app::{AppHandle, Backend, Event};
     use serde_json::{Value, json};
     use std::{env, fs, path::Path, process::Command, time::Duration};
 
@@ -522,11 +523,23 @@ mod tests {
             blockloom_core::project::data_dir(),
             root.join("data/blockloom")
         );
-        let backend = Backend::start(AppHandle::new(|_| {}));
+        // Request a full snapshot only at startup. Subsequent reads apply the
+        // same incremental changes as the editor, including default resets.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let backend = Backend::start(AppHandle::new(move |event| {
+            if let Event::State(message) = event {
+                let _ = tx.send(message);
+            }
+        }));
         backend.save_when_idle(Duration::from_secs(30));
+        let initial = serde_json::from_str::<Value>(&backend.frontend_state().unwrap()).unwrap();
+        let window = std::cell::RefCell::new(initial["full"].clone());
         let state = || {
-            serde_json::from_str::<Value>(&backend.frontend_state().unwrap()).unwrap()["full"]
-                .clone()
+            let mut snapshot = window.borrow_mut();
+            for message in rx.try_iter() {
+                Dirty::default().apply(&mut snapshot, serde_json::from_str(&message).unwrap());
+            }
+            snapshot.clone()
         };
         let run = |name: &str, args: Value| backend.dispatch(name, args).unwrap();
         run(
@@ -594,6 +607,15 @@ mod tests {
         );
         apply(target(resource), None);
         assert!(target(resource).original.is_none());
+        assert_eq!(
+            property_form(&state(), resource, &target(resource)).value["damage_scale"].as_f64(),
+            Some(1.)
+        );
+        apply(target(resource), Some(json!({"damage_scale":1.5})));
+        assert_eq!(
+            target(resource).original.unwrap()["payload"]["damage_scale"],
+            1.5
+        );
         run("select_actor", json!({"actorId":id}));
         apply(target(component), None);
         assert!(target(component).original.is_none());

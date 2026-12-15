@@ -103,6 +103,17 @@ pub(crate) fn next_message(s: &mut AppState) -> Option<String> {
                 })
                 .ok()?;
                 let mut changed = Map::new();
+                // FrontendView omits empty plugin resources and other default
+                // fields. Clear them in the window and forget the old value so
+                // restoring it later (e.g. undo) also sends a patch.
+                publisher.project_fields.retain(|key, _| {
+                    if value.get(key).is_some() {
+                        true
+                    } else {
+                        changed.insert(key.clone(), Value::Null);
+                        false
+                    }
+                });
                 for (key, text) in project_fields(&value) {
                     if publisher.project_fields.get(&key) != Some(&text) {
                         changed.insert(key.clone(), value[&key].clone());
