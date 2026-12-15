@@ -1,4 +1,6 @@
 //! The actor tree has its own search and scrolling state, separate from the canvas.
+mod inspector;
+
 use crate::backend::Command;
 use blockstitch_gpui::{
     color,
@@ -10,6 +12,7 @@ use blockstitch_view::{
     scene::Item,
 };
 use gpui::{prelude::*, *};
+use inspector::Inspector;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -231,6 +234,7 @@ pub struct Actors {
     add: Entity<StitchControl>,
     scroll: UniformListScrollHandle,
     three_d: bool,
+    inspector: Inspector,
 }
 
 impl EventEmitter<Command> for Actors {}
@@ -239,6 +243,7 @@ impl Actors {
     pub fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
         let size = Some((width - 16., 28.));
         if self.search.read(cx).size != size {
+            self.inspector.resize(width - 16., cx);
             self.search.update(cx, |field, cx| {
                 field.size = size;
                 cx.notify();
@@ -305,6 +310,7 @@ impl Actors {
         })
         .detach();
         Self {
+            inspector: Inspector::new(&kit, three_d, window, cx),
             kit,
             actors: vec![],
             collapsed: HashSet::new(),
@@ -357,6 +363,7 @@ impl Actors {
         } else {
             return;
         }
+        self.inspector.sync(state, cx);
         if selection_changed && let Some(i) = self.selected_row {
             self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
         }
@@ -572,7 +579,7 @@ impl Render for Actors {
                     .child(action("Delete", "remove_actor")),
             );
         }
-        panel
+        self.inspector.append_to(panel, &self.kit, cx)
     }
 }
 
