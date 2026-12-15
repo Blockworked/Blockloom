@@ -24,6 +24,7 @@ fi
 (
     flock 9
     bash prepare-renderer.sh
+    export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
     cargo build --release --locked --target wasm32-unknown-unknown
 ) 9>/tmp/blockworked-gpui-cargo.lock
 stage=$(mktemp -d "$CARGO_TARGET_DIR/loom.XXXXXXXX")

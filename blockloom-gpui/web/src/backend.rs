@@ -11,7 +11,15 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 
 pub type Command = (&'static str, Value);
-const KEY: &str = "blockloom.draft.v1";
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(raw_module = "./browser.js")]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = readDraft)]
+    fn read_draft() -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(catch, js_name = writeDraft)]
+    fn write_draft(saved: &str) -> Result<(), JsValue>;
+}
 const STORAGE_ERROR: &str =
     "Cannot save this edit: enable site storage or free space and try again";
 
@@ -306,17 +314,13 @@ impl Draft {
 pub struct Session {
     draft: Draft,
     saved: String,
-    storage: web_sys::Storage,
     undo: VecDeque<Draft>,
     redo: Vec<Draft>,
 }
 
 impl Session {
     pub fn open() -> Result<Self, String> {
-        let storage = web_sys::window()
-            .and_then(|w| w.local_storage().ok().flatten())
-            .ok_or(STORAGE_ERROR)?;
-        let (draft, saved) = match storage.get_item(KEY).map_err(|_| STORAGE_ERROR)? {
+        let (draft, saved) = match read_draft().map_err(|_| STORAGE_ERROR)? {
             Some(saved) => {
                 let draft: Draft = serde_json::from_str(&saved)
                     .map_err(|_| "Unreadable draft: back up site data before clearing it")?;
@@ -325,14 +329,13 @@ impl Session {
             None => {
                 let draft = Draft::starter();
                 let saved = serde_json::to_string(&draft).map_err(|e| e.to_string())?;
-                storage.set_item(KEY, &saved).map_err(|_| STORAGE_ERROR)?;
+                write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
                 (draft, saved)
             }
         };
         Ok(Self {
             draft,
             saved,
-            storage,
             undo: Default::default(),
             redo: vec![],
         })
@@ -366,20 +369,12 @@ impl Session {
             }
         };
         let canvas = next.canvas()?;
-        if self
-            .storage
-            .get_item(KEY)
-            .map_err(|_| STORAGE_ERROR)?
-            .as_ref()
-            != Some(&self.saved)
-        {
+        if read_draft().map_err(|_| STORAGE_ERROR)?.as_ref() != Some(&self.saved) {
             return Err("Draft changed in another tab: reload to continue".into());
         }
         let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
         if saved != self.saved {
-            self.storage
-                .set_item(KEY, &saved)
-                .map_err(|_| STORAGE_ERROR)?;
+            write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
             self.saved = saved;
             let previous = std::mem::replace(&mut self.draft, next);
             match name {

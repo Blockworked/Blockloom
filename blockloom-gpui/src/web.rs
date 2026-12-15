@@ -6,6 +6,8 @@ mod dialogs;
 #[allow(dead_code)]
 mod edits;
 mod palette;
+#[path = "../web/src/preview.rs"]
+mod preview;
 
 use backend::{Command, Session};
 use blockstitch_gpui::{
@@ -24,6 +26,12 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(raw_module = "./browser.js")]
 extern "C" {
     fn ready();
+    #[wasm_bindgen(js_name = previewOnly)]
+    fn preview_only() -> bool;
+    #[wasm_bindgen(js_name = isStudio)]
+    fn is_studio() -> bool;
+    #[wasm_bindgen(js_name = openGame)]
+    fn open_game();
     #[wasm_bindgen(catch)]
     fn download(project: &str) -> Result<(), JsValue>;
 }
@@ -118,6 +126,10 @@ impl Editor {
     }
 
     fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
+        if cmd == "game" {
+            open_game();
+            return;
+        }
         if cmd == "download" {
             self.error = serde_json::to_string_pretty(self.session.project())
                 .map_err(|e| e.to_string())
@@ -263,12 +275,54 @@ impl Render for Editor {
                     .mr_2()
                     .child("Blockloom"),
             );
-        for actor in &self.session.project().actors {
+        let actors = &self.session.project().actors;
+        let selected = actors
+            .iter()
+            .position(|a| a.id == self.session.selection())
+            .unwrap_or_default();
+        let actor_button = |index: usize, label: SharedString, key: SharedString| {
+            self.button(
+                key,
+                label,
+                index == selected,
+                ("select_actor", json!({"actorId":actors[index].id})),
+                cx,
+            )
+        };
+        // Keep history and export controls reachable even in a scene with many actors.
+        if actors.len() > 3 || actors.iter().any(|a| a.name.chars().count() > 20) {
+            let count = actors.len();
+            let mut label: String = actors[selected].name.chars().take(22).collect();
+            if actors[selected].name != label {
+                label.push('…');
+            }
+            bar = bar
+                .child(actor_button(
+                    (selected + count - 1) % count,
+                    "‹".into(),
+                    "previous".into(),
+                ))
+                .child(div().child(format!("{} / {}  {}", selected + 1, count, label)))
+                .child(actor_button(
+                    (selected + 1) % count,
+                    "›".into(),
+                    "next".into(),
+                ));
+        } else {
+            for (index, actor) in actors.iter().enumerate() {
+                bar = bar.child(actor_button(
+                    index,
+                    actor.name.clone().into(),
+                    format!("actor-{index}").into(),
+                ));
+            }
+        }
+        if !is_studio() {
             bar = bar.child(self.button(
-                actor.id.clone().into(),
-                actor.name.clone().into(),
-                actor.id == self.session.selection(),
-                ("select_actor", json!({"actorId":actor.id})),
+                "game".into(),
+                "Game view".into(),
+                false,
+                ("game", Value::Null),
                 cx,
             ));
         }
@@ -294,12 +348,14 @@ impl Render for Editor {
             ("download", Value::Null),
             cx,
         ));
-        bar = bar.child(
-            div()
-                .text_size(px(13.))
-                .text_color(self.kit.c("textDim"))
-                .child("Saved in this browser"),
-        );
+        if !is_studio() {
+            bar = bar.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(self.kit.c("textDim"))
+                    .child("Saved in this browser"),
+            );
+        }
         div()
             .size_full()
             .track_focus(&self.focus)
@@ -337,8 +393,11 @@ thread_local! {
 
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
-    gpui_platform::web_init();
     blockloom_core::init();
+    if preview_only() {
+        return Ok(());
+    }
+    gpui_platform::web_init();
     let session = Session::open()?;
     let actor = session.canvas()?;
     let handle = gpui_platform::single_threaded_web().run_embedded(move |cx| {

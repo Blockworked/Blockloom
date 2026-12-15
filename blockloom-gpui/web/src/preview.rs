@@ -20,11 +20,11 @@ const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and m
 struct Motion {
     velocity: [f32; 3],
     grounded: bool,
-    glide: Option<Glide>,
+    glide: Option<ActiveGlide>,
     say: String,
 }
 
-struct Glide {
+struct ActiveGlide {
     from: [f32; 3],
     to: [f32; 3],
     duration: f32,
@@ -295,7 +295,7 @@ impl Preview {
                 easing,
                 ..
             } => {
-                state.glide = Some(Glide {
+                state.glide = Some(ActiveGlide {
                     from: p.position,
                     to: target,
                     duration: seconds.max(0.001),

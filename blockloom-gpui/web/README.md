@@ -26,6 +26,14 @@ origin. Clearing site data removes it. Downloads contain the project in
 the same format as `blockloom_core::project::export_project`. They exclude
 external assets. History is in memory and resets on reload.
 
+Choose **Game view** for the browser studio. The site also opens this studio
+directly for account projects and editable examples. Code runs in a
+same-origin frame with a synchronous draft adapter. The parent holds
+account projects in memory until Save. The two views exchange the complete
+draft on edit and re-open the code frame when scene edits invalidate it.
+Select an actor in Game to work on its blocks. Use the arrows in Code for
+large actor lists.
+
 ## What runs
 
 - `../src/web.rs` is a host for the native `actor`, `palette`, `dialogs` and `edits`
@@ -36,6 +44,11 @@ external assets. History is in memory and resets on reload.
   different Blockstitch commits. Keep `document-core` at the root project's
   pin. Only the selected actor and shared collections cross that boundary
   as wire JSON. Saves still include the entire project.
+- `src/preview.rs` hosts the real block VM with keyboard events, motion,
+  dialogue and basic axis-aligned platform physics at a fixed 60 Hz.
+  This single-scene preview does not run the desktop engine, plugins,
+  external assets or 3D. The website renders the scene directly with
+  WebGPU or WebGL2. Stop discards simulation state.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.
@@ -73,11 +86,10 @@ to compare callbacks and buffer writes at the same viewport and device scale.
    and snapshot history with IndexedDB revisions, transactional conflict
    checks and asset storage before accepting large or multiple projects.
    The current stale-tab check cannot serialize simultaneous writers.
-3. Add isolated Play via `blockloom-runtime/src/web.rs::start_game`.
-   It accepts a GamePack and in-memory files. The editor's native
-   runtime sockets, Vulkan buffer imports and MJPEG path cannot run in
-   the browser. Start with reviewed VM-only projects. Follow the host's
-   isolation design before handling third-party content.
+3. Compare the browser VM against desktop behavior. Extend physics,
+   scene switching and rendering through the full runtime's in-memory
+   GamePack path. Preserve isolation of reviewed community projects.
+   The desktop runtime's sockets, Vulkan imports and MJPEG are native only.
 4. Test on additional browsers, input methods, touch and narrow screens.
    This first pass targets a desktop-sized Chromium viewport. Profile cold
    startup and high-DPI presentation on more devices before release.
