@@ -1,5 +1,6 @@
 //! Node editing keeps the graph valid after every wiring change. Its output
 //! becomes a fresh project asset only when the material is applied.
+mod board;
 mod preview;
 mod surface;
 pub(super) use surface::Preview;
@@ -77,16 +78,20 @@ fn connect(
     selected: usize,
     slot: usize,
     source: usize,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let mut candidate = graph.clone();
     let node = candidate.nodes.get_mut(selected).ok_or("Select a node.")?;
     let mut ports = inputs(node);
-    *ports.get_mut(slot).ok_or("Choose an input.")?.1 = source;
+    let (_, input) = ports.get_mut(slot).ok_or("Choose an input.")?;
+    if **input == source {
+        return Ok(false);
+    }
+    **input = source;
     candidate
         .validate()
         .map_err(|_| "That link would create a loop. Choose another source.")?;
     *graph = candidate;
-    Ok(())
+    Ok(true)
 }
 
 fn remove(graph: &mut ShaderGraph, id: usize) -> Result<(), String> {
@@ -118,6 +123,8 @@ pub(super) struct Draft {
     selected: usize,
     port: Option<usize>,
     adding: bool,
+    board: board::Board,
+    list: bool,
     constants: Vec<Entity<StitchControl>>,
     invalid: [bool; 4],
     pub(super) dirty: bool,
@@ -163,6 +170,25 @@ impl Draft {
 
     pub(super) fn valid(&self) -> bool {
         !self.invalid.contains(&true)
+    }
+
+    fn begin_link(&mut self, target: usize, slot: usize) {
+        if !self.valid() {
+            return;
+        }
+        self.constants.clear();
+        self.selected = target;
+        self.port = Some(slot);
+        self.adding = false;
+    }
+
+    fn finish_link(&mut self, source: usize) -> Result<(), String> {
+        let slot = self.port.ok_or("Choose an input.")?;
+        let graph = self.graph.as_mut().ok_or("Select a graph.")?;
+        self.dirty |= connect(graph, self.selected, slot, source)?;
+        self.port = None;
+        self.board.reveal(self.selected);
+        Ok(())
     }
 
     fn reset(&mut self, graph: ShaderGraph, effect: GraphEffect) {
@@ -213,23 +239,17 @@ impl Form {
 
     fn pick_node(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let draft = &mut self.graph;
-        let Some(graph) = draft.graph.as_mut() else {
-            return;
-        };
-        if let Some(port) = draft.port {
-            match connect(graph, draft.selected, port, id) {
-                Ok(()) => {
-                    draft.port = None;
-                    draft.dirty = true;
-                    self.error.clear();
-                }
-                Err(e) => self.error = e,
-            }
+        if draft.port.is_some() {
+            self.error = draft.finish_link(id).err().unwrap_or_default();
             cx.notify();
             return;
         }
+        let Some(graph) = draft.graph.as_mut() else {
+            return;
+        };
         if !draft.invalid.contains(&true) {
             draft.selected = id;
+            draft.board.reveal(id);
             draft.adding = false;
             draft.constants.clear();
             self.error.clear();
@@ -362,6 +382,28 @@ impl Form {
                 })),
             );
         }
+        if !draft.adding {
+            bar = bar.child(
+                small(if draft.list {
+                    "Show graph"
+                } else {
+                    "Show list"
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.graph.list = !this.graph.list;
+                    this.graph.board.reveal(this.graph.selected);
+                    cx.notify();
+                })),
+            );
+            if !draft.list {
+                bar = bar.child(small("Find output").on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(graph) = &this.graph.graph {
+                        this.graph.board.reveal(graph.output);
+                        cx.notify();
+                    }
+                })));
+            }
+        }
         let mut root = column().child(
             div()
                 .flex()
@@ -375,6 +417,7 @@ impl Form {
                 ))
                 .child(
                     column()
+                        .max_w_full()
                         .child(dim(format!(
                             "Output  #{}  {}",
                             graph.output + 1,
@@ -415,50 +458,55 @@ impl Form {
             ));
         }
         root = root.child(dim(self.preview.caption().into()));
-        let mut nodes = div()
-            .id("shader-nodes")
-            .h(px(216.))
-            .flex_1()
-            .min_w(px(152.))
-            .overflow_y_scroll();
         let current = draft.selected;
-        for (index, n) in graph.nodes.iter().enumerate() {
-            let hover = kit.c("hover");
-            let active = index == current;
-            let inputs = n
-                .refs()
-                .iter()
-                .map(|source| format!("#{}", source + 1))
-                .collect::<Vec<_>>()
-                .join(", ");
-            nodes = nodes.child(
-                div()
-                    .id(("shader-node", index))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .mb_1()
-                    .p_1()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .bg(kit.c(if active { "selection" } else { "panelRaised" }))
-                    .when(!active, |d| d.hover(move |s| s.bg(hover)))
-                    .child(
-                        div()
-                            .text_color(kit.c("accent"))
-                            .text_size(px(12.))
-                            .child(format!("#{}", index + 1)),
-                    )
-                    .child(div().flex_1().truncate().child(title(n)))
-                    .when(!inputs.is_empty(), |d| d.child(dim(format!("← {inputs}"))))
-                    .when(index == graph.output, |d| {
-                        d.child(frame::icon(kit, "check", 14., "accent"))
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.pick_node(index, window, cx)),
-                    ),
-            );
-        }
+        let nodes = if draft.list {
+            let mut nodes = div()
+                .id("shader-nodes")
+                .h(px(304.))
+                .flex_1()
+                .min_w(px(152.))
+                .overflow_y_scroll();
+            for (index, n) in graph.nodes.iter().enumerate() {
+                let hover = kit.c("hover");
+                let active = index == current;
+                let inputs = n
+                    .refs()
+                    .iter()
+                    .map(|source| format!("#{}", source + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                nodes = nodes.child(
+                    div()
+                        .id(("shader-node", index))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .mb_1()
+                        .p_1()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(kit.c(if active { "selection" } else { "panelRaised" }))
+                        .when(!active, |d| d.hover(move |s| s.bg(hover)))
+                        .child(
+                            div()
+                                .text_color(kit.c("accent"))
+                                .text_size(px(12.))
+                                .child(format!("#{}", index + 1)),
+                        )
+                        .child(div().flex_1().truncate().child(title(n)))
+                        .when(!inputs.is_empty(), |d| d.child(dim(format!("← {inputs}"))))
+                        .when(index == graph.output, |d| {
+                            d.child(frame::icon(kit, "check", 14., "accent"))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.pick_node(index, window, cx)
+                        })),
+                );
+            }
+            nodes
+        } else {
+            self.graph_board(graph, cx)
+        };
         let mut panel = column()
             .w(px(174.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
@@ -466,11 +514,15 @@ impl Form {
                 current + 1,
                 title(&graph.nodes[current])
             )));
-        if draft.port.is_some() {
+        if let Some(port) = draft.port {
             panel = panel
-                .child(dim("Choose a source node from the list.".into()))
+                .child(dim(format!(
+                    "Choose a source for input {}.",
+                    inputs(&mut graph.nodes[current].clone())[port].0
+                )))
                 .child(small("Cancel link").on_click(cx.listener(|this, _, _, cx| {
                     this.graph.port = None;
+                    this.graph.board.reveal(this.graph.selected);
                     this.error.clear();
                     cx.notify();
                 })));
@@ -485,7 +537,8 @@ impl Form {
                         .items_center()
                         .gap_1()
                         .child(small(label).on_click(cx.listener(move |this, _, _, cx| {
-                            this.graph.port = Some(slot);
+                            this.graph.begin_link(current, slot);
+                            this.error.clear();
                             cx.notify();
                         })))
                         .child(dim(format!(
@@ -512,6 +565,7 @@ impl Form {
                     move |this, _, _, cx| {
                         if let Some(g) = this.graph.graph.as_mut() {
                             g.output = current;
+                            this.graph.board.reveal(current);
                             this.graph.dirty = true;
                             this.error.clear();
                             cx.notify();
@@ -539,13 +593,81 @@ impl Form {
                 panel = panel.child(dim("Surface output".into()));
             }
         }
-        root.child(div().flex().flex_wrap().gap_2().child(nodes).child(panel))
+        if !draft.list {
+            panel = panel.child(dim(
+                "Drag the canvas to pan. Click an input, then a source node to connect it.".into(),
+            ));
+        }
+        root.child(
+            div()
+                .flex()
+                .when(self.width < 690., |row| row.flex_col())
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .when(self.width >= 690., |d| d.flex_1())
+                        .child(nodes),
+                )
+                .child(panel),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{GraphEffect, Node, connect, inputs, palette, remove};
+    use super::{Draft, GraphEffect, Node, ShaderGraph, connect, inputs, palette, remove};
+
+    #[test]
+    fn canvas_rewiring_retries_cycles_without_dirtying_or_losing_the_target() {
+        let graph = ShaderGraph {
+            nodes: vec![
+                Node::Base,
+                Node::Sin { x: 0 },
+                Node::Mul { a: 0, b: 1 },
+                Node::Time,
+            ],
+            output: 2,
+        };
+        let mut draft = Draft::default();
+        draft.reset(graph.clone(), GraphEffect::default());
+        draft.begin_link(1, 0);
+        assert!(draft.finish_link(2).is_err());
+        assert_eq!(draft.graph.as_ref(), Some(&graph));
+        assert_eq!(draft.port, Some(0));
+        assert_eq!(draft.selected, 1);
+        assert!(!draft.dirty);
+        draft.finish_link(0).unwrap();
+        assert_eq!(draft.port, None);
+        assert!(!draft.dirty);
+        draft.begin_link(1, 0);
+        draft.finish_link(3).unwrap();
+        assert!(draft.dirty);
+        assert_eq!(draft.port, None);
+        let edited = draft.graph.unwrap();
+        assert_eq!(edited.nodes[1], Node::Sin { x: 3 });
+        assert_eq!(edited.output, 2);
+        edited.to_wesl_asset().unwrap();
+    }
+
+    #[test]
+    fn canvas_inputs_cannot_discard_invalid_constant_fields() {
+        let mut draft = Draft::default();
+        draft.reset(
+            ShaderGraph {
+                nodes: vec![Node::Const { color: [1.; 4] }, Node::X { x: 0 }],
+                output: 0,
+            },
+            GraphEffect::default(),
+        );
+        draft.invalid[1] = true;
+        draft.begin_link(1, 0);
+        assert_eq!(draft.selected, 0);
+        assert_eq!(draft.port, None);
+        assert!(!draft.valid());
+    }
+
     #[test]
     fn wires_reject_cycles_and_reindex_the_remaining_connections() {
         let mut g = GraphEffect::default().starter_graph();

@@ -65,8 +65,15 @@ impl Editor {
             }
         };
         let inset = 2. * frame::inset(window);
-        let width = (f64::from(window.viewport_size().width) - inset - 36.).clamp(400., 690.);
-        let height = (f64::from(window.viewport_size().height) - inset - 128.).clamp(220., 482.);
+        let has_graph = sheet.pages.iter().any(|page| page.name == graph::TITLE);
+        let (max_width, max_height) = if has_graph {
+            (1030., 640.)
+        } else {
+            (690., 482.)
+        };
+        let width = (f64::from(window.viewport_size().width) - inset - 36.).clamp(400., max_width);
+        let height =
+            (f64::from(window.viewport_size().height) - inset - 128.).clamp(220., max_height);
         let spec = Dialog {
             title: sheet.title.clone(),
             width,
