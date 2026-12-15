@@ -1,4 +1,5 @@
-//! A searchable settings tree. Only the current page needs live controls.
+//! A searchable settings tree. Keep binding drafts across page changes.
+mod actions;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ struct Settings {
     scene: Value,
     page: usize,
     inputs: Vec<Input>,
+    actions: Result<Entity<actions::InputPage>, String>,
     search: Input,
     query: String,
     width: f64,
@@ -78,13 +80,13 @@ fn spec(setting: &Setting) -> Control {
     }
 }
 
-fn control(
+fn control<T: 'static>(
     kit: Rc<Kit>,
     spec: Control,
     name: &str,
     width: f64,
     window: &mut Window,
-    cx: &mut Context<Settings>,
+    cx: &mut Context<T>,
 ) -> Input {
     cx.new(|cx| {
         let mut c = StitchControl::new(spec, kit, window, cx);
@@ -129,6 +131,17 @@ impl Settings {
             scene: project["active_scene"].clone(),
             page: 0,
             inputs: vec![],
+            actions: actions::read(project).map(|input| {
+                cx.new(|cx| {
+                    actions::InputPage::new(
+                        editor.kit.clone(),
+                        input,
+                        width - nav - 24.,
+                        window,
+                        cx,
+                    )
+                })
+            }),
             search,
             query: String::new(),
             width,
@@ -252,13 +265,26 @@ impl Settings {
         }
         let mut commands = vec![];
         for i in 0..self.pages.len() {
-            match model::commands(&self.pages[i], project, &self.folder) {
+            let result = if self.pages[i].group == "input"
+                && let Ok(actions) = &self.actions
+            {
+                actions.read(cx).commands(project, cx)
+            } else {
+                model::commands(&self.pages[i], project, &self.folder)
+            };
+            match result {
                 Ok(cmds) => commands.extend(cmds),
                 Err(error) => {
                     self.query.clear();
                     self.search.update(cx, |c, cx| c.set_text("", cx));
                     self.select(i, window, cx);
-                    self.error = error;
+                    if self.pages[i].group == "input"
+                        && let Ok(actions) = &self.actions
+                    {
+                        actions.update(cx, |actions, cx| actions.show_error(error, cx));
+                    } else {
+                        self.error = error;
+                    }
                     return None;
                 }
             }
@@ -359,6 +385,14 @@ impl Render for Settings {
                         .mb_2()
                         .child(page.note),
                 );
+            if page.group == "input" {
+                body = match &self.actions {
+                    Ok(actions) => body.child(actions.clone()),
+                    Err(error) => {
+                        body.child(div().text_color(kit.c("danger")).child(error.clone()))
+                    }
+                };
+            }
             let stacked = self.width - self.nav - 24. <= 360.;
             for (i, (item, input)) in page.fields.iter().zip(&self.inputs).enumerate() {
                 let label = div()

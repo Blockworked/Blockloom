@@ -385,6 +385,12 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
             ],
         ),
         Page::new(
+            "input",
+            "Input actions",
+            "Bindings can use keys, mouse buttons or gamepad controls. Try space, mouse:left, gamepad:south or gamepad:leftstickx-. Changes apply the next time you play.",
+            vec![],
+        ),
+        Page::new(
             "publishing",
             "App info",
             "Images outside the project are copied into assets when you apply. Leave this blank to use the Blockloom icon.",
