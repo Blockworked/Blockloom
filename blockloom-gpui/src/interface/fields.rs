@@ -1,7 +1,7 @@
 //! Keep text controls alive across repaints and unrelated backend patches.
 use super::{Designer, UiAnchor, UiEdit, UiKind, UiTheme, UiWidget, title};
 use blockloom_core::ui::{UiAction, UiDo, UiEventKind, UiPropertyEdit, UiScale};
-use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
@@ -202,6 +202,28 @@ impl Property {
 }
 
 impl Designer {
+    pub(super) fn rename_from_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(widget) = self.selected().filter(|w| w.world_actor.is_empty()) else {
+            return;
+        };
+        let id = widget.element.id.clone();
+        self.hierarchy.extra.clear();
+        self.inspector_scroll.set_offset(Default::default());
+        cx.notify();
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let Some(input) = this.fields.0.get(&Id).filter(|i| i.widget == id) else {
+                    return;
+                };
+                input.field.focus_handle(cx).focus(window, cx);
+                input
+                    .field
+                    .update(cx, |field, cx| field.edit(EditAction::SelectAll, cx));
+            });
+        });
+    }
+
     fn field(&mut self, prop: Property, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let w = self.selected().unwrap();
         let id = w.element.id.clone();
@@ -284,6 +306,7 @@ impl Designer {
     pub fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut panel = div()
             .id("ui-properties")
+            .track_scroll(&self.inspector_scroll)
             .flex()
             .flex_col()
             .flex_none()
@@ -340,6 +363,14 @@ impl Designer {
             }
             return panel.child(div().mt_2().text_color(self.kit.c("textDim")).child("Select a widget to edit its properties. Open Game to preview the interface in your scene."));
         };
+        if !self.hierarchy.extra.is_empty() {
+            return panel
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "{} widgets selected",
+                    self.hierarchy.extra.len() + 1
+                )))
+                .child(self.commands(cx));
+        }
         let kind = w.element.kind;
         let anchor = w.element.anchor;
         let id = w.element.id.clone();

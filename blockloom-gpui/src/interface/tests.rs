@@ -1,10 +1,85 @@
+use super::hierarchy::{Action, Flags, selection_edit};
 use super::{
     Backend, Deserialize, Tree, UiDocument, UiEdit, UiKind, Value, create, dispatch, duplicate,
     edit_request, fields, json,
 };
 use blockloom_app::AppHandle;
 use fields::Property::*;
-use std::{env, process::Command, time::Duration};
+use std::{collections::HashSet, env, process::Command, time::Duration};
+
+fn nested_scene() -> UiDocument {
+    let mut doc = UiDocument::default();
+    doc.apply_edit(&create(&doc, None, UiKind::Canvas)).unwrap();
+    doc.apply_edit(&create(&doc, doc.widgets.first(), UiKind::Button))
+        .unwrap();
+    doc.apply_edit(&create(&doc, None, UiKind::Label)).unwrap();
+    doc
+}
+
+#[test]
+fn hierarchy_search_includes_ancestors_without_changing_fold_or_visibility() {
+    let mut doc = nested_scene();
+    doc.widgets[1].element.content = "Launch".into();
+    let tree = Tree::new(&doc);
+    let mut flags = Flags::default();
+    flags.folded.insert("canvas1".into());
+    flags.hidden.insert("button1".into());
+    assert_eq!(flags.visible(&tree, &doc, ""), [0, 2]);
+    assert_eq!(flags.visible(&tree, &doc, "aunc"), [0, 1]);
+    assert_eq!(flags.visible(&tree, &doc, "button1"), [0, 1]);
+    assert!(flags.visible(&tree, &doc, "absent").is_empty());
+    assert_eq!(flags.visible(&tree, &doc, ""), [0, 2]);
+    flags.unfold("canvas1");
+    assert_eq!(flags.visible(&tree, &doc, ""), [0, 1, 2]);
+    flags.rename("button1", "start");
+    assert!(flags.hidden.contains("start"));
+    flags.retain(&tree);
+    assert!(flags.hidden.is_empty());
+}
+
+#[test]
+fn selecting_a_container_and_its_children_edits_each_subtree_once() {
+    let doc = nested_scene();
+    let tree = Tree::new(&doc);
+    let extra = HashSet::from(["canvas1".into(), "label1".into()]);
+    let apply = |action| {
+        let edit =
+            selection_edit(action, &doc, &tree, "button1", &extra, &Flags::default()).unwrap();
+        assert!(matches!(&edit, UiEdit::Batch { edits } if edits.len() == 2));
+        doc.with_edit(&edit).unwrap()
+    };
+    let copies = apply(Action::Duplicate);
+    assert_eq!(copies.widgets.len(), 6);
+    assert_eq!(
+        copies
+            .widgets
+            .iter()
+            .filter(|w| w.element.parent == "canvas1-copy")
+            .count(),
+        1
+    );
+    let moved = apply(Action::Nudge([1., -2.]));
+    assert_eq!(moved.widgets[0].element.offset, [21., 18.]);
+    assert_eq!(
+        moved.widgets[1].element.offset,
+        doc.widgets[1].element.offset
+    );
+    assert_eq!(moved.widgets[2].element.offset, [33., 66.]);
+    assert!(apply(Action::Delete).widgets.is_empty());
+    let mut flags = Flags::default();
+    flags.locked.insert("label1".into());
+    assert!(
+        selection_edit(
+            Action::Nudge([1., 1.]),
+            &doc,
+            &tree,
+            "button1",
+            &extra,
+            &flags
+        )
+        .is_none()
+    );
+}
 
 #[test]
 fn a_container_accepts_children_and_duplicate_preserves_the_subtree() {
@@ -131,11 +206,31 @@ fn scene_interface_round_trips_through_transactions_undo_and_disk() {
     .unwrap();
     backend.dispatch("undo", json!({})).unwrap();
     assert_eq!(document().widgets[0].element.content, "Coins");
+    send(create(&document(), None, UiKind::Button)).unwrap();
+    let doc = document();
+    send(
+        selection_edit(
+            Action::Duplicate,
+            &doc,
+            &Tree::new(&doc),
+            "label1",
+            &HashSet::from(["button1".into()]),
+            &Flags::default(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(document().widgets.len(), 4);
+    backend.dispatch("undo", json!({})).unwrap();
+    assert_eq!(document().widgets.len(), 2);
+    backend.dispatch("redo", json!({})).unwrap();
+    assert_eq!(document().widgets.len(), 4);
     backend.dispatch("close_project", json!({})).unwrap();
     backend
         .dispatch("open_project", json!({"path":root.join("projects/Hud")}))
         .unwrap();
     let saved = document();
+    assert_eq!(saved.widgets.len(), 4);
     let e = &saved.widgets[0].element;
     assert_eq!(e.content, "Coins");
     assert_eq!(e.offset, [112., 20.]);

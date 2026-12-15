@@ -2,11 +2,12 @@
 use super::{Designer, UiDocument, UiEdit, UiKind, UiWidget};
 use blockloom_core::ui::{UiLength, UiScale, UiTheme};
 use gpui::{prelude::*, *};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(super) struct Row {
     pub index: usize,
     pub depth: usize,
+    pub branch: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +35,7 @@ impl Tree {
                 tree.rows.push(Row {
                     index: tree.indices[id],
                     depth: depth - 1,
+                    branch: children.contains_key(id),
                 });
             }
             if let Some(kids) = children.remove(id) {
@@ -60,9 +62,19 @@ pub(super) struct Drag {
     position: Point<Pixels>,
     scale: f32,
     resize: bool,
+    targets: BTreeSet<usize>,
 }
 
 impl Drag {
+    fn edit(&self, doc: &UiDocument) -> Option<UiEdit> {
+        let edits = self
+            .targets
+            .iter()
+            .filter_map(|&i| self.change(&doc.widgets[i]))
+            .collect();
+        super::hierarchy::batch(edits)
+    }
+
     fn change(&self, w: &UiWidget) -> Option<UiEdit> {
         let delta = self.position - self.start;
         let d = [f32::from(delta.x), f32::from(delta.y)];
@@ -112,10 +124,41 @@ impl Designer {
         cx: &mut Context<Self>,
     ) {
         let w = &self.document.widgets[index];
+        let id = w.element.id.clone();
+        let parent = w.element.parent.clone();
         let free = self.tree.free(w);
-        self.select(w.element.id.clone(), window, cx);
-        if free {
+        if self.hierarchy.flags.locked.contains(&id) {
+            return;
+        }
+        if event.modifiers.shift || event.modifiers.control || event.modifiers.platform {
+            self.focus.focus(window, cx);
+            self.drag = None;
+            self.toggle_selection(&id);
+            self.reveal();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if !self.picked(&id) || resize {
+            self.select(id, window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        let targets = std::iter::once(&self.selected)
+            .chain(&self.hierarchy.extra)
+            .filter_map(|id| self.tree.indices.get(id).copied())
+            .collect::<BTreeSet<_>>();
+        if free
+            && targets.iter().all(|&i| {
+                let w = &self.document.widgets[i];
+                w.element.parent == parent
+                    && self.tree.free(w)
+                    && !self.hierarchy.flags.locked.contains(&w.element.id)
+                    && !self.hierarchy.flags.hidden.contains(&w.element.id)
+            })
+        {
             self.drag = Some(Drag {
+                targets,
                 start: event.position,
                 position: event.position,
                 scale,
@@ -128,7 +171,7 @@ impl Designer {
     fn finish_drag(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut drag) = self.drag.take() {
             drag.position = event.position;
-            if let Some(edit) = self.selected().and_then(|w| drag.change(w)) {
+            if let Some(edit) = drag.edit(&self.document) {
                 self.submit(edit, cx);
             }
             cx.notify();
@@ -138,13 +181,16 @@ impl Designer {
     fn stage_widget(&self, i: usize, scale: f32, cx: &Context<Self>) -> Stateful<Div> {
         let w = &self.document.widgets[i];
         let e = &w.element;
-        let selected = self.selected == e.id;
+        let selected = self.picked(&e.id);
+        let locked = self.hierarchy.flags.locked.contains(&e.id);
         let free = self.tree.free(w);
         let mut offset = e.offset;
         let mut size = e.size;
-        let draft = selected
-            .then(|| self.drag.as_ref().and_then(|d| d.change(w)))
-            .flatten();
+        let draft = self
+            .drag
+            .as_ref()
+            .filter(|d| d.targets.contains(&i))
+            .and_then(|d| d.change(w));
         match draft {
             Some(UiEdit::Move { offset: o, .. }) => offset = o,
             Some(UiEdit::Resize {
@@ -227,18 +273,20 @@ impl Designer {
                 (style.border_width.unwrap_or(1.) * scale).clamp(1., 32.)
             }))
             .border_color(if selected { accent } else { border })
-            .hover(move |s| s.border_color(accent))
-            .cursor(if free {
-                CursorStyle::OpenHand
-            } else {
-                CursorStyle::PointingHand
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event, window, cx| {
-                    this.begin_drag(i, false, scale, event, window, cx)
-                }),
-            );
+            .when(!locked, |item| {
+                item.hover(move |s| s.border_color(accent))
+                    .cursor(if free {
+                        CursorStyle::OpenHand
+                    } else {
+                        CursorStyle::PointingHand
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event, window, cx| {
+                            this.begin_drag(i, false, scale, event, window, cx)
+                        }),
+                    )
+            });
         item = if percent[0] > 0. {
             item.w(relative(percent[0]))
         } else {
@@ -327,11 +375,19 @@ impl Designer {
         let mut containers = HashMap::<&str, Vec<Stateful<Div>>>::new();
         for row in self.tree.rows.iter().rev() {
             let w = &self.document.widgets[row.index];
+            if self.hierarchy.flags.hidden.contains(&w.element.id) {
+                containers.remove(w.element.id.as_str());
+                continue;
+            }
             let mut item = self.stage_widget(row.index, scale, cx);
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }
-            if self.selected == w.element.id && self.tree.free(w) {
+            if self.selected == w.element.id
+                && self.tree.free(w)
+                && self.hierarchy.extra.is_empty()
+                && !self.hierarchy.flags.locked.contains(&w.element.id)
+            {
                 let index = row.index;
                 item = item.child(
                     div()
@@ -363,7 +419,11 @@ impl Designer {
                 .items_center()
                 .justify_center()
                 .text_color(self.kit.c("textDim"))
-                .child("Choose a widget to add it to the scene.");
+                .child(if self.document.widgets.is_empty() {
+                    "Choose a widget to add it to the scene."
+                } else {
+                    "All widgets are hidden. Use the hierarchy to show them."
+                });
         }
         let view = cx.entity().downgrade();
         div()
@@ -431,8 +491,32 @@ impl Designer {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drag, UiEdit, UiWidget, point, px};
+    use super::{Drag, UiDocument, UiEdit, UiKind, UiWidget, point, px};
+    use crate::interface::create;
     use blockloom_core::ui::UiAnchor;
+    #[test]
+    fn a_group_drag_moves_only_selected_widgets_in_one_scaled_edit() {
+        let mut doc = UiDocument::default();
+        for kind in [UiKind::Label, UiKind::Button, UiKind::Image] {
+            doc.apply_edit(&create(&doc, None, kind)).unwrap();
+        }
+        let mut drag = Drag {
+            start: point(px(30.), px(60.)),
+            position: point(px(31.), px(60.)),
+            scale: 0.5,
+            resize: false,
+            targets: [0, 2].into(),
+        };
+        assert_eq!(drag.edit(&doc), None);
+        drag.position = point(px(50.), px(55.));
+        let edit = drag.edit(&doc).unwrap();
+        assert!(matches!(&edit, UiEdit::Batch { edits } if edits.len() == 2));
+        let moved = doc.with_edit(&edit).unwrap();
+        assert_eq!(moved.widgets[0].element.offset, [60., 10.]);
+        assert_eq!(moved.widgets[1], doc.widgets[1]);
+        assert_eq!(moved.widgets[2].element.offset, [84., 106.]);
+    }
+
     #[test]
     fn resizing_a_centred_widget_keeps_the_opposite_corner_still_at_half_scale() {
         let mut w = UiWidget::default();
@@ -444,6 +528,7 @@ mod tests {
             position: point(px(50.), px(65.)),
             scale: 0.5,
             resize: true,
+            targets: Default::default(),
         };
         assert_eq!(
             drag.change(&w),

@@ -1,8 +1,11 @@
 //! Scene interface authoring. Only complete gestures go to the command worker.
 mod fields;
+mod hierarchy;
 mod stage;
+use hierarchy::{Action, Hierarchy};
 
 use crate::{Editor, sidebar::icon};
+#[cfg(not(target_arch = "wasm32"))]
 use blockloom_app::Backend;
 use blockloom_core::ui::{
     UiAnchor, UiDocument, UiEdit, UiElement, UiKind, UiPlacement, UiTheme, UiWidget,
@@ -25,6 +28,7 @@ fn edit_request(state: &Value, edit: &UiEdit) -> Value {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn dispatch(backend: &Backend, args: Value) -> Result<(), String> {
     match transact(backend, &args["edit"], &args["revision"]) {
         Err(e) if e == "Stale interface revision" || e == "Stale interface transaction" => {
@@ -48,6 +52,7 @@ pub(crate) fn dispatch(backend: &Backend, args: Value) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn transact(backend: &Backend, edit: &Value, revision: &Value) -> Result<(), String> {
     let token = backend.dispatch("begin_interface_edit", json!({"revision":revision}))?;
     let result = backend
@@ -83,9 +88,18 @@ impl Editor {
                 .child("Stop the game to edit its interface.")
                 .into_any_element();
         }
+        let scene = &self.state["project"]["active_scene"];
+        if self
+            .interface
+            .0
+            .as_ref()
+            .is_some_and(|d| d.read(cx).scene != *scene)
+        {
+            self.interface = Interface::default();
+        }
         let raw = &self.state["project"]["world"]["interface"];
         let designer = self.interface.0.get_or_insert_with(|| {
-            let designer = cx.new(|cx| Designer::new(self.kit.clone(), window, cx));
+            let designer = cx.new(|cx| Designer::new(self.kit.clone(), scene.clone(), window, cx));
             cx.subscribe(&designer, |this, _, edit: &UiEdit, cx| {
                 this.request("edit_interface", edit_request(&this.state, edit), cx);
             })
@@ -105,8 +119,11 @@ struct Designer {
     source: Option<Value>,
     document: UiDocument,
     tree: Tree,
+    hierarchy: Hierarchy,
+    scene: Value,
     selected: String,
     fields: Fields,
+    inspector_scroll: ScrollHandle,
     search: Entity<StitchControl>,
     query: String,
     area: Size<Pixels>,
@@ -215,7 +232,7 @@ fn title(label: &'static str) -> Div {
 }
 
 impl Designer {
-    fn new(kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kit: Rc<Kit>, scene: Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut field = StitchControl::new(
                 Control::Field(Field {
@@ -239,6 +256,8 @@ impl Designer {
         })
         .detach();
         Self {
+            scene,
+            hierarchy: Hierarchy::new(kit.clone(), window, cx),
             kit,
             focus: cx.focus_handle(),
             source: None,
@@ -246,6 +265,7 @@ impl Designer {
             tree: Tree::default(),
             selected: String::new(),
             fields: Fields::default(),
+            inspector_scroll: ScrollHandle::new(),
             search,
             query: String::new(),
             area: Default::default(),
@@ -269,6 +289,15 @@ impl Designer {
                 if !self.tree.indices.contains_key(&self.selected) {
                     self.selected.clear();
                 }
+                self.hierarchy.flags.retain(&self.tree);
+                self.hierarchy
+                    .extra
+                    .retain(|id| self.tree.indices.contains_key(id));
+                if self.selected.is_empty() {
+                    self.hierarchy.extra.clear();
+                }
+                self.refresh_tree();
+                self.reveal();
                 self.problem = None;
             }
             Err(e) => {
@@ -290,6 +319,8 @@ impl Designer {
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.selected = id;
+        self.hierarchy.extra.clear();
+        self.reveal();
         self.drag = None;
         self.problem = None;
         cx.notify();
@@ -300,13 +331,36 @@ impl Designer {
             Err(e) => self.problem = Some(e),
             Ok(doc) if doc != self.document => {
                 self.problem = None;
-                match &edit {
-                    UiEdit::Create { widget } => self.selected = widget.element.id.clone(),
-                    UiEdit::Duplicate { new_id, .. } | UiEdit::Rename { new_id, .. } => {
-                        self.selected = new_id.clone()
+                let edits = match &edit {
+                    UiEdit::Batch { edits } => edits.as_slice(),
+                    _ => std::slice::from_ref(&edit),
+                };
+                let mut copies = edits.iter().filter_map(|edit| match edit {
+                    UiEdit::Duplicate { new_id, .. } => Some(new_id.clone()),
+                    _ => None,
+                });
+                if let Some(first) = copies.next() {
+                    self.selected = first;
+                    self.hierarchy.extra = copies.collect();
+                } else {
+                    match edits.first() {
+                        Some(UiEdit::Create { widget }) => {
+                            self.selected = widget.element.id.clone();
+                            self.hierarchy.extra.clear();
+                            self.hierarchy.flags.unfold(&widget.element.parent);
+                        }
+                        Some(UiEdit::Rename { id, new_id }) => {
+                            self.hierarchy.flags.rename(id, new_id);
+                            if self.selected == *id {
+                                self.selected = new_id.clone();
+                            }
+                        }
+                        Some(UiEdit::Delete { .. }) => {
+                            self.selected.clear();
+                            self.hierarchy.extra.clear();
+                        }
+                        _ => {}
                     }
-                    UiEdit::Delete { .. } => self.selected.clear(),
-                    _ => {}
                 }
                 cx.emit(edit);
             }
@@ -333,9 +387,9 @@ impl Designer {
             .child(label)
     }
 
-    fn palette(&self, cx: &Context<Self>) -> Div {
+    const WIDGET_GROUPS: &[(&str, &[(UiKind, &str, &str)])] = {
         use UiKind::*;
-        let groups: &[(&str, &[(UiKind, &str, &str)])] = &[
+        &[
             (
                 "Display",
                 &[
@@ -374,7 +428,10 @@ impl Designer {
                     (Spacer, "Spacer", "move"),
                 ],
             ),
-        ];
+        ]
+    };
+
+    fn palette(&self, cx: &Context<Self>) -> Div {
         let mut list = div()
             .id("widget-palette")
             .flex()
@@ -385,7 +442,7 @@ impl Designer {
             .flex_1();
         let hover = self.kit.c("hover");
         let mut matches = 0;
-        for &(group, items) in groups {
+        for &(group, items) in Self::WIDGET_GROUPS {
             let mut tiles = div().flex_none().flex().flex_wrap().gap_1();
             let before = matches;
             for &(kind, name, glyph) in items {
@@ -431,47 +488,6 @@ impl Designer {
                     .child("No matching widgets"),
             );
         }
-        let mut tree = div()
-            .id("widget-tree")
-            .flex()
-            .flex_col()
-            .min_h(px(66.))
-            .h(relative(0.35))
-            .overflow_y_scroll();
-        tree = tree.child(
-            div()
-                .id("interface-root")
-                .flex_none()
-                .px_2()
-                .py_1()
-                .cursor_pointer()
-                .rounded(px(5.))
-                .when(self.selected.is_empty(), |s| s.bg(self.kit.c("selection")))
-                .hover(move |s| s.bg(hover))
-                .child("Scene")
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.select(String::new(), window, cx)),
-                ),
-        );
-        for row in &self.tree.rows {
-            let id = self.document.widgets[row.index].element.id.clone();
-            tree = tree.child(
-                div()
-                    .id(("interface-row", row.index))
-                    .flex_none()
-                    .py_1()
-                    .pl(px(16. + 12. * row.depth.min(8) as f32))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .truncate()
-                    .when(self.selected == id, |s| s.bg(self.kit.c("selection")))
-                    .hover(move |s| s.bg(hover))
-                    .child(id.clone())
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx)),
-                    ),
-            );
-        }
         div()
             .flex_none()
             .w(px(206.))
@@ -489,7 +505,7 @@ impl Designer {
                     .border_color(self.kit.c("borderSoft"))
                     .pt_2(),
             )
-            .child(tree)
+            .child(self.hierarchy(cx))
     }
 
     fn commands(&self, cx: &Context<Self>) -> Div {
@@ -540,15 +556,25 @@ impl Designer {
                 },
             ));
         }
-        commands.push(("Duplicate", duplicate(&self.document, w, self.tree.free(w))));
-        commands.push(("Delete", UiEdit::Delete { id: id.clone() }));
+        if !self.hierarchy.extra.is_empty() {
+            commands.clear();
+        }
         for (name, edit) in commands {
+            bar = bar.child(
+                self.action(name)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.submit(edit.clone(), cx);
+                    })),
+            );
+        }
+        for (name, action) in [("Duplicate", Action::Duplicate), ("Delete", Action::Delete)] {
             bar = bar.child(
                 self.action(name)
                     .when(name == "Delete", |s| s.text_color(self.kit.c("danger")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
-                        this.submit(edit.clone(), cx);
+                        this.selected_action(action, cx);
                     })),
             );
         }
@@ -557,40 +583,40 @@ impl Designer {
 
     fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
+        let tree = self.hierarchy.focus.is_focused(window);
         if key.key == "tab" {
             if key.modifiers.shift {
                 window.focus_prev(cx)
             } else {
                 window.focus_next(cx)
             }
-        } else if !self.focus.is_focused(window) {
+        } else if !self.focus.is_focused(window) && !tree {
             return;
         } else if key.key == "escape" {
             if self.drag.take().is_none() {
                 self.select(String::new(), window, cx);
             }
             cx.notify();
-        } else if let Some(w) = self.selected().filter(|w| w.world_actor.is_empty()) {
-            let id = w.element.id.clone();
-            let edit = match key.key.as_str() {
-                "delete" if !event.is_held => UiEdit::Delete { id },
+        } else if tree && self.tree_key(&key.key, window, cx) {
+            cx.stop_propagation();
+            return;
+        } else if self.selected().is_some()
+            && self.drag.is_none()
+            && (!tree || self.selected_row().is_some())
+        {
+            let step = if key.modifiers.shift { 10. } else { 1. };
+            let action = match key.key.as_str() {
+                "delete" if !event.is_held => Action::Delete,
                 "d" if !event.is_held && (key.modifiers.control || key.modifiers.platform) => {
-                    duplicate(&self.document, w, self.tree.free(w))
+                    Action::Duplicate
                 }
-                "up" | "down" | "left" | "right" if self.tree.free(w) => {
-                    let mut offset = w.element.offset;
-                    let step = if key.modifiers.shift { 10. } else { 1. };
-                    match key.key.as_str() {
-                        "up" => offset[1] -= step,
-                        "down" => offset[1] += step,
-                        "left" => offset[0] -= step,
-                        _ => offset[0] += step,
-                    }
-                    UiEdit::Move { id, offset }
-                }
+                "up" => Action::Nudge([0., -step]),
+                "down" => Action::Nudge([0., step]),
+                "left" => Action::Nudge([-step, 0.]),
+                "right" => Action::Nudge([step, 0.]),
                 _ => return,
             };
-            self.submit(edit, cx);
+            self.selected_action(action, cx);
         } else {
             return;
         }
