@@ -351,6 +351,11 @@ impl Native {
             self.events.modifiers.contains(&images.modifier),
             "unsupported dma-buf modifier"
         );
+        // Release callbacks queued for the old ring must not free new slots.
+        self.events.released.clear();
+        for buffer in self.events.buffers.drain(..).flatten() {
+            buffer.destroy();
+        }
         self.events.buffers.resize(images.planes.len(), None);
         for (i, (fd, offset, stride)) in images.planes.into_iter().enumerate() {
             let params = p.dma.create_params(&self.queue.handle(), i);
@@ -376,21 +381,29 @@ impl Native {
             "dma-buf import refused"
         );
         eprintln!(
-            "Game view: imported {} dma-bufs, modifier {:#x}",
+            "Game view: imported {} dma-bufs, modifier {:#x}, {}x{}",
             self.events.buffers.len(),
-            images.modifier
+            images.modifier,
+            images.width,
+            images.height
         );
         Ok(())
     }
-    pub fn present(&mut self, b: Bounds<Pixels>) -> Result<bool> {
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.plane.as_ref()?.session.size
+    }
+
+    pub fn present(&mut self, b: Bounds<Pixels>, viewport: crate::ring::Viewport) -> Result<bool> {
         let Some(p) = &mut self.plane else {
             return Ok(false);
         };
+        p.session.viewport = viewport;
         if let Some(images) = p.session.poll(
             &self.events.modifiers,
             p.shown,
             f32::from(b.size.width) <= 0.,
         )? {
+            p.shown = false;
             self.import(images)?;
         }
         let p = self.plane.as_mut().unwrap();

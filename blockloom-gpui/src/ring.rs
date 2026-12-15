@@ -37,7 +37,11 @@ impl Route {
     }
 }
 
+pub type Viewport = (u32, u32, f32);
+pub const DEFAULT_VIEWPORT: Viewport = (960, 720, 1.);
+
 pub struct Images {
+    slots: Arc<Mutex<Slots>>,
     pub width: u32,
     pub height: u32,
     pub modifier: u64,
@@ -83,9 +87,11 @@ impl Slots {
     }
 }
 
-/// A fixed-size ring for one offscreen child, paced by GPUI animation frames.
+/// The active ring is replaced atomically with its slot ownership on resize.
 pub struct Session {
     sockets: mpsc::Receiver<UnixStream>,
+    pub viewport: Viewport,
+    pub size: Option<(u32, u32)>,
     pub link: Option<Link>,
     since: Instant,
     installed: bool,
@@ -96,6 +102,8 @@ impl Session {
     pub fn new(route: &Route) -> Self {
         Self {
             sockets: route.listen(),
+            viewport: DEFAULT_VIEWPORT,
+            size: None,
             link: None,
             since: Instant::now(),
             installed: false,
@@ -116,13 +124,15 @@ impl Session {
             } else {
                 modifiers.iter().copied().filter(|&m| m != 0).collect()
             };
-            self.link = Some(Link::start(socket, tiled)?);
+            self.link = Some(Link::start(socket, tiled, self.viewport)?);
             self.since = Instant::now();
         }
-        if let Some(link) = &self.link {
-            link.tick();
+        if let Some(link) = &mut self.link {
+            link.tick(self.viewport);
             match link.images.try_recv() {
                 Ok(Ok(images)) => {
+                    self.size = Some((images.width, images.height));
+                    link.slots = images.slots.clone();
                     self.installed = true;
                     self.since = Instant::now();
                     return Ok(Some(images));
@@ -156,20 +166,25 @@ pub struct Link {
     socket: UnixStream,
     slots: Arc<Mutex<Slots>>,
     images: mpsc::Receiver<anyhow::Result<Images>>,
-    pace: mpsc::SyncSender<()>,
+    pace: mpsc::SyncSender<Viewport>,
 }
 
 impl Link {
-    pub fn start(mut stream: UnixStream, modifiers: Vec<u64>) -> io::Result<Self> {
+    pub fn start(
+        mut stream: UnixStream,
+        modifiers: Vec<u64>,
+        initial: Viewport,
+    ) -> io::Result<Self> {
         stream.set_write_timeout(Some(Duration::from_millis(250)))?;
         let socket = stream.try_clone()?;
         let output = Arc::new(Mutex::new(stream.try_clone()?));
         let tell = move |msg| write_frame(&mut output.lock().unwrap(), &msg, &[], &[]);
-        tell(FromView::Viewport {
-            width: 960,
-            height: 720,
-            scale: 1.,
-        })?;
+        let resize = |(width, height, scale)| FromView::Viewport {
+            width,
+            height,
+            scale,
+        };
+        tell(resize(initial))?;
         tell(FromView::Offer {
             version: 1,
             modifiers,
@@ -179,17 +194,25 @@ impl Link {
         let tick = tell.clone();
         std::thread::Builder::new()
             .name("preview-pace".into())
-            .spawn(
-                move || {
-                    while rx.recv().is_ok() && tick(FromView::Presented).is_ok() {}
-                },
-            )?;
+            .spawn(move || {
+                let mut sent = initial;
+                while let Ok(viewport) = rx.recv() {
+                    if sent != viewport {
+                        if tick(resize(viewport)).is_err() {
+                            break;
+                        }
+                        sent = viewport;
+                    }
+                    if tick(FromView::Presented).is_err() {
+                        break;
+                    }
+                }
+            })?;
         let slots = Arc::new(Mutex::new(Slots::default()));
-        let ring = slots.clone();
         std::thread::Builder::new()
             .name("preview-ring".into())
             .spawn(move || {
-                let result = receive_ring(&mut stream, &ring, &tx, tell);
+                let result = receive_ring(&mut stream, &tx, tell);
                 if let Err(e) = result {
                     let _ = tx.send(Err(e));
                 }
@@ -207,19 +230,19 @@ impl Link {
     pub fn release(&self, i: usize) {
         self.slots.lock().unwrap().release(i);
     }
-    pub fn tick(&self) {
-        let _ = self.pace.try_send(());
+    pub fn tick(&self, viewport: Viewport) {
+        let _ = self.pace.try_send(viewport);
     }
 }
-// Each connection owns one ring. A replacement must not reuse slots that
-// the compositor or an X11 fence still owns.
+// Each install gets a fresh slot table. The UI may still be presenting the
+// previous generation while this thread starts accepting frames for the next.
 fn receive_ring(
     stream: &mut UnixStream,
-    ring: &Mutex<Slots>,
     tx: &mpsc::Sender<anyhow::Result<Images>>,
     tell: impl Fn(FromView) -> io::Result<()>,
 ) -> anyhow::Result<()> {
-    let mut installed = false;
+    let mut current = 0;
+    let mut ring = Arc::new(Mutex::new(Slots::default()));
     loop {
         let (msg, fds, _) =
             read_frame::<FromWorld>(stream).context("reading the runtime frame socket")?;
@@ -231,17 +254,20 @@ fn receive_ring(
                 offsets,
                 strides,
             } => {
-                anyhow::ensure!(!installed, "runtime replaced its GPU ring");
                 anyhow::ensure!(
-                    (width, height) == (960, 720)
+                    (16..=8192).contains(&width)
+                        && (16..=8192).contains(&height)
                         && !fds.is_empty()
                         && offsets.len() == fds.len()
                         && strides.len() == fds.len(),
                     "invalid GPU ring ({width}x{height}, {} buffers)",
                     fds.len()
                 );
-                installed = true;
-                ring.lock().unwrap().owners = vec![Owner::Free; fds.len()];
+                current += 1;
+                ring = Arc::new(Mutex::new(Slots {
+                    owners: vec![Owner::Free; fds.len()],
+                    ready: None,
+                }));
                 let planes = fds
                     .into_iter()
                     .zip(offsets)
@@ -250,6 +276,7 @@ fn receive_ring(
                     .collect();
                 if tx
                     .send(Ok(Images {
+                        slots: ring.clone(),
                         width,
                         height,
                         modifier,
@@ -259,20 +286,26 @@ fn receive_ring(
                 {
                     return Ok(());
                 }
-                FromView::Installed { generation: 1 }
+                FromView::Installed {
+                    generation: current,
+                }
             }
-            FromWorld::Claim { generation: 1 } if installed => FromView::Claimed {
-                index: ring.lock().unwrap().claim(),
+            FromWorld::Claim { generation } if current != 0 => FromView::Claimed {
+                index: if generation == current {
+                    ring.lock().unwrap().claim()
+                } else {
+                    None
+                },
             },
             FromWorld::Finished {
-                generation: 1,
-                index,
-                ..
-            } if installed => {
-                ring.lock().unwrap().finish(index);
+                generation, index, ..
+            } if current != 0 => {
+                if generation == current {
+                    ring.lock().unwrap().finish(index);
+                }
                 continue;
             }
-            FromWorld::Clear if !installed => continue,
+            FromWorld::Clear if current == 0 => continue,
             FromWorld::Clear => anyhow::bail!("runtime cleared its GPU buffers"),
             FromWorld::Shm { .. } => anyhow::bail!("runtime switched to read-back frames"),
             _ => anyhow::bail!("unknown frame generation"),
@@ -430,7 +463,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         assert!(route.offer(a));
-        let link = Link::start(receiver.recv().unwrap(), vec![42]).unwrap();
+        let mut link = Link::start(receiver.recv().unwrap(), vec![42], DEFAULT_VIEWPORT).unwrap();
         let receive = |s: &mut UnixStream| read_frame::<FromView>(s).unwrap().0;
         assert!(matches!(
             receive(&mut child),
@@ -456,6 +489,7 @@ mod tests {
         ));
         let images = link.images.try_recv().unwrap().unwrap();
         assert_eq!(images.planes.len(), 1);
+        link.slots = images.slots;
         let claim = |s: &mut UnixStream| {
             write_frame(s, &FromWorld::Claim { generation: 1 }, &[], &[]).unwrap();
             let FromView::Claimed { index } = receive(s) else {
@@ -477,11 +511,70 @@ mod tests {
         .unwrap();
         assert_eq!(claim(&mut child), None);
         assert_eq!(link.present(), Some(0));
-        link.tick();
+        link.tick(DEFAULT_VIEWPORT);
         assert!(matches!(receive(&mut child), FromView::Presented));
         assert_eq!(claim(&mut child), None);
         link.release(0);
         assert_eq!(claim(&mut child), Some(0));
+
+        // Resize with a frame still being drawn. The previous generation can
+        // neither complete nor release the new generation's identically numbered slot.
+        link.tick((1280, 720, 1.5));
+        assert!(matches!(
+            receive(&mut child),
+            FromView::Viewport {
+                width: 1280,
+                height: 720,
+                scale: 1.5
+            }
+        ));
+        assert!(matches!(receive(&mut child), FromView::Presented));
+        let install = FromWorld::Install {
+            width: 1280,
+            height: 720,
+            modifier: 42,
+            offsets: vec![0],
+            strides: vec![5120],
+        };
+        write_frame(&mut child, &install, &[file.as_raw_fd()], &[]).unwrap();
+        assert!(matches!(
+            receive(&mut child),
+            FromView::Installed { generation: 2 }
+        ));
+        let next = link.images.try_recv().unwrap().unwrap();
+        assert_eq!((next.width, next.height), (1280, 720));
+        assert_eq!(claim(&mut child), None);
+        write_frame(&mut child, &FromWorld::Claim { generation: 2 }, &[], &[]).unwrap();
+        assert!(matches!(
+            receive(&mut child),
+            FromView::Claimed { index: Some(0) }
+        ));
+        let finish = |s: &mut UnixStream, generation| {
+            write_frame(
+                s,
+                &FromWorld::Finished {
+                    generation,
+                    index: 0,
+                    layout: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+            assert_eq!(claim(s), None);
+        };
+        finish(&mut child, 1);
+        assert!(next.slots.lock().unwrap().ready.is_none());
+        finish(&mut child, 2);
+        assert_eq!(link.present(), None);
+        let previous = std::mem::replace(&mut link.slots, next.slots);
+        assert_eq!(link.present(), Some(0));
+        previous.lock().unwrap().release(0);
+        write_frame(&mut child, &FromWorld::Claim { generation: 2 }, &[], &[]).unwrap();
+        assert!(matches!(
+            receive(&mut child),
+            FromView::Claimed { index: None }
+        ));
         drop(link);
         assert_eq!(
             read_frame::<FromView>(&mut child).unwrap_err().kind(),

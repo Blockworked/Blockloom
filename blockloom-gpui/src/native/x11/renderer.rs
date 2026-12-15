@@ -280,10 +280,25 @@ impl Renderer {
             images.modifier
         );
         let external = egl.external.contains(&images.modifier);
-        if external {
-            self.target = TEXTURE_EXTERNAL;
+        let target = if external {
+            TEXTURE_EXTERNAL
+        } else {
+            glow::TEXTURE_2D
+        };
+        if !self.ready() || self.target != target {
+            self.prepare_shader(external)?;
+            self.target = target;
         }
-        self.prepare_shader(external)?;
+        // SAFETY: this context owns all old slots. GL retains backing storage
+        // for queued draws. No fence from this ring can release a new image.
+        unsafe {
+            for slot in self.slots.drain(..) {
+                if let Some(fence) = slot.fence {
+                    self.gl.delete_sync(fence);
+                }
+                self.gl.delete_texture(slot.texture);
+            }
+        }
         let gl = &self.gl;
         let proc = egl
             .api
@@ -350,9 +365,11 @@ impl Renderer {
             }
         }
         eprintln!(
-            "Game view: X11 EGL imported {} dma-bufs, modifier {:#x}",
+            "Game view: X11 EGL imported {} dma-bufs, modifier {:#x}, {}x{}",
             self.slots.len(),
-            images.modifier
+            images.modifier,
+            images.width,
+            images.height
         );
         Ok(())
     }
@@ -402,6 +419,8 @@ void main() {{ color = vec4(texture(frame, uv).rgb, 1.0); }}"
                 gl.get_program_info_log(program)
             );
             gl.use_program(Some(program));
+            // GL retires the program when it is no longer current.
+            gl.delete_program(program);
         }
         Ok(())
     }

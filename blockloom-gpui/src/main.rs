@@ -135,6 +135,14 @@ impl Editor {
                                 message,
                                 updates::Message::Log(_) | updates::Message::Status(_)
                             );
+                            if let updates::Message::Status(next) = &message
+                                && this.inspecting_blend()
+                            {
+                                let old = &this.state["status"];
+                                refresh |= old.is_null() != next.is_null()
+                                    || old["volumes"] != next["volumes"]
+                                    || old["volume_trace"] != next["volume_trace"];
+                            }
                             this.dirty.apply(&mut this.state, message);
                         }
                         // Wait for the backend's default project directory before opening the form.
@@ -640,8 +648,9 @@ impl Render for Editor {
         }
         self.sync_plugin_tray(window, cx);
         let open = !self.state["project"].is_null();
-        if self.watching_metrics != self.profiler.is_some() {
-            self.watching_metrics = self.profiler.is_some();
+        let watch = self.profiler.is_some() || self.inspecting_blend();
+        if self.watching_metrics != watch {
+            self.watching_metrics = watch;
             let _ = self
                 .commands
                 .send(("watch_render_metrics", self.watching_metrics.into()));

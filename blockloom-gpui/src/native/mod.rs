@@ -109,12 +109,24 @@ impl Native {
         }
     }
 
-    pub fn present(&mut self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
+    pub fn size(&self) -> Option<(u32, u32)> {
         match self {
-            Self::Wayland(host) => host.present(bounds),
+            Self::Wayland(host) => host.size(),
+            Self::X11 { plane, .. } => plane.as_ref()?.size(),
+        }
+    }
+
+    pub fn present(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale: f32,
+        viewport: crate::ring::Viewport,
+    ) -> Result<bool> {
+        match self {
+            Self::Wayland(host) => host.present(bounds, viewport),
             Self::X11 {
                 plane: Some(plane), ..
-            } => plane.present(bounds, scale),
+            } => plane.present(bounds, scale, viewport),
             Self::X11 { plane: None, .. } => Ok(false),
         }
     }

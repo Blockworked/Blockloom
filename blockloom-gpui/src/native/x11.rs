@@ -89,7 +89,17 @@ impl Plane {
         })
     }
 
-    pub fn present(&mut self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.session.size
+    }
+
+    pub fn present(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        scale: f32,
+        viewport: crate::ring::Viewport,
+    ) -> Result<bool> {
+        self.session.viewport = viewport;
         let images = self.session.poll(
             &self.egl.modifiers,
             self.current.is_some(),
@@ -127,6 +137,7 @@ impl Plane {
 
         let _current = self.egl.current()?;
         if let Some(images) = images {
+            self.current = None;
             self.renderer.import(&self.egl, images)?;
         }
         self.renderer.release_completed(self.current, link)?;

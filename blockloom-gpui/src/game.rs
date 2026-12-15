@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub mod viewport;
 use crate::{
     backend::Command,
     stream::{self, Preview},
@@ -41,6 +43,10 @@ pub struct Game {
     #[cfg(target_os = "linux")]
     native: Option<crate::native::Native>,
     #[cfg(target_os = "linux")]
+    pub viewport: viewport::Request,
+    #[cfg(target_os = "linux")]
+    area: Rc<Cell<Bounds<Pixels>>>,
+    #[cfg(target_os = "linux")]
     startup_retry: Option<crate::ring::Route>,
     capture: Capture,
     commands: Sender<Command>,
@@ -83,6 +89,10 @@ impl Game {
             hint: None,
             escape_consumed: false,
             #[cfg(target_os = "linux")]
+            viewport: Default::default(),
+            #[cfg(target_os = "linux")]
+            area: Default::default(),
+            #[cfg(target_os = "linux")]
             native: crate::native::Native::new(window, _route).unwrap_or_else(|e| {
                 eprintln!("Game view: {e:#}, using MJPEG");
                 None
@@ -100,6 +110,16 @@ impl Game {
             port: None,
             reader: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn direct(&self) -> bool {
+        self.native.as_ref().is_some_and(|n| n.direct())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn render_size(&self) -> Option<viewport::Size> {
+        self.native.as_ref()?.size()
     }
 
     pub fn set_mode(
@@ -177,6 +197,8 @@ impl Game {
         self.parked = parked;
         self.sync_refresh(cx);
         if parked {
+            #[cfg(target_os = "linux")]
+            self.area.set(Bounds::default());
             self.focus_changed(false);
             self.bounds.set(Bounds::default());
         }
@@ -390,7 +412,13 @@ impl Render for Game {
             if self.idle_refresh.is_none() {
                 window.request_animation_frame();
             }
-            match native.present(self.bounds.get(), window.scale_factor()) {
+            let previous = native.size();
+            self.viewport.update(
+                self.area.get(),
+                window.scale_factor(),
+                std::time::Instant::now(),
+            );
+            match native.present(self.bounds.get(), window.scale_factor(), self.viewport.sent) {
                 Ok(true) => {
                     self.startup_retry = None;
                     self.status.clear();
@@ -420,6 +448,9 @@ impl Render for Game {
                     let _ = self.commands.send(("close_runtime", json!({})));
                     let _ = self.commands.send(("show_game", json!({})));
                 }
+            }
+            if previous != self.render_size() || !self.direct() {
+                cx.emit(HintChanged);
             }
         }
         if self.parked {
@@ -532,12 +563,18 @@ impl Render for Game {
                 );
         }
         #[cfg(target_os = "linux")]
-        if self.native.as_ref().is_some_and(|n| n.direct()) {
+        if self.direct() {
             let bounds = self.bounds.clone();
+            let available = self.area.clone();
+            let sizing = self.viewport.sizing;
+            let dimensions = self.render_size().unwrap_or((960, 720));
             return view.child(self.status.clone()).child(
                 canvas(
                     |_, _, _| (),
-                    move |area, _, _, _| bounds.set(fit(area, 4. / 3.)),
+                    move |area, _, window, _| {
+                        available.set(area);
+                        bounds.set(sizing.bounds(area, window.scale_factor(), dimensions));
+                    },
                 )
                 .absolute()
                 .size_full(),
