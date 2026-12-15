@@ -36,6 +36,7 @@ pub(super) struct Form {
     kit: Rc<Kit>,
     sheet: Sheet,
     graph: graph::Draft,
+    preview: graph::Preview,
     width: f64,
     folder: std::path::PathBuf,
     page: usize,
@@ -78,6 +79,7 @@ impl Editor {
                 kit: self.kit.clone(),
                 sheet,
                 graph: Default::default(),
+                preview: Default::default(),
                 width: width - 44.,
                 folder: self.state["project_path"]
                     .as_str()

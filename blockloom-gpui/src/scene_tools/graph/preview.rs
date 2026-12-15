@@ -1,5 +1,6 @@
 //! A small CPU preview of the same vec4 operations ShaderGraph emits to WESL.
-//! No project shader is compiled or run here. Base uses a neutral white texture.
+//! No project shader is compiled or run here.
+use super::surface::Surface;
 use blockloom_core::material::{GraphEffect, GraphNode, ShaderGraph, hex_to_linear};
 use gpui::{RenderImage, canvas, prelude::*, px};
 use image::{Frame, Rgba, RgbaImage};
@@ -34,28 +35,34 @@ struct Sampler<'a> {
     graph: &'a ShaderGraph,
     effect: &'a GraphEffect,
     secondary: Color,
+    surface: Arc<Surface>,
     order: Vec<usize>,
     values: Vec<Color>,
 }
 impl<'a> Sampler<'a> {
-    fn new(graph: &'a ShaderGraph, effect: &'a GraphEffect) -> Option<Self> {
+    fn new(graph: &'a ShaderGraph, effect: &'a GraphEffect, surface: Arc<Surface>) -> Option<Self> {
         Some(Self {
             graph,
             effect,
             order: order(graph)?,
             secondary: hex_to_linear(&effect.color),
+            surface,
             values: vec![[0.; 4]; graph.nodes.len()],
         })
     }
     fn sample(&mut self, u: f32, v: f32, time: f32) -> Color {
         use GraphNode::*;
+        if self.surface.rounded && (u - 0.5).powi(2) + (v - 0.5).powi(2) > 0.25 {
+            return [0.; 4];
+        }
+        let [u, v] = self.surface.graph_uv(u, v);
         let n = &mut self.values;
         for &index in &self.order {
             n[index] = match self.graph.nodes[index] {
                 Const { color } => color,
                 Time => [time; 4],
                 Uv => [u, v, 0., 1.],
-                Base => [1.; 4],
+                Base => self.surface.base(u, v),
                 Secondary => self.secondary,
                 Speed => [self.effect.speed; 4],
                 Strength => [self.effect.strength; 4],
@@ -130,9 +137,14 @@ struct Cached {
     graph: ShaderGraph,
     effect: GraphEffect,
     image: Option<Arc<RenderImage>>,
+    surface: Arc<Surface>,
 }
 
-pub(super) fn preview(graph: &ShaderGraph, effect: &GraphEffect) -> impl gpui::IntoElement + use<> {
+pub(super) fn preview(
+    graph: &ShaderGraph,
+    effect: &GraphEffect,
+    surface: Arc<Surface>,
+) -> impl gpui::IntoElement + use<> {
     let graph = graph.clone();
     let effect = effect.clone();
     canvas(
@@ -149,16 +161,18 @@ pub(super) fn preview(graph: &ShaderGraph, effect: &GraphEffect) -> impl gpui::I
             if let Some(previous) = cache.read(cx)
                 && previous.graph == graph
                 && previous.effect == effect
+                && Arc::ptr_eq(&previous.surface, &surface)
             {
                 return previous.image.clone();
             }
-            let image = Sampler::new(&graph, &effect)
+            let image = Sampler::new(&graph, &effect, surface.clone())
                 .map(|s| Arc::new(RenderImage::new(vec![Frame::new(s.render())])));
             cache.update(cx, |previous, cx| {
                 let old = previous.replace(Cached {
                     graph,
                     effect,
                     image: image.clone(),
+                    surface,
                 });
                 if let Some(old) = old.and_then(|c| c.image) {
                     cx.drop_image(old, Some(window));
@@ -191,7 +205,7 @@ mod tests {
             color: "#804000".into(),
             ..Default::default()
         };
-        let mut s = Sampler::new(&graph, &effect).unwrap();
+        let mut s = Sampler::new(&graph, &effect, Default::default()).unwrap();
         assert_eq!(s.sample(0., 0.5, 0.), [1.; 4]);
         assert_eq!(pixel(s.sample(1., 0.5, 0.), 0.).0, [0, 64, 128, 255]);
         assert_eq!(pixel([1., 0., 0., 0.], 0.).0, [0, 0, 0, 255]);
@@ -223,7 +237,7 @@ mod tests {
             strength: 0.5,
             ..Default::default()
         };
-        let mut s = Sampler::new(&graph, &effect).unwrap();
+        let mut s = Sampler::new(&graph, &effect, Default::default()).unwrap();
         // dot(uv, uv) = 1.3125 including alpha. step(0.5, 0.5) = 1.
         assert_eq!(s.sample(0.5, 0.25, 0.), [2.8125; 4]);
     }
@@ -240,7 +254,7 @@ mod tests {
             output: 3,
         };
         let effect = GraphEffect::default();
-        let mut s = Sampler::new(&graph, &effect).unwrap();
+        let mut s = Sampler::new(&graph, &effect, Default::default()).unwrap();
         assert_eq!(s.sample(0., 0., 0.), [0.75; 4]);
         let pixels = s.render();
         assert_ne!(pixels.get_pixel(20, 3), pixels.get_pixel(70, 3));
@@ -259,4 +273,21 @@ mod tests {
             .is_none()
         );
     }
+}
+
+#[test]
+fn circle_look_masks_graph_output_and_supplies_base_tint() {
+    let look = blockloom_core::scene::Visual::Circle {
+        color: "#4090ff".into(),
+        radius: 12.,
+    };
+    let surface = Surface::new(Some(&look), false, Default::default()).0;
+    let effect = GraphEffect::default();
+    let graph = effect.starter_graph();
+    let mut sample = Sampler::new(&graph, &effect, Arc::new(surface)).unwrap();
+    assert_eq!(sample.sample(0., 0., 0.), [0.; 4]);
+    assert_eq!(
+        pixel(sample.sample(0.5, 0.5, 0.), 0.).0,
+        [255, 144, 64, 255]
+    );
 }

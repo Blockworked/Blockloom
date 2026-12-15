@@ -142,6 +142,8 @@ pub(super) struct Sheet {
     pub target: &'static str,
     pub original: Option<Value>,
     pub scene: Value,
+    pub look: Option<blockloom_core::scene::Visual>,
+    pub three_d: bool,
 }
 
 impl Sheet {
@@ -211,6 +213,14 @@ impl Sheet {
             target,
             original,
             scene: project["active_scene"].clone(),
+            three_d: three,
+            look: if target == "Material" {
+                selected_actor(state)
+                    .and_then(|a| component(a, "Look"))
+                    .and_then(|c| serde_json::from_value(c["visual"].clone()).ok())
+            } else {
+                None
+            },
         })
     }
 

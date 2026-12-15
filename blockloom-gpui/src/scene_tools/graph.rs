@@ -1,6 +1,8 @@
 //! Node editing keeps the graph valid after every wiring change. Its output
 //! becomes a fresh project asset only when the material is applied.
 mod preview;
+mod surface;
+pub(super) use surface::Preview;
 pub(crate) mod storage;
 
 use super::{Form, model::Sheet};
@@ -183,6 +185,7 @@ impl Form {
                 return;
             }
         };
+        self.load_preview(cx);
         if !self.graph.dirty {
             let graph = if effect.source.is_empty() {
                 effect.starter_graph()
@@ -365,7 +368,11 @@ impl Form {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(preview::preview(graph, &draft.effect))
+                .child(preview::preview(
+                    graph,
+                    &draft.effect,
+                    self.preview.surface.clone(),
+                ))
                 .child(
                     column()
                         .child(dim(format!(
@@ -406,11 +413,8 @@ impl Form {
             root = root.child(dim(
                 "Applying creates a new WESL file and enables the effect.".into(),
             ));
-        } else {
-            root = root.child(dim(
-                "Preview uses a white base. Select a node to edit its inputs.".into(),
-            ));
         }
+        root = root.child(dim(self.preview.caption().into()));
         let mut nodes = div()
             .id("shader-nodes")
             .h(px(216.))
