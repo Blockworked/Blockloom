@@ -15,7 +15,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35#4bc1443877d27bbee06e73b103d531e7ca4a3e35"
+source = "git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7#fb51dabb48366517f8df2dc937fe2ba0337dd0c7"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -878,7 +878,7 @@ dependencies = [
  "blockloom-app",
  "blockloom-core",
  "blockloom-protocol",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7)",
  "blockstitch-gpui",
  "blockstitch-view",
  "glow",
@@ -958,7 +958,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35#4bc1443877d27bbee06e73b103d531e7ca4a3e35"
+source = "git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7#fb51dabb48366517f8df2dc937fe2ba0337dd0c7"
 dependencies = [
  "chrono",
  "rand 0.10.3",
@@ -982,11 +982,11 @@ dependencies = [
 [[package]]
 name = "blockstitch-gpui"
 version = "0.0.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35#4bc1443877d27bbee06e73b103d531e7ca4a3e35"
+source = "git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7#fb51dabb48366517f8df2dc937fe2ba0337dd0c7"
 dependencies = [
  "accesskit",
  "anyhow",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7)",
  "blockstitch-view",
  "gpui",
  "gpui_platform",
@@ -997,7 +997,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-view"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=4bc1443877d27bbee06e73b103d531e7ca4a3e35#4bc1443877d27bbee06e73b103d531e7ca4a3e35"
+source = "git+https://github.com/Blockworked/blockstitch?rev=fb51dabb48366517f8df2dc937fe2ba0337dd0c7#fb51dabb48366517f8df2dc937fe2ba0337dd0c7"
 dependencies = [
  "serde",
  "serde_json",
