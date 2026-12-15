@@ -1,4 +1,5 @@
 //! Authored values follow the selected actor, even when the tree is filtered.
+#[cfg(not(target_arch = "wasm32"))]
 mod physics;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
@@ -23,6 +24,7 @@ struct Selection {
     name: String,
     place: Placement,
     render: Option<RenderSettings>,
+    #[cfg(not(target_arch = "wasm32"))]
     physics: Vec<physics::Part>,
 }
 
@@ -39,6 +41,7 @@ impl Selection {
             id: id.into(),
             name: actor["name"].as_str()?.into(),
             place: Placement::deserialize(&component("Place")?["placement"]).ok()?,
+            #[cfg(not(target_arch = "wasm32"))]
             physics: components.iter().filter_map(physics::Part::read).collect(),
             render: component("Render").and_then(|c| RenderSettings::deserialize(c).ok()),
         })
@@ -177,7 +180,9 @@ pub struct Inspector {
     selected: Option<Selection>,
     rows: Vec<InputRow>,
     visible: Entity<StitchControl>,
+    #[cfg(not(target_arch = "wasm32"))]
     three_d: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     cards: std::collections::HashMap<String, physics::Card>,
 }
 
@@ -267,7 +272,9 @@ impl Inspector {
         let inspector = Self {
             kit: kit.clone(),
             expanded: true,
+            #[cfg(not(target_arch = "wasm32"))]
             three_d,
+            #[cfg(not(target_arch = "wasm32"))]
             cards: Default::default(),
             focus: cx.focus_handle(),
             selected: None,
@@ -302,6 +309,7 @@ impl Inspector {
         }
         cx.notify();
         let previous = std::mem::replace(&mut self.selected, next);
+        #[cfg(not(target_arch = "wasm32"))]
         self.sync_physics(previous.as_ref(), cx);
         let Some(actor) = &self.selected else { return };
         let same = previous.as_ref().filter(|old| old.id == actor.id);
@@ -461,7 +469,9 @@ impl Render for Inspector {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
             );
         }
-        panel.child(self.physics_controls(body, cx))
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.physics_controls(body, cx);
+        panel.child(body)
     }
 }
 

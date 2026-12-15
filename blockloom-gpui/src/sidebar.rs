@@ -105,7 +105,7 @@ impl Action {
         if actor.parent.is_some() {
             add(Self::TopLevel, "Move to top level", "arrow-left");
         }
-        if !actor.prefab {
+        if !cfg!(target_arch = "wasm32") && !actor.prefab {
             add(Self::SavePrefab, "Save as prefab", "package");
         }
         add(Self::Delete, "Delete…", "trash-2");
@@ -222,7 +222,9 @@ fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
         &[
             ("Square", "Rect"),
             ("Ball", "Circle"),
+            #[cfg(not(target_arch = "wasm32"))]
             ("Image", "Image"),
+            #[cfg(not(target_arch = "wasm32"))]
             ("Tilemap", "Tilemap"),
         ]
     }
@@ -619,6 +621,11 @@ impl Actors {
                     .child(actor.name.clone()),
             )
             .when(cx.has_active_drag(), |row| {
+                if cfg!(target_arch = "wasm32") {
+                    let above = zone(DropAt::Before, 0., 16.);
+                    let below = zone(DropAt::After, 16., 16.);
+                    return row.child(above).child(below);
+                }
                 row.child(zone(DropAt::Before, 0., 8.))
                     .child(zone(DropAt::Inside, 8., 16.))
                     .child(zone(DropAt::After, 24., 8.))
