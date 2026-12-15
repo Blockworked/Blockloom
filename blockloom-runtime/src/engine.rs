@@ -11,9 +11,9 @@ use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
 use blockloom_core::value::Evaluated;
-use blockloom_core::vm::{Dicts, Lists, Variables, Vm};
-use blockloom_protocol::EditorMessage;
+use blockloom_core::vm::{Dicts, Effect, Lists, Variables, Vm};
 use blockloom_protocol::PreviewInput;
+use blockloom_protocol::{EditorMessage, RuntimeMessage};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -873,6 +873,24 @@ impl Engine {
             .iter()
             .find(|(_, candidate)| **candidate == entity)
             .map(|(id, _)| id.as_str())
+    }
+
+    /// Update local speech bubbles and forward output to the editor.
+    pub(crate) fn report_output(&mut self, effect: &Effect) {
+        match effect {
+            Effect::Say { actor, text } => {
+                self.note_say(actor, text);
+                crate::bridge::send(&RuntimeMessage::Say {
+                    actor: actor.clone(),
+                    text: text.clone(),
+                });
+            }
+            Effect::Error { actor, message } => crate::bridge::send(&RuntimeMessage::Error {
+                actor: actor.clone(),
+                message: message.clone(),
+            }),
+            _ => {}
+        }
     }
 
     pub fn note_say(&mut self, actor: &str, text: &str) {

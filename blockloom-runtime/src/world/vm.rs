@@ -89,17 +89,7 @@ pub fn step_vm(
     let mut switch_request: Option<(String, String, String)> = None;
     for effect in &produced {
         match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
-            }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
+            Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
             Effect::PluginCall {
                 actor,
                 plugin,

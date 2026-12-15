@@ -651,7 +651,7 @@ fn join(_: &mut World, _: String) {
 fn take_ticks(
     mut following: ResMut<Following>,
     mut effects: ResMut<PendingEffects>,
-    engine: NonSend<Engine>,
+    mut engine: NonSendMut<Engine>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
     // A world that isn't running draws the document, not the server's run.
@@ -660,9 +660,11 @@ fn take_ticks(
         return;
     }
     for tick in ticks {
-        effects
-            .0
-            .extend(tick.effects.into_iter().filter(for_clients));
+        // Only the authority runs the VM. Its bridge leaves editor output to the client.
+        for effect in tick.effects.into_iter().filter(for_clients) {
+            engine.report_output(&effect);
+            effects.0.push(effect);
+        }
         following.last_tick = tick.tick;
         if !tick.poses.is_empty() {
             following.poses = tick.poses;
