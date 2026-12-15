@@ -13,6 +13,9 @@ use blockloom_core::{
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+#[path = "flipbook.rs"]
+mod flipbook;
+use flipbook::Player;
 #[path = "physics.rs"]
 mod physics;
 #[path = "surface.rs"]
@@ -23,6 +26,7 @@ const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and m
 
 #[derive(Default)]
 struct Motion {
+    player: Player,
     velocity: [f32; 3],
     driven: [bool; 3],
     walk: [Option<f32>; 3],
@@ -33,6 +37,22 @@ struct Motion {
     touching: HashSet<String>,
     glide: Option<ActiveGlide>,
     say: String,
+}
+
+impl Motion {
+    fn for_scene(project: &Project) -> HashMap<String, Self> {
+        project
+            .actors
+            .iter()
+            .map(|a| {
+                let mut state = Self::default();
+                if let Some(clip) = Player::clip(a) {
+                    state.player = Player::start(clip, 1.);
+                }
+                (a.id.clone(), state)
+            })
+            .collect()
+    }
 }
 
 struct ActiveGlide {
@@ -49,6 +69,8 @@ struct FrameActor<'a> {
     name: &'a str,
     components: Vec<&'a ActorComponent>,
     say: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sprite: Option<usize>,
 }
 
 #[wasm_bindgen]
@@ -98,11 +120,7 @@ impl Preview {
         vm.load(&project);
         vm.fire(Event::Started);
         vm.fire(Event::SceneStarted);
-        let motion = project
-            .actors
-            .iter()
-            .map(|a| (a.id.clone(), Motion::default()))
-            .collect();
+        let motion = Motion::for_scene(&project);
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
             controllers: Default::default(),
@@ -259,7 +277,8 @@ impl Preview {
                     .filter(|c| {
                         !matches!(
                             c.name(),
-                            "Terrain"
+                            "Animation"
+                                | "Terrain"
                                 | "Joint"
                                 | "Constraint"
                                 | "CharacterController"
@@ -268,6 +287,7 @@ impl Preview {
                     })
                     .collect(),
                 say: &self.motion[&a.id].say,
+                sprite: Player::clip(a).map(|_| self.motion[&a.id].player.frame),
             })
             .collect();
         serde_json::to_string(&frame)
@@ -388,6 +408,13 @@ impl Preview {
                     grounded: state.grounded,
                     touching: state.touching.clone(),
                     tweening: state.glide.is_some(),
+                    anim_clip: state.player.name.clone(),
+                    anim_frame: if state.player.name.is_empty() {
+                        0
+                    } else {
+                        state.player.frame + 1
+                    },
+                    anim_playing: state.player.speed > 0.,
                     has_body: a.physics().body != BodyKind::None,
                     ..Default::default()
                 },
@@ -436,12 +463,7 @@ impl Preview {
         self.project.active_scene = self.project.scenes[index].id.clone();
         self.original = Some(self.project.active_scene().clone());
         self.vm.load_scene(&self.project);
-        self.motion = self
-            .project
-            .actors
-            .iter()
-            .map(|a| (a.id.clone(), Motion::default()))
-            .collect();
+        self.motion = Motion::for_scene(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         blockloom_core::physics::controller::reset();
         blockloom_core::physics::motor::reset();
@@ -499,7 +521,28 @@ impl Preview {
                 }
                 return;
             }
-            PlayAnimation { actor, clip, .. } => {
+            StopAnimation { actor } => {
+                if let Some(state) = self.motion.get_mut(actor) {
+                    state.player.speed = 0.;
+                }
+                return;
+            }
+            SetAnimationSpeed { actor, speed } => {
+                if let Some(state) = self.motion.get_mut(actor)
+                    && !state.player.name.is_empty()
+                {
+                    state.player.speed = speed.clamp(0., 16.);
+                }
+                return;
+            }
+            PlayAnimation { actor, clip, speed } => {
+                if let Some(sheet) = self.project.actor(actor).and_then(Player::clip)
+                    && sheet.name.eq_ignore_ascii_case(clip.trim())
+                    && let Some(state) = self.motion.get_mut(actor)
+                {
+                    state.player = Player::start(sheet, *speed);
+                    return;
+                }
                 if let Some(a) = self.project.actor_mut(actor)
                     && let Some(mut visual @ Visual::Model { .. }) = a.visual().cloned()
                 {
@@ -668,6 +711,7 @@ impl Preview {
         let gravity = self.project.world.gravity;
         for a in &mut self.project.actors {
             let state = self.motion.get_mut(&a.id).unwrap();
+            state.player.advance(a, &mut self.vm, dt);
             let physics = a.physics();
             let half = half_size(a);
             let p = a.components.placement_mut();
@@ -711,7 +755,7 @@ impl Preview {
 fn half_size(actor: &Actor) -> [f32; 2] {
     let k = actor.placement().scale.abs();
     match actor.visual() {
-        Some(Visual::Rect { size, .. }) => size.map(|v| v * k / 2.),
+        Some(Visual::Rect { size, .. } | Visual::Image { size, .. }) => size.map(|v| v * k / 2.),
         Some(Visual::Circle { radius, .. }) => [*radius * k; 2],
         _ => [0.; 2],
     }

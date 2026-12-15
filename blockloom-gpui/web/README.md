@@ -53,6 +53,10 @@ Account drafts stay in the studio until the user saves them.
   `src/physics.rs` steps Rapier with metre-scale primitives, collision
   filters, triggers and block-driven forces. The website renders either
   scene type with WebGPU or WebGL2. Stop discards simulation state.
+- `src/flipbook.rs` runs a sprite sheet through the native animation cursor.
+  The VM emits marker and clip completion events and exposes the current
+  clip, frame and playing state. A frame update includes just the cell
+  index. The host retains image pixels, sheet metadata and thumbnails.
 - `src/scenes.rs` applies scene edits through the project session. Up to
   16 scenes share one dimension. The browser player boots the default
   scene. The host keeps static grids and embedded geometry between frames.

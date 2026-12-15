@@ -887,7 +887,7 @@ dependencies = [
  "blockloom-core",
  "blockloom-example-palette",
  "blockloom-voxel",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=ea4ce02c91790b92489037ef0af65287720ad3f0)",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=e28090adfd56f188c4b1bc3665684db6aa6329e6)",
  "blockstitch-gpui",
  "blockstitch-view",
@@ -904,7 +904,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
+source = "git+https://github.com/Blockworked/blockstitch?rev=ea4ce02c91790b92489037ef0af65287720ad3f0#ea4ce02c91790b92489037ef0af65287720ad3f0"
 dependencies = [
  "chrono",
  "rand 0.10.3",
@@ -928,11 +928,11 @@ dependencies = [
 [[package]]
 name = "blockstitch-gpui"
 version = "0.0.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
+source = "git+https://github.com/Blockworked/blockstitch?rev=ea4ce02c91790b92489037ef0af65287720ad3f0#ea4ce02c91790b92489037ef0af65287720ad3f0"
 dependencies = [
  "accesskit",
  "anyhow",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=ea4ce02c91790b92489037ef0af65287720ad3f0)",
  "blockstitch-view",
  "gpui",
  "gpui_platform",
@@ -944,7 +944,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-view"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984#523e82853b325be1c570d517d02cb98a67b80984"
+source = "git+https://github.com/Blockworked/blockstitch?rev=ea4ce02c91790b92489037ef0af65287720ad3f0#ea4ce02c91790b92489037ef0af65287720ad3f0"
 dependencies = [
  "serde",
  "serde_json",
