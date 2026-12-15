@@ -84,8 +84,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   block no installed plugin provides or whose slot count changed. A Build is
   refused for a statement whose command runs in the editor, since a built game
   has none (module-op blocks ship, see Builds). `plugin-run-block` runs one from the shell and MCP, and the snapshot's
-  `plugins.blocks` lists every available block. The palette draws the
-  statement ones (`Blocks.qml`'s plugin section, grouped by category): the
+  `plugins.blocks` lists every available block. The native GPUI editor
+  (`blockloom-gpui/src/palette/plugins.rs`) builds event hats, statements and
+  reporters from those schemas. The canvas hides reporter selectors and
+  presents arguments in label order. Commands restore the selectors and
+  translate nested edit and drag paths back to schema order. The Qt palette
+  draws the statement ones (`Blocks.qml`'s plugin section, grouped by category): the
   one `PluginBlock` row's `head` is a function of the instruction that splits
   the schema's `label` into label pieces and value pieces (`key: "args"`,
   `index: i`, field `PluginArg:i`), cached so the canvas keeps its controls.

@@ -82,6 +82,7 @@ impl Dirty {
                     self.canvas = true;
                     self.selection = true;
                 }
+                "plugins" if state["plugins"]["blocks"] != value["blocks"] => self.canvas = true,
                 "log" => self.log = true,
                 "preview_port" | "running" | "pointer_locked" => self.game = true,
                 _ => {}
@@ -183,6 +184,18 @@ mod tests {
         assert_eq!(state["log"], json!([]));
         assert_eq!(state["log_total"], 2);
         assert!(dirty.log && !dirty.canvas && !dirty.actors && !dirty.game);
+    }
+
+    #[test]
+    fn plugin_block_changes_refresh_the_editor_but_status_changes_do_not() {
+        let mut state = json!({"plugins":{"blocks":[{"id":"jump"}]}});
+        let mut dirty = Dirty::default();
+        for (blocks, refresh) in [(json!([{"id":"jump"}]), false), (json!([]), true)] {
+            let patch = json!({"patch":{"set":{"plugins":{"blocks":blocks,"ready":true}}}});
+            dirty.apply(&mut state, serde_json::from_value(patch).unwrap());
+            assert_eq!(dirty.canvas, refresh);
+            assert!(!dirty.game && !dirty.actors);
+        }
     }
 
     #[test]

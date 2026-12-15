@@ -19,6 +19,11 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
+`src/build_game.rs` uses the backend's build jobs. Platform probes run on
+a separate worker because checking the toolchains can take several seconds.
+The dialog matches replies by request token and polls one job at a time.
+A cancellation requested before startup waits for the job ID.
+
 `src/sidebar.rs` caches actor names, component search terms and tree order.
 Only the visible range gets row elements. Actor switches reuse the palette
 and canvas and reset the view. `src/dialogs.rs` handles actor and Data

@@ -5,6 +5,7 @@
 
 mod actor;
 mod backend;
+mod build_game;
 mod devices;
 mod dialogs;
 mod interface;
@@ -61,7 +62,7 @@ struct Editor {
     run_log: Option<Entity<run_log::RunLog>>,
     dirty: updates::Dirty,
     editor_3d: bool,
-    registry: Option<Rc<blockstitch_view::rows::Registry>>,
+    plugins: palette::Plugins,
     can_paste: bool,
     state: Value,
     error: Option<String>,
@@ -103,11 +104,20 @@ impl Editor {
                             startup::activate_from_hub(window);
                         }
                         let on_dashboard = this.state["project"].is_null();
+                        let modal_project = this
+                            .modal
+                            .as_ref()
+                            .map(|_| this.state["project_path"].clone());
                         let mut refresh =
                             reply.error.is_some() || this.can_paste != reply.can_paste;
                         for message in reply.messages {
                             refresh |= !matches!(message, updates::Message::Log(_));
                             this.dirty.apply(&mut this.state, message);
+                        }
+                        // The Hub may switch between two open projects without a dashboard
+                        // transition. Never carry one project's dialog into the next.
+                        if modal_project.is_some_and(|path| path != this.state["project_path"]) {
+                            this.modal = None;
                         }
                         // Wait for the backend's default project directory before opening the form.
                         if create && !this.state.is_null() {
@@ -118,6 +128,11 @@ impl Editor {
                             && let Some(log) = &this.run_log
                         {
                             log.update(cx, |log, cx| log.sync(&this.state, cx));
+                        }
+                        if let Some(reply) = reply.build
+                            && let Some(modal) = &this.modal
+                        {
+                            modal.build_reply(reply, cx);
                         }
                         if let Some(result) = reply.device {
                             this.device_reply(result, cx);
@@ -131,6 +146,7 @@ impl Editor {
                             this.interface = Default::default();
                             this.devices = Default::default();
                             this.workspace = Workspace::default();
+                            this.modal = None;
                             this.close_game(window, cx);
                             this.editor = None;
                             this.actors = None;
@@ -179,7 +195,7 @@ impl Editor {
             run_log: None,
             dirty: Default::default(),
             editor_3d: false,
-            registry: None,
+            plugins: Default::default(),
             can_paste: false,
             commands,
             state: Value::Null,
@@ -194,7 +210,7 @@ impl Editor {
     }
 
     fn sync_actor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let actor = match actor::selected_actor(&self.state) {
+        let mut actor = match actor::selected_actor(&self.state) {
             Ok(Some(actor)) => actor,
             result => {
                 self.editor = None;
@@ -213,6 +229,10 @@ impl Editor {
             .collect();
         let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
         let mode_changed = std::mem::replace(&mut self.editor_3d, three_d) != three_d;
+        if self.plugins.sync(&self.state["plugins"]["blocks"]) {
+            self.editor = None;
+        }
+        self.plugins.prepare(&mut actor.document);
         if let Some((id, editor)) = &mut self.editor {
             let changed_actor = *id != actor.id;
             let canvas = editor.read(cx).canvas.clone();
@@ -224,7 +244,9 @@ impl Editor {
                 || old.list_editors != actor.document.list_editors
                 || old.dict_editors != actor.document.dict_editors
             {
-                let config = palette::config(&canvas.read(cx).registry(), &actor.document, three_d);
+                let config =
+                    self.plugins
+                        .config(&canvas.read(cx).registry(), &actor.document, three_d);
                 palette.update(cx, |p, cx| {
                     p.config = config;
                     cx.notify();
@@ -250,8 +272,8 @@ impl Editor {
             }
             return;
         }
-        let registry = self.registry.get_or_insert_with(actor::registry).clone();
-        let config = palette::config(&registry, &actor.document, three_d);
+        let registry = self.plugins.registry();
+        let config = self.plugins.config(&registry, &actor.document, three_d);
         let palette =
             cx.new(|cx| StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx));
         let canvas = cx.new(|cx| {
@@ -303,8 +325,9 @@ impl Editor {
                 if this.canvas_dialog(event, window, cx) {
                     return;
                 }
-                if let Some((cmd, args)) =
-                    edits::command(event, source.read(cx).canvas.read(cx).document())
+                if let Some((cmd, args)) = this
+                    .plugins
+                    .command(event, source.read(cx).canvas.read(cx).document())
                 {
                     this.request(cmd, args, cx);
                 } else {
@@ -391,6 +414,7 @@ impl Editor {
             return;
         };
         match cmd {
+            "editor.build" if !event.is_held => self.open_build(window, cx),
             "editor.runLog" if !event.is_held => self.toggle_log(window, cx),
             "run_tests" if !event.is_held => self.run_tests(window, cx),
             "editor.showCode" => self.show_tab(Tab::Code, window, cx),

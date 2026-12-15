@@ -106,7 +106,7 @@ fn label(text: String) -> Piece {
     Piece::Label { text }
 }
 
-fn slot(field: &str, key: &str, boolean: bool, index: Option<usize>) -> Piece {
+pub(crate) fn slot(field: &str, key: &str, boolean: bool, index: Option<usize>) -> Piece {
     Piece::Value {
         field: field.into(),
         key: key.into(),

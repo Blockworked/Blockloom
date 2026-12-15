@@ -72,7 +72,12 @@ pub struct Modal {
 }
 
 enum Content {
-    Form { body: Entity<Body>, action: Action },
+    #[cfg(not(target_arch = "wasm32"))]
+    Build(Entity<crate::build_game::BuildForm>),
+    Form {
+        body: Entity<Body>,
+        action: Action,
+    },
     Definition(Entity<StitchDefinition>),
     Details(Option<Value>),
 }
@@ -225,6 +230,8 @@ impl Editor {
                     return;
                 };
                 match (event, &modal.content) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Build(form)) if form.read(cx).busy() => {}
                     (DialogEvent::Button(1), Content::Form { .. }) => {
                         this.submit_dialog(window, cx)
                     }
@@ -433,5 +440,46 @@ impl Editor {
             _ => return,
         };
         self.open_dialog(action, window, cx);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Modal {
+    pub(super) fn build_reply(&self, reply: crate::build_game::Reply, cx: &mut App) {
+        if let Content::Build(form) = &self.content {
+            form.update(cx, |form, cx| form.receive(reply, cx));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Editor {
+    pub(super) fn open_build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::build_game::{BuildForm, Dismiss};
+        if self.modal.is_some() || self.state["project"].is_null() {
+            return;
+        }
+        let width =
+            (f64::from(window.viewport_size().width) - 2. * crate::frame::inset(window) - 32.)
+                .clamp(300., 524.);
+        let height =
+            (f64::from(window.viewport_size().height) - 2. * crate::frame::inset(window) - 132.)
+                .clamp(180., 410.);
+        let body = cx.new(|cx| BuildForm::new(self, width - 44., window, cx));
+        let spec = Dialog {
+            title: "Build a game".into(),
+            width,
+            show_close: false,
+            content_height: height,
+            buttons: vec![],
+        };
+        let view =
+            cx.new(|cx| StitchDialog::new(self.kit.clone(), spec, body.clone().into(), window, cx));
+        cx.subscribe_in(&body, window, |this, source, _: &Dismiss, window, cx| {
+            if matches!(this.modal.as_ref().map(|m| &m.content), Some(Content::Build(active)) if active == source) {
+                this.dismiss_dialog(window, cx);
+            }
+        }).detach();
+        self.show_dialog(view, Content::Build(body), window, cx);
     }
 }

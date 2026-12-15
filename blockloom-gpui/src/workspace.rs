@@ -339,7 +339,12 @@ impl Editor {
                     }),
             );
         }
-        row = row.child(divider(kit));
+        row = row
+            .child(
+                tool(kit, "Build a game", "package", false, false)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_build(window, cx))),
+            )
+            .child(divider(kit));
         if self.game.is_some() {
             row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
                 cx.listener(|this, _, window, cx| {

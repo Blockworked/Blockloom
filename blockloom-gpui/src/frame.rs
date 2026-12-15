@@ -4,10 +4,10 @@ use std::{rc::Rc, sync::Arc};
 
 use blockstitch_gpui::controls::Kit;
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, Div, Image, ImageFormat,
-    MouseButton, Pixels, Point, ResizeEdge, Size, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowOptions,
-    canvas, div, img, point, prelude::*, px, size,
+    AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, Image, ImageFormat, MouseButton,
+    Pixels, Point, ResizeEdge, Size, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowDecorations, WindowOptions, canvas, div, img, point,
+    prelude::*, px, size,
 };
 
 /// Room for the shadow around a restored window (Main.qml `shadowPadding`).

@@ -13,6 +13,7 @@ pub struct Reply {
     pub can_paste: bool,
     pub error: Option<String>,
     pub device: Option<crate::devices::Reply>,
+    pub build: Option<crate::build_game::Reply>,
 }
 
 // Keep fragments on the command worker so a cut finishes before the next actor selection.
@@ -99,6 +100,27 @@ pub fn start(
         let mut copied = None;
         let mut can_paste = false;
         let mut device = None;
+        let mut build = None;
+        // Target discovery invokes external compilers. Keep edits and quit responsive
+        // if the dialog closes before a toolchain probe finishes. Only the newest
+        // still-open dialog can use the result of a queued scan.
+        let (probe, requests) = mpsc::channel::<u64>();
+        let (probed, platforms) = mpsc::channel();
+        let scanner = backend.clone();
+        let _scan = std::thread::Builder::new()
+            .name("build-targets".into())
+            .spawn(move || {
+                while let Ok(first) = requests.recv() {
+                    let token = requests.try_iter().last().unwrap_or(first);
+                    let result = scanner.dispatch("list_build_targets", json!({}));
+                    if probed
+                        .send(crate::build_game::Reply { token, result })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
         let (observed, observations) = mpsc::channel();
         let mut messages = Vec::new();
         match backend
@@ -131,6 +153,9 @@ pub fn start(
                     Err(e) => error = Some(e.to_string()),
                 }
             }
+            if build.is_none() {
+                build = platforms.try_recv().ok();
+            }
             if device.is_none() {
                 device = observations.try_recv().ok();
             }
@@ -139,6 +164,7 @@ pub fn start(
                 || can_paste != copied.is_some()
                 || error.is_some()
                 || device.is_some()
+                || build.is_some()
             {
                 can_paste = copied.is_some();
                 // Drain edits queued before quit even if the window has already closed.
@@ -148,6 +174,7 @@ pub fn start(
                     can_paste,
                     error: error.take(),
                     device: device.take(),
+                    build: build.take(),
                 });
             }
             if last_sync.elapsed() >= Duration::from_secs(3) {
@@ -156,6 +183,22 @@ pub fn start(
             }
             match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok((name, mut args)) if args.get("_build").is_some() => {
+                    let token = args
+                        .as_object_mut()
+                        .and_then(|a| a.remove("_build"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or_default();
+                    let result = if name == "list_build_targets" {
+                        if probe.send(token).is_ok() {
+                            continue;
+                        }
+                        Err("Could not check the available build platforms.".into())
+                    } else {
+                        backend.dispatch(name, args)
+                    };
+                    build = Some(crate::build_game::Reply { token, result });
+                }
                 Ok((name, mut args)) if args.get("_devices").is_some() => {
                     let token = args
                         .as_object_mut()
@@ -331,6 +374,15 @@ mod tests {
             dirty
         };
         read(&mut state);
+        // A job error belongs to its requesting dialog, never the editor's
+        // general error surface. A stale job must not stall subsequent edits.
+        send.send(("build_job_status", json!({"_build": 123, "id": 999})))
+            .unwrap();
+        let reply = replies.recv_blocking().unwrap();
+        assert!(reply.error.is_none());
+        let build = reply.build.unwrap();
+        assert_eq!(build.token, 123);
+        assert!(build.result.is_err());
         #[cfg(unix)]
         {
             let mut client = blockloom_app::attach::AttachClient::connect().unwrap();

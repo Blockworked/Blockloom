@@ -95,8 +95,20 @@ close project, Game, Code, play, stop and step.
 Run `node export-palette.mjs` after changing the Qt block groups, defaults
 or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
 The Rust vocabulary supplies instruction fields and 3D restrictions.
-Built-in reporter verbs keep their palette labels on the canvas. Plugin
-blocks are still missing.
+Built-in reporter verbs keep their palette labels on the canvas. The Plugins
+category appears when an active package contributes blocks. Its event hats,
+statements and reporters use the package's labels and argument order.
+
+## Build a game
+
+Open a project and click the package icon next to Save or press Ctrl+B
+(Cmd+B on macOS). Choose a platform and an output folder. Each platform
+lists the tools it needs. Enable native block compilation and HDR where
+supported. For Android release builds, the project must already have a
+keystore and alias. Remembering passwords in the system keyring is optional.
+
+You can cancel a running build. On success, open the output folder or
+reveal the shareable ZIP. Build again keeps your platform and folder.
 
 ## Interface and Devices
 
@@ -104,6 +116,9 @@ Stop the game before editing Interface. Click or drag a widget from the
 palette, select it in the hierarchy or on the stage, and use the inspector
 to edit it. Drag a widget in a free layout to reposition it, or drag its
 lower-right handle to resize it. Edits join the project's undo history.
+Search the hierarchy by widget ID or text. Double-click a row or press F2
+to edit its ID. Ctrl-click to select several widgets for moving, duplication
+or deletion. The eye and lock buttons affect only the design view.
 
 In Devices, start a scan to find Android devices and emulators. Select
 a device to see deployment, screen and log controls. Screen mirroring
