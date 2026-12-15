@@ -33,6 +33,13 @@ in `src/plugins.rs` previews package changes before submitting them.
 Both views match command replies by request ID so closing and reopening
 a view cannot apply an older result to the new view.
 
+`src/assets/references.rs` gives plugin forms a searchable, read-only
+file list alongside the form. The tray and the embedded list use the
+same drag payload. Asset fields in `src/plugins/picker.rs` check the
+source listing, project and requested file type, then check that the
+file still exists before submitting a project-relative path to the form.
+Saving follows the same validation and undo path as a picker selection.
+
 `src/problems.rs` debounces checks and discards superseded replies.
 `src/profiler.rs` samples runtime status while visible and keeps a
 rolling window of 30 samples. Pausing the profiler leaves playback running.

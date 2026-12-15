@@ -116,6 +116,12 @@ asset field to search its options. Actors show both name and ID. Asset lists
 match the requested file type and also accept typed paths. Color fields
 offer swatches, RGBA sliders and hex input. Enter accepts and Escape cancels.
 
+Choose **Assets** in **Project data** or **Panels** to show project files
+beside the form. Search by path, then drag a file onto a matching asset
+field. Blue marks a valid drop and red marks an incompatible file.
+Press Escape to cancel. Save the form to keep the reference. The file
+stays in its original folder. Docked panels have the same Assets button.
+
 **Panels** shows the text, resource fields and commands a plugin contributes.
 Save any resource edits before running a panel command. Review its arguments
 and click Run to execute it. Choose **Dock** to keep the panel below the
@@ -141,6 +147,12 @@ Open **Appearance** beside Visible to change the actor's Look, set sprite
 effects, or edit animation clips and states. In **Clips**, add a clip and
 choose individual frame files or a sprite sheet. Set its rows, columns,
 first cell and count. Step through the preview or play it at the clip rate.
+Click a thumbnail to pause on that frame. Scroll over the strip or drag
+its scrollbar to browse longer clips. With the strip focused, use Left and
+Right to step or Home and End to jump. Dots mark frames with events.
+The eye button toggles the first supported 2D collider on the preview
+and thumbnails. These controls only change the preview.
+If a frame is missing, restore its file and click **Retry frame**.
 In **States**, assign clips, choose the initial state and enter transitions
 such as `idle on end` or `run if speed > 2`.
 
