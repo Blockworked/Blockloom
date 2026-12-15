@@ -274,7 +274,11 @@ impl Sheet {
         if self.original.as_ref() == Some(&data) {
             return None;
         }
-        Some(match &self.actor {
+        Some(self.write_command(data))
+    }
+
+    pub(super) fn write_command(&self, data: Value) -> Command {
+        match &self.actor {
             Some(id) if self.original.is_some() => (
                 "set_actor_component",
                 json!({"actorId":id,"name":self.target,"component":data}),
@@ -285,7 +289,7 @@ impl Sheet {
             ),
             None if self.target == "lighting" => ("set_lighting", json!({"lighting":data})),
             None => ("set_lighting_2d", json!({"lighting":data})),
-        })
+        }
     }
 }
 

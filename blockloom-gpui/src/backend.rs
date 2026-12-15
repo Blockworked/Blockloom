@@ -260,7 +260,10 @@ pub fn start(
                                 crate::scripts::dispatch(&backend, name, args),
                             )
                         } else {
-                            PanelReply::Scene(token, backend.dispatch(name, args))
+                            PanelReply::Scene(
+                                token,
+                                crate::scene_tools::dispatch(&backend, name, args),
+                            )
                         });
                     }
                 }

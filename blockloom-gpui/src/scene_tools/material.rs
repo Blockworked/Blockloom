@@ -100,6 +100,7 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
         )
         .hint(effect_hint),
     );
+    pages.push(Page::new(super::graph::TITLE, vec![]));
     pages.extend(detail_pages("/material/detail", false));
     pages
 }

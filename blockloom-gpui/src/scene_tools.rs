@@ -1,4 +1,6 @@
 //! Native actor and scene tools share draft handling and a single undo boundary.
+mod graph;
+pub(crate) use graph::storage::dispatch;
 mod lighting;
 mod material;
 mod model;
@@ -33,6 +35,7 @@ enum Action {
 pub(super) struct Form {
     kit: Rc<Kit>,
     sheet: Sheet,
+    graph: graph::Draft,
     width: f64,
     folder: std::path::PathBuf,
     page: usize,
@@ -74,6 +77,7 @@ impl Editor {
             let mut form = Form {
                 kit: self.kit.clone(),
                 sheet,
+                graph: Default::default(),
                 width: width - 44.,
                 folder: self.state["project_path"]
                     .as_str()
@@ -159,7 +163,21 @@ impl Form {
                 return;
             }
         };
-        let command = if let Some(op) = op {
+        if !self.graph.valid() || self.graph.dirty && op.is_some() {
+            self.error = "Finish or reset your node graph first.".into();
+            cx.notify();
+            return;
+        }
+        let command = if self.graph.dirty {
+            match self.graph.command(&self.sheet, data) {
+                Ok(cmd) => Some(cmd),
+                Err(error) => {
+                    self.error = error;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if let Some(op) = op {
             match self.sheet.operation(self.page, op, data) {
                 Ok(cmd) => Some(cmd),
                 Err(e) => {
@@ -243,6 +261,11 @@ impl Form {
         self.page = page;
         self.controls.clear();
         self.error.clear();
+        if self.sheet.pages[page].name == graph::TITLE {
+            self.load_graph(window, cx);
+            cx.notify();
+            return;
+        }
         let available = self.width - 172.;
         let width = if available < 340. {
             available
@@ -420,6 +443,9 @@ impl Render for Form {
                     ),
             );
         }
+        if page.name == graph::TITLE {
+            body = body.child(self.graph_panel(cx));
+        }
         if !page.actions.is_empty() {
             let mut buttons = div().flex_none().flex().flex_wrap().gap_2();
             for &op in &page.actions {
@@ -430,7 +456,9 @@ impl Render for Form {
             }
             body = body.child(buttons);
         }
-        let label = if self.sheet.original.is_none() {
+        let label = if self.graph.dirty {
+            "Apply graph"
+        } else if self.sheet.original.is_none() {
             "Add component"
         } else {
             "Apply"
