@@ -1,6 +1,8 @@
 //! In-memory host for desktop canvas commands. Only a successful save advances history.
 #[path = "panels.rs"]
 mod panels;
+#[path = "scenes.rs"]
+mod scenes;
 use blockloom_core::{
     blocks::{BlockPiece, InstructionKind, match_call_kind, normalize_block_color},
     project::Project,
@@ -120,6 +122,7 @@ impl Draft {
                 }
                 return Ok(());
             }
+            "manage_scene" => return self.change_scene(from_wire(args)?),
             "scene_edit" => {
                 *self = from_wire(args)?;
                 return Ok(());
@@ -470,6 +473,9 @@ impl Session {
             return Err("Draft changed in another tab: reload to continue".into());
         }
         let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        if name == "manage_scene" && saved.len() > 2 * 1024 * 1024 {
+            return Err("Project over 2 MiB: reduce the project size before adding a scene".into());
+        }
         if saved != self.saved {
             write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
             self.saved = saved;

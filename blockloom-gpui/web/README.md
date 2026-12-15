@@ -52,8 +52,16 @@ Account drafts stay in the studio until the user saves them.
   dialogue and 2D platform physics at a fixed 60 Hz. For 3D,
   `src/physics.rs` steps Rapier with metre-scale primitives, collision
   filters, triggers and block-driven forces. The website renders either
-  scene type with WebGPU or WebGL2. This single-scene preview excludes
-  native plugins and external assets. Stop discards simulation state.
+  scene type with WebGPU or WebGL2. Stop discards simulation state.
+- `src/scenes.rs` applies scene edits through the project session. Up to
+  16 scenes share one dimension. The browser player boots the default
+  scene. The host keeps static grids and embedded geometry between frames.
+- `src/terrain.rs` uses the shared sculpt operations and stores 129 by 129
+  grids inline. Desktop reads them through the core terrain store. Terrain
+  collisions use the same heights and holes as the web renderer.
+- `src/surface.rs` applies camera, lighting, material, exposure and fog
+  blocks. The site validates embedded mesh data and bounded shader graphs.
+  The web host cannot load native plugins or resolve desktop asset paths.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.
@@ -110,7 +118,7 @@ to compare callbacks and buffer writes at the same viewport and device scale.
    checks and asset storage before accepting large or multiple projects.
    The current stale-tab check cannot serialize simultaneous writers.
 3. Compare the browser VM against desktop behavior. Extend physics,
-   scene switching and rendering through the full runtime's in-memory
+   scene transitions and rendering through the full runtime's in-memory
    GamePack path. Preserve isolation of reviewed community projects.
    The desktop runtime's sockets, Vulkan imports and MJPEG are native only.
 4. Test on additional browsers, input methods, touch and narrow screens.

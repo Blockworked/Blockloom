@@ -3,10 +3,9 @@
 //!
 //! A grid (heights, painted weights, holes, a density map) is cut into
 //! [`TILE`]-square tiles, each deflated and named by its own hash, and a
-//! manifest listing them is named by its hash too. The document only ever
-//! holds a manifest name, so undo is the document's own snapshot history: an
-//! older name still points at older tiles. A stroke writes only the tiles it
-//! changed. [`prune`] drops whatever no manifest in use still names.
+//! manifest listing them is named by its hash too. An older name in the undo
+//! history still points at older tiles. Web projects embed grids inline until
+//! the first desktop edit of each grid saves it to the store.
 
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
@@ -18,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub const DIR: &str = "terrain";
 /// Samples per tile side.
 pub const TILE: u32 = 64;
+const INLINE_PREFIX: &str = "grid1:";
+pub const INLINE_SIDE: u32 = 129;
 
 /// What one sample of a grid holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
@@ -49,6 +50,27 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Web grids have a fixed side, so each kind has a unique byte length.
+    pub fn from_inline(source: &str) -> Option<Self> {
+        fn digit(b: u8) -> Option<u8> {
+            match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                _ => None,
+            }
+        }
+        let hex = source.strip_prefix(INLINE_PREFIX)?.as_bytes();
+        let samples = (INLINE_SIDE * INLINE_SIDE) as usize;
+        let kind = [GridKind::Mask8, GridKind::Height16, GridKind::Rgba8]
+            .into_iter()
+            .find(|kind| hex.len() == 2 * samples * kind.stride())?;
+        let mut grid = Self::new(kind, INLINE_SIDE);
+        for (byte, &[hi, lo]) in grid.bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
+            *byte = (digit(hi)? << 4) | digit(lo)?;
+        }
+        Some(grid)
+    }
+
     pub fn new(kind: GridKind, side: u32) -> Self {
         Self {
             kind,
@@ -353,7 +375,7 @@ pub fn names(spec: &super::TerrainSpec) -> impl Iterator<Item = &str> {
     .into_iter()
     .chain(spec.grass.iter().map(|g| g.density_map.as_str()))
     .chain(spec.scatter.iter().map(|s| s.density_map.as_str()))
-    .filter(|name| !name.is_empty())
+    .filter(|name| !name.is_empty() && !name.starts_with(INLINE_PREFIX))
 }
 
 /// The store names every terrain in a project points at, across all scenes.
@@ -367,17 +389,23 @@ pub fn project_names(project: &crate::project::Project) -> HashSet<String> {
         .collect()
 }
 
+fn referenced_grid(project: Option<&Path>, name: &str) -> Option<Grid> {
+    if name.is_empty() {
+        return None;
+    }
+    if name.starts_with(INLINE_PREFIX) {
+        return Grid::from_inline(name);
+    }
+    load(project?, name)
+        .map_err(|e| tracing::warn!("terrain grid: {e}"))
+        .ok()
+}
+
 /// A terrain's heights at its own resolution: the stored grid resampled if
 /// the resolution moved since, or flat.
 pub fn heights_for(project: Option<&Path>, spec: &super::TerrainSpec) -> super::Heightfield {
     let side = spec.resolution;
-    project
-        .filter(|_| !spec.heights.is_empty())
-        .and_then(|dir| {
-            load(dir, &spec.heights)
-                .map_err(|e| tracing::warn!("terrain heights: {e}"))
-                .ok()
-        })
+    referenced_grid(project, &spec.heights)
         .and_then(|grid| grid.to_heights())
         .map(|field| field.resample(side))
         .unwrap_or_else(|| super::Heightfield::flat(side, 0.0))
@@ -385,14 +413,7 @@ pub fn heights_for(project: Option<&Path>, spec: &super::TerrainSpec) -> super::
 
 /// An optional grid at a terrain's resolution, if it names one that loads.
 pub fn grid_for(project: Option<&Path>, name: &str, side: u32) -> Option<Grid> {
-    if name.is_empty() {
-        return None;
-    }
-    let dir = project?;
-    load(dir, name)
-        .map_err(|e| tracing::warn!("terrain grid {name}: {e}"))
-        .ok()
-        .map(|grid| grid.resample(side))
+    referenced_grid(project, name).map(|grid| grid.resample(side))
 }
 
 #[cfg(test)]
@@ -404,6 +425,59 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("blockloom-terrain-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn browser_grids_are_editable_before_a_project_has_a_folder() {
+        use crate::terrain::{TerrainSpec, sculpt::Editable};
+        let samples = (INLINE_SIDE * INLINE_SIDE) as usize;
+        let mut spec = TerrainSpec {
+            resolution: INLINE_SIDE,
+            heights: format!("grid1:3412{}", "0000".repeat(samples - 1)),
+            splat: format!("grid1:11ab34ff{}", "00000000".repeat(samples - 1)),
+            holes: format!("grid1:00ff{}", "00".repeat(samples - 2)),
+            ..Default::default()
+        };
+        let edit = Editable::load(None, &spec);
+        assert_eq!(edit.heights.at(0, 0), 0x1234 as f32 / 65535.);
+        assert_eq!(edit.heights.at(1, 0), 0.);
+        assert_eq!(
+            edit.splat.unwrap().to_weights().unwrap()[0],
+            [17, 171, 52, 255]
+        );
+        assert_eq!(&edit.holes.unwrap().mask().unwrap()[..2], &[0, 255]);
+        assert_eq!(names(&spec).count(), 0);
+
+        let project = temp();
+        spec.heights = save(&project, &Grid::from_heights(&edit.heights)).unwrap();
+        assert_eq!(
+            names(&spec).collect::<Vec<_>>(),
+            vec![spec.heights.as_str()]
+        );
+        spec.resolution = 257;
+        let mixed = Editable::load(Some(&project), &spec);
+        assert_eq!(mixed.heights.at(0, 0), edit.heights.at(0, 0));
+        assert_eq!(mixed.holes.unwrap().mask().unwrap()[2], 255);
+        std::fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn inline_grids_require_canonical_hex_and_exact_lengths() {
+        let bytes = (INLINE_SIDE * INLINE_SIDE) as usize;
+        let rest = "00".repeat(bytes - 1);
+        for prefix in [
+            "",
+            "grid1:",
+            "grid1:+0",
+            "grid1:é",
+            "grid1:AA",
+            "grid1:000",
+            "grid2:00",
+        ] {
+            assert!(Grid::from_inline(&format!("{prefix}{rest}")).is_none());
+        }
+        let oversized = format!("grid1:{}", "ff".repeat(bytes * 4 + 1));
+        assert!(grid_for(None, &oversized, INLINE_SIDE).is_none());
     }
 
     #[test]

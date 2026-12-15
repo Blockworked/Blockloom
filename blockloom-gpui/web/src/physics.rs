@@ -7,6 +7,9 @@ use blockloom_core::{
 };
 use rapier3d::{glamx::EulerRot, prelude::*};
 
+#[path = "terrain.rs"]
+mod terrain;
+
 pub(super) fn rotation(degrees: [f32; 3]) -> Rotation {
     let [x, y, z] = degrees.map(f32::to_radians);
     Rotation::from_euler(EulerRot::XYZ, x, y, z)
@@ -20,6 +23,9 @@ pub(super) struct Simulation {
 }
 
 fn collider(actor: &Actor, scale: [f32; 3]) -> Option<ColliderBuilder> {
+    if let Some(spec) = actor.components.terrain() {
+        return terrain::collider(spec, scale);
+    }
     let [x, y, z] = scale;
     // Bound degenerate and extreme dimensions before passing them to the solver.
     let length = |v: f32| v.clamp(0.0001, 1e5);
@@ -33,6 +39,11 @@ fn collider(actor: &Actor, scale: [f32; 3]) -> Option<ColliderBuilder> {
         Visual::Capsule { radius, height, .. } => {
             ColliderBuilder::capsule_y(length(height * y / 2.), length(radius * x.max(z)))
         }
+        Visual::Model { scale: size, .. } => ColliderBuilder::cuboid(
+            length(size[0].abs() * x / 2.),
+            length(size[1].abs() * y / 2.),
+            length(size[2].abs() * z / 2.),
+        ),
         Visual::Plane { size, .. } => ColliderBuilder::cuboid(
             length(size[0] * x / 2.),
             length(0.1 * y),
@@ -60,7 +71,11 @@ impl Simulation {
             state.grounded = false;
             state.touching.clear();
             let mut props = a.physics();
-            let mut kind = props.body;
+            let mut kind = match a.components.terrain() {
+                Some(spec) if spec.collision => BodyKind::Static,
+                Some(_) => BodyKind::None,
+                None => props.body,
+            };
             let p = a.components.placement_mut();
             if let Some(g) = &mut state.glide {
                 g.elapsed += dt;

@@ -46,6 +46,14 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
                         serde_json::from_str(data).map_err(|e| e.to_string())?,
                         cx,
                     ),
+                    "manage_scene" => {
+                        this.request(
+                            "manage_scene",
+                            serde_json::from_str(data).map_err(|e| e.to_string())?,
+                            cx,
+                        );
+                        this.sync_panels(cx);
+                    }
                     "scene" => this.request(
                         "scene_edit",
                         serde_json::from_str(data).map_err(|e| e.to_string())?,

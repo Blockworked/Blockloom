@@ -3,9 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use blockloom_core::{
     animation::TweenEasing,
-    components::Components,
+    components::ActorComponent,
     input::{ActionSense, LiveInput, normalize_action},
-    project::{Actor, Project},
+    project::{Actor, Project, Scene},
     scene::{BodyKind, Visual},
     sense::{self, ActorSense, Sensors},
     vm::{Effect, Event, Vm},
@@ -15,6 +15,8 @@ use wasm_bindgen::prelude::*;
 
 #[path = "physics.rs"]
 mod physics;
+#[path = "surface.rs"]
+mod surface;
 
 const DT: f64 = 1. / 60.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
@@ -45,13 +47,17 @@ struct ActiveGlide {
 struct FrameActor<'a> {
     id: &'a str,
     name: &'a str,
-    components: &'a Components,
+    components: Vec<&'a ActorComponent>,
     say: &'a str,
 }
 
 #[wasm_bindgen]
 pub struct Preview {
     project: Project,
+    original: Option<Scene>,
+    pending: Option<usize>,
+    scene_index: usize,
+    environment_changed: bool,
     vm: Vm,
     physics: Option<physics::Simulation>,
     motion: HashMap<String, Motion>,
@@ -72,19 +78,20 @@ impl Preview {
         }
         let project: Project = serde_json::from_str(project)
             .map_err(|_| JsValue::from_str("Invalid preview project: reopen the draft"))?;
-        if project.scenes.len() != 1 {
-            return Err("Preview requires a single scene".into());
-        }
-        if project.actors.len() > 128
-            || project
-                .actors
-                .iter()
-                .map(|a| a.strands.len())
-                .sum::<usize>()
-                > 256
+        if !(1..=16).contains(&project.scenes.len())
+            || project.scenes.iter().any(|s| {
+                s.world.mode != project.world.mode
+                    || s.actors.len() > 128
+                    || s.actors.iter().map(|a| a.strands.len()).sum::<usize>() > 256
+            })
         {
             return Err(TOO_BUSY.into());
         }
+        let scene_index = project
+            .scenes
+            .iter()
+            .position(|scene| scene.id == project.active_scene)
+            .ok_or("Missing scene: choose an existing scene")?;
         let mut vm = Vm::new();
         vm.load(&project);
         vm.fire(Event::Started);
@@ -96,6 +103,10 @@ impl Preview {
             .collect();
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
+            original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
+            pending: None,
+            scene_index,
+            environment_changed: false,
             project,
             vm,
             motion,
@@ -115,6 +126,20 @@ impl Preview {
                 actor: actor.to_owned(),
             });
         }
+    }
+
+    #[wasm_bindgen(js_name = sceneIndex)]
+    pub fn scene_index(&self) -> usize {
+        self.scene_index
+    }
+
+    // The host retains the last environment until another block or scene changes it.
+    pub fn environment(&mut self) -> Option<String> {
+        if !std::mem::take(&mut self.environment_changed) {
+            return None;
+        }
+        let world = &self.project.world;
+        serde_json::to_string(&(&world.post, &world.fog)).ok()
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
@@ -215,7 +240,12 @@ impl Preview {
             .map(|a| FrameActor {
                 id: &a.id,
                 name: &a.name,
-                components: &a.components,
+                // Terrain grids are immutable. The host restores them from its scene.
+                components: a
+                    .components
+                    .iter()
+                    .filter(|c| c.name() != "Terrain")
+                    .collect(),
                 say: &self.motion[&a.id].say,
             })
             .collect();
@@ -259,8 +289,8 @@ impl Preview {
             wall_time: self.wall,
             paused: self.vm.is_paused(),
             keys: keys.clone(),
-            current_scene: self.project.scenes[0].name.clone(),
-            scene_names: vec![self.project.scenes[0].name.clone()],
+            current_scene: self.project.active_scene().name.clone(),
+            scene_names: self.project.scenes.iter().map(|s| s.name.clone()).collect(),
             ..Default::default()
         };
         if self.physics.is_some() {
@@ -347,8 +377,14 @@ impl Preview {
             self.vm.stop_all();
             return Err(TOO_BUSY.into());
         }
+        // Let the outgoing scene run its SceneEnded hats for one tick before the swap.
+        let switch = self.pending;
         for effect in effects {
             self.apply(effect);
+        }
+        if let Some(index) = switch {
+            self.enter_scene(index);
+            return Ok(());
         }
         if dt > 0. && !self.vm.is_paused() {
             self.advance(dt as f32);
@@ -356,7 +392,40 @@ impl Preview {
         Ok(())
     }
 
+    fn enter_scene(&mut self, index: usize) {
+        self.pending = None;
+        if let Some(authored) = self.original.take() {
+            self.project.scenes[self.scene_index] = authored;
+        }
+        self.scene_index = index;
+        self.environment_changed = true;
+        self.project.active_scene = self.project.scenes[index].id.clone();
+        self.original = Some(self.project.active_scene().clone());
+        self.vm.load_scene(&self.project);
+        self.motion = self
+            .project
+            .actors
+            .iter()
+            .map(|a| (a.id.clone(), Motion::default()))
+            .collect();
+        self.physics = self.project.world.mode.is_3d().then(Default::default);
+        self.vm.fire(Event::SceneStarted);
+    }
+
     fn apply(&mut self, effect: Effect) {
+        if surface::apply(&mut self.project, &effect) {
+            if !matches!(
+                effect,
+                Effect::SetCameraView { .. }
+                    | Effect::SetCameraFov { .. }
+                    | Effect::SetCameraPitch { .. }
+                    | Effect::SetEmissiveStrength { .. }
+                    | Effect::SetLightIntensity { .. }
+            ) {
+                self.environment_changed = true;
+            }
+            return;
+        }
         use Effect::*;
         let id = match &effect {
             Move { actor, .. }
@@ -380,6 +449,31 @@ impl Preview {
             | ApplyImpulse { actor, .. }
             | Glide { actor, .. }
             | StopTweens { actor } => actor,
+            SwitchScene { scene, .. } => {
+                if self.pending.is_none()
+                    && let Some(index) = self
+                        .project
+                        .scenes
+                        .iter()
+                        .position(|s| s.name.eq_ignore_ascii_case(scene.trim()))
+                    && index != self.scene_index
+                {
+                    self.pending = Some(index);
+                    self.vm.fire(Event::SceneEnded);
+                }
+                return;
+            }
+            PlayAnimation { actor, clip, .. } => {
+                if let Some(a) = self.project.actor_mut(actor)
+                    && let Some(mut visual @ Visual::Model { .. }) = a.visual().cloned()
+                {
+                    if let Visual::Model { animation, .. } = &mut visual {
+                        *animation = clip.clone();
+                    }
+                    a.components.set_visual(visual);
+                }
+                return;
+            }
             SetGravity { gravity } => {
                 self.project.world.gravity = *gravity;
                 return;
