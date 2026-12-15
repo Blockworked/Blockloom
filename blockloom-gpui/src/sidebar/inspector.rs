@@ -1,6 +1,8 @@
 //! Authored values follow the selected actor, even when the tree is filtered.
 #[cfg(not(target_arch = "wasm32"))]
 mod physics;
+#[cfg(not(target_arch = "wasm32"))]
+mod player;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
 use blockloom_core::scene::Placement;
@@ -184,6 +186,8 @@ pub struct Inspector {
     three_d: bool,
     #[cfg(not(target_arch = "wasm32"))]
     cards: std::collections::HashMap<String, physics::Card>,
+    #[cfg(not(target_arch = "wasm32"))]
+    setup: Option<player::Setup>,
 }
 
 const CAPTION: f64 = 84.;
@@ -276,6 +280,8 @@ impl Inspector {
             three_d,
             #[cfg(not(target_arch = "wasm32"))]
             cards: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            setup: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -310,7 +316,10 @@ impl Inspector {
         cx.notify();
         let previous = std::mem::replace(&mut self.selected, next);
         #[cfg(not(target_arch = "wasm32"))]
-        self.sync_physics(previous.as_ref(), cx);
+        {
+            self.sync_player(previous.as_ref(), cx);
+            self.sync_physics(previous.as_ref(), cx);
+        }
         let Some(actor) = &self.selected else { return };
         let same = previous.as_ref().filter(|old| old.id == actor.id);
         for (number, input) in self.rows.iter().flat_map(|row| &row.fields) {
@@ -470,7 +479,7 @@ impl Render for Inspector {
             );
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let body = self.physics_controls(body, cx);
+        let body = self.physics_controls(self.player_controls(body, cx), cx);
         panel.child(body)
     }
 }

@@ -1,6 +1,6 @@
 //! Physics edits replace a whole component. Keep the backend snapshot, including
 //! hidden axes and project-specific material data, until the next patch arrives.
-use super::{Command, Inspector, Kit, icon};
+use super::{Command, Inspector, Kit, icon, player::Kind};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::{PropertyForm, shown};
 use gpui::{prelude::*, *};
@@ -12,6 +12,7 @@ pub(super) enum Part {
     Body(Value),
     Rigidbody(Value),
     Collider(Value),
+    Player(Kind, Value),
 }
 
 impl Part {
@@ -20,12 +21,16 @@ impl Part {
             "Body" => Some(Self::Body(component["physics"].clone())),
             "Rigidbody" => Some(Self::Rigidbody(component["rigidbody"].clone())),
             "Collider" => Some(Self::Collider(component["collider"].clone())),
-            _ => None,
+            name => Kind::ALL
+                .into_iter()
+                .find(|k| k.tag() == name)
+                .map(|k| Self::Player(k, component[k.key()].clone())),
         }
     }
 
     fn key(&self) -> &str {
         match self {
+            Self::Player(kind, _) => kind.tag(),
             Self::Body(_) => "Body",
             Self::Rigidbody(_) => "Rigidbody",
             Self::Collider(c) => c["id"].as_str().unwrap_or_default(),
@@ -35,6 +40,7 @@ impl Part {
     pub(super) fn form(&self, three_d: bool) -> PropertyForm {
         let mut rows = Rows::default();
         match self {
+            Self::Player(kind, spec) => return kind.form(spec, three_d),
             Self::Body(body) => rows.legacy(body, three_d),
             Self::Rigidbody(body) => rows.rigidbody(body, three_d),
             Self::Collider(c) => rows.collider(c, three_d),
@@ -46,6 +52,7 @@ impl Part {
 
     pub(super) fn remove(&self, actor: &str) -> Command {
         match self {
+            Self::Player(kind, _) => kind.remove(actor),
             Self::Body(_) => (
                 "remove_actor_component",
                 json!({"actorId":actor, "name":"Body"}),
@@ -69,7 +76,10 @@ impl Part {
                     && shown(Some(v)) == shown(Some(&before[*k])))
         })?;
         let mut next = match self {
-            Self::Body(spec) | Self::Rigidbody(spec) | Self::Collider(spec) => spec.clone(),
+            Self::Body(spec)
+            | Self::Rigidbody(spec)
+            | Self::Collider(spec)
+            | Self::Player(_, spec) => spec.clone(),
         };
         let enabled = value.as_bool().unwrap_or(false);
         match path.as_str() {
@@ -122,6 +132,7 @@ impl Part {
             path => next[path] = value.clone(),
         }
         Some(match self {
+            Self::Player(kind, _) => Self::Player(*kind, next),
             Self::Body(_) => Self::Body(next),
             Self::Rigidbody(_) => Self::Rigidbody(next),
             Self::Collider(_) => Self::Collider(next),
@@ -130,6 +141,7 @@ impl Part {
 
     fn save(&self, actor: &str) -> Command {
         match self {
+            Self::Player(kind, next) => kind.save(actor, next),
             Self::Body(next) => (
                 "set_actor_component",
                 json!({"actorId":actor,"name":"Body",
@@ -570,7 +582,7 @@ impl Inspector {
                 key,
                 Card {
                     form,
-                    expanded: true,
+                    expanded: !matches!(component, Part::Player(..)),
                     _subscription: subscription,
                 },
             );
@@ -596,6 +608,7 @@ impl Inspector {
                 continue;
             };
             let label = match component {
+                Part::Player(kind, _) => kind.label().into(),
                 Part::Rigidbody(_) => {
                     rigidbody = true;
                     "Rigidbody".to_owned()
