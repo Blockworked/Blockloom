@@ -2,6 +2,61 @@
 use serde_json::{Value, json};
 use std::{ffi::OsString, path::PathBuf};
 
+pub(super) fn activate_from_hub(window: &gpui::Window) {
+    #[cfg(target_os = "linux")]
+    if switch_from_x11_hub(window).unwrap_or(false) {
+        return;
+    }
+    window.activate_window();
+}
+
+// GPUI's regular activation request can leave the editor behind its launcher
+// on X11. Only request a task switch while the Hub is still in front. Keep
+// normal activation policy if the user has moved on to another application.
+#[cfg(target_os = "linux")]
+fn switch_from_x11_hub(window: &gpui::Window) -> anyhow::Result<bool> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::{
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask},
+    };
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window)?.as_raw() else {
+        return Ok(false);
+    };
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let active = conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")?
+        .reply()?
+        .atom;
+    let foreground = conn
+        .get_property(false, root, active, AtomEnum::WINDOW, 0, 1)?
+        .reply()?;
+    let Some(hub) = foreground.value32().and_then(|mut ids| ids.next()) else {
+        return Ok(false);
+    };
+    let class = conn
+        .get_property(false, hub, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?
+        .reply()?;
+    if class.value != b"blockloom-hub\0blockloom-hub\0" {
+        return Ok(false);
+    }
+    let switch = ClientMessageEvent::new(
+        32,
+        handle.window.get(),
+        active,
+        [2, x11rb::CURRENT_TIME, hub, 0, 0],
+    );
+    conn.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        switch,
+    )?
+    .check()?;
+    Ok(true)
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Startup {
     Library,

@@ -143,7 +143,7 @@ impl Job {
                 (
                     Projects,
                     if result["opened"] == true {
-                        ""
+                        "Project created in Blockloom."
                     } else {
                         "The editor is still creating the project."
                     },
@@ -156,7 +156,7 @@ impl Job {
                 } else if store.project(&path)?["installation"].is_string()
                     || store.default_installation()?.is_some()
                 {
-                    store.launch(&path)?;
+                    return Ok((Projects, launch_editor(store, &path)?));
                 } else {
                     store.require_idle(&path)?;
                     start_editor(Some(&path))?;
@@ -182,8 +182,8 @@ impl Job {
                 )
             }
             Self::Launch(path) => {
-                store.launch(&path)?;
-                (Project(path), "Sent the project to its editor.")
+                let notice = launch_editor(store, &path)?;
+                (Project(path), notice)
             }
             Self::Focus(path) => {
                 let notice = focus_editor(store, &path)?;
@@ -237,9 +237,17 @@ impl Job {
     }
 }
 
+fn launch_editor(store: &Store, path: &Path) -> Result<&'static str> {
+    Ok(if store.launch(path)?["opened"] == true {
+        "Project opened in Blockloom."
+    } else {
+        "The editor is still opening the project."
+    })
+}
+
 fn focus_editor(store: &Store, path: &Path) -> Result<&'static str> {
     if store.focus(path)?["acknowledged"] == true {
-        Ok("")
+        Ok("Blockloom received the request. If it’s still in the background, switch to its window.")
     } else {
         Ok("The editor didn’t respond. Switch to its window to check the project.")
     }

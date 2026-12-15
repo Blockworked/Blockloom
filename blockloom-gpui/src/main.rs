@@ -100,7 +100,7 @@ impl Editor {
                 if editor
                     .update_in(cx, |this, window, cx| {
                         if reply.activate {
-                            window.activate_window();
+                            startup::activate_from_hub(window);
                         }
                         let on_dashboard = this.state["project"].is_null();
                         let mut refresh =
