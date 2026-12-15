@@ -1,5 +1,6 @@
 //! Actor and data actions, custom block definitions and canvas details.
 use crate::{Editor, backend::Command, edits::blocks};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     canvas::CanvasEvent,
     controls::{ControlEvent, StitchControl},
@@ -95,11 +96,11 @@ pub(super) enum Content {
 }
 
 impl Render for blocks::Details {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("block-details")
             .size_full()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .text_size(px(13.))
             .child(
                 div()

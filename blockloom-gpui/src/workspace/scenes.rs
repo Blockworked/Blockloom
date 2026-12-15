@@ -1,6 +1,7 @@
 //! Scene switching and editing share the backend's undoable scene commands.
 use super::{Editor, frame, tool};
 use crate::backend::Command;
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{ControlEvent, EditAction, StitchControl},
     label::{Elide, elide},
@@ -204,7 +205,7 @@ struct Form {
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -216,7 +217,7 @@ impl Render for Form {
                     .id("scene-message")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .list_scroll_y(window, cx)
                     .text_size(px(13.))
                     .text_color(self.color)
                     .child(self.message.clone()),

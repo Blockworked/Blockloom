@@ -506,7 +506,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let body = div()
             .size_full()
@@ -565,14 +565,18 @@ impl Render for Picker {
         }
         body.child(
             div().flex_1().min_h_0().overflow_hidden().child(
-                uniform_list(
-                    "editor-commands",
-                    self.results.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|i| this.row(i, cx)).collect()
-                    }),
+                blockstitch_gpui::list_scroll::vertical_list(
+                    uniform_list(
+                        "editor-commands",
+                        self.results.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            range.map(|i| this.row(i, cx)).collect()
+                        }),
+                    ),
+                    &self.scroll,
+                    window,
+                    cx,
                 )
-                .track_scroll(&self.scroll)
                 .size_full(),
             ),
         )

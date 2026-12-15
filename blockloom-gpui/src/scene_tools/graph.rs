@@ -10,6 +10,7 @@ use super::{Form, model::Sheet};
 use crate::frame;
 use blockloom_core::material::{GraphEffect, GraphNode as Node, ShaderGraph};
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -324,7 +325,7 @@ impl Form {
 }
 
 impl Form {
-    pub(super) fn graph_panel(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn graph_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let kit = &self.kit;
         let draft = &self.graph;
         let small = |text| {
@@ -465,7 +466,7 @@ impl Form {
                 .h(px(304.))
                 .flex_1()
                 .min_w(px(152.))
-                .overflow_y_scroll();
+                .list_scroll_y(window, cx);
             for (index, n) in graph.nodes.iter().enumerate() {
                 let hover = kit.c("hover");
                 let active = index == current;

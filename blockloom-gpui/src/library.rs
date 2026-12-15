@@ -2,6 +2,7 @@
 mod forms;
 
 use crate::{Editor, FONT_FAMILY, Kit, sidebar::icon};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{ControlEvent, EditAction, StitchControl},
     popups::{MenuEvent, StitchMenu},
@@ -696,12 +697,12 @@ impl Editor {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut rows = div()
-            .id("projects")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.library.scroll);
+        let mut rows = div().id("projects").flex_1().min_h_0().tracked_list_scroll(
+            window,
+            cx,
+            1.,
+            Some(self.library.scroll.clone()),
+        );
         let mut shown = entries.iter().filter(|e| matches(e, &term)).peekable();
         if entries.is_empty() {
             rows = rows
@@ -779,7 +780,7 @@ impl Editor {
                 )
             })
             .child(actions)
-            .children(self.crash_notice(cx))
+            .children(self.crash_notice(window, cx))
             .child(rows);
         page.children(self.library.menu.clone()).into_any_element()
     }

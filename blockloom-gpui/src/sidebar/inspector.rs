@@ -14,6 +14,7 @@ mod tiles;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
 use blockloom_core::scene::Placement;
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::Check;
 use blockstitch_view::property_form::shown;
 use gpui::{prelude::*, *};
@@ -374,7 +375,7 @@ impl Inspector {
 impl EventEmitter<Command> for Inspector {}
 
 impl Render for Inspector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let panel = div()
             .w(px(Self::WIDTH as f32))
@@ -433,14 +434,14 @@ impl Render for Inspector {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(components) = self.components.as_ref().filter(|p| p.open) {
-            return components.view(panel, self, cx);
+            return components.view(panel, self, window, cx);
         }
         let body = div()
             .id("inspector-fields")
             .track_focus(&self.focus)
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -472,7 +473,7 @@ impl Render for Inspector {
                 cx.stop_propagation();
             }));
         #[cfg(not(target_arch = "wasm32"))]
-        let body = self.tilemap_controls(body, cx);
+        let body = self.tilemap_controls(body, window, cx);
         let mut body = body;
         for row in &self.rows {
             if row.fields[0].0 == Layer && actor.render.is_none() {

@@ -143,6 +143,11 @@ Double-click the edge to restore the default width. Hover over a clipped
 block to see it immediately over the canvas. Its + and × buttons work
 across the edge. The rest of the preview leaves the canvas clickable.
 
+Scroll to pan the Code or Interface canvas. Hold Shift to pan horizontally
+or Ctrl to zoom around the pointer. A mouse wheel step moves the canvas
+by the same distance as a list. A touchpad can pan in both directions
+at once, including while dragging a block.
+
 Use Actors to hide or show the tree. Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the

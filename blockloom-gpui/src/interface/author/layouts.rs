@@ -1,6 +1,7 @@
 //! Reusable subtrees and saved interface documents.
 use super::*;
 use blockloom_core::assets::{self, AssetEntry, AssetKind};
+use blockstitch_gpui::list_scroll::ListScroll;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const FILE: &str = "Layout name";
@@ -246,7 +247,7 @@ impl Designer {
                     .id("saved-ui-layouts")
                     .flex_none()
                     .max_h(px(90.))
-                    .overflow_y_scroll();
+                    .list_scroll_y(window, cx);
                 for (index, file) in self.author.layouts.paths.iter().enumerate() {
                     let path = file.clone();
                     let hover = self.kit.c("hover");

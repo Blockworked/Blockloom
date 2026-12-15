@@ -7,6 +7,7 @@ mod model;
 mod tests;
 
 use crate::{Editor, dialogs::Content, frame};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
     popups::StitchDialog,
@@ -341,7 +342,7 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let dim = kit.c("textDim");
         let hover = kit.c("hover");
@@ -357,7 +358,7 @@ impl Render for Settings {
             .id(("settings-pages", self.query.len()))
             .min_h_0()
             .flex_1()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap_1();
@@ -413,7 +414,7 @@ impl Render for Settings {
             .min_w_0()
             .pl_4()
             .pr_1()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap_2();

@@ -5,6 +5,7 @@ mod author;
 mod fields;
 mod hierarchy;
 mod stage;
+use blockstitch_gpui::list_scroll::ListScroll;
 use hierarchy::{Action, Hierarchy};
 
 use crate::{Editor, sidebar::icon};
@@ -447,13 +448,13 @@ impl Designer {
         ]
     };
 
-    fn palette(&self, cx: &Context<Self>) -> Div {
+    fn palette(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut list = div()
             .id("widget-palette")
             .flex()
             .flex_col()
             .gap_1()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .min_h_0()
             .flex_1();
         let hover = self.kit.c("hover");
@@ -521,7 +522,7 @@ impl Designer {
                     .border_color(self.kit.c("borderSoft"))
                     .pt_2(),
             )
-            .child(self.hierarchy(cx))
+            .child(self.hierarchy(window, cx))
     }
 
     fn commands(&self, cx: &Context<Self>) -> Div {
@@ -682,7 +683,7 @@ impl Render for Designer {
         );
         center = center.child(self.stage(group.ok(), cx));
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(lanes) = self.timeline_lanes(cx) {
+        if let Some(lanes) = self.timeline_lanes(window, cx) {
             center = center.child(lanes);
         }
         if let Some(problem) = &self.problem {
@@ -700,7 +701,7 @@ impl Render for Designer {
             .flex()
             .text_size(px(12.))
             .on_key_down(cx.listener(Self::keys))
-            .child(self.palette(cx))
+            .child(self.palette(window, cx))
             .child(center)
             .child(inspector)
     }

@@ -2,6 +2,7 @@
 use super::{Assets, Command, Op, frame, size_label};
 use blockloom_core::assets::AssetKind;
 use blockloom_core::pipeline::{ImportRole, PipelineReport};
+use blockstitch_gpui::list_scroll::ListScroll;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 
@@ -72,7 +73,12 @@ impl Assets {
             }))
     }
 
-    pub(super) fn image_info(&self, index: usize, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn image_info(
+        &self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let entry = &self.entries[index];
         let kit = &self.kit;
         let width = f32::from(window.viewport_size().width);
@@ -87,7 +93,7 @@ impl Assets {
             .overflow_hidden();
         let mut info = div()
             .id(("asset-preview", index))
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex_1()
             .min_h_0()
             .min_w_0()

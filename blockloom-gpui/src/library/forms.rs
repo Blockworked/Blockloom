@@ -1,6 +1,7 @@
 use super::{Editor, Pick};
 use blockloom_core::{physics::sample, project::folder_name, scene::Mode};
 use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Check, Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -298,8 +299,8 @@ impl Editor {
     pub(super) fn render_form(
         &self,
         form: &Form,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let kit = &self.kit;
         let busy = matches!(form, Form::New(d) if d.busy);
@@ -314,7 +315,10 @@ impl Editor {
                     .when(busy, |b| b.opacity(0.4).tab_stop(false))
                     .on_click(cx.listener(|this, _, window, cx| this.cancel_form(window, cx))),
             );
-        let mut body = div().id("library-fields").overflow_y_scroll().min_h_0();
+        let mut body = div()
+            .id("library-fields")
+            .list_scroll_y(window, cx)
+            .min_h_0();
         let title = match form {
             Form::New(draft) => {
                 body = body.child(self.new_project_fields(draft, cx));
@@ -405,7 +409,7 @@ impl Editor {
                     .children(self.error.as_ref().map(|e| {
                         div()
                             .id("form-error")
-                            .overflow_y_scroll()
+                            .list_scroll_y(window, cx)
                             .max_h(px(65.))
                             .text_color(kit.c("danger"))
                             .child(e.clone())

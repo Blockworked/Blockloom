@@ -1,6 +1,7 @@
 use super::Work;
 use crate::{Editor, sidebar::icon};
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::json;
@@ -295,7 +296,7 @@ impl Editor {
         column
     }
 
-    fn device_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn device_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.devices;
         let kit = &self.kit;
         let muted = kit.c("textDim");
@@ -456,14 +457,14 @@ impl Editor {
             .w(px(286.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .border_r_1()
             .border_color(kit.c("borderSoft"))
             .bg(kit.c("panel"))
             .child(body)
     }
 
-    pub(crate) fn devices_view(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn devices_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let d = &self.devices;
         let kit = &self.kit;
         let muted = kit.c("textDim");
@@ -571,8 +572,7 @@ impl Editor {
                 .child(
                     div()
                         .id("device-log")
-                        .overflow_y_scroll()
-                        .track_scroll(&d.log_scroll)
+                        .tracked_list_scroll(window, cx, 1., Some(d.log_scroll.clone()))
                         .h(px(136.))
                         .px_3()
                         .text_size(px(11.))
@@ -591,7 +591,7 @@ impl Editor {
             .text_size(px(13.))
             .text_color(kit.c("text"))
             .bg(kit.c("window"))
-            .child(self.device_sidebar(cx))
+            .child(self.device_sidebar(window, cx))
             .child(screen)
             .into_any_element()
     }

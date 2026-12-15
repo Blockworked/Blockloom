@@ -43,6 +43,7 @@ use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
 use blockstitch_gpui::resize::SidebarWidth;
 use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{FONT_FAMILY, controls::Kit, load_fonts};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -595,7 +596,7 @@ impl Editor {
 const ERROR_HEIGHT: f64 = 40.;
 
 impl Editor {
-    fn error_row(&self, cx: &Context<Self>) -> Option<Div> {
+    fn error_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let error = self.error.as_ref()?;
         Some(
             div()
@@ -612,7 +613,7 @@ impl Editor {
                         .flex_1()
                         .min_w_0()
                         .max_h(px(36.))
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .child(error.clone()),
                 )
                 .child(
@@ -803,12 +804,12 @@ impl Render for Editor {
         }
         let page = if self.state.is_null() {
             root.child(frame::simple_header(&self.kit, self.moving.clone(), window))
-                .children(self.error_row(cx))
+                .children(self.error_row(window, cx))
                 .child("Loading projects…")
         } else if self.state["project"].is_null() {
             root.child(frame::simple_header(&self.kit, self.moving.clone(), window))
                 .when(!self.library.has_form(), |page| {
-                    page.children(self.error_row(cx))
+                    page.children(self.error_row(window, cx))
                 })
                 .child(div().flex_1().min_h_0().child(self.dashboard(window, cx)))
                 .children(self.modal.as_ref().map(|m| m.view.clone()))

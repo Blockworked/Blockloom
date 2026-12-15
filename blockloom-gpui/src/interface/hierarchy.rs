@@ -466,7 +466,7 @@ impl Designer {
             }))
     }
 
-    pub(super) fn hierarchy(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn hierarchy(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let hover = self.kit.c("hover");
         let count = self.hierarchy.visible.len();
         div()
@@ -514,14 +514,18 @@ impl Designer {
                     })
                     .when(count > 0, |s| {
                         s.child(
-                            uniform_list(
-                                "widget-rows",
-                                count,
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    range.map(|i| this.tree_row(i, cx)).collect()
-                                }),
+                            blockstitch_gpui::list_scroll::vertical_list(
+                                uniform_list(
+                                    "widget-rows",
+                                    count,
+                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                        range.map(|i| this.tree_row(i, cx)).collect()
+                                    }),
+                                ),
+                                &self.hierarchy.scroll,
+                                window,
+                                cx,
                             )
-                            .track_scroll(&self.hierarchy.scroll)
                             .size_full(),
                         )
                     }),

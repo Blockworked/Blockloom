@@ -4,6 +4,7 @@ use super::{Inspector, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;
 use blockloom_core::components::ActorComponent;
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use gpui::{prelude::*, *};
 use model::{GROUPS, Spec, available, checked, merge, title};
@@ -212,7 +213,13 @@ impl Inspector {
 }
 
 impl Panel {
-    pub(super) fn view(&self, panel: Div, inspector: &Inspector, cx: &Context<Inspector>) -> Div {
+    pub(super) fn view(
+        &self,
+        panel: Div,
+        inspector: &Inspector,
+        window: &mut Window,
+        cx: &mut Context<Inspector>,
+    ) -> Div {
         let kit = &inspector.kit;
         let mut list = div()
             .id("actor-components")
@@ -221,7 +228,7 @@ impl Panel {
             .flex_1()
             .min_h_0()
             .gap_1()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .text_size(px(12.));
         if let Some(detail) = &self.active {
             let tag = detail.tag;
@@ -258,7 +265,7 @@ impl Panel {
                 .id(tag)
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .list_scroll_y(window, cx)
                 .text_size(px(12.))
                 .child(detail.form.clone());
             if tag == "Persist" {

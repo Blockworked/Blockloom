@@ -4,6 +4,7 @@ use blockloom_core::ui::{
     ANIMATABLE_COLORS, ANIMATABLE_NUMBERS, UiAction, UiAnimation, UiDo, UiEase, UiEventKind, UiKey,
     UiKeyValue, UiLength, UiProp, UiPropertyEdit, UiTrack,
 };
+use blockstitch_gpui::list_scroll::ListScroll;
 use std::{cell::Cell, rc::Rc};
 
 const NAME: &str = "Animation name";
@@ -684,7 +685,11 @@ impl Designer {
         item.child(lane)
     }
 
-    pub(in crate::interface) fn timeline_lanes(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(in crate::interface) fn timeline_lanes(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         if self.author.panel != Panel::Timeline {
             return None;
         }
@@ -693,7 +698,7 @@ impl Designer {
         let mut lanes = div()
             .id("ui-animation-tracks")
             .max_h(px(122.))
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap_1();

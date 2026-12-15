@@ -1,6 +1,7 @@
 //! Docked output for both the code editor and the native game surface.
 use crate::{Editor, sidebar};
 use blockstitch_gpui::controls::{ControlEvent, Kit, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -334,7 +335,7 @@ impl Render for RunLog {
                         .id("log-message")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .px_3()
                         .font_family("monospace")
                         .child(text),
@@ -408,14 +409,18 @@ impl Render for RunLog {
                 })
         } else {
             body.child(
-                uniform_list(
-                    "run-log",
-                    self.lines.visible.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|i| this.row(i, cx)).collect()
-                    }),
+                blockstitch_gpui::list_scroll::vertical_list(
+                    uniform_list(
+                        "run-log",
+                        self.lines.visible.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            range.map(|i| this.row(i, cx)).collect()
+                        }),
+                    ),
+                    &self.scroll,
+                    window,
+                    cx,
                 )
-                .track_scroll(&self.scroll)
                 .size_full(),
             )
         };

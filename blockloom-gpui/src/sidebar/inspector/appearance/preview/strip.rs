@@ -29,9 +29,8 @@ impl Strip {
         first..(first + SLOTS).min(count)
     }
 
-    fn scroll(&mut self, count: usize, delta: ScrollDelta) -> bool {
+    fn scroll(&mut self, count: usize, p: Point<Pixels>) -> bool {
         let limit = count.saturating_sub(SLOTS);
-        let p = delta.pixel_delta(px(SIDE + GAP));
         let (x, y) = (f32::from(p.x), f32::from(p.y));
         let distance = -if x.abs() > y.abs() { x } else { y };
         if distance == 0.
@@ -44,11 +43,7 @@ impl Strip {
         if distance.signum() != self.wheel.signum() {
             self.wheel = 0.;
         }
-        self.wheel += if delta.precise() {
-            distance / (SIDE + GAP)
-        } else {
-            distance.signum()
-        };
+        self.wheel += distance / (SIDE + GAP);
         let steps = self.wheel.trunc();
         self.wheel -= steps;
         self.first = self.first.saturating_add_signed(steps as isize).min(limit);
@@ -298,7 +293,12 @@ impl Picture {
         view.child(self.scrollbar(cx))
             .on_scroll(cx.listener(move |p, event: &ScrollEvent, _, cx| {
                 let first = p.strip.first;
-                if p.strip.scroll(count, event.delta) {
+                let pixels = blockstitch_gpui::scroll::scroll_pixels(
+                    event,
+                    (SIDE + GAP) / 3.,
+                    cx.compositor_name(),
+                );
+                if p.strip.scroll(count, pixels) {
                     if p.strip.first != first {
                         p.select(p.frame, cx);
                     }
@@ -321,7 +321,7 @@ impl Picture {
 mod tests {
     use super::{SLOTS, Strip, Thumb, WIDTH, geometry};
     use blockloom_core::animation::{AnimationClip, SheetRange};
-    use gpui::{ScrollDelta, point, px};
+    use gpui::{point, px};
 
     #[test]
     fn selection_and_playback_follow_the_visible_window_without_reverting_scroll() {
@@ -344,19 +344,18 @@ mod tests {
     #[test]
     fn precise_wheel_accumulates_and_hands_off_to_the_inspector_at_each_end() {
         let mut strip = Strip::default();
-        let pixels = |x, y| ScrollDelta::Pixels(point(px(x), px(y)));
-        let notch = |y| ScrollDelta::Lines(point(0., y));
-        assert!(!strip.scroll(6, notch(3.)));
+        let pixels = |x, y| point(px(x), px(y));
+        assert!(!strip.scroll(6, pixels(0., 52.)));
         assert!(strip.scroll(6, pixels(-30., 4.)));
         assert_eq!(strip.first, 0);
         assert!(strip.scroll(6, pixels(-26., 0.)));
         assert_eq!(strip.first, 1);
-        assert!(strip.scroll(6, notch(-3.)));
+        assert!(strip.scroll(6, pixels(0., -52.)));
         assert_eq!(strip.first, 2);
         assert!(!strip.scroll(6, pixels(0., -52.)));
         assert!(strip.scroll(6, pixels(0., 500.)));
         assert_eq!(strip.first, 0);
-        assert!(!strip.scroll(4, notch(-1.)));
+        assert!(!strip.scroll(4, pixels(0., -12.)));
     }
 
     #[test]

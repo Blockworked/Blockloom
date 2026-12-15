@@ -1,5 +1,6 @@
 //! Ask about the exact files shown in the library. A later report gets its own choice.
 use super::{Editor, crash, frame};
+use blockstitch_gpui::list_scroll::ListScroll;
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
 
@@ -87,7 +88,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn crash_notice(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn crash_notice(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let count = self.reports.paths.len();
         if count == 0 {
             return None;
@@ -141,7 +142,7 @@ impl Editor {
                         div()
                             .id("crash-error")
                             .max_h(px(52.))
-                            .overflow_y_scroll()
+                            .list_scroll_y(window, cx)
                             .text_color(kit.c("danger"))
                             .child(e.clone()),
                     )

@@ -48,6 +48,7 @@ impl Row {
 
 #[derive(Default)]
 pub(super) struct Imports {
+    scroll: UniformListScrollHandle,
     rows: Vec<Row>,
     confirm: Option<usize>,
     summary: String,
@@ -158,7 +159,12 @@ impl Assets {
             })
     }
 
-    pub(super) fn import_view(&self, imports: &Imports, cx: &Context<Self>) -> Div {
+    pub(super) fn import_view(
+        &self,
+        imports: &Imports,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let kit = &self.kit;
         let mut body = div().flex().flex_col().flex_1().min_h_0();
         if self.busy() {
@@ -239,12 +245,17 @@ impl Assets {
             );
         }
         body.child(
-            uniform_list(
-                "plugin-imports",
-                imports.rows.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|i| this.import_row(i, cx)).collect()
-                }),
+            blockstitch_gpui::list_scroll::vertical_list(
+                uniform_list(
+                    "plugin-imports",
+                    imports.rows.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|i| this.import_row(i, cx)).collect()
+                    }),
+                ),
+                &imports.scroll,
+                window,
+                cx,
             )
             .min_h_0()
             .flex_1(),

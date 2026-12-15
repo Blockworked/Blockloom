@@ -1,4 +1,5 @@
 use super::*;
+use blockstitch_gpui::list_scroll::ListScroll;
 
 fn row() -> Div {
     div().flex().flex_none().items_center().gap_2()
@@ -64,7 +65,7 @@ impl Settings {
             )
     }
 
-    fn android(&self, cx: &Context<Self>) -> Div {
+    fn android(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = div()
             .w_full()
             .flex()
@@ -129,7 +130,7 @@ impl Settings {
                         .id("sdk-license")
                         .h(px(148.))
                         .flex_none()
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .bg(self.kit.c("field"))
                         .p_2()
                         .rounded(px(6.))
@@ -204,7 +205,7 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut tabs = row();
         for (page, label) in [(Page::General, "General"), (Page::Android, "Android")] {
             tabs = tabs.child(self.choice(label, self.page == page).on_click(cx.listener(
@@ -222,7 +223,7 @@ impl Render for Settings {
         }
         let page = match self.page {
             Page::General => self.general(cx),
-            Page::Android => self.android(cx),
+            Page::Android => self.android(window, cx),
         };
         div()
             .size_full()
@@ -240,7 +241,7 @@ impl Render for Settings {
                     })
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .list_scroll_y(window, cx)
                     .child(page),
             )
             .when(!self.error.is_empty(), |s| {
@@ -248,7 +249,7 @@ impl Render for Settings {
                     div()
                         .id("settings-error")
                         .max_h(px(80.))
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .text_size(px(12.))
                         .text_color(self.kit.c("danger"))
                         .child(self.error.clone()),

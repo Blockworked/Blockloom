@@ -5,6 +5,7 @@ use crate::{
     run_log,
     workspace::tool,
 };
+use blockstitch_gpui::list_scroll::ListScroll;
 
 // Reserve room for the tray and panel insets, and the gap between columns.
 fn paired_width(width: f64, panel: Option<&Value>) -> Option<f64> {
@@ -304,7 +305,7 @@ impl Plugins {
         }
     }
 
-    pub(super) fn dock_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn dock_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let width = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
         let available = self.form_width(width);
         let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
@@ -406,7 +407,7 @@ impl Plugins {
                         .id(("docked-panel", self.panels.selected))
                         .min_h_0()
                         .flex_1()
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .child(body),
                 ),
             )

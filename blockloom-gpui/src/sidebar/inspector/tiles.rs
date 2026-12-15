@@ -413,7 +413,8 @@ impl Inspector {
     pub(super) fn tilemap_controls(
         &self,
         mut body: Stateful<Div>,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let Some(panel) = &self.tiles else {
             return body;
@@ -512,7 +513,7 @@ impl Inspector {
                     ),
             );
         }
-        self.tile_entries(body, panel, cx).child(
+        self.tile_entries(body, panel, window, cx).child(
             div()
                 .flex_none()
                 .border_t_1()

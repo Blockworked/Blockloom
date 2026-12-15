@@ -12,6 +12,7 @@ mod terrain;
 mod tests;
 
 use crate::{Editor, dialogs::Content, frame};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
     popups::StitchDialog,
@@ -385,7 +386,7 @@ impl Form {
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let mut tabs = div()
             .id("scene-sections")
@@ -395,7 +396,7 @@ impl Render for Form {
             .pr_2()
             .border_r_1()
             .border_color(kit.c("borderSoft"))
-            .overflow_y_scroll();
+            .list_scroll_y(window, cx);
         for (i, page) in self.sheet.pages.iter().enumerate() {
             let hover = kit.c("hover");
             tabs = tabs.child(
@@ -422,7 +423,7 @@ impl Render for Form {
             .min_w_0()
             .pl_4()
             .pr_1()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap_2()
@@ -515,7 +516,7 @@ impl Render for Form {
             body = body.child(self.shader_tools(cx));
         }
         if page.name == graph::TITLE {
-            body = body.child(self.graph_panel(cx));
+            body = body.child(self.graph_panel(window, cx));
         }
         if !page.actions.is_empty() {
             let mut buttons = div().flex_none().flex().flex_wrap().gap_2();
@@ -560,7 +561,7 @@ impl Render for Form {
                             div()
                                 .id("scene-tool-error")
                                 .max_h(px(64.))
-                                .overflow_y_scroll()
+                                .list_scroll_y(window, cx)
                                 .text_color(kit.c("danger"))
                                 .child(self.error.clone()),
                         )

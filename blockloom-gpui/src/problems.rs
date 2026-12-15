@@ -1,6 +1,7 @@
 //! Project diagnostics in backend order, with project-relative file actions.
 use crate::{frame, run_log};
 use blockstitch_gpui::controls::Kit;
+use blockstitch_gpui::list_scroll::ListScroll;
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::rc::Rc;
@@ -206,7 +207,7 @@ impl Render for Problems {
         let body = if let Some(error) = &self.error {
             body.id("problems-error")
                 .px_3()
-                .overflow_y_scroll()
+                .list_scroll_y(window, cx)
                 .text_color(kit.c("danger"))
                 .child(error.clone())
                 .into_any_element()

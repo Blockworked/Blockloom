@@ -662,7 +662,7 @@ impl Actors {
 }
 
 impl Render for Actors {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let mut panel = div()
             .flex()
@@ -706,14 +706,18 @@ impl Render for Actors {
                         ))
                     }))
                     .child(
-                        uniform_list(
-                            "actors",
-                            self.visible.len(),
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                range.map(|idx| this.row(idx, cx)).collect()
-                            }),
+                        blockstitch_gpui::list_scroll::vertical_list(
+                            uniform_list(
+                                "actors",
+                                self.visible.len(),
+                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                    range.map(|idx| this.row(idx, cx)).collect()
+                                }),
+                            ),
+                            &self.scroll,
+                            window,
+                            cx,
                         )
-                        .track_scroll(&self.scroll)
                         .size_full(),
                     ),
             );

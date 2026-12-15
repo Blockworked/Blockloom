@@ -4,6 +4,7 @@ use crate::assets::{
     Drag,
     references::{accepts, files},
 };
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::property_form::{PropertyEdit, StitchPropertyForm};
 use blockstitch_view::{
     controls::Slider,
@@ -548,7 +549,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(active) = &self.active else {
             return div().absolute();
         };
@@ -625,7 +626,7 @@ impl Render for Picker {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .list_scroll_y(window, cx)
                 .gap_1();
             let old = hex(query.trim()).unwrap_or(&active.value);
             let mut presets = div().flex().flex_none().flex_wrap().gap_1();
@@ -691,14 +692,18 @@ impl Render for Picker {
         } else {
             panel = panel.child(
                 div().flex_1().min_h_0().child(
-                    uniform_list(
-                        "plugin-values",
-                        active.matches.len(),
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|i| this.row(i, cx)).collect()
-                        }),
+                    blockstitch_gpui::list_scroll::vertical_list(
+                        uniform_list(
+                            "plugin-values",
+                            active.matches.len(),
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|i| this.row(i, cx)).collect()
+                            }),
+                        ),
+                        &active.scroll,
+                        window,
+                        cx,
                     )
-                    .track_scroll(&active.scroll)
                     .size_full(),
                 ),
             );

@@ -111,6 +111,7 @@ pub(super) fn patch(map: &mut Tilemap, value: &Value) -> Result<(), String> {
 }
 
 pub(super) struct Catalog {
+    scroll: UniformListScrollHandle,
     animations: Value,
     regions: Value,
     picked: Option<i32>,
@@ -124,6 +125,7 @@ fn count(map: &Value) -> u64 {
 impl Catalog {
     pub(super) fn new(map: &Value) -> Self {
         Self {
+            scroll: Default::default(),
             animations: map["animations"].clone(),
             regions: map["regions"].clone(),
             picked: None,
@@ -429,7 +431,8 @@ impl Inspector {
         &self,
         mut body: Stateful<Div>,
         panel: &Panel,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let kit = &self.kit;
         let dim = kit.c("textDim");
@@ -449,12 +452,17 @@ impl Inspector {
             let len = panel.entries.entries(false).len() + panel.entries.entries(true).len();
             if len != 0 {
                 body = body.child(
-                    uniform_list(
-                        "tile-entries",
-                        len,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|idx| this.tile_row(idx, cx)).collect()
-                        }),
+                    blockstitch_gpui::list_scroll::vertical_list(
+                        uniform_list(
+                            "tile-entries",
+                            len,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range.map(|idx| this.tile_row(idx, cx)).collect()
+                            }),
+                        ),
+                        &panel.entries.scroll,
+                        window,
+                        cx,
                     )
                     .flex_none()
                     .w_full()

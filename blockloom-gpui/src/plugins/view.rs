@@ -1,4 +1,5 @@
 use super::*;
+use blockstitch_gpui::list_scroll::ListScroll;
 
 pub(super) fn heading(value: impl Into<SharedString>) -> Div {
     div()
@@ -385,7 +386,7 @@ impl Render for Plugins {
                         .id(id)
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .child(body),
                 ),
             )

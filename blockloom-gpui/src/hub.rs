@@ -4,6 +4,7 @@ mod operations;
 
 use crate::{Launcher, frame};
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use operations::{Job, Screen};
@@ -690,7 +691,7 @@ impl Launcher {
                         .text_color(self.kit.c(tone))
                         .id(tone)
                         .max_h(px(90.))
-                        .overflow_y_scroll()
+                        .list_scroll_y(window, cx)
                         .child(message.clone()),
                 );
             }
@@ -709,10 +710,9 @@ impl Launcher {
         page.child(
             div()
                 .id("hub-content")
-                .overflow_y_scroll()
+                .tracked_list_scroll(window, cx, 1., Some(self.hub.scroll.clone()))
                 .flex_1()
                 .min_h_0()
-                .track_scroll(&self.hub.scroll)
                 .p_6()
                 .child(body),
         )

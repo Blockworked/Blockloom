@@ -2,6 +2,7 @@
 use super::{Designer, UiAnchor, UiEdit, UiKind, UiTheme, UiWidget, title};
 use blockloom_core::ui::{UiAction, UiDo, UiEventKind, UiPropertyEdit, UiScale};
 use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
@@ -313,7 +314,6 @@ impl Designer {
     ) -> Stateful<Div> {
         let mut panel = div()
             .id("ui-properties")
-            .track_scroll(&self.inspector_scroll)
             .flex()
             .flex_col()
             .flex_none()
@@ -321,7 +321,7 @@ impl Designer {
             .p(px(10.))
             .gap_1p5()
             .h_full()
-            .overflow_y_scroll()
+            .tracked_list_scroll(window, cx, 1., Some(self.inspector_scroll.clone()))
             .bg(self.kit.c("panel"));
         let Some(w) = self.selected() else {
             panel = panel.child(title("Interface theme"));

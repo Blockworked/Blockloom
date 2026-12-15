@@ -3,6 +3,7 @@ mod layouts;
 mod timeline;
 use super::{Designer, Interface, UiDocument, UiEdit, UiWidget, title};
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Combo, Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -203,7 +204,7 @@ impl Designer {
             .p(px(10.))
             .gap_1p5()
             .text_size(px(12.))
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .bg(self.kit.c("panel"));
         Some(if self.author.panel == Panel::Timeline {
             self.timeline_controls(panel, window, cx)

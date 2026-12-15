@@ -987,20 +987,24 @@ impl Render for Assets {
                 })
         } else {
             body.child(
-                uniform_list(
-                    "asset-rows",
-                    self.entries.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        this.thumbnails.load_visible(
-                            &this.entries,
-                            this.selected_image,
-                            range.clone(),
-                            cx,
-                        );
-                        range.map(|i| this.row(i, cx)).collect()
-                    }),
+                blockstitch_gpui::list_scroll::vertical_list(
+                    uniform_list(
+                        "asset-rows",
+                        self.entries.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            this.thumbnails.load_visible(
+                                &this.entries,
+                                this.selected_image,
+                                range.clone(),
+                                cx,
+                            );
+                            range.map(|i| this.row(i, cx)).collect()
+                        }),
+                    ),
+                    &self.scroll,
+                    window,
+                    cx,
                 )
-                .track_scroll(&self.scroll)
                 .size_full(),
             )
         };
@@ -1037,7 +1041,7 @@ impl Render for Assets {
                 }
             }))
             .when_some(self.imports.as_ref(), |panel, imports| {
-                panel.child(self.import_view(imports, cx))
+                panel.child(self.import_view(imports, window, cx))
             })
             .when(self.imports.is_none(), |panel| {
                 panel.child(self.toolbar(window, cx))

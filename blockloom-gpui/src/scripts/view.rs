@@ -1,4 +1,5 @@
 use super::*;
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::measure::TextMeasure;
 const FONT: f64 = 13.;
 fn row() -> Div {
@@ -286,7 +287,7 @@ impl Scripts {
             )
     }
 
-    fn results(&self, cx: &Context<Self>) -> Div {
+    fn results(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut body = div().w_full().flex_none().text_size(px(12.));
         let kit = &self.kit;
         if !self.suggestions.is_empty() {
@@ -320,7 +321,7 @@ impl Scripts {
             let mut list = div()
                 .id("script-diagnostics")
                 .max_h(px(96.))
-                .overflow_y_scroll();
+                .list_scroll_y(window, cx);
             for (i, item) in self.diagnostics.iter().enumerate() {
                 let (line, column) = (item.line as usize, item.column as usize);
                 list = list.child(
@@ -490,7 +491,7 @@ impl Render for Scripts {
                     .id("script-tabs")
                     .max_h(px(80.))
                     .flex_none()
-                    .overflow_y_scroll()
+                    .list_scroll_y(window, cx)
                     .when(!locked, |r| r.child(self.toolbar(cx)))
                     .when(locked, |r| r.child(self.path().to_owned())),
             );
@@ -518,7 +519,7 @@ impl Render for Scripts {
                 )
                 .when(!locked, |body| body.children(self.search_bar(cx)))
                 .child(self.code(cx))
-                .child(self.results(cx));
+                .child(self.results(window, cx));
         } else {
             let message = if self.target.paths.is_empty() {
                 if self.target.running {
@@ -537,7 +538,7 @@ impl Render for Scripts {
                     .id("script-message")
                     .flex_none()
                     .max_h(px(75.))
-                    .overflow_y_scroll()
+                    .list_scroll_y(window, cx)
                     .text_size(px(12.))
                     .text_color(kit.c(if !self.error.is_empty() {
                         "danger"

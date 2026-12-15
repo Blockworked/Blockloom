@@ -3,6 +3,7 @@
 use super::{Editor, Panels, Tool};
 use crate::plugins::picker;
 use blockloom_protocol::{PluginOverlayView, PluginToolView};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
@@ -235,7 +236,7 @@ impl Editor {
         });
     }
 
-    pub(super) fn plugin_tools_bar(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn plugin_tools_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let tools = &self.workspace.scene.plugins;
         let kit = &self.kit;
         let hover = kit.c("hover");
@@ -349,7 +350,7 @@ impl Editor {
                         div()
                             .id("scene-plugin-options")
                             .max_h(px(118.))
-                            .overflow_y_scroll()
+                            .list_scroll_y(window, cx)
                             .child(editor.form.clone()),
                     )
                     .child(editor.picker.clone());

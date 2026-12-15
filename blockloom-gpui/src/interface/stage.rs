@@ -73,14 +73,24 @@ impl Viewport {
     fn scroll(
         &mut self,
         ev: &ScrollEvent,
+        compositor: &str,
         center: Point<Pixels>,
         fit: f32,
         drag: Option<&mut Drag>,
     ) {
-        let delta = ev.delta.pixel_delta(px(40.));
+        let delta = blockstitch_gpui::scroll::scroll_pixels(
+            ev,
+            blockstitch_gpui::scroll::LINE_HEIGHT,
+            compositor,
+        );
         if ev.modifiers.control || ev.modifiers.platform {
             let old = self.zoom.unwrap_or(fit);
-            let next = (old * (f32::from(delta.y) * 0.0045).exp()).clamp(0.1, 8.);
+            let step = if ev.delta.precise() {
+                20.
+            } else {
+                blockstitch_gpui::scroll::LINE_HEIGHT * 3.
+            };
+            let next = (old * 1.12f32.powf(f32::from(delta.y) / step)).clamp(0.1, 8.);
             let ratio = next / old;
             self.zoom = Some(next);
             self.pan = self.pan + (ev.position - center) * (1. - ratio);
@@ -561,7 +571,8 @@ impl Designer {
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let center = this.frame.get().origin
                     + point(px((w / 2. - left) * fit), px((h / 2. - top) * fit));
-                this.viewport.scroll(ev, center, fit, this.drag.as_mut());
+                this.viewport
+                    .scroll(ev, cx.compositor_name(), center, fit, this.drag.as_mut());
                 cx.stop_propagation();
                 cx.notify();
             }))
@@ -704,6 +715,27 @@ mod tests {
     }
 
     #[test]
+    fn interface_uses_the_same_wheel_and_touchpad_units_as_code() {
+        let mut viewport = super::Viewport::default();
+        let center = point(px(120.), px(60.));
+        let mut event = gpui::ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+            source: gpui::ScrollSource::Pointer,
+            ..Default::default()
+        };
+        viewport.scroll(&event, "Wayland", center, 1., None);
+        assert_eq!(viewport.pan, point(px(0.), px(-72.)));
+        event.delta = gpui::ScrollDelta::Pixels(point(px(1.5), px(3.75)));
+        viewport.scroll(&event, "Wayland", center, 1., None);
+        assert_eq!(viewport.pan, point(px(0.5), px(-70.75)));
+        event.modifiers.control = true;
+        event.delta = gpui::ScrollDelta::Lines(point(0., 3.));
+        viewport.scroll(&event, "X11", center, 1., None);
+        assert_eq!(viewport.zoom, Some(1.12));
+    }
+
+    #[test]
     fn zoom_at_pointer_preserves_active_resize_and_scrolling_adjusts_its_origin() {
         let mut widget = UiWidget::default();
         widget.element.size = [60., 120.];
@@ -729,7 +761,7 @@ mod tests {
             ..Default::default()
         };
         scroll.modifiers.control = true;
-        viewport.scroll(&scroll, center, 0.5, Some(&mut drag));
+        viewport.scroll(&scroll, "", center, 0.5, Some(&mut drag));
         assert_eq!(before, drag.change(&widget));
         let error = (scroll.position - center) * (drag.scale / 0.5) + viewport.pan + center
             - scroll.position;
@@ -737,7 +769,7 @@ mod tests {
         scroll.modifiers.control = false;
         scroll.modifiers.shift = true;
         let start = drag.start;
-        viewport.scroll(&scroll, center, 0.5, Some(&mut drag));
+        viewport.scroll(&scroll, "", center, 0.5, Some(&mut drag));
         assert_eq!(drag.start, start + point(px(55.), px(0.)));
     }
 

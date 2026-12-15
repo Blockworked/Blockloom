@@ -6,6 +6,7 @@ mod scenes;
 mod tiles;
 
 use crate::{Editor, frame, sidebar};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{Kit, StitchControl},
     resize::SidebarWidth,
@@ -810,7 +811,7 @@ impl Editor {
         )
     }
 
-    fn game_pane(&self, layout: &Panels, cx: &Context<Self>) -> Div {
+    fn game_pane(&self, layout: &Panels, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pane = div()
             .flex_1()
             .min_w_0()
@@ -836,9 +837,9 @@ impl Editor {
                 .w_full()
                 .flex_none()
                 .max_h(relative(0.55))
-                .overflow_y_scroll()
+                .list_scroll_y(window, cx)
                 .when(options, |bar| bar.child(self.diagnostics_bar(cx)))
-                .when(editing, |bar| bar.child(self.plugin_tools_bar(cx)))
+                .when(editing, |bar| bar.child(self.plugin_tools_bar(window, cx)))
                 .when(self.brush_active(), |bar| bar.child(self.brush_bar(cx)))
                 .when(self.tiles_active(), |bar| {
                     bar.child(self.tiles_bar(layout.game, cx))
@@ -909,7 +910,7 @@ impl Editor {
                     }
                 }
                 if self.workspace.game_shown() {
-                    panes = panes.child(self.game_pane(layout, cx));
+                    panes = panes.child(self.game_pane(layout, window, cx));
                 }
                 panes.into_any_element()
             }
@@ -954,7 +955,7 @@ impl Editor {
             .flex_col()
             .child(self.header(window, cx))
             .child(self.tabs(layout, cx))
-            .children(self.error_row(cx))
+            .children(self.error_row(window, cx))
             .child(row);
         if let Some(popup) = &self.workspace.scene_popup {
             page = page.child(popup.view());

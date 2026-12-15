@@ -2,6 +2,7 @@
 use crate::{Editor, backend::Command, frame};
 use blockloom_core::{android, build::TargetStatus, script};
 use blockstitch_gpui::controls::{ControlEvent, Kit, StitchControl};
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Check, Combo, Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -476,7 +477,7 @@ impl BuildForm {
 }
 
 impl Render for BuildForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let note = |text: String| {
             div()
@@ -490,7 +491,7 @@ impl Render for BuildForm {
             .id("build-fields")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .list_scroll_y(window, cx)
             .flex()
             .flex_col()
             .gap_2();

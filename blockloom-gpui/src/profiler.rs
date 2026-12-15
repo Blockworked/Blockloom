@@ -342,14 +342,18 @@ impl Render for Profiler {
                 })
         } else {
             body.child(
-                uniform_list(
-                    "profiler-rows",
-                    self.metrics.rows.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                        range.map(|index| this.row(index)).collect()
-                    }),
+                blockstitch_gpui::list_scroll::vertical_list(
+                    uniform_list(
+                        "profiler-rows",
+                        self.metrics.rows.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                            range.map(|index| this.row(index)).collect()
+                        }),
+                    ),
+                    &self.scroll,
+                    window,
+                    cx,
                 )
-                .track_scroll(&self.scroll)
                 .size_full(),
             )
         };
