@@ -318,6 +318,10 @@ pub struct Actors {
 impl EventEmitter<Command> for Actors {}
 
 impl Actors {
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
         let size = Some((width - 16., 28.));
         if self.search.read(cx).size != size {

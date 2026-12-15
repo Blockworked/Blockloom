@@ -59,10 +59,13 @@ pub(crate) fn next_message(s: &mut AppState) -> Option<String> {
         }
     };
     let first = publisher.fields.is_empty();
+    // Live log events bypass this snapshot. A clear can return to the last
+    // published empty array even though the window now has lines.
+    let log_changed = publisher.fields.get("log_total") != Some(&s.log_total.to_string());
     let mut set = Map::new();
     for (key, value) in fields {
         let text = value.to_string();
-        if first || publisher.fields.get(&key) != Some(&text) {
+        if first || (key == "log" && log_changed) || publisher.fields.get(&key) != Some(&text) {
             publisher.fields.insert(key.clone(), text);
             set.insert(key, value);
         }

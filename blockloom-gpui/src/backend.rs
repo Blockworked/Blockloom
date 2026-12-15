@@ -63,8 +63,8 @@ pub fn start(
     let worker = std::thread::spawn(move || {
         let (publish, incoming) = mpsc::channel();
         let handle = AppHandle::new(move |event| {
-            if let Event::State(message) = event {
-                let _ = publish.send(message);
+            if matches!(event, Event::State(_) | Event::Log(_)) {
+                let _ = publish.send(event);
             }
         })
         .with_offscreen_preview();
@@ -87,8 +87,13 @@ pub fn start(
         loop {
             // The publisher emits under the backend lock. Decode here so callbacks
             // stay short and the UI never reparses the entire project after a drag.
-            for json in incoming.try_iter() {
-                match serde_json::from_str(&json) {
+            for event in incoming.try_iter() {
+                let decoded = match event {
+                    Event::State(json) => serde_json::from_str(&json),
+                    Event::Log(json) => serde_json::from_str(&json).map(Message::Log),
+                    _ => continue,
+                };
+                match decoded {
                     Ok(message) => messages.push(message),
                     Err(e) => error = Some(e.to_string()),
                 }

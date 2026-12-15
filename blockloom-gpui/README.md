@@ -31,7 +31,8 @@ across the edge. The rest of the preview leaves the canvas clickable.
 Use Actors to hide or show the tree. Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the
-top level. The selection controls rename, duplicate or delete an actor.
+top level. Right-click an actor to rename, duplicate, hide, show or
+delete it, move it to the top level or save it as a prefab.
 Expand the inspector to edit its transform, visibility and 2D draw layer.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
@@ -61,9 +62,16 @@ Use `./run-game.sh --build-only` to stage both without opening a window.
 It leaves the system installation alone. Use an absolute project path if
 passing one on the command line.
 
-Choose Game to open the current scene. Play runs the scripts. Click the
-picture to give it keyboard focus. Pause, step, resume or stop from the
+Choose Game to open the current scene. Play (F5) starts the scripts
+directly from Code or Game. Click the picture to give it keyboard focus.
+Pause, step, resume or stop from the
 toolbar. Close game ends the runtime and returns to the block editor.
+
+Open Run log (Ctrl + backtick) in either view. Filter by type or search
+by actor or message. Click a line to read or copy the full message.
+Pause log freezes the display while the game continues. Resume log
+shows the latest output. Run tests (Ctrl+F5) opens the log and runs
+the project's tests.
 
 On Wayland and X11, the Game view fits Bevy's shared Vulkan buffers to
 the available space. The picture stays at 960 x 720 as you resize the
@@ -87,6 +95,7 @@ works with this stream on Wayland and X11. See the
 After staging the debug binaries, run `tests/game_view.sh wayland` or
 `tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
 fallback. The test opens a temporary project in a private KWin session,
-checks keyboard and pointer input, closes and reopens Game, then checks
-the palette background with and without the actor tree. The script lists
+checks keyboard and pointer input, closes and reopens Game, and copies
+speech and test results from the Run log. It also checks the palette
+background with and without the actor tree. The script lists
 the required tools and prints the directory containing the captures.

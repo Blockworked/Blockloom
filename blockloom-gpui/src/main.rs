@@ -13,6 +13,7 @@ mod ring {
     pub type Route = ();
 }
 mod palette;
+mod run_log;
 mod shortcuts;
 mod sidebar;
 mod stream;
@@ -42,6 +43,7 @@ struct Editor {
     library: library::Library,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
+    run_log: Option<Entity<run_log::RunLog>>,
     dirty: updates::Dirty,
     editor_3d: bool,
     registry: Option<Rc<blockstitch_view::rows::Registry>>,
@@ -115,11 +117,23 @@ impl Editor {
                 if editor
                     .update_in(cx, |this, window, cx| {
                         let on_dashboard = this.state["project"].is_null();
+                        let mut refresh =
+                            reply.error.is_some() || this.can_paste != reply.can_paste;
                         for message in reply.messages {
+                            refresh |= !matches!(message, updates::Message::Log(_));
                             this.dirty.apply(&mut this.state, message);
+                        }
+                        if std::mem::take(&mut this.dirty.log)
+                            && let Some(log) = &this.run_log
+                        {
+                            log.update(cx, |log, cx| log.sync(&this.state, cx));
+                        }
+                        if !refresh {
+                            return;
                         }
                         if on_dashboard != this.state["project"].is_null() {
                             this.library = Default::default();
+                            this.run_log = None;
                             this.focus.focus(window, cx);
                         }
                         if let Some(error) = reply.error {
@@ -155,6 +169,7 @@ impl Editor {
             library: Default::default(),
             route,
             game: None,
+            run_log: None,
             dirty: Default::default(),
             editor_3d: false,
             registry: None,
@@ -361,13 +376,23 @@ impl Editor {
             self.dashboard_key(event, window, cx);
             return;
         }
-        if self.modal.is_some() || cx.has_active_drag() {
+        if self.modal.is_some()
+            || cx.has_active_drag()
+            || (self.sidebar_open
+                && self.game.is_none()
+                && self
+                    .actors
+                    .as_ref()
+                    .is_some_and(|actors| actors.read(cx).menu_open()))
+        {
             return;
         }
         let Some(cmd) = shortcuts::action(&self.shortcuts, &event.keystroke) else {
             return;
         };
         match cmd {
+            "editor.runLog" if !event.is_held => self.toggle_log(window, cx),
+            "run_tests" if !event.is_held => self.run_tests(window, cx),
             "editor.showCode" if self.game.is_some() => {
                 self.close_game(window, cx);
                 self.request("close_runtime", json!({}), cx);
@@ -376,11 +401,7 @@ impl Editor {
             "stop_project" if self.state["running"] == true => self.request(cmd, json!({}), cx),
             "step_project" if self.state["paused"] == true => self.request(cmd, json!({}), cx),
             "run_project" if self.state["running"] != true && !event.is_held => {
-                self.open_game(window, cx);
-                if let Some(game) = &self.game {
-                    game.read(cx).focus.clone().focus(window, cx);
-                    self.request(cmd, json!({}), cx);
-                }
+                self.play(window, cx)
             }
             _ if self.game.is_some() => return,
             "editor.showGame" => self.open_game(window, cx),
@@ -390,6 +411,14 @@ impl Editor {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_game(window, cx);
+        if let Some(game) = &self.game {
+            game.read(cx).focus.clone().focus(window, cx);
+            self.request("run_project", json!({}), cx);
+        }
     }
 
     fn close_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -412,10 +441,24 @@ impl Editor {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(project["name"].as_str().unwrap_or_default().to_owned()),
             );
+        bar = bar.child(
+            self.button("Run log")
+                .when(self.run_log.is_some(), |s| s.text_color(kit.c("accent")))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_log(window, cx))),
+        );
+        let play = || {
+            self.button("Play")
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(sidebar::icon(kit, "play"))
+                .on_click(cx.listener(|this, _, window, cx| this.play(window, cx)))
+        };
         if let Some(game) = &self.game {
             if let Some(hint) = game.read(cx).hint {
                 bar = bar.child(div().text_sm().child(hint));
@@ -434,14 +477,7 @@ impl Editor {
                     ))
                     .child(self.action("Stop", "stop_project", json!({}), cx));
             } else if self.state["runtime_open"] == true {
-                bar = bar.child(self.button("Play").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        if let Some(game) = &this.game {
-                            game.read(cx).focus.clone().focus(window, cx);
-                        }
-                        this.request("run_project", json!({}), cx);
-                    },
-                )));
+                bar = bar.child(play());
             } else {
                 bar = bar.child(self.action("Retry", "show_game", json!({}), cx));
             }
@@ -459,7 +495,7 @@ impl Editor {
                 .child(bar)
                 .child(div().flex_1().min_h_0().child(game.clone()));
         }
-        bar = bar.child(
+        bar = bar.child(play()).child(
             self.button("Actors")
                 .flex()
                 .items_center()
@@ -550,6 +586,9 @@ impl Render for Editor {
             self.editor = None;
             self.actors = None;
             self.dirty = updates::Dirty::all();
+            if self.run_log.take().is_some() {
+                self.toggle_log(window, cx);
+            }
         }
         // Leave canvas edits pending while Game is open. A frame or a pointer
         // lock change must not re-sync the actor panel or the hidden editor.
@@ -638,7 +677,12 @@ impl Render for Editor {
         if self.game.is_none()
             && let Some((_, editor)) = &self.editor
         {
-            let height = (f64::from(size.height) - 47.).max(1.);
+            let log_height = if self.run_log.is_some() {
+                run_log::height(window)
+            } else {
+                0.
+            };
+            let height = (f64::from(size.height) - 47. - log_height).max(1.);
             let panel_width = layout.palette;
             let editor = editor.read(cx);
             let palette = editor.palette.clone();
@@ -686,8 +730,15 @@ impl Render for Editor {
         } else if self.state["project"].is_null() {
             root.child(self.dashboard(window, cx))
         } else {
-            root.child(self.project(&layout, cx))
-                .children(self.modal.as_ref().map(|m| m.view.clone()))
+            root.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.project(&layout, cx)),
+            )
+            .children(self.run_log.clone())
+            .children(self.modal.as_ref().map(|m| m.view.clone()))
         }
     }
 }

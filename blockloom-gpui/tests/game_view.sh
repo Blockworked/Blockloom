@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # After ./run-game.sh --build-only, run tests/game_view.sh x11|wayland [mjpeg].
-# Requires KWin, Spectacle, Pillow, numpy, xdotool and Blockwork's fake-input.
+# Requires KWin, Spectacle, Pillow, numpy, xdotool, wl-paste and Blockwork's fake-input.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 platform=${1:-x11}
@@ -50,6 +50,19 @@ for trigger, steps in [({"type":"WhenKeyPressed","key":"space"},160), ({"type":"
     stack["instructions"][0]["kind"] = trigger
     stack["instructions"][1]["kind"]["steps"]["value"] = steps
     ball["strands"].append(stack)
+test = copy.deepcopy(ball["strands"][0])
+test["id"] = uuid.uuid4().hex
+test["y"] += len(ball["strands"]) * 165
+for block in test["instructions"]:
+    block["id"] = uuid.uuid4().hex
+test["instructions"][0]["kind"] = {"type":"WhenTestRuns","name":"Ball ready"}
+test["instructions"][1]["kind"] = {"type":"Verb","verb":"pass_test","args":[]}
+ball["strands"].append(test)
+start = ball["strands"][0]["instructions"]
+say = copy.deepcopy(start[-1])
+say["id"] = uuid.uuid4().hex
+say["kind"] = {"type":"Say","text":{"kind":"Text","value":"Game started"}}
+start.append(say)
 path.write_text(json.dumps(scene))
 PY
 cat >session <<'INNER'
@@ -100,6 +113,19 @@ if [[ $platform == x11 ]]; then
 fi
 "$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 900 key 63
 at_ball reopened 836
+# Verify the text forwarded by the integrated simulation and the test runner
+# through the editor's own Copy button, using only this session's clipboard.
+copy_first_line() {
+    "$input" click 500 795 wait 300 click 1330 765 wait 300
+    timeout 3 wl-paste --no-newline
+}
+"$input" press 29 key 41 release 29 wait 600
+spectacle --background --nonotify --fullscreen --output "$out/run-log.png"
+[[ $(copy_first_line) == "Game started" ]] || { echo "Missing Say output" >&2; exit 1; }
+"$input" click 266 765 wait 250 click 1301 765 wait 400 press 29 key 63 release 29 wait 1200
+spectacle --background --nonotify --fullscreen --output "$out/play-test.png"
+[[ $(copy_first_line) == 'Passed "Ball ready" in '* ]] || { echo "Missing test result" >&2; exit 1; }
+"$input" press 29 key 41 release 29 wait 400
 "$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 800
 spectacle --background --nonotify --fullscreen --output "$out/closed.png"
 "$input" click 1175 206 wait 400 move 915 480 wait 200

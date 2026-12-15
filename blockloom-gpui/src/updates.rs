@@ -9,6 +9,13 @@ use std::collections::HashMap;
 pub enum Message {
     Full(Value),
     Patch(Patch),
+    Log(Log),
+}
+
+#[derive(Deserialize)]
+pub struct Log {
+    total: u64,
+    lines: Vec<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -38,6 +45,7 @@ pub struct Dirty {
     pub canvas: bool,
     pub actors: bool,
     pub game: bool,
+    pub log: bool,
 }
 
 impl Dirty {
@@ -46,6 +54,7 @@ impl Dirty {
             canvas: true,
             actors: true,
             game: true,
+            log: true,
         }
     }
 
@@ -56,12 +65,19 @@ impl Dirty {
                 *self = Self::all();
                 return;
             }
+            Message::Log(log) => {
+                state["log"] = Value::Array(log.lines);
+                state["log_total"] = log.total.into();
+                self.log = true;
+                return;
+            }
             Message::Patch(patch) => patch,
         };
         for (key, value) in patch.set {
             match key.as_str() {
                 "project" => *self = Self::all(),
                 "selected_actor" => self.canvas = true,
+                "log" => self.log = true,
                 "preview_port" | "running" | "pointer_locked" => self.game = true,
                 _ => {}
             }
@@ -147,6 +163,22 @@ impl Dirty {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_log_and_clear_do_not_interrupt_the_editor_or_game() {
+        let mut state = json!({"log":[],"log_total":0});
+        let mut dirty = Dirty::default();
+        let live = serde_json::from_value(json!({"total":2,"lines":[{"id":1,"count":2}]})).unwrap();
+        dirty.apply(&mut state, Message::Log(live));
+        assert_eq!(state["log"][0]["count"], 2);
+        assert!(dirty.log && !dirty.canvas && !dirty.actors && !dirty.game);
+        dirty.log = false;
+        let clear = serde_json::from_value(json!({"patch":{"set":{"log":[]}}})).unwrap();
+        dirty.apply(&mut state, clear);
+        assert_eq!(state["log"], json!([]));
+        assert_eq!(state["log_total"], 2);
+        assert!(dirty.log && !dirty.canvas && !dirty.actors && !dirty.game);
+    }
 
     #[test]
     fn only_canvas_inputs_interrupt_an_edit() {

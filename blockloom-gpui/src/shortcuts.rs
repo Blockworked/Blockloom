@@ -14,6 +14,8 @@ pub fn bindings(overrides: &keymap::Overrides) -> Shortcuts {
                 | "redo"
                 | "close_project"
                 | "run_project"
+                | "run_tests"
+                | "editor.runLog"
                 | "stop_project"
                 | "step_project"
                 | "editor.showCode"
@@ -65,6 +67,8 @@ mod tests {
             ("undo".into(), vec!["Ctrl+U".into()]),
             ("redo".into(), vec![]),
         ]));
+        assert_eq!(map.get("ctrl+`"), Some(&"editor.runLog"));
+        assert_eq!(map.get("ctrl+f5"), Some(&"run_tests"));
         assert_eq!(map.get("ctrl+u"), Some(&"undo"));
         assert!(!map.contains_key("ctrl+z") && !map.contains_key("ctrl+y"));
         assert_eq!(
