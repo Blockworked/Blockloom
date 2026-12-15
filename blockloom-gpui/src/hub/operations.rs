@@ -1,0 +1,237 @@
+//! Hub transactions run off the UI thread. Reload from disk after each change.
+use blockloom_hub_state::{Hub as Store, Result};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Default, Clone, Debug, PartialEq)]
+pub(super) enum Screen {
+    #[default]
+    Projects,
+    Project(PathBuf),
+    Installations,
+    Editor(String),
+    Releases,
+}
+
+impl Screen {
+    pub fn load(&self, store: &Store) -> Result<Value> {
+        Ok(match self {
+            Self::Projects => Value::Null,
+            Self::Project(path) => json!({
+                "project": store.project(path)?,
+                "active": store.project_owner(path).is_some(),
+                "editors": store.installations()?,
+                "backups": store.backups(path)?,
+            }),
+            Self::Installations => json!(store.installations()?),
+            Self::Editor(id) => {
+                let editor = store.installation(id, false)?;
+                let pending = if editor["kind"] == "dev"
+                    && store
+                        .candidate_path(id)?
+                        .join(blockloom_hub_state::installs::MANIFEST)
+                        .is_file()
+                {
+                    Some(store.dev_options(id)?)
+                } else {
+                    None
+                };
+                json!({
+                    "editor": editor, "usage": store.installation_usage(id)?,
+                    "modules": store.modules(Some(id))?["modules"],
+                    "path": store.slot(id)?, "pending": pending,
+                })
+            }
+            Self::Releases => store.check_releases(None)?,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Job {
+    Show(Screen),
+    Bind(PathBuf, String),
+    Backup(PathBuf),
+    Restore(PathBuf, String),
+    Launch(PathBuf),
+    Focus(PathBuf),
+    Import(PathBuf),
+    Register(PathBuf),
+    Download(String, String),
+    AddModule(String, String),
+    Build(String),
+    InstallBuild(String, String),
+    Remove(String),
+}
+
+impl Job {
+    pub fn progress(&self) -> &'static str {
+        match self {
+            Self::Show(Screen::Releases) => "Checking releases…",
+            Self::Show(_) => "Loading…",
+            Self::Bind(..) => "Backing up and changing editor…",
+            Self::Backup(_) => "Backing up project…",
+            Self::Restore(..) => "Saving a backup and restoring the project…",
+            Self::Launch(_) | Self::Focus(_) => "Opening editor…",
+            Self::Register(_) => "Adding repository…",
+            Self::Import(_) | Self::InstallBuild(..) => "Installing editor…",
+            Self::Download(..) => "Downloading and installing the release…",
+            Self::AddModule(..) => "Installing module…",
+            Self::Build(_) => "Building the development editor…",
+            Self::Remove(_) => "Removing installation…",
+        }
+    }
+
+    pub fn execute(self, store: &Store) -> Result<(Screen, &'static str)> {
+        use Screen::*;
+        Ok(match self {
+            Self::Show(page) => (page, ""),
+            Self::Bind(path, id) => {
+                store.bind(&path, &id, true)?;
+                (
+                    Project(path),
+                    "Editor changed. The previous project is in Backups.",
+                )
+            }
+            Self::Backup(path) => {
+                store.backup_project(&path)?;
+                (Project(path), "Project backed up.")
+            }
+            Self::Restore(path, name) => {
+                store.restore_backup(&path, &name)?;
+                (
+                    Project(path),
+                    "Project restored. The previous files are in Backups.",
+                )
+            }
+            Self::Launch(path) => {
+                store.launch(&path)?;
+                (Project(path), "Sent the project to its editor.")
+            }
+            Self::Focus(path) => {
+                store.focus(&path)?;
+                (Project(path), "Switched to the running editor.")
+            }
+            Self::Import(path) => {
+                store.install(&path, &[], false)?;
+                (Installations, "Release imported.")
+            }
+            Self::Register(path) => {
+                store.add_dev(&path)?;
+                (Installations, "Development repository added.")
+            }
+            Self::Download(version, digest) => {
+                store.download_release(&version, &[], false, Some(&digest))?;
+                (Installations, "Release installed.")
+            }
+            Self::AddModule(id, module) => {
+                if module == "android-rust-targets" {
+                    store.add_tools(&id, &[], true)?;
+                } else {
+                    store.add_tools(&id, &[module], false)?;
+                }
+                (Editor(id), "Module installed.")
+            }
+            Self::Build(id) => {
+                store.prepare_dev(&id, Some(2))?;
+                (Editor(id), "Build prepared. Install it when you are ready.")
+            }
+            Self::InstallBuild(id, build) => {
+                let editor = store.installation(&id, false)?;
+                let tools = &editor["tools"];
+                let selected = blockloom_hub_state::installs::OPTIONAL_TOOLS
+                    .iter()
+                    .filter(|name| tools.get(**name).is_some())
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>();
+                store.install_dev(
+                    &id,
+                    &selected,
+                    tools.get("android-rust-targets").is_some(),
+                    Some(&build),
+                )?;
+                (Editor(id), "Development editor installed.")
+            }
+            Self::Remove(id) => {
+                store.uninstall(&id)?;
+                (Installations, "Installation removed.")
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn assigning_an_editor_snapshots_the_project_and_protects_the_installation() {
+        use blockloom_hub_state::installs::{MANIFEST, exe, host_target};
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            Some(temp.path().join("Hub")),
+            Some(temp.path().join("projects.json")),
+        );
+        let path = temp.path().join("Demo");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("project.blockloom"),
+            r#"{"name":"Demo","world":{"mode":"TwoD"}}"#,
+        )
+        .unwrap();
+        store.remember(&path).unwrap();
+        let id = "release-1.2.3";
+        let slot = store.slot(id).unwrap();
+        let rust = slot.join("tools/rust");
+        fs::create_dir_all(rust.join("bin")).unwrap();
+        fs::create_dir_all(rust.join("lib/rustlib").join(host_target()).join("lib")).unwrap();
+        for name in ["rustc", "cargo"] {
+            fs::write(rust.join("bin").join(exe(name)), "").unwrap();
+        }
+        for name in ["blockloom", "blockloom-runtime"] {
+            fs::write(slot.join(exe(name)), "").unwrap();
+        }
+        let manifest = json!({"id":id,"kind":"release","target":host_target(),
+            "status":"ready","version":"1.2.3","tools":{"rust":{"channel":"1.100.0"}}});
+        fs::write(slot.join(MANIFEST), manifest.to_string()).unwrap();
+        let (screen, _) = Job::Bind(path, id.into()).execute(&store).unwrap();
+        let data = screen.load(&store).unwrap();
+        assert_eq!(data["project"]["installation"], id);
+        assert_eq!(data["backups"].as_array().unwrap().len(), 1);
+        let editor = Screen::Editor(id.into()).load(&store).unwrap();
+        assert_eq!(editor["usage"]["bound"], json!(["Demo"]));
+        assert!(Job::Remove(id.into()).execute(&store).is_err());
+        assert!(slot.exists());
+    }
+
+    #[test]
+    fn project_details_follow_backup_and_restore_and_keep_a_safety_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            Some(temp.path().join("Hub")),
+            Some(temp.path().join("projects.json")),
+        );
+        let path = temp.path().join("New game");
+        fs::create_dir_all(&path).unwrap();
+        let project = json!({"name":"Demo","scenes":[{"id":"main","path":"main.blockscene",
+            "mode":"ThreeD"}],"active_scene":"main"});
+        fs::write(path.join("project.blockloom"), project.to_string()).unwrap();
+        let scene = path.join("main.blockscene");
+        fs::write(&scene, "original").unwrap();
+        let (page, _) = Job::Backup(path.clone()).execute(&store).unwrap();
+        let data = page.load(&store).unwrap();
+        assert_eq!(data["project"]["name"], "Demo");
+        let name = data["backups"][0]["name"].as_str().unwrap().to_owned();
+        fs::write(&scene, "modified").unwrap();
+        Job::Restore(path, name).execute(&store).unwrap();
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "original");
+        assert_eq!(
+            page.load(&store).unwrap()["backups"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}

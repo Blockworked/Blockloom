@@ -187,7 +187,10 @@ impl Editor {
     }
 
     fn refresh_library(&self) {
-        if self.state["project"].is_null() && self.library.opening.is_none() {
+        if self.state["project"].is_null()
+            && self.library.opening.is_none()
+            && self.hub.projects_visible()
+        {
             let _ = self.commands.send(("refresh_library", json!({})));
         }
     }
@@ -428,6 +431,12 @@ impl Editor {
     ) {
         let items = vec![
             MenuItem {
+                text: "Editor and backups…".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            MenuItem::separator(),
+            MenuItem {
                 text: "Remove from list".into(),
                 enabled: true,
                 ..Default::default()
@@ -456,9 +465,14 @@ impl Editor {
                 this.focus.focus(window, cx);
                 match event {
                     MenuEvent::Triggered(0) => {
+                        if let Some(path) = entry["path"].as_str() {
+                            this.manage_project(path, cx);
+                        }
+                    }
+                    MenuEvent::Triggered(2) => {
                         this.request("forget_project", json!({"path": entry["path"]}), cx)
                     }
-                    MenuEvent::Triggered(2) => this.confirm_delete(&entry, window, cx),
+                    MenuEvent::Triggered(4) => this.confirm_delete(&entry, window, cx),
                     _ => {}
                 }
                 cx.notify();
@@ -469,7 +483,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn library_button(&self, label: &'static str, primary: bool) -> Stateful<Div> {
+    pub(super) fn library_button(&self, label: &'static str, primary: bool) -> Stateful<Div> {
         let kit = &self.kit;
         let hover = kit.c(if primary { "accentHover" } else { "hover" });
         let accent = kit.c("accent");
@@ -683,29 +697,6 @@ impl Editor {
                 )
                 .children(shown.map(|e| self.project_row(e, now, cx)));
         }
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Blockloom"),
-                    )
-                    .child(
-                        div()
-                            .text_color(kit.c("textDim"))
-                            .child("Build a game out of blocks."),
-                    ),
-            )
-            .child(
-                div()
-                    .text_color(kit.c("textDim"))
-                    .child(env!("CARGO_PKG_VERSION")),
-            );
         let actions = div()
             .flex()
             .flex_wrap()
@@ -728,14 +719,12 @@ impl Editor {
             .child(div().flex_1())
             .children(self.library.search.clone());
         let page = div()
-            .tab_group()
             .flex()
             .flex_col()
             .gap_3()
             .size_full()
             .p_6()
             .text_size(px(13.))
-            .child(header)
             .when(self.state["runtime_available"] != true, |page| {
                 let note = "Game runtime missing: launch the preview with run-game.sh to use Play.";
                 page.child(
