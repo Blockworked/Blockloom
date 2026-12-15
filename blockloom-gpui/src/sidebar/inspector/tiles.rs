@@ -1,5 +1,7 @@
 //! Tile settings travel as one changed field. Resolve the map on the worker
 //! after queued paint strokes, never from the inspector's earlier snapshot.
+mod entries;
+
 use super::{Command, Inspector, icon};
 use blockloom_app::Backend;
 use blockloom_core::{assets, material::Tilemap};
@@ -121,6 +123,7 @@ fn patch(map: &mut Tilemap, field: &str, value: &Value) -> Result<(), String> {
                 u64::from(map.sheet_columns) * u64::from(map.sheet_rows),
             )?;
         }
+        "tile_entry" => entries::patch(map, value)?,
         "remove_set" => map
             .autotiles
             .retain(|s| value.as_str() != Some(s.name.as_str())),
@@ -223,6 +226,7 @@ pub(super) struct Panel {
     scope: Value,
     values: Value,
     sets: Vec<String>,
+    entries: entries::Catalog,
     expanded: bool,
     form: Entity<StitchPropertyForm>,
     _edited: Subscription,
@@ -290,6 +294,9 @@ impl Inspector {
             .filter_map(|s| s["name"].as_str().map(str::to_owned))
             .collect();
         if let Some(panel) = self.tiles.as_mut().filter(|p| p.scope == scope) {
+            if panel.entries.sync(map, &panel.values) {
+                cx.notify();
+            }
             if panel.values != values {
                 panel.values = values.clone();
                 let mut next = fields(values);
@@ -340,6 +347,7 @@ impl Inspector {
             scope,
             values,
             sets,
+            entries: entries::Catalog::new(map),
             expanded: true,
             form,
             _edited: edited,
@@ -504,7 +512,7 @@ impl Inspector {
                     ),
             );
         }
-        body.child(
+        self.tile_entries(body, panel, cx).child(
             div()
                 .flex_none()
                 .border_t_1()
@@ -616,6 +624,35 @@ mod tests {
         assert_eq!(current().autotiles[0].rules.len(), 47);
         settings("tile_width", json!(15)).unwrap();
         assert_eq!(current().tile_size, [15., 24.]);
+        assert_eq!(current().autotiles.len(), 1);
+        // Replace an imported animation and mark its base as a region. Each
+        // Apply and deletion must stay a separate step on the same Look.
+        let edit = |before: &Value, after: &Value| {
+            settings("tile_entry", json!({"before":before,"after":after}))
+        };
+        let imported = json!({"Animation":map.animations[0]});
+        let clip = json!({"Animation":{"tile":5,"frames":[5,1,1,7],"fps":2.5}});
+        let region = json!({"Region":{"tile":5,"kind":"Water"}});
+        let ladder = json!({"Region":{"tile":0,"kind":"Ladder"}});
+        edit(&imported, &clip).unwrap();
+        assert_eq!(current().animation_base(7), 5);
+        assert_eq!(current().shown_tile(5, 1.21), 7);
+        edit(&Value::Null, &region).unwrap();
+        assert_eq!(current().region_of(5).unwrap().name(), "Water");
+        edit(&region, &ladder).unwrap();
+        assert_eq!(current().region_of(0).unwrap().name(), "Ladder");
+        assert!(current().region_of(5).is_none());
+        edit(&ladder, &Value::Null).unwrap();
+        edit(&clip, &Value::Null).unwrap();
+        assert!(current().animations.is_empty() && current().regions.is_empty());
+        run("undo", json!({}));
+        assert_eq!(current().animations[0].frames, [5, 1, 1, 7]);
+        assert!(current().regions.is_empty());
+        run("undo", json!({}));
+        assert_eq!(current().region_of(0).unwrap().name(), "Ladder");
+        run("redo", json!({}));
+        assert!(current().regions.is_empty());
+        assert_eq!(current().tile_at(1, 2), Some(5));
         assert_eq!(current().autotiles.len(), 1);
         settings("remove_set", json!("Cliff")).unwrap();
         assert!(current().autotiles.is_empty());
