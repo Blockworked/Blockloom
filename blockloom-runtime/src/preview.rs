@@ -662,8 +662,59 @@ fn type_preview_text(
     }
 }
 
+#[derive(Resource)]
+pub(crate) struct PreviewTarget(Handle<Image>);
+
+/// Render to an image when the host owns the only window. Hidden window
+/// surfaces can disappear from the renderer or stay mapped on Wayland.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn run_offscreen(mode: blockloom_core::scene::Mode, engine: crate::engine::Engine) {
+    use bevy::{app::ScheduleRunnerPlugin, window::ExitCondition};
+    use blockloom_protocol::GAME_SIZE;
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(crate::asset_plugin())
+            .disable::<bevy::winit::WinitPlugin>(),
+    )
+    .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+        1.0 / 60.0,
+    )));
+    crate::add_world(&mut app, mode, engine);
+    let mut image = Image::new_target_texture(
+        GAME_SIZE.0,
+        GAME_SIZE.1,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        None,
+    );
+    image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    app.insert_resource(PreviewTarget(target))
+        .add_systems(Update, aim_preview.after(crate::world::rebuild_world));
+    app.run();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn aim_preview(
+    target: Res<PreviewTarget>,
+    mut cameras: Query<&mut bevy::camera::RenderTarget, With<crate::world::WorldCamera>>,
+) {
+    use bevy::camera::RenderTarget;
+    for mut current in &mut cameras {
+        if !matches!(&*current,RenderTarget::Image(image) if image.handle == target.0) {
+            *current = RenderTarget::from(target.0.clone());
+        }
+    }
+}
+
 /// Captures after layout, so geometry is frozen with the screenshot request.
 pub fn capture_preview_frame(
+    target: Option<Res<PreviewTarget>>,
     mut state: ResMut<PreviewState>,
     design: Res<crate::ui_design::DesignSession>,
     mut commands: Commands,
@@ -676,7 +727,12 @@ pub fn capture_preview_frame(
     state.next_capture = Instant::now() + CAPTURE_INTERVAL;
     commands
         .spawn((
-            bevy::render::view::window::screenshot::Screenshot::primary_window(),
+            target.map_or_else(
+                bevy::render::view::window::screenshot::Screenshot::primary_window,
+                |target| {
+                    bevy::render::view::window::screenshot::Screenshot::image(target.0.clone())
+                },
+            ),
             CaptureLayout(design.last.clone()),
         ))
         .observe(on_screenshot);

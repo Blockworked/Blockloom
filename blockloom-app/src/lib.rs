@@ -43,14 +43,22 @@ pub enum Event {
 /// editor forwards them to QML.
 #[derive(Clone)]
 pub struct AppHandle {
+    offscreen_preview: bool,
     sink: Arc<dyn Fn(Event) + Send + Sync>,
 }
 
 impl AppHandle {
     pub fn new(sink: impl Fn(Event) + Send + Sync + 'static) -> Self {
         Self {
+            offscreen_preview: false,
             sink: Arc::new(sink),
         }
+    }
+
+    /// The host displays the preview stream and owns the only OS window.
+    pub fn with_offscreen_preview(mut self) -> Self {
+        self.offscreen_preview = true;
+        self
     }
 
     /// Sends the window what changed since its last message. Call it under

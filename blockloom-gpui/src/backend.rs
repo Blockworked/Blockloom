@@ -6,7 +6,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub type Command = (&'static str, Value);
@@ -24,6 +24,11 @@ pub(crate) fn dispatch(
     mut args: Value,
 ) -> Result<(), String> {
     match name {
+        "show_game" => {
+            backend.dispatch("set_preview_headless", json!({"headless":true}))?;
+            backend.dispatch("set_preview_enabled", json!({"enabled":true}))?;
+            backend.dispatch("open_world", json!({}))?;
+        }
         "copy_instructions" | "cut_instruction" | "cut_strand" => {
             let fragment = backend.dispatch("copy_instructions", args.clone())?;
             *copied = Some(fragment);
@@ -59,13 +64,17 @@ pub fn start() -> (
     let worker = std::thread::spawn(move || {
         let changed = Arc::new(AtomicBool::new(true));
         let flag = changed.clone();
-        let backend = Backend::start(AppHandle::new(move |event| {
-            if matches!(event, Event::State(_)) {
-                flag.store(true, Ordering::Release);
-            }
-        }));
+        let backend = Backend::start(
+            AppHandle::new(move |event| {
+                if matches!(event, Event::State(_)) {
+                    flag.store(true, Ordering::Release);
+                }
+            })
+            .with_offscreen_preview(),
+        );
         let mut error = None;
         let mut copied = None;
+        let mut last_sync = Instant::now();
         loop {
             if changed.swap(false, Ordering::AcqRel) || error.is_some() {
                 let state = backend
@@ -82,16 +91,19 @@ pub fn start() -> (
                     break;
                 }
             }
-            match jobs.recv_timeout(Duration::from_secs(3)) {
+            if last_sync.elapsed() >= Duration::from_secs(3) {
+                let _ = backend.dispatch("sync_status", json!({}));
+                last_sync = Instant::now();
+            }
+            match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok((name, args)) => {
                     error = dispatch(&backend, &mut copied, name, args).err();
-                    changed.store(true, Ordering::Release);
+                    if name != "preview_input" {
+                        changed.store(true, Ordering::Release);
+                    }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // Refresh the project lock and follow saves from other editors.
-                    let _ = backend.dispatch("sync_status", json!({}));
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
         backend.shutdown();

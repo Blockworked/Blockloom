@@ -29,6 +29,20 @@ or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
 The Rust vocabulary supplies instruction fields and 3D restrictions.
 The preview omits plugin blocks and data creation dialogs.
 
-Full menus, inspectors, custom pickers and the embedded
-Game view are still pending. See the [Game view study](../docs/architecture/gpui-game-view.md)
-for the rendering experiments.
+## Game view on Linux
+
+Run `./run-game.sh` from this directory to build the matching debug runtime
+and editor. The script links the runtime beside the preview executable.
+Use `./run-game.sh --build-only` to stage both without opening a window.
+It leaves the system installation alone. Use an absolute project path if
+passing one on the command line.
+
+Choose Game to open the current scene. Play runs the scripts. Click the
+picture to give it keyboard focus. Pause, step, resume or stop from the
+toolbar. Close game ends the runtime and returns to the block editor.
+
+The child process draws to a 960 x 720 Bevy image. GPUI fits its MJPEG
+stream to the available space. The capture interval is 66 ms, so expect
+at most about 15 fps even when the simulation runs faster. This is a
+functional preview. Direct GPU sharing, raw pointer locking and touch
+input remain open. See the [Game view study](../docs/architecture/gpui-game-view.md).

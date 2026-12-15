@@ -1,14 +1,19 @@
 # A Linux Game view in GPUI
 
-Start with the existing child preview to prove composition and input. Then
-measure embedded SDR readback before deciding whether to maintain a GPUI
-renderer extension. Stock GPUI can paint decoded images. It has no Linux
-element API for sampling Blockloom's exported GPU images.
+The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a child
+process with `--offscreen-preview`. The windowed approach below failed
+in a private KDE Wayland session. The second window stayed mapped and
+Bevy reported an unknown screenshot window. The GPUI host now opts into
+a windowless child. Its world cameras render to a 960 x 720 SDR image and
+the existing sidecar captures that image. The Qt host keeps its launch path.
 
-This is a source review of Blockloom `dff463fe7fad9453c0df473c84c6e8d519635`
-and [standalone GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
-GPUI paths below are relative to its `crates/`. No build, display test or
-timing measurement was performed.
+The first pass exercised 2D and 3D scenes, play controls, keyboard input
+and actor clicks before and after maximizing. The next experiment is to
+measure direct SDR readback against this MJPEG baseline before maintaining
+a GPUI renderer extension. The remaining design notes refer to Blockloom
+`dff463fe7fad9453c0df473c84c6e8d519635` and
+[standalone GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9).
+GPUI paths below are relative to its `crates/`.
 
 ## First path through the existing interfaces
 
@@ -17,8 +22,8 @@ timing measurement was performed.
    through a channel to a foreground GPUI task. Never capture a window in
    the sink. With a project open, dispatch `set_preview_headless` with
    `headless: true`, `set_preview_enabled` with `enabled: true`, then
-   `open_world` when the Game tab appears. The child still owns a hidden
-   Bevy window and needs a working display. See `blockloom-app/src/commands.rs`
+   `open_world` when the Game tab appears. Use `AppHandle::with_offscreen_preview`
+   for the windowless child. See `blockloom-app/src/commands.rs`
    and `blockloom-qt/qml/PreviewPanel.qml`.
 2. Follow `preview_port` from backend state. A worker reads multipart
    `GET /preview.mjpg` on loopback using the framing in

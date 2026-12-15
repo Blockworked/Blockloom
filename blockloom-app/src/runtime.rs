@@ -95,6 +95,9 @@ impl RuntimeHandle {
             ));
         }
         let mut command = Command::new(&path);
+        if backend.app.offscreen_preview {
+            command.arg("--offscreen-preview");
+        }
         command
             .arg("--mode")
             .arg(if mode.is_3d() { "3d" } else { "2d" });

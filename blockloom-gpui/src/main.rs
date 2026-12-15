@@ -1,7 +1,9 @@
 mod actor;
 mod backend;
 mod edits;
+mod game;
 mod palette;
+mod stream;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
 use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 
@@ -13,6 +15,7 @@ use std::{path::Path, rc::Rc, sync::mpsc::Sender};
 struct Editor {
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
+    game: Option<Entity<game::Game>>,
     pending_sync: bool,
     can_paste: bool,
     state: Value,
@@ -70,6 +73,7 @@ impl Editor {
         Self {
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
             editor: None,
+            game: None,
             pending_sync: false,
             can_paste: false,
             commands,
@@ -270,6 +274,12 @@ impl Editor {
             .child(rows)
     }
 
+    fn close_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(game) = self.game.take() {
+            game.update(cx, |game, _| game.clear_frame(window));
+        }
+    }
+
     fn project(&self, cx: &Context<Self>) -> impl IntoElement {
         let project = &self.state["project"];
         let kit = &self.kit;
@@ -287,6 +297,61 @@ impl Editor {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(project["name"].as_str().unwrap_or_default().to_owned()),
             );
+        if let Some(game) = &self.game {
+            if self.state["running"] == true {
+                let paused = self.state["paused"] == true;
+                if paused {
+                    bar = bar.child(self.action("Step", "step_project", json!({}), cx));
+                }
+                bar = bar
+                    .child(self.action(
+                        if paused { "Resume" } else { "Pause" },
+                        "pause_project",
+                        json!({"paused":!paused}),
+                        cx,
+                    ))
+                    .child(self.action("Stop", "stop_project", json!({}), cx));
+            } else if self.state["runtime_open"] == true {
+                bar = bar.child(self.button("Play").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        if let Some(game) = &this.game {
+                            game.read(cx).focus.clone().focus(window, cx);
+                        }
+                        this.request("run_project", json!({}), cx);
+                    },
+                )));
+            } else {
+                bar = bar.child(self.action("Retry", "show_game", json!({}), cx));
+            }
+            bar = bar.child(self.button("Close game").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.close_game(window, cx);
+                    this.request("close_runtime", json!({}), cx);
+                    cx.notify();
+                },
+            )));
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(game.clone()));
+        }
+        bar = bar.child(
+            self.button("Game")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.state["runtime_available"] != true {
+                        this.error = Some(
+                            "Game runtime missing: launch the preview with run-game.sh".into(),
+                        );
+                    } else {
+                        this.game =
+                            Some(cx.new(|cx| game::Game::new(this.commands.clone(), window, cx)));
+                        this.request("show_game", json!({}), cx);
+                    }
+                    cx.notify();
+                })),
+        );
         for (label, cmd) in [("Undo", "undo"), ("Redo", "redo")] {
             if self.state[format!("can_{cmd}")] == true {
                 bar = bar.child(self.action(label, cmd, json!({}), cx));
@@ -366,7 +431,17 @@ impl Render for Editor {
         }
         if self.pending_sync {
             self.pending_sync = false;
-            self.sync_actor(window, cx);
+            if self.state["project"].is_null() {
+                self.close_game(window, cx);
+            }
+            if let Some(game) = &self.game {
+                let port = self.state["preview_port"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok());
+                game.update(cx, |g, cx| g.connect(port, window, cx));
+            } else {
+                self.sync_actor(window, cx);
+            }
         }
         if let Some((_, editor)) = &self.editor {
             let size = window.viewport_size();

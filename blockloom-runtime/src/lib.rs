@@ -304,6 +304,13 @@ pub fn run_android() {
 
 fn run_launch(launch: Launch) {
     let mode = launch.mode();
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(launch, Launch::Editor { .. })
+        && std::env::args().any(|arg| arg == "--offscreen-preview")
+    {
+        preview::run_offscreen(mode, launch.into_engine());
+        return;
+    }
     let title = launch.title();
     let hdr = hdr::HdrPolicy {
         allow: launch.allows_hdr(),

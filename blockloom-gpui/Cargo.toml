@@ -13,6 +13,7 @@ publish = false
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
 anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
