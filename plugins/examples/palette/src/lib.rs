@@ -8,13 +8,13 @@
 //! bytes and writes what comes back.
 
 use blockloom_plugin_sdk::{
-    Error, Host, Plugin, Produced, Request, Value, build_op, export_plugin, importer_op, json,
+    Error, Host, Plugin, Produced, Request, Value, build_op, importer_op, json,
 };
 
 /// The most colours a palette may have; a row of 4096 is already wide.
 const MAX_COLORS: usize = 4096;
 
-struct Palette;
+pub struct Palette;
 
 struct Parsed {
     name: String,
@@ -126,6 +126,21 @@ fn png(colors: &[[u8; 3]]) -> Vec<u8> {
     out
 }
 
+fn listing(parsed: &Parsed) -> Value {
+    json!({
+        "name": parsed.name,
+        "colors": parsed.colors.iter().map(|([r, g, b], name)| {
+            json!({"name": name, "hex": format!("#{r:02x}{g:02x}{b:02x}")})
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// The same palette.json as the package importer, without the PNG asset.
+#[cfg(feature = "embedded")]
+pub fn swatches(text: &str) -> Result<Value, String> {
+    parse(text).map(|parsed| listing(&parsed))
+}
+
 fn import(request: &Request, data: &[u8]) -> Produced {
     let text = String::from_utf8_lossy(data);
     let parsed = match parse(&text) {
@@ -133,12 +148,7 @@ fn import(request: &Request, data: &[u8]) -> Produced {
         Err(why) => return Produced::default().error(format!("{}: {why}", request.path)),
     };
     let rgb: Vec<[u8; 3]> = parsed.colors.iter().map(|(c, _)| *c).collect();
-    let listing = json!({
-        "name": parsed.name,
-        "colors": parsed.colors.iter().map(|([r, g, b], name)| {
-            json!({"name": name, "hex": format!("#{r:02x}{g:02x}{b:02x}")})
-        }).collect::<Vec<_>>(),
-    });
+    let listing = listing(&parsed);
     let mut made = Produced::default()
         .file("palette.png", png(&rgb))
         .file("palette.json", serde_json_bytes(&listing));
@@ -192,7 +202,8 @@ impl Plugin for Palette {
     }
 }
 
-export_plugin!(Palette);
+#[cfg(not(all(target_arch = "wasm32", feature = "embedded")))]
+blockloom_plugin_sdk::export_plugin!(Palette);
 
 #[cfg(test)]
 mod tests {

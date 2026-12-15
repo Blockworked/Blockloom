@@ -58,8 +58,10 @@ pub struct Preview {
     pending: Option<usize>,
     scene_index: usize,
     environment_changed: bool,
+    tracing_available: bool,
     vm: Vm,
     physics: Option<physics::Simulation>,
+    controllers: blockloom_core::physics::controller::ControllerState,
     motion: HashMap<String, Motion>,
     input: LiveInput,
     connected: [bool; 7],
@@ -103,10 +105,12 @@ impl Preview {
             .collect();
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
+            controllers: Default::default(),
             original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
             pending: None,
             scene_index,
             environment_changed: false,
+            tracing_available: false,
             project,
             vm,
             motion,
@@ -133,13 +137,18 @@ impl Preview {
         self.scene_index
     }
 
+    #[wasm_bindgen(js_name = setTracingAvailable)]
+    pub fn set_tracing_available(&mut self, supported: bool) {
+        self.tracing_available = supported && self.physics.is_some();
+    }
+
     // The host retains the last environment until another block or scene changes it.
     pub fn environment(&mut self) -> Option<String> {
         if !std::mem::take(&mut self.environment_changed) {
             return None;
         }
         let world = &self.project.world;
-        serde_json::to_string(&(&world.post, &world.fog)).ok()
+        serde_json::to_string(&(&world.post, &world.fog, &world.lighting.ray_tracing)).ok()
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
@@ -231,7 +240,10 @@ impl Preview {
         self.remainder = (self.remainder + seconds.max(0.)).min(4. * DT);
         while self.remainder >= DT {
             self.remainder -= DT;
-            self.tick(&keys, guests)?;
+            let mut controllers = std::mem::take(&mut self.controllers);
+            let result = controllers.scope(|| self.tick(&keys, guests));
+            self.controllers = controllers;
+            result?;
         }
         let frame: Vec<_> = self
             .project
@@ -240,11 +252,20 @@ impl Preview {
             .map(|a| FrameActor {
                 id: &a.id,
                 name: &a.name,
-                // Terrain grids are immutable. The host restores them from its scene.
+                // Keep solver configuration out of the frame. The host restores static terrain.
                 components: a
                     .components
                     .iter()
-                    .filter(|c| c.name() != "Terrain")
+                    .filter(|c| {
+                        !matches!(
+                            c.name(),
+                            "Terrain"
+                                | "Joint"
+                                | "Constraint"
+                                | "CharacterController"
+                                | "CharacterMotor"
+                        )
+                    })
                     .collect(),
                 say: &self.motion[&a.id].say,
             })
@@ -294,6 +315,9 @@ impl Preview {
             ..Default::default()
         };
         if self.physics.is_some() {
+            sensors.atmosphere.ray_tracing_available = self.tracing_available;
+            sensors.atmosphere.ray_tracing =
+                self.tracing_available && self.project.world.lighting.ray_tracing.enabled;
             let camera = &self.project.world.camera;
             use rapier3d::math::Vector;
             sensors.camera.position = camera.position;
@@ -370,9 +394,19 @@ impl Preview {
             );
         }
         sense::publish(sensors);
+        if let Some(physics) = &mut self.physics {
+            physics.joints.publish(&self.project.actors);
+        } else {
+            blockloom_core::physics::joints::reset();
+        }
         let mut effects = Vec::new();
         // The VM also enforces its own STEP_BUDGET per strand.
-        self.vm.tick_at(self.time, self.wall, &mut effects);
+        let mut run = || self.vm.tick_at(self.time, self.wall, &mut effects);
+        if let Some(world) = self.physics.as_mut() {
+            world.with_controllers(&mut self.project, &mut self.motion, dt as f32, run);
+        } else {
+            run();
+        }
         if effects.len() > 4096 || self.vm.pending_events().len() > 128 {
             self.vm.stop_all();
             return Err(TOO_BUSY.into());
@@ -409,6 +443,8 @@ impl Preview {
             .map(|a| (a.id.clone(), Motion::default()))
             .collect();
         self.physics = self.project.world.mode.is_3d().then(Default::default);
+        blockloom_core::physics::controller::reset();
+        blockloom_core::physics::motor::reset();
         self.vm.fire(Event::SceneStarted);
     }
 

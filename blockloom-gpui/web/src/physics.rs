@@ -7,6 +7,10 @@ use blockloom_core::{
 };
 use rapier3d::{glamx::EulerRot, prelude::*};
 
+#[path = "controller.rs"]
+mod controller;
+#[path = "joints.rs"]
+mod joints;
 #[path = "terrain.rs"]
 mod terrain;
 
@@ -17,7 +21,9 @@ pub(super) fn rotation(degrees: [f32; 3]) -> Rotation {
 
 #[derive(Default)]
 pub(super) struct Simulation {
+    pub(super) joints: joints::Links,
     world: PhysicsWorld,
+    controllers: controller::Controllers,
     bodies: HashMap<usize, (RigidBodyHandle, Physics, [f32; 3])>,
     contacts: std::collections::BTreeMap<(usize, usize), ContactKind>,
 }
@@ -54,11 +60,10 @@ fn collider(actor: &Actor, scale: [f32; 3]) -> Option<ColliderBuilder> {
 }
 
 impl Simulation {
-    pub(super) fn step(
+    fn sync_bodies(
         &mut self,
         project: &mut Project,
         motion: &mut HashMap<String, Motion>,
-        vm: &mut Vm,
         dt: f32,
     ) {
         let world = &mut self.world;
@@ -66,7 +71,14 @@ impl Simulation {
         world.integration_parameters.dt = dt;
         // The VM never changes the actor order during a run. Rebuild only when
         // an effect changes body type or scale, preserving other contacts.
-        for (i, a) in project.actors.iter_mut().enumerate() {
+        let Some(scene) = project
+            .scenes
+            .iter_mut()
+            .find(|scene| scene.id == project.active_scene)
+        else {
+            return;
+        };
+        for (i, a) in scene.actors.iter_mut().enumerate() {
             let state = motion.get_mut(&a.id).unwrap();
             state.grounded = false;
             state.touching.clear();
@@ -76,6 +88,15 @@ impl Simulation {
                 Some(_) => BodyKind::None,
                 None => props.body,
             };
+            let controller = self.controllers.spec(i);
+            if let Some(spec) = controller {
+                kind = BodyKind::Kinematic;
+                props.collision_layer = spec.layer;
+                props.collision_mask = 255;
+                props.trigger = false;
+                state.grounded =
+                    blockloom_core::physics::controller::grounded(&a.id).unwrap_or(false);
+            }
             let p = a.components.placement_mut();
             if let Some(g) = &mut state.glide {
                 g.elapsed += dt;
@@ -94,7 +115,7 @@ impl Simulation {
                 state.mass = 0.;
                 state.angular_velocity = [0.; 3];
             }
-            let scale = p.scale3().map(f32::abs);
+            let scale = p.scale3();
             let pos = Vector::from(p.position);
             let rot = rotation(p.rotation);
             if let Some(&(handle, old, size)) = self.bodies.get(&i)
@@ -107,7 +128,21 @@ impl Simulation {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(entry) = self.bodies.entry(i) {
-                let Some(shape) = collider(a, scale) else {
+                let voxel = || {
+                    if kind != BodyKind::Static {
+                        return None;
+                    }
+                    let record = project.plugin_resources.first()?;
+                    if record.plugin != "com.blockworked.loom" || record.type_id != "Meshes" {
+                        return None;
+                    }
+                    crate::backend::plugins::voxel_collider(a, scale, &record.payload)
+                };
+                let Some(shape) = controller
+                    .map(controller::capsule)
+                    .or_else(voxel)
+                    .or_else(|| collider(a, scale.map(f32::abs)))
+                else {
                     continue;
                 };
                 let mut body = match kind {
@@ -177,7 +212,21 @@ impl Simulation {
                 }
             }
         }
+    }
+
+    pub(super) fn step(
+        &mut self,
+        project: &mut Project,
+        motion: &mut HashMap<String, Motion>,
+        vm: &mut Vm,
+        dt: f32,
+    ) {
+        self.apply_controllers(project, vm, dt);
+        self.sync_bodies(project, motion, dt);
+        let world = &mut self.world;
+        self.joints.sync(world, &self.bodies, vm);
         world.step();
+        self.joints.measure(world, vm, dt);
         for (&i, &(handle, props, _)) in &self.bodies {
             if props.body != BodyKind::Dynamic {
                 continue;
@@ -219,12 +268,18 @@ impl Simulation {
             self.contacts.insert((i, j), kind);
             notify(i, j, phase, kind, impulse, speed);
         };
+        for (&(i, j), &speed) in &self.controllers.contacts {
+            touch(i, j, ContactKind::Collision, false, 0., speed);
+        }
         for pair in world.contact_pairs().filter(|p| p.has_any_active_contact()) {
             let i = world.colliders[pair.collider1].user_data as usize;
             let j = world.colliders[pair.collider2].user_data as usize;
             let relative =
                 world.bodies[self.bodies[&i].0].linvel() - world.bodies[self.bodies[&j].0].linvel();
             for (a, b, sign) in [(i, j, -1.), (j, i, 1.)] {
+                if self.controllers.contacts.contains_key(&(a, b)) {
+                    continue;
+                }
                 let grounded = pair
                     .manifolds()
                     .iter()

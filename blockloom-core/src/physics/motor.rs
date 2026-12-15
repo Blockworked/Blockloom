@@ -778,7 +778,7 @@ struct Tracked {
 }
 
 #[derive(Default)]
-struct Registry {
+pub(super) struct Registry {
     motors: HashMap<String, Tracked>,
     /// Events since the engine last collected them.
     outbox: Vec<(String, MotorEvent)>,
@@ -786,6 +786,10 @@ struct Registry {
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+}
+
+pub(super) fn swap_registry(other: &mut Registry) {
+    REGISTRY.with(|slot| std::mem::swap(&mut *slot.borrow_mut(), other));
 }
 
 /// Forgets every motor: a world is being rebuilt or a run ended.

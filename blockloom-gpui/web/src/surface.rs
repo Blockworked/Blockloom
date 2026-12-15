@@ -4,6 +4,18 @@ use blockloom_core::{components::ActorComponent as C, project::Project, vm::Effe
 pub(super) fn apply(project: &mut Project, effect: &Effect) -> bool {
     use Effect::*;
     let (id, component) = match effect {
+        SetRayTracing { enabled } => {
+            project.world.lighting.ray_tracing.enabled = *enabled;
+            return true;
+        }
+        SetGiBounces { bounces } => {
+            project.world.lighting.ray_tracing.bounces = (bounces.round() as u32).clamp(1, 8);
+            return true;
+        }
+        SetGiSamples { samples } => {
+            project.world.lighting.ray_tracing.samples = (samples.round() as u32).clamp(1, 32);
+            return true;
+        }
         SetExposure { ev } => {
             project.world.post.exposure_ev = ev.clamp(-10., 30.);
             return true;

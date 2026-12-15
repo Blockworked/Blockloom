@@ -61,7 +61,15 @@ Account drafts stay in the studio until the user saves them.
   collisions use the same heights and holes as the web renderer.
 - `src/surface.rs` applies camera, lighting, material, exposure and fog
   blocks. The site validates embedded mesh data and bounded shader graphs.
-  The web host cannot load native plugins or resolve desktop asset paths.
+  Ray tracing and GI blocks update scene lighting. The host reports the
+  current WebGPU tracing capability to each VM independently.
+- `src/controller.rs` uses the core character controller and motor services.
+  `src/joints.rs` applies native constraint plans to Rapier bodies. Each
+  preview owns its own controller, motor and joint state.
+- `src/plugins.rs` calls the Voxel and Palette crates through their
+  `embedded` features. Include the sibling SDK and workspace plugin
+  sources when building. Dynamic plugin libraries, external assets and
+  streaming voxel worlds remain desktop features.
 - Standalone [GPUI at 531fd5d](https://github.com/zed-industries/gpui/blob/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9/crates/gpui_platform/src/gpui_platform.rs)
   exposes `web_init` and `single_threaded_web`. Disable the default
   multithreaded feature throughout the dependency graph for stable Rust.

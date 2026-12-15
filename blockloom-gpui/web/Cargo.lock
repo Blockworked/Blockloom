@@ -838,11 +838,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-example-palette"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-sdk",
+]
+
+[[package]]
 name = "blockloom-plugin-api"
 version = "0.0.1"
 dependencies = [
  "semver",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "blockloom-plugin-sdk"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
  "serde_json",
 ]
 
@@ -856,11 +871,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-voxel"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "blockloom-plugin-sdk",
+ "serde",
+]
+
+[[package]]
 name = "blockloom-web"
 version = "0.0.1"
 dependencies = [
  "anyhow",
  "blockloom-core",
+ "blockloom-example-palette",
+ "blockloom-voxel",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=e28090adfd56f188c4b1bc3665684db6aa6329e6)",
  "blockstitch-gpui",

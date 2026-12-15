@@ -16,6 +16,8 @@ doctest = false
 crate-type = ["cdylib"]
 
 [dependencies]
+blockloom-example-palette = { path = "../../plugins/examples/palette", features = ["embedded"] }
+blockloom-voxel = { path = "../../plugins/voxel", features = ["embedded"] }
 blockloom-core = { path = "../../blockloom-core" }
 anyhow = "1"
 rapier3d = "=0.36.1"

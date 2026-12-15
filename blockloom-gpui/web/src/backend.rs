@@ -1,6 +1,8 @@
 //! In-memory host for desktop canvas commands. Only a successful save advances history.
 #[path = "panels.rs"]
 mod panels;
+#[path = "plugins.rs"]
+pub(crate) mod plugins;
 #[path = "scenes.rs"]
 mod scenes;
 use blockloom_core::{

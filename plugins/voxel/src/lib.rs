@@ -38,7 +38,7 @@ mod ticks;
 mod worldgen;
 
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
-use blockloom_plugin_sdk::{Error, Host, Plugin, Value, export_plugin, json};
+use blockloom_plugin_sdk::{Error, Host, Plugin, Value, json};
 
 use grid::{Grid, SECTION, Shape};
 
@@ -1662,7 +1662,7 @@ fn serde_value(mesh: &MeshData) -> Value {
 }
 
 #[derive(Default)]
-struct Voxel {
+pub struct Voxel {
     render_enabled: bool,
     world: Option<World>,
     invokers: Vec<String>,
@@ -2708,7 +2708,11 @@ impl Plugin for Voxel {
     }
 }
 
-export_plugin!(Voxel);
+#[cfg(not(all(target_arch = "wasm32", feature = "embedded")))]
+blockloom_plugin_sdk::export_plugin!(Voxel);
+
+#[cfg(feature = "embedded")]
+pub mod embedded;
 
 #[cfg(test)]
 mod collision_safety_tests {

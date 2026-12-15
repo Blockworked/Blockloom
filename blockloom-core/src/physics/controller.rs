@@ -442,6 +442,30 @@ thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
 }
 
+/// An independent controller registry for hosts that interleave several worlds
+/// on one thread. Native single-world hosts can continue using the thread default.
+#[derive(Default)]
+pub struct ControllerState(Registry, super::motor::Registry);
+
+impl ControllerState {
+    fn swap(&mut self) {
+        REGISTRY.with(|slot| std::mem::swap(&mut *slot.borrow_mut(), &mut self.0));
+        super::motor::swap_registry(&mut self.1);
+    }
+
+    pub fn scope<R>(&mut self, run: impl FnOnce() -> R) -> R {
+        struct Restore<'a>(&'a mut ControllerState);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.swap();
+            }
+        }
+        self.swap();
+        let _restore = Restore(self);
+        run()
+    }
+}
+
 /// Runs `f` with `service` answering every move on this thread, as the world
 /// stood at `tick`. Nested scopes restore the outer one.
 pub fn with_service<R>(service: &dyn ControllerService, tick: u64, f: impl FnOnce() -> R) -> R {

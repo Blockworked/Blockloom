@@ -9,6 +9,8 @@ description = "The voxel plugin (com.blockworked.voxel): persistent streamed cub
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# Link directly into a Wasm host without exporting the standalone guest ABI.
+embedded = []
 # The engine-tier build: what a project runtime links (see package/engine).
 engine = ["dep:blockloom-engine"]
 

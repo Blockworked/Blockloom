@@ -1,5 +1,7 @@
 //! Apply the native actor tree and inspector commands to the active browser scene.
 use blockloom_core::{
+    components::ActorComponent,
+    physics::{ComponentId, ConstraintId},
     project::{Actor, Project},
     scene::Visual,
     wire::from_wire,
@@ -81,6 +83,20 @@ pub(super) fn edit(
         "duplicate_actor" => {
             let mut copy = project.actor(text("actorId")?).ok_or(MISSING)?.clone();
             copy.id = new_id();
+            for part in copy.components.iter_mut() {
+                match part {
+                    ActorComponent::Constraint { constraint } => {
+                        constraint.id = ConstraintId::generate();
+                    }
+                    ActorComponent::CharacterController { controller } => {
+                        controller.id = ComponentId::generate();
+                    }
+                    ActorComponent::CharacterMotor { motor } => {
+                        motor.id = ComponentId::generate();
+                    }
+                    _ => {}
+                }
+            }
             // Leave room for the numeric suffix added by the scene.
             while copy.name.encode_utf16().count() > 146 {
                 copy.name.pop();
