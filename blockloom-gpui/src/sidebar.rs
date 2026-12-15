@@ -49,7 +49,13 @@ impl Actor {
                 match kind {
                     "Parent" => parent = c["parent"].as_str().map(str::to_owned),
                     "Render" => visible = c["visible"].as_bool(),
-                    "Prefab" => prefab = true,
+                    "Prefab" => {
+                        prefab = true;
+                        if let Some(path) = c["prefab"]["source"]["path"].as_str() {
+                            terms.push('\n');
+                            terms.push_str(&path.to_lowercase());
+                        }
+                    }
                     "Look" => visual = &c["visual"],
                     _ => {}
                 }
@@ -317,6 +323,7 @@ pub struct Actors {
     pub three_d: bool,
     pub inspector: Entity<Inspector>,
     menu: Option<Entity<StitchMenu>>,
+    running: bool,
 }
 
 impl EventEmitter<Command> for Actors {}
@@ -413,6 +420,7 @@ impl Actors {
             scroll: UniformListScrollHandle::new(),
             three_d,
             menu: None,
+            running: false,
         }
     }
     fn clear_search(&mut self, cx: &mut Context<Self>) {
@@ -436,6 +444,7 @@ impl Actors {
         });
     }
     pub fn sync(&mut self, state: &Value, changed: bool, cx: &mut Context<Self>) {
+        self.running = state["running"] == true;
         let selection = state["selected_actor"].as_str();
         let selection_changed = self.selected.as_deref() != selection;
         if selection_changed {
@@ -463,6 +472,9 @@ impl Actors {
     }
 
     fn activate(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
+        if self.running && action == Action::SavePrefab {
+            return;
+        }
         let Some(command) = action.command(&self.actors, id) else {
             return;
         };
@@ -482,7 +494,10 @@ impl Actors {
         let Some(actor) = self.actors.iter().find(|a| a.id == id) else {
             return;
         };
-        let (actions, items): (Vec<_>, _) = Action::menu(actor).into_iter().unzip();
+        let (actions, items): (Vec<_>, _) = Action::menu(actor)
+            .into_iter()
+            .filter(|(action, _)| !self.running || *action != Some(Action::SavePrefab))
+            .unzip();
         let previous = window.focused(cx);
         let menu = cx.new(|cx| {
             let mut menu = StitchMenu::new(self.kit.clone(), items, at, window, cx);
@@ -622,6 +637,7 @@ impl Actors {
                     })
                     .child(actor.name.clone()),
             )
+            .when(actor.prefab, |row| row.child(icon(kit, "package")))
             .when(cx.has_active_drag(), |row| {
                 if cfg!(target_arch = "wasm32") {
                     let above = zone(DropAt::Before, 0., 16.);
@@ -822,6 +838,20 @@ mod tests {
         for action in actions(&actors[0]) {
             assert!(action.command(&actors[1..], &id).is_none());
         }
+    }
+
+    #[test]
+    fn prefab_file_search_finds_renamed_members_under_closed_parents() {
+        let actors = [
+            json!({"id":"car","name":"Vehicle"}),
+            json!({"id":"part","name":"Wheel","components":[
+                {"component":"Parent","parent":"car"},
+                {"component":"Prefab","prefab":{"source":{"path":"assets/prefabs/Truck.blockprefab"}}}
+            ]}),
+        ].map(|actor| Actor::read(&actor));
+        let matches = rows(&actors, "TRUCK", &HashSet::from(["car".into()]));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(actors[matches[0].index].id, "part");
     }
 
     #[test]

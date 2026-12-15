@@ -8,6 +8,8 @@ mod physics;
 #[cfg(not(target_arch = "wasm32"))]
 mod player;
 #[cfg(not(target_arch = "wasm32"))]
+mod prefab;
+#[cfg(not(target_arch = "wasm32"))]
 mod tiles;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
@@ -198,6 +200,8 @@ pub struct Inspector {
     appearance: Option<appearance::Panel>,
     #[cfg(not(target_arch = "wasm32"))]
     components: Option<components::Panel>,
+    #[cfg(not(target_arch = "wasm32"))]
+    prefab: Option<prefab::Panel>,
 }
 
 const CAPTION: f64 = 84.;
@@ -298,6 +302,8 @@ impl Inspector {
             appearance: None,
             #[cfg(not(target_arch = "wasm32"))]
             components: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            prefab: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -327,6 +333,7 @@ impl Inspector {
     pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.sync_prefab(state, cx);
             self.sync_tilemap(state, cx);
             self.sync_appearance(state, cx);
             self.sync_components(state, cx);
@@ -440,6 +447,11 @@ impl Render for Inspector {
             .text_size(px(12.))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let inspector = this;
+                #[cfg(not(target_arch = "wasm32"))]
+                if event.keystroke.key == "escape" && inspector.dismiss_prefab_prompt(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 match event.keystroke.key.as_str() {
                     "tab" if event.keystroke.modifiers.shift => window.focus_prev(cx),
                     "tab" => window.focus_next(cx),
@@ -519,6 +531,8 @@ impl Render for Inspector {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.appearance_controls(body, actor.render.is_none(), cx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.prefab_controls(body, cx);
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.physics_controls(self.player_controls(body, cx), cx);
         #[cfg(not(target_arch = "wasm32"))]
