@@ -1,9 +1,16 @@
 //! Shared editor chrome. Switching tabs keeps the same document and game session.
 mod brush;
+mod diagnostics;
+mod plugin_tools;
 mod scenes;
+mod tiles;
 
 use crate::{Editor, frame, sidebar};
-use blockstitch_gpui::{controls::Kit, resize::SidebarWidth};
+use blockstitch_gpui::{
+    controls::{Kit, StitchControl},
+    resize::SidebarWidth,
+};
+use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -196,12 +203,42 @@ fn divider(kit: &Kit) -> Div {
         .bg(kit.c("border"))
 }
 
+fn scene_field(
+    kit: &Rc<Kit>,
+    name: &str,
+    text: String,
+    width: f64,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Entity<StitchControl> {
+    cx.new(|cx| {
+        let mut control = StitchControl::new(
+            Control::Field(Field {
+                text,
+                enabled: true,
+                font_size: Some(12.),
+                ..Default::default()
+            }),
+            kit.clone(),
+            window,
+            cx,
+        );
+        control.size = Some((width, 27.));
+        control.set_accessible_name(Some(name.into()), cx);
+        control
+    })
+}
+
 #[derive(Default)]
 struct Scene {
     camera: bool,
     tool: Tool,
     brush: blockloom_core::terrain::sculpt::Brush,
-    fields: Vec<Entity<blockstitch_gpui::controls::StitchControl>>,
+    tiles: tiles::Tiles,
+    plugins: plugin_tools::PluginTools,
+    diagnostics: diagnostics::Diagnostics,
+    fields: Vec<Entity<StitchControl>>,
+    fields_dark: bool,
     snap: bool,
     hide_grid: bool,
     local: bool,
@@ -214,21 +251,56 @@ enum Tool {
     Rotate,
     Scale,
     Brush,
+    Tiles,
+    Plugin,
 }
 
 impl Scene {
     fn settings(&self, three_d: bool) -> Value {
-        json!({"view":{
-            "enabled": !self.camera,
-            "tool": match self.tool { Tool::Move => "move", Tool::Rotate => "rotate", Tool::Scale => "scale", Tool::Brush if three_d => "brush", Tool::Brush => "move" },
-            "brush": self.brush,
-            "local": three_d && self.local,
-            "snap":self.snap, "show_grid":!self.hide_grid, "grid": if three_d {0.5} else {10.}
-        }})
+        use blockloom_protocol::{SceneTool, SceneView};
+        let mut view = SceneView {
+            enabled: !self.camera,
+            tool: match self.tool {
+                Tool::Rotate => SceneTool::Rotate,
+                Tool::Scale => SceneTool::Scale,
+                Tool::Brush if three_d => SceneTool::Brush,
+                Tool::Tiles => SceneTool::Tiles,
+                Tool::Plugin if three_d => SceneTool::Plugin,
+                _ => SceneTool::Move,
+            },
+            local: three_d && self.local,
+            snap: self.snap,
+            show_grid: !self.hide_grid,
+            brush: self.brush,
+            tile_brush: self.tiles.brush.clone(),
+            tiles: self.tiles.overlays,
+            ..Default::default()
+        };
+        if three_d {
+            view.plugin_overlays = self.plugins.overlays();
+            if self.tool == Tool::Plugin {
+                view.plugin_tool = self.plugins.view().map(Box::new);
+                if view.plugin_tool.is_none() {
+                    view.tool = SceneTool::Move;
+                }
+            }
+        }
+        self.diagnostics.apply(&mut view, three_d);
+        json!({"view":view})
     }
 }
 
 impl Editor {
+    pub(super) fn editing_scene_field(&self, window: &Window, cx: &App) -> bool {
+        let scene = &self.workspace.scene;
+        scene
+            .fields
+            .iter()
+            .chain(&scene.tiles.fields)
+            .chain(&scene.diagnostics.fields)
+            .any(|f| f.focus_handle(cx).is_focused(window))
+    }
+
     pub(super) fn scene_key(
         &mut self,
         event: &KeyDownEvent,
@@ -251,6 +323,7 @@ impl Editor {
         let scene = &mut self.workspace.scene;
         match event.keystroke.key.as_str() {
             "b" if self.state["project"]["world"]["mode"] == "ThreeD" => scene.tool = Tool::Brush,
+            "t" => scene.tool = Tool::Tiles,
             "w" => scene.tool = Tool::Move,
             "e" => scene.tool = Tool::Rotate,
             "r" => scene.tool = Tool::Scale,
@@ -563,6 +636,18 @@ impl Editor {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_problems(window, cx))),
             );
         }
+        if layout.width >= 1060. && self.has_plugin_panels() {
+            row = row.child(
+                tool(
+                    kit,
+                    "Plugin panels",
+                    "plug-zap",
+                    self.plugin_dock.is_some(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_plugin_dock(window, cx))),
+            );
+        }
         if layout.width >= 830. {
             row = row.child(
                 tool(kit, "Profiler", "gauge", self.profiler.is_some(), false)
@@ -580,7 +665,9 @@ impl Editor {
         let kit = &self.kit;
         let scene = &self.workspace.scene;
         let three = self.state["project"]["world"]["mode"] == "ThreeD";
-        let text = width >= if three { 690. } else { 585. };
+        let plugins = three && self.has_scene_plugins();
+        let available = width - if plugins { 32. } else { 0. } - if three { 32. } else { 0. };
+        let text = available >= if three { 750. } else { 640. };
         let mut bar = div()
             .h(px(36.))
             .flex_none()
@@ -601,8 +688,20 @@ impl Editor {
         bar = bar.child(button("Scene", "box", !scene.camera, |s| {
             s.camera = !s.camera
         }));
+        let options = tool(
+            kit,
+            "View options",
+            "aperture",
+            scene.diagnostics.active(),
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let d = &mut this.workspace.scene.diagnostics;
+            d.open = !d.open;
+            cx.notify();
+        }));
         if scene.camera {
-            return bar.child(
+            return bar.child(options).child(
                 div()
                     .text_size(px(12.))
                     .text_color(kit.c("textDim"))
@@ -627,21 +726,45 @@ impl Editor {
                 s.tool = Tool::Brush
             }));
         }
-        if three && width >= 318. {
+        if !three || available >= 200. || scene.tool == Tool::Tiles {
+            bar = bar.child(button("Tiles", "palette", scene.tool == Tool::Tiles, |s| {
+                s.tool = Tool::Tiles
+            }));
+        }
+        if plugins && (available >= 200. || scene.tool != Tool::Tiles) {
+            bar = bar.child(
+                tool(
+                    kit,
+                    "Plugin tools",
+                    "plug-zap",
+                    scene.tool == Tool::Plugin,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workspace.scene.tool = Tool::Plugin;
+                    this.apply_scene(cx);
+                    cx.notify();
+                })),
+            );
+        }
+        if three && available >= 350. {
             bar = bar.child(button("Local", "move-3d", scene.local, |s| {
                 s.local = !s.local
             }));
         }
         bar.child(div().flex_1())
-            .when(width >= if three { 266. } else { 234. }, |bar| {
+            .when(available >= 298., |bar| {
                 bar.child(button("Snap", "layout-grid", scene.snap, |s| {
                     s.snap = !s.snap
                 }))
             })
-            .child(button("Grid", "hash", !scene.hide_grid, |s| {
-                s.hide_grid = !s.hide_grid
-            }))
-            .when(width >= if three { 234. } else { 202. }, |bar| {
+            .when(available >= 230., |bar| {
+                bar.child(button("Grid", "hash", !scene.hide_grid, |s| {
+                    s.hide_grid = !s.hide_grid
+                }))
+            })
+            .child(options)
+            .when(available >= 266., |bar| {
                 bar.child(
                     tool(kit, "Frame selected", "crosshair", false, false).on_click(
                         cx.listener(|this, _, _, cx| this.request("frame_selected", json!({}), cx)),
@@ -704,8 +827,23 @@ impl Editor {
         let mut pane = if self.state["running"] == true {
             pane
         } else {
-            pane.child(self.scene_bar(layout.game, cx))
-                .when(self.brush_active(), |pane| pane.child(self.brush_bar(cx)))
+            let editing = self.workspace.scene.tool == Tool::Plugin
+                && !self.workspace.scene.camera
+                && self.has_scene_plugins();
+            let options = self.workspace.scene.diagnostics.open;
+            let controls = div()
+                .id("scene-tool-settings")
+                .w_full()
+                .flex_none()
+                .max_h(relative(0.55))
+                .overflow_y_scroll()
+                .when(options, |bar| bar.child(self.diagnostics_bar(cx)))
+                .when(editing, |bar| bar.child(self.plugin_tools_bar(cx)))
+                .when(self.brush_active(), |bar| bar.child(self.brush_bar(cx)))
+                .when(self.tiles_active(), |bar| {
+                    bar.child(self.tiles_bar(layout.game, cx))
+                });
+            pane.child(self.scene_bar(layout.game, cx)).child(controls)
         };
         if let Some(hint) = game.read(cx).hint {
             pane = pane.child(
@@ -726,7 +864,17 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Div {
         self.sync_scene_popup(window, cx);
+        let scene = &mut self.workspace.scene;
+        if scene.fields_dark != self.kit.dark {
+            scene.fields_dark = self.kit.dark;
+            scene.fields.clear();
+            scene.tiles.fields.clear();
+            scene.diagnostics.fields.clear();
+        }
         self.sync_brush(window, cx);
+        self.sync_tiles(window, cx);
+        self.sync_plugin_tools(window, cx);
+        self.sync_diagnostics(window, cx);
         let visible = self.workspace.game_shown()
             && self.modal.is_none()
             && self.workspace.scene_popup.is_none();

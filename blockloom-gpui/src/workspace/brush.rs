@@ -2,8 +2,7 @@
 //! Keep controls outside the native game surface so direct presentation cannot cover them.
 use super::{Editor, Tool, tool};
 use blockloom_core::terrain::sculpt::{Brush, BrushOp as Op, BrushTarget as Target};
-use blockstitch_gpui::controls::{ControlEvent, StitchControl};
-use blockstitch_view::controls::{Control, Field};
+use blockstitch_gpui::controls::ControlEvent;
 use gpui::{prelude::*, *};
 use serde_json::Value;
 
@@ -95,22 +94,7 @@ impl Editor {
         }
         for (name, access) in FIELDS {
             let value = access(&mut self.workspace.scene.brush).to_string();
-            let input = cx.new(|cx| {
-                let mut control = StitchControl::new(
-                    Control::Field(Field {
-                        text: value,
-                        enabled: true,
-                        font_size: Some(12.),
-                        ..Default::default()
-                    }),
-                    self.kit.clone(),
-                    window,
-                    cx,
-                );
-                control.size = Some((58., 27.));
-                control.set_accessible_name(Some(name.into()), cx);
-                control
-            });
+            let input = super::scene_field(&self.kit, name, value, 58., window, cx);
             cx.subscribe(&input, move |this, field, event: &ControlEvent, cx| {
                 if !matches!(
                     event,

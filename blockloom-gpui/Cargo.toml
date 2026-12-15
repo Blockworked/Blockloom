@@ -13,6 +13,7 @@ name = "blockloom_gpui"
 [dependencies]
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
+blockloom-protocol = { path = "../blockloom-protocol" }
 anyhow = "1"
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -30,7 +31,6 @@ gpui_platform.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-blockloom-protocol = { path = "../blockloom-protocol" }
 raw-window-handle = "0.6"
 glow = "0.18"
 khronos-egl = { version = "6", features = ["dynamic"] }

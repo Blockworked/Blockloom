@@ -52,6 +52,7 @@ pub(crate) fn dispatch(
         }
         "import_project_icon" => crate::project_settings::import_icon(backend, args)?,
         "edit_interface" => crate::interface::dispatch(backend, args)?,
+        "_gpui_tile_settings" => crate::sidebar::Inspector::edit_tiles(backend, args)?,
         "show_game" => {
             backend.dispatch("set_preview_headless", json!({"headless":true}))?;
             backend.dispatch("set_preview_enabled", json!({"enabled":true}))?;
