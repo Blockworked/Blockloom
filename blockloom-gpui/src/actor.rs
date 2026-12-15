@@ -125,6 +125,188 @@ fn slot(field: &str, key: &str, boolean: bool, index: Option<usize>) -> Piece {
     }
 }
 
+fn verb_row(spec: &verbs::VerbSpec) -> Option<Row> {
+    let mut row = Row {
+        icon: Some(spec.icon.into()),
+        ..Default::default()
+    };
+    let mut rest = spec.label;
+    while let Some((prefix, tail)) = rest.split_once('{') {
+        if !prefix.trim().is_empty() {
+            row.head.push(label(prefix.trim().into()));
+        }
+        let (arg, suffix) = tail.split_once('}')?;
+        let i = spec.args.iter().position(|a| a.name == arg)?;
+        let boolean = matches!(spec.args[i].ty, verbs::ArgType::Bool);
+        row.head
+            .push(slot(&format!("PluginArg:{i}"), "args", boolean, Some(i)));
+        rest = suffix;
+    }
+    if !rest.trim().is_empty() {
+        row.head.push(label(rest.trim().into()));
+    }
+    Some(row)
+}
+
+fn verb_operator(spec: &verbs::VerbSpec, returns: verbs::Returns) -> Operator {
+    use blockstitch_view::rows::Kind;
+    let mut rest = spec.label;
+    let mut words = Vec::new();
+    while let Some((prefix, tail)) = rest.split_once('{') {
+        words.push(prefix.trim().to_owned());
+        rest = tail
+            .split_once('}')
+            .expect("Missing closing brace in verb label")
+            .1;
+    }
+    words.push(rest.trim().into());
+    Operator {
+        prefix: words.remove(0),
+        suffix: words.pop().unwrap_or_default(),
+        infix: words,
+        result: match returns {
+            verbs::Returns::Bool => Kind::Bool,
+            verbs::Returns::Number => Kind::Number,
+            verbs::Returns::Text => Kind::Text,
+            verbs::Returns::Any => Kind::Any,
+        },
+        enum_arg: None,
+        pick_arg: None,
+        pick_op: None,
+    }
+}
+
+// Qt exposes these blocks even though the shell vocabulary omits them.
+fn effect_rows(registry: &mut Registry) {
+    let label = |text: &str| label(text.into());
+    let input = |field, key| slot(field, key, false, None);
+    let dropdown = |key: &str, values: &[&str]| Piece::Dropdown {
+        key: key.into(),
+        index: None,
+        placeholder: None,
+        options: Options::List(
+            values
+                .iter()
+                .map(|&value| Choice {
+                    value: value.into(),
+                    label: words(value),
+                })
+                .collect(),
+        ),
+    };
+    let mut register = |ty: &str, icon: &str, head| {
+        registry.rows.insert(
+            ty.into(),
+            Row {
+                icon: Some(icon.into()),
+                shape: ty.starts_with("When").then_some(Shape::Header),
+                head,
+                ..Default::default()
+            },
+        );
+    };
+    register(
+        "WhenQualityDrops",
+        "gauge",
+        vec![label("WHEN QUALITY DROPS")],
+    );
+    register(
+        "WhenParticles",
+        "sparkles",
+        vec![
+            label("WHEN MY PARTICLES"),
+            dropdown("event", &["Spawn", "Die", "Collide"]),
+        ],
+    );
+    register(
+        "SetRenderSetting",
+        "gauge",
+        vec![
+            label("set"),
+            dropdown(
+                "setting",
+                &["Quality", "ResolutionScale", "Upscaler", "DlssMode"],
+            ),
+            label("to"),
+            input("RenderSettingValue", "value"),
+        ],
+    );
+    register(
+        "BurstParticles",
+        "sparkles",
+        vec![
+            label("burst"),
+            input("ParticleCount", "count"),
+            label("particles"),
+        ],
+    );
+    register(
+        "SetEmitterDial",
+        "sliders-horizontal",
+        vec![
+            label("set emitter"),
+            dropdown(
+                "dial",
+                &[
+                    "Rate",
+                    "Lifetime",
+                    "Speed",
+                    "Spread",
+                    "Gravity",
+                    "SizeStart",
+                    "SizeEnd",
+                    "Max",
+                ],
+            ),
+            label("to"),
+            input("EmitterValue", "value"),
+        ],
+    );
+    register(
+        "SetTrailEnabled",
+        "wind",
+        vec![
+            label("trail enabled"),
+            dropdown("enabled", &["true", "false"]),
+        ],
+    );
+    register(
+        "SetEmitterPlaying",
+        "play",
+        vec![
+            label("particles playing"),
+            dropdown("playing", &["true", "false"]),
+        ],
+    );
+    register(
+        "Fracture",
+        "hammer",
+        vec![label("fracture"), input("FractureTarget", "target")],
+    );
+    for (ty, icon, title, amount) in [
+        ("Splash", "droplets", "splash at", "strength"),
+        ("PuffSmoke", "cloud", "puff smoke at", "density"),
+    ] {
+        register(
+            ty,
+            icon,
+            vec![
+                label(title),
+                label("x"),
+                input("FxX", "x"),
+                label("y"),
+                input("FxY", "y"),
+                label("z"),
+                input("FxZ", "z"),
+                label("radius"),
+                input("FxRadius", "radius"),
+                label(amount),
+                input("FxStrength", "strength"),
+            ],
+        );
+    }
+}
+
 /// Register once per host. Blockstitch resolves custom calls from Document.definitions.
 pub fn registry() -> Rc<Registry> {
     let mut registry = Registry::default();
@@ -143,6 +325,7 @@ pub fn registry() -> Rc<Registry> {
             }),
         );
     }
+    effect_rows(&mut registry);
     for spec in BLOCKS {
         let ty = spec.r#type;
         if registry.row(ty).is_some()
@@ -181,6 +364,17 @@ pub fn registry() -> Rc<Registry> {
             });
         }
         for &key in spec.strings {
+            if key == "name"
+                && let Some(source) = crate::palette::name_source(ty)
+            {
+                head.push(Piece::Dropdown {
+                    key: key.into(),
+                    index: None,
+                    options: Options::Named(source.into()),
+                    placeholder: None,
+                });
+                continue;
+            }
             head.push(Piece::Text {
                 key: key.into(),
                 index: None,
@@ -222,6 +416,21 @@ pub fn registry() -> Rc<Registry> {
             },
         );
     }
+    for spec in verbs::VERBS {
+        let name = crate::palette::verb_name(spec);
+        match spec.shape {
+            verbs::Shape::Statement => {
+                if let Some(row) = verb_row(spec) {
+                    registry.rows.insert(name, row);
+                }
+            }
+            verbs::Shape::Reporter { returns, .. } => {
+                registry
+                    .operators
+                    .insert(name, verb_operator(spec, returns));
+            }
+        }
+    }
     registry.resolver = Some(Resolver(Rc::new(|ty, ins| {
         if !matches!(ty, "Verb" | "PluginBlock") {
             return None;
@@ -231,23 +440,7 @@ pub fn registry() -> Rc<Registry> {
         if ty == "Verb"
             && let Some(spec) = verbs::find(name)
         {
-            row.icon = Some(spec.icon.into());
-            let mut rest = spec.label;
-            while let Some((prefix, tail)) = rest.split_once('{') {
-                if !prefix.trim().is_empty() {
-                    row.head.push(label(prefix.trim().into()));
-                }
-                let (arg, suffix) = tail.split_once('}')?;
-                let i = spec.args.iter().position(|a| a.name == arg)?;
-                let boolean = matches!(spec.args[i].ty, verbs::ArgType::Bool);
-                row.head
-                    .push(slot(&format!("PluginArg:{i}"), "args", boolean, Some(i)));
-                rest = suffix;
-            }
-            if !rest.trim().is_empty() {
-                row.head.push(label(rest.trim().into()));
-            }
-            return Some(row);
+            return verb_row(spec);
         }
         row.head.push(label(name.replace('_', " ")));
         for i in 0..ins["args"].as_array()?.len() {
