@@ -1,0 +1,392 @@
+mod actor;
+mod backend;
+mod edits;
+use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
+
+use blockstitch_gpui::{FONT_FAMILY, controls::Kit, load_fonts};
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::{path::Path, rc::Rc, sync::mpsc::Sender};
+
+struct Editor {
+    kit: Rc<Kit>,
+    canvas: Option<(String, Entity<StitchCanvas>)>,
+    state: Value,
+    error: Option<String>,
+    commands: Sender<backend::Command>,
+}
+
+fn dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+impl Editor {
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let (commands, replies, worker) = backend::start();
+        let stop = commands.clone();
+        let mut handle = Some(worker);
+        App::on_app_quit(cx, move |_| {
+            let _ = stop.send(("quit", Value::Null));
+            let worker = handle.take();
+            async move {
+                if let Some(worker) = worker {
+                    let _ = worker.join();
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |editor, cx| {
+            while let Ok(reply) = replies.recv().await {
+                if editor
+                    .update(cx, |this, cx| {
+                        this.error = reply.error;
+                        match reply.state {
+                            Ok(state) => {
+                                this.state = state;
+                                this.sync_actor(cx);
+                            }
+                            Err(error) => this.error = Some(error),
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if let Some(path) = std::env::args_os().nth(1) {
+            let _ = commands.send(("open_project", json!({"path": Path::new(&path)})));
+        }
+        Self {
+            kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
+            canvas: None,
+            commands,
+            state: Value::Null,
+            error: None,
+        }
+    }
+
+    fn sync_actor(&mut self, cx: &mut Context<Self>) {
+        let actor = match actor::selected_actor(&self.state) {
+            Ok(Some(actor)) => actor,
+            result => {
+                self.canvas = None;
+                if let Err(err) = result {
+                    self.error = Some(format!("{err:#}"));
+                }
+                return;
+            }
+        };
+        if let Some((id, canvas)) = &self.canvas
+            && *id == actor.id
+        {
+            canvas.update(cx, |canvas, cx| {
+                canvas.set_document(actor.document);
+                cx.notify();
+            });
+            return;
+        }
+        let canvas = cx.new(|cx| {
+            let mut canvas = StitchCanvas::new(
+                self.kit.clone(),
+                actor::registry(),
+                actor.document,
+                (800., 600.),
+                (32., 32.),
+                cx,
+            );
+            canvas.accessible_name = Some(format!("{} blocks", actor.name));
+            canvas
+        });
+        cx.subscribe(&canvas, |this, source, event: &CanvasEvent, cx| {
+            if !this
+                .canvas
+                .as_ref()
+                .is_some_and(|(_, active)| *active == source)
+            {
+                return;
+            }
+            if let Some((cmd, args)) = edits::command(event) {
+                this.request(cmd, args, cx);
+            } else {
+                this.error = Some(
+                    "This action is unavailable in the preview. Open the project in Qt to use it."
+                        .into(),
+                );
+                cx.notify();
+            }
+        })
+        .detach();
+        self.canvas = Some((actor.id, canvas));
+    }
+
+    fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
+        if self.commands.send((cmd, args)).is_err() {
+            self.error = Some("Editor stopped: reopen Blockloom".into());
+            cx.notify();
+        }
+    }
+
+    fn button(&self, label: &'static str) -> Stateful<Div> {
+        let hover = self.kit.c("hover");
+        div()
+            .id(label)
+            .cursor_pointer()
+            .rounded(px(6.))
+            .px_3()
+            .py_1()
+            .bg(self.kit.c("panelRaised"))
+            .hover(move |s| s.bg(hover))
+            .child(label)
+    }
+
+    fn action(
+        &self,
+        label: &'static str,
+        cmd: &'static str,
+        args: Value,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(label)
+            .on_click(cx.listener(move |this, _, _, cx| this.request(cmd, args.clone(), cx)))
+    }
+
+    fn dashboard(&self, cx: &Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let mut rows = div().id("projects").flex_1().overflow_y_scroll();
+        for (i, entry) in self.state["library"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let path = entry["path"].as_str().unwrap_or_default().to_owned();
+            let hover = kit.c("hover");
+            rows = rows.child(
+                div()
+                    .id(i)
+                    .cursor_pointer()
+                    .p_3()
+                    .bg(kit.c("panel"))
+                    .border_b_1()
+                    .border_color(kit.c("borderSoft"))
+                    .hover(move |s| s.bg(hover))
+                    .child(entry["name"].as_str().unwrap_or_default().to_owned())
+                    .child(
+                        div()
+                            .text_color(kit.c("textDim"))
+                            .truncate()
+                            .child(path.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request("open_project", json!({"path": path}), cx)
+                    })),
+            );
+        }
+        if self.state["library"].as_array().is_some_and(Vec::is_empty) {
+            rows = rows.child(
+                div()
+                    .py_4()
+                    .text_color(kit.c("textDim"))
+                    .child("Create a project or open a project folder to get started."),
+            );
+        }
+        div().flex().flex_col().size_full().p_6().gap_3()
+            .child(div().flex().items_center().gap_2()
+                .child(div().flex_1().text_xl().font_weight(FontWeight::SEMIBOLD).child("Projects"))
+                .child(self.button("Open folder").on_click(cx.listener(|_, _, _, cx| {
+                    let picked = cx.prompt_for_paths(PathPromptOptions {files:false, directories:true, multiple:false, prompt:Some("Open project".into())});
+                    cx.spawn(async move |editor, cx| {
+                        let result = picked.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                        let _ = editor.update(cx, |this, cx| match result {
+                            Ok(Some(paths)) if !paths.is_empty() => this.request("open_project", json!({"path": paths[0]}), cx),
+                            Err(e) => {this.error=Some(e); cx.notify();},
+                            _ => {}
+                        });
+                    }).detach();
+                })))
+                .child(self.button("New project").on_click(cx.listener(|this, _, _, cx| {
+                    let folder = Path::new(this.state["default_project_location"].as_str().unwrap_or("."));
+                    let picked = cx.prompt_for_new_path(folder, Some("My game"));
+                    cx.spawn(async move |editor, cx| {
+                        let result = picked.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+                        let _ = editor.update(cx, |this, cx| match result {
+                            Ok(Some(path)) => this.request("create_project", json!({"name": path.file_name().unwrap_or_default().to_string_lossy(), "location": path.parent()}), cx),
+                            Err(e) => {this.error=Some(e); cx.notify();},
+                            _ => {}
+                        });
+                    }).detach();
+                }))))
+            .child(rows)
+    }
+
+    fn project(&self, cx: &Context<Self>) -> impl IntoElement {
+        let project = &self.state["project"];
+        let kit = &self.kit;
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .p_2()
+            .bg(kit.c("panel"))
+            .child(self.action("Projects", "close_project", json!({}), cx))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(project["name"].as_str().unwrap_or_default().to_owned()),
+            );
+        for (label, cmd) in [("Undo", "undo"), ("Redo", "redo")] {
+            if self.state[format!("can_{cmd}")] == true {
+                bar = bar.child(self.action(label, cmd, json!({}), cx));
+            }
+        }
+        bar = bar.child(self.action("Save", "save_project", json!({}), cx));
+        let mut actors = div().id("actors").flex_1().overflow_y_scroll();
+        for (i, actor) in project["actors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let id = actor["id"].clone();
+            let selected = self.state["selected_actor"] == id;
+            let hover = kit.c("hover");
+            actors = actors.child(
+                div()
+                    .id(i)
+                    .p_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(selected, |s| s.bg(kit.c("selection")))
+                    .hover(move |s| s.bg(hover))
+                    .truncate()
+                    .child(actor["name"].as_str().unwrap_or_default().to_owned())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.request("select_actor", json!({"actorId": id}), cx)
+                    })),
+            );
+        }
+        let shape = if project["world"]["mode"] == "ThreeD" {
+            "Cuboid"
+        } else {
+            "Rect"
+        };
+        let sidebar = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .w(px(224.))
+            .bg(kit.c("panel"))
+            .child(
+                div()
+                    .px_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Actors"),
+            )
+            .child(actors)
+            .child(self.action("Add actor", "add_actor", json!({"shape": shape}), cx));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_px()
+            .child(bar)
+            .child(
+                div().flex().flex_1().min_h_0().child(sidebar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .bg(kit.c("canvas"))
+                        .children(self.canvas.as_ref().map(|(_, canvas)| canvas.clone())),
+                ),
+            )
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.kit.dark != dark(window) {
+            self.kit = Rc::new(Kit::new(cx, dark(window), None, vec![]));
+            self.canvas = None;
+            self.sync_actor(cx);
+        }
+        if let Some((_, canvas)) = &self.canvas {
+            let size = window.viewport_size();
+            canvas.update(cx, |canvas, _| {
+                canvas.set_size((
+                    (f64::from(size.width) - 224.).max(1.),
+                    (f64::from(size.height) - 47.).max(1.),
+                ))
+            });
+        }
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(FONT_FAMILY)
+            .text_size(px(14.))
+            .bg(self.kit.c("window"))
+            .text_color(self.kit.c("text"));
+        if let Some(error) = &self.error {
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .p_2()
+                    .bg(self.kit.c("dangerBackground"))
+                    .child(div().flex_1().child(error.clone()))
+                    .child(
+                        self.button("Dismiss")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if self.state.is_null() {
+            root.child("Loading projects…")
+        } else if self.state["project"].is_null() {
+            root.child(self.dashboard(cx))
+        } else {
+            root.child(self.project(cx))
+        }
+    }
+}
+
+fn main() {
+    gpui_platform::application().run(|cx| {
+        load_fonts(cx).expect("Load Blockstitch fonts");
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
+        cx.open_window(
+            WindowOptions {
+                app_id: Some("com.blockworked.Blockloom.GPUI".into()),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Blockloom".into()),
+                    ..Default::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(620.), px(420.))),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Editor::new(window, cx)),
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}
