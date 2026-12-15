@@ -3,6 +3,7 @@ mod backend;
 mod dialogs;
 mod edits;
 mod game;
+mod library;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(target_os = "linux")]
@@ -38,6 +39,7 @@ struct Editor {
     actor_width: SidebarWidth,
     palette_width: SidebarWidth,
     modal: Option<dialogs::Modal>,
+    library: library::Library,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
     dirty: updates::Dirty,
@@ -108,15 +110,20 @@ impl Editor {
             }
         })
         .detach();
-        cx.spawn(async move |editor, cx| {
+        cx.spawn_in(window, async move |editor, cx| {
             while let Ok(reply) = replies.recv().await {
                 if editor
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
+                        let on_dashboard = this.state["project"].is_null();
                         for message in reply.messages {
                             this.dirty.apply(&mut this.state, message);
                         }
+                        if on_dashboard != this.state["project"].is_null() {
+                            this.library = Default::default();
+                            this.focus.focus(window, cx);
+                        }
                         if let Some(error) = reply.error {
-                            this.error = Some(error);
+                            this.project_error(error, window, cx);
                         }
                         if this.can_paste != reply.can_paste {
                             this.can_paste = reply.can_paste;
@@ -134,10 +141,8 @@ impl Editor {
             }
         })
         .detach();
-        if let Some(path) = std::env::args_os().nth(1) {
-            let _ = commands.send(("open_project", json!({"path": Path::new(&path)})));
-        }
-        Self {
+        Self::watch_library(window, cx);
+        let mut editor = Self {
             focus,
             shortcuts: shortcuts::bindings(&blockloom_app::keymap::overrides()),
             kit: Rc::new(Kit::new(cx, dark(window), None, vec![])),
@@ -147,6 +152,7 @@ impl Editor {
             actor_width: Default::default(),
             palette_width: Default::default(),
             modal: None,
+            library: Default::default(),
             route,
             game: None,
             dirty: Default::default(),
@@ -156,7 +162,11 @@ impl Editor {
             commands,
             state: Value::Null,
             error: None,
+        };
+        if let Some(path) = std::env::args_os().nth(1) {
+            editor.open_folder(Path::new(&path), cx);
         }
+        editor
     }
 
     fn sync_actor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,36 +255,43 @@ impl Editor {
         })
         .detach();
         let editor = cx.new(|cx| StitchEditor::new(self.kit.clone(), palette, canvas, cx));
-        cx.subscribe(&editor, |this, source, event: &CanvasEvent, cx| {
-            if !this
-                .editor
-                .as_ref()
-                .is_some_and(|(_, active)| *active == source)
-            {
-                return;
-            }
-            // StitchEditor already handles the drag. Only its final drop is an edit.
-            if matches!(
-                event,
-                CanvasEvent::PaletteDragStarted { .. }
-                    | CanvasEvent::PaletteDragMoved(_)
-                    | CanvasEvent::PaletteDragEnded(_)
-                    | CanvasEvent::PaletteDragCanceled
-            ) {
-                return;
-            }
-            if let Some((cmd, args)) =
-                edits::command(event, source.read(cx).canvas.read(cx).document())
-            {
-                this.request(cmd, args, cx);
-            } else {
-                this.error = Some(
-                    "This action is unavailable in the preview. Open the project in Qt to use it."
-                        .into(),
-                );
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this, source, event: &CanvasEvent, window, cx| {
+                if !this
+                    .editor
+                    .as_ref()
+                    .is_some_and(|(_, active)| *active == *source)
+                {
+                    return;
+                }
+                // StitchEditor already handles the drag. Only its final drop is an edit.
+                if matches!(
+                    event,
+                    CanvasEvent::PaletteDragStarted { .. }
+                        | CanvasEvent::PaletteDragMoved(_)
+                        | CanvasEvent::PaletteDragEnded(_)
+                        | CanvasEvent::PaletteDragCanceled
+                ) {
+                    return;
+                }
+                if this.canvas_dialog(event, window, cx) {
+                    return;
+                }
+                if let Some((cmd, args)) =
+                    edits::command(event, source.read(cx).canvas.read(cx).document())
+                {
+                    this.request(cmd, args, cx);
+                } else {
+                    this.error = Some(
+                        "This action is unavailable in the preview. Open the project in Qt to use it."
+                            .into(),
+                    );
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         self.editor = Some((actor.id, editor));
     }
@@ -292,6 +309,7 @@ impl Editor {
             cx.notify();
         }
         if self.commands.send((cmd, args)).is_err() {
+            self.library.failed_request();
             self.error = Some("Editor stopped: reopen Blockloom".into());
             cx.notify();
         }
@@ -321,75 +339,6 @@ impl Editor {
             .on_click(cx.listener(move |this, _, _, cx| this.request(cmd, args.clone(), cx)))
     }
 
-    fn dashboard(&self, cx: &Context<Self>) -> impl IntoElement {
-        let kit = &self.kit;
-        let mut rows = div().id("projects").flex_1().overflow_y_scroll();
-        for (i, entry) in self.state["library"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let path = entry["path"].as_str().unwrap_or_default().to_owned();
-            let hover = kit.c("hover");
-            rows = rows.child(
-                div()
-                    .id(i)
-                    .cursor_pointer()
-                    .p_3()
-                    .bg(kit.c("panel"))
-                    .border_b_1()
-                    .border_color(kit.c("borderSoft"))
-                    .hover(move |s| s.bg(hover))
-                    .child(entry["name"].as_str().unwrap_or_default().to_owned())
-                    .child(
-                        div()
-                            .text_color(kit.c("textDim"))
-                            .truncate()
-                            .child(path.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.request("open_project", json!({"path": path}), cx)
-                    })),
-            );
-        }
-        if self.state["library"].as_array().is_some_and(Vec::is_empty) {
-            rows = rows.child(
-                div()
-                    .py_4()
-                    .text_color(kit.c("textDim"))
-                    .child("Create a project or open a project folder to get started."),
-            );
-        }
-        div().flex().flex_col().size_full().p_6().gap_3()
-            .child(div().flex().items_center().gap_2()
-                .child(div().flex_1().text_xl().font_weight(FontWeight::SEMIBOLD).child("Projects"))
-                .child(self.button("Open folder").on_click(cx.listener(|_, _, _, cx| {
-                    let picked = cx.prompt_for_paths(PathPromptOptions {files:false, directories:true, multiple:false, prompt:Some("Open project".into())});
-                    cx.spawn(async move |editor, cx| {
-                        let result = picked.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
-                        let _ = editor.update(cx, |this, cx| match result {
-                            Ok(Some(paths)) if !paths.is_empty() => this.request("open_project", json!({"path": paths[0]}), cx),
-                            Err(e) => {this.error=Some(e); cx.notify();},
-                            _ => {}
-                        });
-                    }).detach();
-                })))
-                .child(self.button("New project").on_click(cx.listener(|this, _, _, cx| {
-                    let folder = Path::new(this.state["default_project_location"].as_str().unwrap_or("."));
-                    let picked = cx.prompt_for_new_path(folder, Some("My game"));
-                    cx.spawn(async move |editor, cx| {
-                        let result = picked.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
-                        let _ = editor.update(cx, |this, cx| match result {
-                            Ok(Some(path)) => this.request("create_project", json!({"name": path.file_name().unwrap_or_default().to_string_lossy(), "location": path.parent()}), cx),
-                            Err(e) => {this.error=Some(e); cx.notify();},
-                            _ => {}
-                        });
-                    }).detach();
-                }))))
-            .child(rows)
-    }
-
     fn open_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.game.is_some() {
             return;
@@ -408,7 +357,11 @@ impl Editor {
     }
 
     fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state["project"].is_null() || self.modal.is_some() || cx.has_active_drag() {
+        if self.state["project"].is_null() {
+            self.dashboard_key(event, window, cx);
+            return;
+        }
+        if self.modal.is_some() || cx.has_active_drag() {
             return;
         }
         let Some(cmd) = shortcuts::action(&self.shortcuts, &event.keystroke) else {
@@ -709,7 +662,9 @@ impl Render for Editor {
             .text_size(px(14.))
             .bg(self.kit.c("window"))
             .text_color(self.kit.c("text"));
-        if let Some(error) = &self.error {
+        if let Some(error) = &self.error
+            && !self.library.has_form()
+        {
             root = root.child(
                 div()
                     .flex()
@@ -729,7 +684,7 @@ impl Render for Editor {
         if self.state.is_null() {
             root.child("Loading projects…")
         } else if self.state["project"].is_null() {
-            root.child(self.dashboard(cx))
+            root.child(self.dashboard(window, cx))
         } else {
             root.child(self.project(&layout, cx))
                 .children(self.modal.as_ref().map(|m| m.view.clone()))

@@ -1,0 +1,675 @@
+//! The dashboard owns no project files. The backend publishes the library after each change.
+mod forms;
+
+use crate::{Editor, FONT_FAMILY, Kit, sidebar::icon};
+use blockstitch_gpui::{
+    controls::{ControlEvent, StitchControl},
+    popups::{MenuEvent, StitchMenu},
+};
+use blockstitch_view::popups::MenuItem;
+use forms::Form;
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Default)]
+pub(super) struct Library {
+    search: Option<Entity<StitchControl>>,
+    menu: Option<Entity<StitchMenu>>,
+    form: Option<Form>,
+    opening: Option<PathBuf>,
+    scroll: ScrollHandle,
+}
+
+impl Library {
+    pub(super) fn failed_request(&mut self) -> Option<PathBuf> {
+        if let Some(Form::New(draft)) = &mut self.form {
+            draft.busy = false;
+        }
+        self.opening.take()
+    }
+
+    pub(super) fn has_form(&self) -> bool {
+        self.form.is_some()
+    }
+}
+
+struct ProjectTip {
+    kit: Rc<Kit>,
+    path: String,
+    status: String,
+}
+
+impl Render for ProjectTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(480.))
+            .p_2()
+            .rounded(px(6.))
+            .border_1()
+            .font_family(FONT_FAMILY)
+            .text_size(px(12.))
+            .border_color(self.kit.c("border"))
+            .bg(self.kit.c("panelRaised"))
+            .text_color(self.kit.c("text"))
+            .child(div().child(self.path.clone()))
+            .child(div().child(self.status.clone()))
+    }
+}
+
+enum Pick {
+    Open,
+    Import,
+    Locate(String),
+    Parent(Entity<StitchControl>),
+}
+
+fn matches(entry: &Value, query: &str) -> bool {
+    query.is_empty()
+        || ["name", "path"].iter().any(|key| {
+            entry[key]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(query))
+        })
+}
+
+fn status(entry: &Value) -> (String, bool) {
+    let label = entry["installation_label"]
+        .as_str()
+        .unwrap_or("No editor set");
+    if entry["available"] != true {
+        (
+            entry["error"]
+                .as_str()
+                .unwrap_or("The folder is unavailable.")
+                .into(),
+            true,
+        )
+    } else if entry["wrong_editor"] == true {
+        (
+            format!("Set to {label}. Opening here needs confirmation."),
+            true,
+        )
+    } else if entry["in_use"] == true {
+        (
+            "Open in another editor. Opening here joins that session.".into(),
+            true,
+        )
+    } else {
+        (label.into(), false)
+    }
+}
+
+fn opened(now: u64, timestamp: u64) -> String {
+    if timestamp == 0 {
+        return "Never opened".into();
+    }
+    match now.saturating_sub(timestamp) / 86400 {
+        0 => "Opened today".into(),
+        1 => "Opened yesterday".into(),
+        days => format!("Opened {days} days ago"),
+    }
+}
+
+fn short_path(path: &str) -> String {
+    let parts: Vec<_> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if parts.len() > 3 {
+        format!("…/{}", parts[parts.len() - 3..].join("/"))
+    } else {
+        path.to_owned()
+    }
+}
+
+impl Editor {
+    pub(super) fn watch_library(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |this, window, _| {
+            if window.is_window_active() {
+                this.refresh_library();
+            }
+        })
+        .detach();
+        cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                if editor.update(cx, |this, _| this.refresh_library()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn refresh_library(&self) {
+        if self.state["project"].is_null() && self.library.opening.is_none() {
+            let _ = self.commands.send(("refresh_library", json!({})));
+        }
+    }
+
+    pub(super) fn open_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.library.opening.is_none() {
+            self.library.opening = Some(path.to_owned());
+            self.request("open_project", json!({"path": path}), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn project_error(
+        &mut self,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opening = self.library.failed_request();
+        if let Some(message) = error.strip_prefix("wrong-editor:")
+            && let Some(path) = opening
+        {
+            let mut choices = vec!["Cancel", "Open once"];
+            if blockloom_core::hub::running_installation().is_some() {
+                choices.push("Use this editor for the project");
+            }
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                message.trim(),
+                Some("Opening may update the project. A copy is kept in .blockloom/backups first. Open once keeps the current editor binding."),
+                &choices,
+                cx,
+            );
+            cx.spawn(async move |editor, cx| {
+                if let Ok(choice @ (1 | 2)) = answer.await {
+                    let _ = editor.update(cx, |this, cx| {
+                        if this.state["project"].is_null() {
+                            let mut args = json!({"path": path, "other_editor": true});
+                            if choice == 2 {
+                                args["rebind"] = true.into();
+                            }
+                            this.library.opening = Some(path);
+                            this.request("open_project", args, cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        } else if let Some(message) = error.strip_prefix("save-failed:") {
+            let project = self.state["project_path"].clone();
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                message.trim(),
+                Some("The project is still open. Fix the problem and retry, or discard unsaved changes."),
+                &["Cancel", "Retry", "Discard changes"],
+                cx,
+            );
+            cx.spawn(async move |editor, cx| {
+                if let Ok(choice @ (1 | 2)) = answer.await {
+                    let _ = editor.update(cx, |this, cx| {
+                        if !project.is_null() && this.state["project_path"] == project {
+                            this.request("close_project", json!({"discard": choice == 2}), cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        } else {
+            self.error = Some(error);
+        }
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let files = matches!(pick, Pick::Import);
+        let prompt = match pick {
+            Pick::Open => "Open project",
+            Pick::Import => "Import a .blockloom file",
+            Pick::Locate(_) => "Locate the project folder",
+            Pick::Parent(_) => "Where to keep the project",
+        };
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files,
+            directories: !files,
+            multiple: false,
+            prompt: Some(prompt.into()),
+        });
+        cx.spawn(async move |editor, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = editor.update(cx, |this, cx| {
+                if !this.state["project"].is_null() {
+                    return;
+                }
+                let path = match result {
+                    Ok(paths) => {
+                        let Some(path) = paths.and_then(|mut paths| paths.pop()) else {
+                            return;
+                        };
+                        path
+                    }
+                    Err(e) => {
+                        this.error = Some(format!("Couldn't open the file picker: {e}"));
+                        cx.notify();
+                        return;
+                    }
+                };
+                match pick {
+                    Pick::Open => this.open_folder(&path, cx),
+                    Pick::Import => {
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("blockloom"))
+                        {
+                            this.library.opening = Some(path.clone());
+                            this.request("import_project", json!({"path": path}), cx);
+                            cx.notify();
+                        } else {
+                            this.error =
+                                Some("Can't import this file: choose a .blockloom project".into());
+                            cx.notify();
+                        }
+                    }
+                    Pick::Locate(old) => {
+                        this.request("locate_project", json!({"path":old, "folder":path}), cx)
+                    }
+                    Pick::Parent(field) => {
+                        field.update(cx, |field, cx| field.set_text(&path.to_string_lossy(), cx));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn dashboard_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.menu.is_some() {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
+            "tab" => window.focus_next(cx),
+            "escape" if self.library.has_form() => self.cancel_form(window, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn project_menu(
+        &mut self,
+        entry: Value,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = vec![
+            MenuItem {
+                text: "Remove from list".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            MenuItem::separator(),
+            MenuItem {
+                text: "Delete project folder…".into(),
+                enabled: true,
+                danger: true,
+                ..Default::default()
+            },
+        ];
+        let menu = cx.new(|cx| {
+            let mut menu = StitchMenu::new(self.kit.clone(), items, at, window, cx);
+            menu.accessible_name = Some("Project options".into());
+            menu
+        });
+        cx.subscribe_in(
+            &menu,
+            window,
+            move |this, source, event: &MenuEvent, window, cx| {
+                if this.library.menu.as_ref() != Some(source) {
+                    return;
+                }
+                this.library.menu = None;
+                this.focus.focus(window, cx);
+                match event {
+                    MenuEvent::Triggered(0) => {
+                        this.request("forget_project", json!({"path": entry["path"]}), cx)
+                    }
+                    MenuEvent::Triggered(2) => this.confirm_delete(&entry, window, cx),
+                    _ => {}
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.library.menu = Some(menu);
+        cx.notify();
+    }
+
+    fn library_button(&self, label: &'static str, primary: bool) -> Stateful<Div> {
+        let kit = &self.kit;
+        let hover = kit.c(if primary { "accentHover" } else { "hover" });
+        let accent = kit.c("accent");
+        div()
+            .id(label)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .flex_none()
+            .h(px(34.))
+            .px_3()
+            .text_size(px(13.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(kit.c(if primary { "accent" } else { "border" }))
+            .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
+            .when(primary, |b| b.text_color(white()))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .focus_visible(move |s| s.border_color(if primary { white() } else { accent }))
+            .tab_index(0)
+            .child(label)
+    }
+
+    fn project_row(&self, entry: &Value, now: u64, cx: &Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let path = entry["path"].as_str().unwrap_or_default().to_owned();
+        let available = entry["available"] == true;
+        let three_d = entry["mode"] == "ThreeD";
+        let (status, warning) = status(entry);
+        let accent = kit.c("accent");
+        let hover = kit.c("hover");
+        let full_path = path.clone();
+        let full_status = status.clone();
+        let colors = kit.clone();
+        let details = div()
+            .id("details")
+            .tooltip(move |_, cx| {
+                cx.new(|_| ProjectTip {
+                    kit: colors.clone(),
+                    path: full_path.clone(),
+                    status: full_status.clone(),
+                })
+                .into()
+            })
+            .flex_1()
+            .min_w_0()
+            .text_color(kit.c("textDim"))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(14.))
+                    .text_color(kit.c("text"))
+                    .child(entry["name"].as_str().unwrap_or_default().to_owned()),
+            )
+            .child(div().truncate().child(short_path(&path)))
+            .child(
+                div()
+                    .truncate()
+                    .when(warning, |s| s.text_color(kit.c("warning")))
+                    .child(status),
+            );
+        let row = div()
+            .id(SharedString::from(path.clone()))
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(70.))
+            .w_full()
+            .border_b_1()
+            .border_color(kit.c("borderSoft"));
+        if !available {
+            let old = path.clone();
+            return row
+                .child(details)
+                .child(self.library_button("Locate folder", false).on_click(
+                    cx.listener(move |this, _, _, cx| this.pick(Pick::Locate(old.clone()), cx)),
+                ))
+                .child(
+                    self.library_button("Remove from list", false)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request("forget_project", json!({"path": path}), cx)
+                        })),
+                );
+        }
+        let entry = entry.clone();
+        row.child(
+            div()
+                .id("open")
+                .tab_index(0)
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .items_center()
+                .gap_3()
+                .px_2()
+                .border_1()
+                .border_color(transparent_black())
+                .focus_visible(move |s| s.border_color(accent))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(icon(kit, if three_d { "box" } else { "square" }))
+                .child(details)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(kit.c("textDim"))
+                        .child(if three_d { "3D" } else { "2D" }),
+                )
+                .child(
+                    div()
+                        .w(px(128.))
+                        .text_right()
+                        .text_size(px(12.))
+                        .text_color(kit.c("textDim"))
+                        .child(opened(now, entry["opened_at"].as_u64().unwrap_or(0))),
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.open_folder(Path::new(&path), cx)),
+                ),
+        )
+        .child(
+            div()
+                .id("options")
+                .tab_index(0)
+                .aria_label("Project options")
+                .cursor_pointer()
+                .border_1()
+                .border_color(transparent_black())
+                .rounded(px(6.))
+                .p_2()
+                .focus_visible(move |s| s.border_color(accent))
+                .hover(move |s| s.bg(hover))
+                .child(icon(kit, "ellipsis"))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.project_menu(entry.clone(), event.position(), window, cx)
+                })),
+        )
+    }
+
+    pub(super) fn dashboard(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        if self.library.opening.is_some() {
+            return div().p_6().child("Opening project…").into_any_element();
+        }
+        if let Some(form) = &self.library.form {
+            return self.render_form(form, window, cx).into_any_element();
+        }
+        let entries = self.state["library"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if entries.len() > 4 && self.library.search.is_none() {
+            let search = self.library_field("Search projects", "", 210., window, cx);
+            cx.subscribe(&search, |this, _, event: &ControlEvent, cx| {
+                if matches!(event, ControlEvent::Edited(_)) {
+                    this.library.scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.library.search = Some(search);
+        }
+        let kit = &self.kit;
+        let query = self
+            .library
+            .search
+            .as_ref()
+            .and_then(|s| s.read(cx).text())
+            .unwrap_or_default();
+        let term = query.trim().to_lowercase();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut rows = div()
+            .id("projects")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.library.scroll);
+        let mut shown = entries.iter().filter(|e| matches(e, &term)).peekable();
+        if entries.is_empty() {
+            rows = rows
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(16.))
+                        .child("No projects yet."),
+                )
+                .child(
+                    div()
+                        .text_color(kit.c("textDim"))
+                        .child("Create one and it gets a folder of its own, assets and all."),
+                );
+        } else if shown.peek().is_none() {
+            rows = rows.child(
+                div()
+                    .text_color(kit.c("textDim"))
+                    .child(format!("No project matches “{query}”.")),
+            );
+        } else {
+            rows = rows
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(kit.c("textDim"))
+                        .child("Projects"),
+                )
+                .children(shown.map(|e| self.project_row(e, now, cx)));
+        }
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Blockloom"),
+                    )
+                    .child(
+                        div()
+                            .text_color(kit.c("textDim"))
+                            .child("Build a game out of blocks."),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(kit.c("textDim"))
+                    .child(env!("CARGO_PKG_VERSION")),
+            );
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(
+                self.library_button("Create project", true)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx))),
+            )
+            .child(
+                self.library_button("Open a folder", false)
+                    .child(icon(kit, "folder-open"))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Open, cx))),
+            )
+            .child(
+                self.library_button("Import a file", false)
+                    .child(icon(kit, "upload"))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Import, cx))),
+            )
+            .child(div().flex_1())
+            .children(self.library.search.clone());
+        let page = div()
+            .tab_group()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .size_full()
+            .p_6()
+            .text_size(px(13.))
+            .child(header)
+            .when(self.state["runtime_available"] != true, |page| {
+                let note = "Game runtime missing: launch the preview with run-game.sh to use Play.";
+                page.child(
+                    div()
+                        .bg(kit.c("warningBackground"))
+                        .border_1()
+                        .border_color(kit.c("warningBorder"))
+                        .p_2()
+                        .rounded(px(6.))
+                        .child(note),
+                )
+            })
+            .child(actions)
+            .child(rows);
+        page.children(self.library.menu.clone()).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{matches, opened, short_path, status};
+    use serde_json::json;
+
+    #[test]
+    fn search_checks_the_full_path_and_name_even_when_the_row_is_shortened() {
+        let entry = json!({"path":"/Games/Private/WIP/Test", "name":"Pond", "available":true, "installation_label":"Development build"});
+        assert_eq!(
+            short_path(entry["path"].as_str().unwrap()),
+            "…/Private/WIP/Test"
+        );
+        assert_eq!(short_path(r"C:\Games\WIP\Test"), "…/Games/WIP/Test");
+        assert!(matches(&entry, "games"));
+        assert!(matches(&entry, "ond"));
+        assert!(!matches(&entry, "development"));
+        assert_eq!(status(&entry), ("Development build".into(), false));
+        assert_eq!(opened(86401, 0), "Never opened");
+        assert_eq!(opened(86401, 1), "Opened yesterday");
+        assert_eq!(opened(1, 2), "Opened today");
+    }
+
+    #[test]
+    fn missing_binding_and_ownership_warnings_have_distinct_actions() {
+        let mut entry = json!({"available":false, "installation_label":"Blockloom 1", "wrong_editor":true, "in_use":true, "error":"Drive disconnected"});
+        assert_eq!(status(&entry), ("Drive disconnected".into(), true));
+        entry["available"] = true.into();
+        assert!(status(&entry).0.contains("Blockloom 1"));
+        entry["wrong_editor"] = false.into();
+        assert!(status(&entry).0.contains("joins"));
+    }
+}
