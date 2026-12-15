@@ -227,6 +227,7 @@ impl Render for Plugins {
                 (Page::Diagnostics, "Diagnostics"),
                 (Page::Data, "Project data"),
                 (Page::New, "New plugin"),
+                (Page::Panels, "Panels"),
             ] {
                 top = top.child(
                     frame::button(kit, name, false)
@@ -239,7 +240,7 @@ impl Render for Plugins {
                                     return;
                                 }
                                 this.page = page;
-                                if page == Page::Data {
+                                if matches!(page, Page::Data | Page::Panels) {
                                     cx.emit(Action::ShowData);
                                 }
                                 this.message.clear();
@@ -264,7 +265,13 @@ impl Render for Plugins {
             body = body.child(self.note(self.message.clone(), false));
         }
         if busy {
-            let label = if self.applying() {
+            let label = if self
+                .pending
+                .values()
+                .any(|q| matches!(q, Request::Panel(_)))
+            {
+                "Running plugin command…"
+            } else if self.applying() {
                 "Applying changes…"
             } else if self
                 .pending
@@ -310,6 +317,7 @@ impl Render for Plugins {
         } else {
             body = match self.page {
                 Page::Data => self.data_view(body, cx),
+                Page::Panels => self.panels_view(body, cx),
                 Page::New => self.create_view(body, cx),
                 Page::Installed => self.installed(body,cx),
                 Page::Diagnostics => self.report(body),
@@ -343,6 +351,7 @@ impl Render for Plugins {
             match self.page {
                 Page::Installed => "plugins-installed",
                 Page::Data => "plugins-data",
+                Page::Panels => "plugins-panels",
                 Page::Add => "plugins-add",
                 Page::New => "plugins-new",
                 Page::Diagnostics => "plugins-diagnostics",

@@ -131,7 +131,7 @@ impl Change {
     }
 }
 
-fn choices(field: &mut Value, state: &Value, plugin: &str) {
+pub(super) fn choices(field: &mut Value, state: &Value, plugin: &str) {
     match text(&field["type"]) {
         "choice" => {
             let options = &state["plugins"]["choices"][plugin][text(&field["source"])];
@@ -191,13 +191,14 @@ fn property_form(state: &Value, ty: &Value, target: &Target) -> PropertyForm {
 struct Card {
     name: String,
     target: Target,
+    saved: Value,
     view: Entity<StitchPropertyForm>,
     _edits: Subscription,
 }
 
 pub(super) struct Records {
-    width: f64,
-    focus: FocusHandle,
+    pub(super) width: f64,
+    pub(super) focus: FocusHandle,
     cards: Vec<Card>,
     notes: Vec<String>,
     actor: String,
@@ -205,6 +206,27 @@ pub(super) struct Records {
 }
 
 impl Records {
+    pub(super) fn unsaved_record(&self, owner: &str, cx: &App) -> Option<&str> {
+        self.cards
+            .iter()
+            .find(|card| {
+                card.target
+                    .name
+                    .split_once('/')
+                    .is_some_and(|(plugin, _)| plugin == owner)
+                    && card.view.read(cx).form.value != card.saved
+            })
+            .map(|card| card.target.name.as_str())
+    }
+
+    pub(super) fn resource(&self, name: &str) -> Option<(usize, Entity<StitchPropertyForm>)> {
+        self.cards
+            .iter()
+            .enumerate()
+            .find(|(_, card)| card.target.actor.is_none() && card.target.name == name)
+            .map(|(index, card)| (index, card.view.clone()))
+    }
+
     pub(super) fn new(width: f64, cx: &App) -> Self {
         Self {
             width,
@@ -219,7 +241,7 @@ impl Records {
 
 impl Plugins {
     pub(super) fn load_data(&mut self, state: &Value, cx: &mut Context<Self>) {
-        if self.page != Page::Data {
+        if !matches!(self.page, Page::Data | Page::Panels) {
             return;
         }
         let data = &mut self.records;
@@ -247,6 +269,7 @@ impl Plugins {
                 }
             };
             let mut form = property_form(state, ty, &target);
+            let saved = form.value.clone();
             if let Some(index) = previous.iter().position(|card| card.target == target) {
                 let existing = previous.swap_remove(index);
                 let draft = &existing.view.read(cx).form;
@@ -259,7 +282,7 @@ impl Plugins {
             let view =
                 cx.new(|_| StitchPropertyForm::new(self.kit.clone(), form, data.width - 28.));
             let edits = cx.subscribe(&view, |this, source, event: &PropertyEvent, cx| {
-                if this.page != Page::Data
+                if !matches!(this.page, Page::Data | Page::Panels)
                     || !this.records.cards.iter().any(|card| card.view == source)
                 {
                     return;
@@ -277,6 +300,7 @@ impl Plugins {
                     text(&ty["pluginName"])
                 ),
                 target,
+                saved,
                 view,
                 _edits: edits,
             });
@@ -289,7 +313,7 @@ impl Plugins {
         cx.notify();
     }
 
-    fn write_data(
+    pub(super) fn write_data(
         &mut self,
         index: usize,
         remove: bool,
@@ -299,6 +323,7 @@ impl Plugins {
         let Some(card) = self.records.cards.get(index) else {
             return;
         };
+        let page = self.page;
         let form = card.view.clone();
         self.records.focus.focus(window, cx);
         // A focused property commits on blur, before we read the full payload.
@@ -309,7 +334,7 @@ impl Plugins {
                     .records
                     .cards
                     .get(index)
-                    .filter(|card| card.view == form)
+                    .filter(|card| this.page == page && card.view == form)
                 else {
                     return;
                 };
@@ -555,6 +580,17 @@ mod tests {
         for file in ["plugin.json", "schemas/health.json"] {
             fs::copy(fixture.join(file), dir.join(file)).unwrap();
         }
+        let schema_file = dir.join("schemas/health.json");
+        let mut schema: Value = serde_json::from_slice(&fs::read(&schema_file).unwrap()).unwrap();
+        schema["panels"] = json!([{
+            "name":"settings", "title":"Difficulty", "items":[
+                {"kind":"text", "text":"Choose the damage scale."},
+                {"kind":"resource", "resource":"Difficulty"},
+                {"kind":"command", "command":"set_difficulty","label":"Adjust difficulty"}
+            ]
+        }]);
+        fs::write(schema_file, serde_json::to_vec(&schema).unwrap()).unwrap();
+        run("plugin_seal", json!({"path":dir}));
         run(
             "plugin_install",
             json!({"id":"com.example.health","source":"path:health","dryRun":false}),
@@ -596,6 +632,24 @@ mod tests {
         assert_eq!(hp(), 70);
         run("redo", json!({}));
         assert_eq!(hp(), 85);
+        let definition = &listing["panels"][0];
+        assert_eq!(definition["panel"]["title"], "Difficulty");
+        let command = crate::plugins::Request::Panel(crate::plugins::panels::Call::new(
+            definition,
+            2,
+            json!({"damage_scale":2.5}),
+        ));
+        assert!(command.current(&state()));
+        let (name, args) = command.command();
+        assert_eq!(name, "plugin_call");
+        assert_eq!(args["command"], "com.example.health/set_difficulty");
+        run(name, args);
+        assert_eq!(
+            target(resource).original.unwrap()["payload"]["damage_scale"],
+            2.5
+        );
+        run("undo", json!({}));
+        assert!(target(resource).original.is_none());
         apply(target(resource), Some(json!({"damage_scale":1.5})));
         run("save_project", json!({}));
         run("close_project", json!({}));

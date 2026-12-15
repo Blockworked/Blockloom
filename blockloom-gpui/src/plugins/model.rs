@@ -77,6 +77,7 @@ impl Change {
 #[derive(Debug)]
 pub(super) enum Request {
     Record(super::records::Change),
+    Panel(super::panels::Call),
     Create(super::create::NewPlugin),
     List,
     Check,
@@ -91,9 +92,18 @@ pub(super) enum Request {
 }
 
 impl Request {
+    pub(super) fn current(&self, state: &Value) -> bool {
+        match self {
+            Self::Record(change) => change.current(state),
+            Self::Panel(call) => call.current(state),
+            _ => true,
+        }
+    }
+
     pub(super) fn command(&self) -> (&'static str, Value) {
         match self {
             Self::Record(change) => change.command(),
+            Self::Panel(call) => call.command(),
             Self::Create(plugin) => plugin.command(),
             Self::List => ("plugin_list", json!({})),
             Self::Check => ("plugin_check", json!({})),

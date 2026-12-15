@@ -1,0 +1,359 @@
+//! Host declared text, resource forms and command buttons without loading plugin UI code.
+use super::{Page, Plugins, Request, frame, records, rows, text, view::heading};
+use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
+use blockstitch_view::property_form::PropertyForm;
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+fn items(panel: &Value) -> &[Value] {
+    rows(&panel["panel"]["items"])
+}
+
+fn command_form(state: &Value, panel: &Value, index: usize) -> Option<PropertyForm> {
+    let item = items(panel).get(index)?;
+    let command = item["command"].as_str()?;
+    let plugin = panel["plugin"].as_str()?;
+    if item["kind"] != "command"
+        || command.is_empty()
+        || command.contains('/')
+        || plugin.is_empty()
+        || plugin.contains('/')
+    {
+        return None;
+    }
+    let mut fields = panel["commands"][command]["args"].as_array()?.clone();
+    let mut args = json!({});
+    for field in &mut fields {
+        if let Some(value) = field.get("default") {
+            args[field["name"].as_str()?] = value.clone();
+        }
+        records::choices(field, state, plugin);
+    }
+    Some(PropertyForm::new(fields, args))
+}
+
+#[derive(Debug)]
+pub(super) struct Call {
+    panel: Value,
+    index: usize,
+    args: Value,
+}
+
+impl Call {
+    pub(super) fn new(panel: &Value, index: usize, args: Value) -> Self {
+        Self {
+            panel: panel.clone(),
+            index,
+            args,
+        }
+    }
+
+    pub(super) fn name(&self) -> String {
+        format!(
+            "{}/{}",
+            text(&self.panel["plugin"]),
+            text(&self.panel["panel"]["items"][self.index]["command"])
+        )
+    }
+
+    pub(super) fn current(&self, state: &Value) -> bool {
+        state["running"] != true
+            && state["paused"] != true
+            && rows(&state["plugins"]["panels"]).contains(&self.panel)
+            && command_form(state, &self.panel, self.index).is_some()
+    }
+
+    pub(super) fn command(&self) -> (&'static str, Value) {
+        (
+            "plugin_call",
+            json!({"command": self.name(), "args": self.args}),
+        )
+    }
+}
+
+struct Draft {
+    view: Entity<StitchPropertyForm>,
+    _edits: Subscription,
+}
+
+#[derive(Default)]
+pub(super) struct Panels {
+    selected: usize,
+    // Separate drafts for repeated commands, including those in different panels.
+    drafts: HashMap<(usize, usize), Draft>,
+    definitions: Vec<Value>,
+    playing: bool,
+}
+
+impl Plugins {
+    pub(super) fn load_panels(&mut self, state: &Value, cx: &mut Context<Self>) {
+        let panels = &mut self.panels;
+        panels.playing = state["running"] == true || state["paused"] == true;
+        let definitions = rows(&state["plugins"]["panels"]);
+        let mut previous = std::mem::take(&mut panels.drafts);
+        for (i, panel) in definitions.iter().enumerate() {
+            let before = panels.definitions.iter().position(|p| p == panel);
+            for j in 0..items(panel).len() {
+                let Some(mut form) = command_form(state, panel, j) else {
+                    continue;
+                };
+                if let Some(draft) = before.and_then(|n| previous.remove(&(n, j))) {
+                    let old = &draft.view.read(cx).form;
+                    if old.fields == form.fields {
+                        panels.drafts.insert((i, j), draft);
+                        continue;
+                    }
+                    form.value = old.value.clone();
+                }
+                let view = cx.new(|_| {
+                    StitchPropertyForm::new(self.kit.clone(), form, self.records.width - 28.)
+                });
+                let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
+                    let PropertyEvent::Changed(after) = event;
+                    source.update(cx, |view, cx| {
+                        view.form.value = after.clone();
+                        cx.notify();
+                    });
+                });
+                panels.drafts.insert(
+                    (i, j),
+                    Draft {
+                        view,
+                        _edits: edits,
+                    },
+                );
+            }
+        }
+        panels.selected = panels
+            .definitions
+            .get(panels.selected)
+            .and_then(|old| definitions.iter().position(|p| p == old))
+            .unwrap_or(0);
+        panels.definitions = definitions.to_vec();
+        cx.notify();
+    }
+
+    fn run_panel(&mut self, i: usize, j: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.panels.drafts.get(&(i, j)) else {
+            return;
+        };
+        let form = draft.view.clone();
+        // Flush the active field before reading the arguments, as for resource saves.
+        self.records.focus.focus(window, cx);
+        let handle = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = handle.update(cx, |this, cx| {
+                let panels = &this.panels;
+                if this.page != Page::Panels
+                    || panels.playing
+                    || panels.selected != i
+                    || !panels
+                        .drafts
+                        .get(&(i, j))
+                        .is_some_and(|draft| draft.view == form)
+                {
+                    return;
+                }
+                let panel = &panels.definitions[i];
+                if let Some(name) = this.records.unsaved_record(text(&panel["plugin"]), cx) {
+                    this.message.clear();
+                    this.error =
+                        format!("Save {name} in Project data before running this command.");
+                    cx.notify();
+                    return;
+                }
+                let call = Call::new(panel, j, form.read(cx).form.value.clone());
+                this.start(Request::Panel(call), cx);
+            });
+        });
+        cx.notify();
+    }
+
+    pub(super) fn panels_view(&self, mut body: Div, cx: &Context<Self>) -> Div {
+        let panels = &self.panels;
+        let kit = &self.kit;
+        if panels.playing {
+            return body.child(self.note("Stop the game to use plugin panels.", true));
+        }
+        if panels.definitions.is_empty() {
+            return body.child(self.note("No installed plugins provide panels.", false));
+        }
+        body = body.track_focus(&self.records.focus);
+        for (i, panel) in panels.definitions.iter().enumerate() {
+            let owner = text(&panel["plugin"]);
+            let selected = panels.selected == i;
+            let title = text(&panel["panel"]["title"]);
+            let mut group = div()
+                .id(("plugin-panel", i))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded(px(6.))
+                .bg(kit.c("panelRaised"));
+            group = group.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading(title.to_owned()))
+                            .child(self.note(owner.to_owned(), false)),
+                    )
+                    .when(!selected, |row| {
+                        row.child(frame::button(kit, "Open", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.panels.selected = i;
+                                this.message.clear();
+                                this.error.clear();
+                                cx.notify();
+                            },
+                        )))
+                    }),
+            );
+            if selected {
+                let description = text(&panel["panel"]["description"]);
+                if !description.is_empty() {
+                    group = group.child(self.note(description.to_owned(), false));
+                }
+                let mut resources = HashSet::new();
+                for (j, item) in items(panel).iter().enumerate() {
+                    let mut row = div()
+                        .id(("panel-item", j))
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_2();
+                    row = match text(&item["kind"]) {
+                        "text" => row.child(text(&item["text"]).to_owned()),
+                        "resource" => {
+                            let name = format!("{owner}/{}", text(&item["resource"]));
+                            // A single GPUI form can be mounted only once per frame.
+                            if !resources.insert(name.clone()) {
+                                continue;
+                            }
+                            if let Some((index, view)) = self.records.resource(&name) {
+                                row.child(heading(text(&item["resource"]).to_owned()))
+                                    .child(view)
+                                    .child(div().flex().child(
+                                        frame::button(kit, "Save resource", true).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.write_data(index, false, window, cx)
+                                            }),
+                                        ),
+                                    ))
+                            } else {
+                                row.child(self.note(
+                                    format!("Cannot edit {name}. Check Project data for details."),
+                                    true,
+                                ))
+                            }
+                        }
+                        "command" if panels.drafts.contains_key(&(i, j)) => {
+                            let form = &panels.drafts[&(i, j)].view;
+                            let name = text(&item["command"]);
+                            let label = item["label"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(name);
+                            let summary = text(&panel["commands"][name]["summary"]);
+                            row.child(heading(label.to_owned()))
+                                .when(!summary.is_empty(), |row| {
+                                    row.child(self.note(summary.to_owned(), false))
+                                })
+                                .when(!form.read(cx).form.fields.is_empty(), |row| {
+                                    row.child(form.clone())
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(frame::button(kit, "Run", true).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.run_panel(i, j, window, cx)
+                                            }),
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(self.note(format!("{owner}/{name}"), false)),
+                                        ),
+                                )
+                        }
+                        _ => row.child(
+                            self.note("Panel item unavailable. Refresh plugin details.", true),
+                        ),
+                    };
+                    group = group.child(row);
+                }
+            }
+            body = body.child(group);
+        }
+        body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Call, command_form};
+    use serde_json::json;
+
+    #[test]
+    fn panel_commands_bind_arguments_to_the_owner_and_reject_stale_controls() {
+        let panel = json!({
+            "plugin":"org.example.tools",
+            "panel":{"items":[
+                {"kind":"text","text":"Hello"},
+                {"kind":"command","command":"apply"},
+                {"kind":"command","command":"apply"},
+                {"kind":"command","command":"missing"},
+                {"kind":"command","command":"other/run"},
+                {"kind":"command","command":"reset"}
+            ]},
+            "commands":{
+                "apply":{"args":[
+                    {"type":"actor","name":"actor"},
+                    {"type":"choice","source":"modes","name":"mode","default":"light"}
+                ]},
+                "other/run":{"args":[]},
+                "reset":{"args":[]}
+            }
+        });
+        let mut state = json!({
+            "plugins":{"panels":[panel],"choices":{"org.example.tools":{"modes":["light","dark"]}}},
+            "project":{"actors":[{"id":"hero"}]}
+        });
+        let mut form = command_form(&state, &panel, 1).unwrap();
+        assert_eq!(form.fields[0]["options"], json!(["", "hero"]));
+        assert_eq!(form.fields[1]["options"], json!(["light", "dark"]));
+        form.value["mode"] = "dark".into();
+        assert_eq!(
+            command_form(&state, &panel, 2).unwrap().value["mode"],
+            "light"
+        );
+        assert_eq!(command_form(&state, &panel, 5).unwrap().value, json!({}));
+        for index in [0, 3, 4, 10] {
+            assert!(command_form(&state, &panel, index).is_none());
+        }
+        let call = Call::new(&panel, 1, form.value);
+        assert!(call.current(&state));
+        assert_eq!(
+            call.command().1,
+            json!({"command":"org.example.tools/apply","args":{"mode":"dark"}})
+        );
+        state["paused"] = json!(true);
+        assert!(!call.current(&state));
+        state["paused"] = json!(false);
+        state["plugins"]["panels"][0]["commands"]["apply"]["args"] = json!([]);
+        assert!(!call.current(&state));
+        state["plugins"]["panels"] = json!([]);
+        assert!(!call.current(&state));
+    }
+}
