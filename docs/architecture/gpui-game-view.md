@@ -154,12 +154,23 @@ path and use `blockloom_protocol::keys::physical_key` (evdev plus 8 on
 Wayland). A logical mapping is provisional. Test a non-US layout and
 verify touch IDs and cancellation separately before claiming parity.
 
-The Wayland host uses pointer constraints and relative motion on the GPUI
-surface. Only a focused game requesting capture or a right drag in the 3D
-editor may lock. Raw deltas start after compositor confirmation. Escape
-suspends capture until a click. Blur, stop and teardown release the lock.
-X11 would need a separate grab with recentering and synthetic motion
-filtering.
+Only a focused game requesting capture or a right drag in the 3D
+editor may lock. Escape and blur suspend capture until a click inside
+the picture. Stop and teardown release the lock. Both hosts support
+capture on the shared ring and the MJPEG path.
+
+Wayland uses pointer constraints on the GPUI surface and sends unaccelerated
+deltas after compositor confirmation. On X11, GPUI owns the grab so its XI2
+buttons and scrolling still work. A temporary input-only child confines
+the pointer to the fitted picture. While captured, the host samples the
+displacement from its center once per frame and warps back by that amount.
+It sends logical pixels with desktop acceleration and suppresses absolute
+moves, including the warp. Destroying the child releases the grab.
+
+Run the ignored `private_x11_grab_recenters_resizes_and_releases` test only
+on a disposable X server without a window manager. Set both `DISPLAY` and
+`BLOCKLOOM_GPUI_TEST_X11_DISPLAY` to that server. The test changes focus
+and moves the pointer.
 
 ## Alternative import into GPUI's renderer
 

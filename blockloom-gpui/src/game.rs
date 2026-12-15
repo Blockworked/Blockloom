@@ -9,14 +9,36 @@ use std::{cell::Cell, rc::Rc, sync::mpsc::Sender};
 pub struct HintChanged;
 impl EventEmitter<HintChanged> for Game {}
 
+#[derive(Default)]
+struct Capture {
+    running: bool,
+    requested: bool,
+    editing_3d: bool,
+    suspended: bool,
+}
+
+impl Capture {
+    fn set_mode(&mut self, running: bool, requested: bool, three_d: bool) {
+        if running != self.running {
+            // Stop must not turn a held game button into a scene camera drag.
+            self.suspended = !running;
+        }
+        self.running = running;
+        self.requested = running && requested;
+        self.editing_3d = !running && three_d;
+    }
+
+    fn wanted(&self, focused: bool, right_held: bool) -> bool {
+        focused && !self.suspended && (self.requested || (self.editing_3d && right_held))
+    }
+}
+
 pub struct Game {
     pub hint: Option<&'static str>,
     escape_consumed: bool,
     #[cfg(target_os = "linux")]
     native: Option<crate::native::Native>,
-    requested: bool,
-    suspended: bool,
-    editing_3d: bool,
+    capture: Capture,
     commands: Sender<Command>,
     pub focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -36,8 +58,11 @@ impl Game {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        cx.on_focus(&focus, window, |game, _, _| game.focus_changed(true))
-            .detach();
+        cx.on_focus(&focus, window, |game, window, cx| {
+            game.focus_changed(window.is_window_active());
+            cx.notify();
+        })
+        .detach();
         cx.on_blur(&focus, window, |game, _, cx| {
             game.focus_changed(false);
             cx.notify();
@@ -56,9 +81,7 @@ impl Game {
                 eprintln!("Game view: {e:#}, using MJPEG");
                 None
             }),
-            requested: false,
-            suspended: false,
-            editing_3d: false,
+            capture: Capture::default(),
             commands,
             focus,
             bounds: Default::default(),
@@ -78,29 +101,26 @@ impl Game {
         three_d: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.requested != requested || self.editing_3d != (!running && three_d) {
-            cx.notify();
-        }
-        if !requested {
-            self.suspended = false;
-        }
-        self.requested = requested;
-        self.editing_3d = !running && three_d;
+        self.capture.set_mode(running, requested, three_d);
+        cx.notify();
     }
+
     fn release_lock(&mut self) {
-        self.suspended = true;
+        self.capture.suspended = true;
         #[cfg(target_os = "linux")]
-        if let Some(native) = self.native.as_mut().and_then(|n| n.pointer()) {
+        if let Some(native) = &mut self.native {
             native.unlock();
         }
     }
+
     pub fn connect(&mut self, port: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
         if port == self.port {
             return;
         }
         self.reader = None;
         self.port = port;
-        self.clear_frame(window);
+        self.drop_frame(window);
+        self.bounds.set(Bounds::default());
         self.status = "Waiting for the game…".into();
         cx.notify();
         let Some(port) = port else { return };
@@ -118,10 +138,14 @@ impl Game {
                         if game.port != Some(port) {
                             return;
                         }
-                        game.clear_frame(window);
+                        game.drop_frame(window);
                         match result {
                             Ok(frame) => game.frame = Some(frame),
-                            Err(e) => game.status = format!("{e}. Reconnecting…"),
+                            Err(e) => {
+                                game.release_lock();
+                                game.bounds.set(Bounds::default());
+                                game.status = format!("{e}. Reconnecting…");
+                            }
                         }
                         cx.notify();
                     })
@@ -134,10 +158,15 @@ impl Game {
     }
 
     pub fn clear_frame(&mut self, window: &mut Window) {
+        self.focus_changed(false);
+        self.bounds.set(Bounds::default());
+        self.drop_frame(window);
+    }
+
+    fn drop_frame(&mut self, window: &mut Window) {
         if let Some(old) = self.frame.take() {
             let _ = window.drop_image(old.pixels);
         }
-        self.bounds.set(Bounds::default());
     }
 
     fn input(&self, value: Value) {
@@ -184,6 +213,9 @@ impl Game {
 
     fn release(&mut self, index: usize, at: Point<Pixels>) {
         if std::mem::take(&mut self.held[index]) {
+            if index == 1 && self.capture.editing_3d {
+                self.release_lock();
+            }
             self.pointer(
                 at,
                 json!({"kind":"mouse_button","button":index,"down":false}),
@@ -253,23 +285,35 @@ fn key_code(key: &str) -> Option<String> {
 impl Render for Game {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "linux")]
-        if let Some(native) = self.native.as_mut().and_then(|n| n.pointer()) {
-            let was_locked = native.locked();
-            let (lost, delta) = native.motion();
-            if lost {
-                self.suspended = true;
+        if let Some(native) = &mut self.native {
+            let bounds = self.bounds.get();
+            let want = self.capture.wanted(
+                self.focus.is_focused(window) && window.is_window_active(),
+                self.held[1],
+            ) && bounds.size.width > px(0.)
+                && bounds.size.height > px(0.);
+            if !want {
+                native.unlock();
             }
-            let want = !self.suspended
-                && (self.requested || (self.editing_3d && self.held[1]))
-                && self.focus.is_focused(window)
-                && window.is_window_active();
-            let acquiring = if want {
-                native.lock()
-            } else {
+            let was_locked = native.locked();
+            let (lost, delta) = native.motion(bounds, window.scale_factor());
+            let acquiring = if lost {
+                self.capture.suspended = true;
                 native.unlock();
                 false
+            } else if want {
+                native
+                    .lock(window, bounds, self.held.contains(&true))
+                    .unwrap_or_else(|e| {
+                        eprintln!("Game view: {e:#}, click to retry pointer capture");
+                        self.capture.suspended = true;
+                        false
+                    })
+            } else {
+                false
             };
-            if !was_locked && native.locked() {
+            if !was_locked && native.locked() && matches!(native, crate::native::Native::Wayland(_))
+            {
                 // Let GPUI restore its own cursor on the first move after release.
                 cx.global::<crate::CursorPlatform>()
                     .0
@@ -279,7 +323,7 @@ impl Render for Game {
                 Some("Esc to release pointer")
             } else if want && !acquiring {
                 Some("Pointer lock unavailable")
-            } else if self.requested {
+            } else if self.capture.requested {
                 Some("Click game to capture pointer")
             } else {
                 None
@@ -291,7 +335,7 @@ impl Render for Game {
             if acquiring {
                 window.request_animation_frame();
             }
-            if want && delta != (0., 0.) {
+            if native.locked() && delta != (0., 0.) {
                 self.input(json!({"kind":"mouse_delta","dx":delta.0,"dy":delta.1}));
             }
         }
@@ -305,11 +349,7 @@ impl Render for Game {
                 Ok(false) => {}
                 Err(e) => {
                     eprintln!("Game view: {e:#}, retrying with MJPEG");
-                    if let Some(host) = native.pointer() {
-                        host.fallback();
-                    } else {
-                        self.native = None;
-                    }
+                    native.fallback();
                     self.bounds.set(Bounds::default());
                     self.status = "Starting compatibility preview…".into();
                     let _ = self.commands.send(("close_runtime", json!({})));
@@ -331,18 +371,16 @@ impl Render for Game {
                     game.set_modifiers(e.modifiers);
                 }
             }))
-            .on_key_down(cx.listener(|game, e: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|game, e: &KeyDownEvent, window, cx| {
                 #[cfg(target_os = "linux")]
                 if e.keystroke.key == "escape"
-                    && (game.escape_consumed
-                        || game
-                            .native
-                            .as_mut()
-                            .and_then(|n| n.pointer())
-                            .is_some_and(|n| n.capturing()))
+                    && (game.escape_consumed || game.native.as_ref().is_some_and(|n| n.capturing()))
                 {
                     game.escape_consumed = true;
                     game.release_lock();
+                    if game.capture.editing_3d {
+                        game.release(1, window.mouse_position());
+                    }
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -368,6 +406,10 @@ impl Render for Game {
                 }
             }))
             .on_mouse_move(cx.listener(|game, e: &MouseMoveEvent, _, _| {
+                #[cfg(target_os = "linux")]
+                if game.native.as_ref().is_some_and(|n| n.locked()) {
+                    return;
+                }
                 if game.bounds.get().contains(&e.position) || game.held.contains(&true) {
                     game.pointer(e.position, json!({"kind":"mouse_move"}));
                 }
@@ -396,7 +438,7 @@ impl Render for Game {
                         if !game.bounds.get().contains(&e.position) {
                             return;
                         }
-                        game.suspended = false;
+                        game.capture.suspended = false;
                         game.focus.focus(window, cx);
                         cx.notify();
                         game.held[i] = true;
@@ -408,11 +450,17 @@ impl Render for Game {
                 )
                 .on_mouse_up(
                     button,
-                    cx.listener(move |game, e: &MouseUpEvent, _, _| game.release(i, e.position)),
+                    cx.listener(move |game, e: &MouseUpEvent, _, cx| {
+                        game.release(i, e.position);
+                        cx.notify();
+                    }),
                 )
                 .on_mouse_up_out(
                     button,
-                    cx.listener(move |game, e: &MouseUpEvent, _, _| game.release(i, e.position)),
+                    cx.listener(move |game, e: &MouseUpEvent, _, cx| {
+                        game.release(i, e.position);
+                        cx.notify();
+                    }),
                 );
         }
         #[cfg(target_os = "linux")]
@@ -449,7 +497,40 @@ impl Render for Game {
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, key_code};
+    use super::{Capture, fit, key_code};
+
+    #[test]
+    fn suspend_until_click_even_when_the_running_game_repeats_its_request() {
+        let mut capture = Capture::default();
+        capture.set_mode(true, true, false);
+        assert!(!capture.wanted(false, false));
+        assert!(capture.wanted(true, false));
+        capture.suspended = true;
+        for requested in [true, false, true] {
+            capture.set_mode(true, requested, false);
+            assert!(!capture.wanted(true, true));
+        }
+        capture.suspended = false;
+        assert!(capture.wanted(true, false));
+        capture.set_mode(false, true, true);
+        assert!(!capture.wanted(true, true));
+    }
+
+    #[test]
+    fn right_drag_only_captures_in_a_focused_3d_editor() {
+        let mut capture = Capture::default();
+        assert!(!capture.wanted(true, true));
+        capture.set_mode(false, false, true);
+        assert!(!capture.wanted(true, false));
+        assert!(!capture.wanted(false, true));
+        assert!(capture.wanted(true, true));
+        capture.suspended = true;
+        capture.set_mode(false, false, true);
+        assert!(!capture.wanted(true, true));
+        capture.set_mode(true, false, true);
+        assert!(!capture.wanted(true, true));
+    }
+
     #[test]
     fn maps_game_keys_to_runtime_codes() {
         for (key, code) in [

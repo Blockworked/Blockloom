@@ -59,12 +59,13 @@ window. On Wayland the compositor scales it. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling
 go to the same GPUI controls on both systems.
 
-On Wayland, press Escape to release pointer capture and click the picture
-to capture it again. In the 3D editor, hold the right mouse button to look
-around. Switching windows releases capture. X11 pointer capture and touch
-remain open.
+When a game locks the mouse, press Escape to release it. Click the
+picture to capture it again. Switching windows also releases capture.
+In the 3D editor, hold the right mouse button to look around. On X11,
+movement follows the desktop pointer speed and acceleration. Touch
+input is still missing.
 
 Systems without compatible buffers use the MJPEG stream at up to 15 fps.
-Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Wayland pointer capture
-also works with this stream. See the
+Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Pointer capture also
+works with this stream on Wayland and X11. See the
 [Game view study](../docs/architecture/gpui-game-view.md).

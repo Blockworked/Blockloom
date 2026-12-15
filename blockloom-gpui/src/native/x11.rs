@@ -1,4 +1,6 @@
 //! EGL samples the runtime's dma-bufs directly into a scaled X11 child.
+mod grab;
+pub use grab::Grab;
 mod renderer;
 
 use crate::ring::{Route, Session};

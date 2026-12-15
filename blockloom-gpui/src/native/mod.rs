@@ -9,7 +9,11 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub enum Native {
     Wayland(Box<wayland::Native>),
-    X11(Box<x11::Plane>),
+    X11 {
+        parent: u32,
+        grab: Option<Box<x11::Grab>>,
+        plane: Option<Box<x11::Plane>>,
+    },
 }
 
 impl Native {
@@ -18,11 +22,24 @@ impl Native {
             RawWindowHandle::Wayland(_) => Ok(Some(Self::Wayland(Box::new(wayland::Native::new(
                 window, route,
             )?)))),
-            RawWindowHandle::Xcb(handle) if std::env::var_os("BLOCKLOOM_GPUI_MJPEG").is_none() => {
-                Ok(Some(Self::X11(Box::new(x11::Plane::new(
-                    handle.window.get(),
-                    route,
-                )?))))
+            RawWindowHandle::Xcb(handle) => {
+                let parent = handle.window.get();
+                let plane = if std::env::var_os("BLOCKLOOM_GPUI_MJPEG").is_none() {
+                    match x11::Plane::new(parent, route) {
+                        Ok(plane) => Some(Box::new(plane)),
+                        Err(e) => {
+                            eprintln!("Game view: {e:#}, using MJPEG");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                Ok(Some(Self::X11 {
+                    parent,
+                    grab: None,
+                    plane,
+                }))
             }
             _ => Ok(None),
         }
@@ -31,21 +48,74 @@ impl Native {
     pub fn direct(&self) -> bool {
         match self {
             Self::Wayland(host) => host.direct(),
-            Self::X11(_) => true,
+            Self::X11 { plane, .. } => plane.is_some(),
         }
     }
 
-    pub fn pointer(&mut self) -> Option<&mut wayland::Native> {
+    pub fn capturing(&self) -> bool {
         match self {
-            Self::Wayland(host) => Some(host),
-            Self::X11(_) => None,
+            Self::Wayland(host) => host.capturing(),
+            Self::X11 { grab, .. } => grab.is_some(),
+        }
+    }
+
+    pub fn locked(&self) -> bool {
+        match self {
+            Self::Wayland(host) => host.locked(),
+            Self::X11 { grab, .. } => grab.is_some(),
+        }
+    }
+
+    pub fn unlock(&mut self) {
+        match self {
+            Self::Wayland(host) => host.unlock(),
+            Self::X11 { grab, .. } => *grab = None,
+        }
+    }
+
+    pub fn lock(&mut self, window: &Window, bounds: Bounds<Pixels>, held: bool) -> Result<bool> {
+        match self {
+            Self::Wayland(host) => Ok(host.lock()),
+            Self::X11 { parent, grab, .. } => {
+                if grab.is_none() {
+                    *grab = Some(Box::new(x11::Grab::new(window, *parent, bounds, held)?));
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    pub fn motion(&mut self, bounds: Bounds<Pixels>, scale: f32) -> (bool, (f64, f64)) {
+        match self {
+            Self::Wayland(host) => host.motion(),
+            Self::X11 {
+                grab: Some(grab), ..
+            } => match grab.motion(bounds, scale) {
+                Ok(delta) => (false, delta),
+                Err(e) => {
+                    eprintln!("Game view: {e:#}, releasing pointer");
+                    (true, (0., 0.))
+                }
+            },
+            Self::X11 { grab: None, .. } => (false, (0., 0.)),
+        }
+    }
+
+    pub fn fallback(&mut self) {
+        self.unlock();
+        match self {
+            Self::Wayland(host) => host.fallback(),
+            Self::X11 { plane, .. } => *plane = None,
         }
     }
 
     pub fn present(&mut self, bounds: Bounds<Pixels>, scale: f32) -> Result<bool> {
         match self {
             Self::Wayland(host) => host.present(bounds),
-            Self::X11(host) => host.present(bounds, scale),
+            Self::X11 {
+                plane: Some(plane), ..
+            } => plane.present(bounds, scale),
+            Self::X11 { plane: None, .. } => Ok(false),
         }
     }
 }
