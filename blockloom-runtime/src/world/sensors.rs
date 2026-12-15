@@ -250,7 +250,11 @@ pub fn publish_sensors(
 ) {
     let (time, real) = time;
     let now = time.elapsed_secs_f64();
-    let held: HashSet<String> = keys.get_pressed().filter_map(key_name).collect();
+    let mut held: HashSet<String> = keys.get_pressed().filter_map(key_name).collect();
+    // The Copilot key arrives as Shift+Super+F23: answer to `copilot` too.
+    if is_copilot_chord(keys.get_pressed()) {
+        held.insert("copilot".to_string());
+    }
     // OS-confirmed focus, not the component: `Window::focused` defaults to
     // true and winit only reports changes, so a game opened behind the
     // editor would otherwise read focused until the heat death of the run.
@@ -530,7 +534,11 @@ pub fn publish_sensors(
     // Escape is the exception: a pause menu toggles on it, and the schedulers
     // run that strand as an interface one while the world stands still.
     if engine.running && !typing {
-        for key in keys.get_just_pressed().filter_map(key_name) {
+        let mut just_pressed: Vec<String> = keys.get_just_pressed().filter_map(key_name).collect();
+        if just_pressed.iter().any(|key| key == "f23") && is_copilot_chord(keys.get_pressed()) {
+            just_pressed.push("copilot".to_string());
+        }
+        for key in just_pressed {
             if engine.paused && key != "escape" {
                 continue;
             }

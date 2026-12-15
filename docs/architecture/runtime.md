@@ -47,7 +47,10 @@ position, text, scroll, touch, plus `focus` (which, once sent, decides whether
 the game is focused, and releases held keys and fingers when lost) and
 `mouse_delta`. Keys travel by physical position: the view turns Qt's
 `nativeScanCode` into a `KeyCode` name through `blockloom_protocol::keys`,
-falling back to Qt's key name where there is no scan code (macOS). Scroll and
+falling back to Qt's key name where there is no scan code (macOS), F1-F24
+included. Blocks ask for a key by its sensor name (`f13`, `space`, ...); the
+Copilot key, which arrives as Shift+Super+F23, also answers to `copilot`.
+Scroll and
 touch become Bevy's own `MouseWheel`/`TouchInput` messages in
 `preview::drain_preview_inputs`. A windowless
 world answers `lock mouse` with `RuntimeMessage::PointerLock`; the view then

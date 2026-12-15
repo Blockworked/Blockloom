@@ -300,6 +300,18 @@ mod tests {
         assert_eq!(set1(0x1C), Some("Enter"));
         assert_eq!(set1(0x11C), Some("NumpadEnter"));
         assert_eq!(physical_key(0), None);
+        // F13-F24 on both scan code sets (F23 is the Copilot key's tap).
+        for (number, evdev_code, set1_code) in [
+            (13, 183, 0x64),
+            (20, 190, 0x6B),
+            (21, 191, 0x6C),
+            (23, 193, 0x6E),
+            (24, 194, 0x76),
+        ] {
+            let name = format!("F{number}");
+            assert_eq!(evdev(evdev_code), Some(name.as_str()), "evdev F{number}");
+            assert_eq!(set1(set1_code), Some(name.as_str()), "set1 F{number}");
+        }
     }
 
     #[cfg(target_os = "linux")]

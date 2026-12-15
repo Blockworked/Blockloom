@@ -173,7 +173,7 @@ pub fn normalize_shortcut(keys: &str) -> Result<String, String> {
         let function = upper
             .strip_prefix('F')
             .and_then(|n| n.parse::<u8>().ok())
-            .filter(|n| (1..=12).contains(n));
+            .filter(|n| (1..=24).contains(n));
         key = Some(if let Some(n) = named {
             (*n).to_string()
         } else if function.is_some()
@@ -325,12 +325,14 @@ mod tests {
         assert_eq!(normalize_shortcut("cmd+pageup").unwrap(), "Meta+PageUp");
         assert_eq!(normalize_shortcut("f5").unwrap(), "F5");
         assert_eq!(normalize_shortcut("Alt+F12").unwrap(), "Alt+F12");
+        assert_eq!(normalize_shortcut("ctrl+f13").unwrap(), "Ctrl+F13");
+        assert_eq!(normalize_shortcut("F24").unwrap(), "F24");
         for bad in [
             "v",
             "ctrl",
             "ctrl+ctrl+v",
             "ctrl+a+b",
-            "ctrl+F13",
+            "ctrl+F25",
             "ctrl+é",
             "ctrl+",
             "",
