@@ -214,7 +214,10 @@ impl Plugins {
 }
 
 impl Render for Plugins {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.dialog.is_none() {
+            return self.dock_view(window, cx);
+        }
         let kit = &self.kit;
         let busy = !self.pending.is_empty();
         let mut top = div().flex_none().flex().flex_wrap().gap_2();
@@ -317,7 +320,7 @@ impl Render for Plugins {
         } else {
             body = match self.page {
                 Page::Data => self.data_view(body, cx),
-                Page::Panels => self.panels_view(body, cx),
+                Page::Panels => self.panels_view(body, None, cx),
                 Page::New => self.create_view(body, cx),
                 Page::Installed => self.installed(body,cx),
                 Page::Diagnostics => self.report(body),
@@ -328,6 +331,12 @@ impl Render for Plugins {
                     .child(self.note("For archive:<zip>, git:<url>#<commit> or registry:<name>, enter the plugin ID below. Leave the source blank to search the project registries.",false))
                     .child(self.id.clone()),
             };
+            if self.page == Page::Panels && !rows(&self.listing["panels"]).is_empty() {
+                footer = footer.child(
+                    frame::button(kit, "Dock", true)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Dock))),
+                );
+            }
             footer = footer.child(if self.page == Page::New {
                 frame::button(kit, "Create plugin", true)
                     .on_click(cx.listener(|this, _, _, cx| this.create(cx)))

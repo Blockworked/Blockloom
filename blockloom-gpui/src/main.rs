@@ -71,6 +71,8 @@ struct Editor {
     route: ring::Route,
     game: Option<Entity<game::Game>>,
     assets: Option<Entity<assets::Assets>>,
+    plugin_dock: Option<Entity<plugins::Plugins>>,
+    parked_plugins: Option<Entity<plugins::Plugins>>,
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
     watching_metrics: bool,
@@ -172,7 +174,11 @@ impl Editor {
                                 }
                             }
                             Some(backend::PanelReply::Plugins(token, result)) => {
-                                if let Some(modal) = &this.modal {
+                                if let Some(panel) =
+                                    this.plugin_dock.as_ref().or(this.parked_plugins.as_ref())
+                                {
+                                    panel.update(cx, |panel, cx| panel.receive(token, result, cx));
+                                } else if let Some(modal) = &this.modal {
                                     modal.plugin_reply(token, result, cx);
                                 }
                             }
@@ -214,10 +220,15 @@ impl Editor {
                             this.actors = None;
                             this.dirty = updates::Dirty::all();
                             this.assets = None;
+                            this.plugin_dock = None;
+                            this.parked_plugins = None;
                             this.run_log = None;
                             this.profiler = None;
                             this.close_problems();
                             this.focus.focus(window, cx);
+                        }
+                        if let Some(panel) = &this.plugin_dock {
+                            panel.update(cx, |panel, cx| panel.sync_dock(&this.state, cx));
                         }
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
@@ -269,6 +280,8 @@ impl Editor {
             route,
             game: None,
             assets: None,
+            plugin_dock: None,
+            parked_plugins: None,
             run_log: None,
             profiler: None,
             watching_metrics: false,
@@ -529,6 +542,12 @@ impl Editor {
         // Let the platform deliver text input to the active scene field.
         // Stopping key propagation on the popup also suppresses text commits.
         if self.modal.is_some()
+            || self
+                .plugin_dock
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).editing(window, cx))
+            || self.editing_plugin_options(window, cx)
+            || self.editing_scene_field(window, cx)
             || self.workspace.scene_popup_open()
             || cx.has_active_drag()
             || (self.workspace.editor_shown()
@@ -619,6 +638,7 @@ impl Render for Editor {
                 self.toggle_problems(window, cx);
             }
         }
+        self.sync_plugin_tray(window, cx);
         let open = !self.state["project"].is_null();
         if self.watching_metrics != self.profiler.is_some() {
             self.watching_metrics = self.profiler.is_some();
@@ -717,7 +737,8 @@ impl Render for Editor {
         if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
-            let log_height = if self.assets.is_some()
+            let log_height = if self.plugin_dock.is_some()
+                || self.assets.is_some()
                 || self.run_log.is_some()
                 || self.profiler.is_some()
                 || self.problems.is_some()
@@ -790,6 +811,7 @@ impl Render for Editor {
                     .w_full()
                     .child(self.project(&layout, window, cx)),
             )
+            .children(self.plugin_dock.clone())
             .children(self.assets.clone())
             .children(self.run_log.clone())
             .children(self.profiler.clone())

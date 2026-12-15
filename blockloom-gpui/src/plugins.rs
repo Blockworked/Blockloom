@@ -1,8 +1,10 @@
 //! Manage packages in the open project through the same transactions as Qt.
 mod create;
+mod dock;
 mod model;
 mod panels;
 mod records;
+pub(crate) use records::choices as plugin_choices;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +29,8 @@ use std::{
 
 enum Action {
     ShowData,
+    Dock,
+    Undock,
     Close,
     Request(&'static str, Value),
 }
@@ -55,6 +59,7 @@ pub(crate) struct Plugins {
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
     page: Page,
+    dialog: Option<EntityId>,
     pending: HashMap<u64, Request>,
     listing: Value,
     check: Value,
@@ -74,70 +79,6 @@ fn tagged(pending: &mut HashMap<u64, Request>, request: Request) -> (&'static st
     args["_plugins"] = token.into();
     pending.insert(token, request);
     (command, args)
-}
-
-impl Editor {
-    pub(super) fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some() || self.state["project"].is_null() {
-            return;
-        }
-        let width = (f64::from(window.viewport_size().width) - 2. * frame::inset(window) - 32.)
-            .clamp(420., 700.);
-        let height = (f64::from(window.viewport_size().height) - 2. * frame::inset(window) - 132.)
-            .clamp(200., 530.);
-        let body = cx.new(|cx| Plugins::new(self, width - 44., window, cx));
-        let dialog = Dialog {
-            title: "Plugins".into(),
-            width,
-            show_close: false,
-            content_height: height,
-            buttons: vec![],
-        };
-        let view = cx
-            .new(|cx| StitchDialog::new(self.kit.clone(), dialog, body.clone().into(), window, cx));
-        let view_id = view.entity_id();
-        cx.subscribe_in(
-            &body,
-            window,
-            move |this, body, action: &Action, window, cx| {
-                if this
-                    .modal
-                    .as_ref()
-                    .is_none_or(|modal| modal.view.entity_id() != view_id)
-                {
-                    return;
-                }
-                match action {
-                    Action::Close => this.dismiss_dialog(window, cx),
-                    Action::ShowData => body.update(cx, |panel, cx| {
-                        panel.load_data(&this.state, cx);
-                        if panel.page == Page::Panels {
-                            panel.load_panels(&this.state, cx);
-                        }
-                    }),
-                    Action::Request(name, args) => {
-                        if let Some(token) = args["_plugins"].as_u64()
-                            && let Some(request) = body.read(cx).pending.get(&token)
-                            && !request.current(&this.state)
-                        {
-                            body.update(cx, |panel, cx| {
-                                panel.receive(
-                                    token,
-                                    Err("Plugin data changed. Refresh and try again.".into()),
-                                    cx,
-                                )
-                            });
-                            return;
-                        }
-                        this.request(name, args.clone(), cx)
-                    }
-                }
-            },
-        )
-        .detach();
-        self.show_dialog(view, Content::Plugins(body.clone()), window, cx);
-        body.update(cx, |form, cx| form.refresh(cx));
-    }
 }
 
 impl Plugins {
@@ -191,6 +132,7 @@ impl Plugins {
             source,
             id,
             page: Page::Installed,
+            dialog: None,
             pending: HashMap::new(),
             listing: Value::Null,
             check: Value::Null,

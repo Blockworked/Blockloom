@@ -79,11 +79,17 @@ struct Draft {
 
 #[derive(Default)]
 pub(super) struct Panels {
-    selected: usize,
+    pub(super) selected: usize,
     // Separate drafts for repeated commands, including those in different panels.
     drafts: HashMap<(usize, usize), Draft>,
-    definitions: Vec<Value>,
-    playing: bool,
+    pub(super) definitions: Vec<Value>,
+    pub(super) playing: bool,
+}
+
+impl Panels {
+    pub(super) fn views(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
+        self.drafts.values().map(|draft| &draft.view)
+    }
 }
 
 impl Plugins {
@@ -170,7 +176,12 @@ impl Plugins {
         cx.notify();
     }
 
-    pub(super) fn panels_view(&self, mut body: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn panels_view(
+        &self,
+        mut body: Div,
+        column: Option<f64>,
+        cx: &Context<Self>,
+    ) -> Div {
         let panels = &self.panels;
         let kit = &self.kit;
         if panels.playing {
@@ -179,10 +190,15 @@ impl Plugins {
         if panels.definitions.is_empty() {
             return body.child(self.note("No installed plugins provide panels.", false));
         }
-        body = body.track_focus(&self.records.focus);
+        if self.dialog.is_some() {
+            body = body.track_focus(&self.records.focus);
+        }
         for (i, panel) in panels.definitions.iter().enumerate() {
             let owner = text(&panel["plugin"]);
             let selected = panels.selected == i;
+            if self.dialog.is_none() && !selected {
+                continue;
+            }
             let title = text(&panel["panel"]["title"]);
             let mut group = div()
                 .id(("plugin-panel", i))
@@ -192,30 +208,35 @@ impl Plugins {
                 .gap_2()
                 .p_2()
                 .rounded(px(6.))
-                .bg(kit.c("panelRaised"));
-            group = group.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(heading(title.to_owned()))
-                            .child(self.note(owner.to_owned(), false)),
-                    )
-                    .when(!selected, |row| {
-                        row.child(frame::button(kit, "Open", false).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.panels.selected = i;
-                                this.message.clear();
-                                this.error.clear();
-                                cx.notify();
-                            },
-                        )))
-                    }),
-            );
+                .bg(kit.c("panelRaised"))
+                .when(column.is_some(), |group| {
+                    group.w_full().flex_row().flex_wrap().gap_1().py_1()
+                });
+            if self.dialog.is_some() {
+                group = group.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(heading(title.to_owned()))
+                                .child(self.note(owner.to_owned(), false)),
+                        )
+                        .when(!selected, |row| {
+                            row.child(frame::button(kit, "Open", false).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.panels.selected = i;
+                                    this.message.clear();
+                                    this.error.clear();
+                                    cx.notify();
+                                },
+                            )))
+                        }),
+                );
+            }
             if selected {
                 let description = text(&panel["panel"]["description"]);
                 if !description.is_empty() {
@@ -229,6 +250,13 @@ impl Plugins {
                         .flex()
                         .flex_col()
                         .gap_2();
+                    if let Some(width) = column {
+                        row = if item["kind"] == "text" {
+                            row.w_full()
+                        } else {
+                            row.w(px(width as f32)).gap_1()
+                        };
+                    }
                     row = match text(&item["kind"]) {
                         "text" => row.child(text(&item["text"]).to_owned()),
                         "resource" => {
@@ -262,10 +290,18 @@ impl Plugins {
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(name);
                             let summary = text(&panel["commands"][name]["summary"]);
-                            row.child(heading(label.to_owned()))
-                                .when(!summary.is_empty(), |row| {
-                                    row.child(self.note(summary.to_owned(), false))
-                                })
+                            let mut header = div()
+                                .flex()
+                                .flex_none()
+                                .gap_2()
+                                .when(column.is_none(), |h| h.flex_col())
+                                .child(heading(label.to_owned()));
+                            if !summary.is_empty() {
+                                header = header.child(
+                                    div().min_w_0().child(self.note(summary.to_owned(), false)),
+                                );
+                            }
+                            row.child(header)
                                 .when(!form.read(cx).form.fields.is_empty(), |row| {
                                     row.child(form.clone())
                                 })

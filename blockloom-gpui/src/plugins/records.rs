@@ -131,7 +131,7 @@ impl Change {
     }
 }
 
-pub(super) fn choices(field: &mut Value, state: &Value, plugin: &str) {
+pub(crate) fn choices(field: &mut Value, state: &Value, plugin: &str) {
     match text(&field["type"]) {
         "choice" => {
             let options = &state["plugins"]["choices"][plugin][text(&field["source"])];
@@ -206,6 +206,10 @@ pub(super) struct Records {
 }
 
 impl Records {
+    pub(super) fn views(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
+        self.cards.iter().map(|card| &card.view)
+    }
+
     pub(super) fn unsaved_record(&self, owner: &str, cx: &App) -> Option<&str> {
         self.cards
             .iter()
@@ -247,7 +251,6 @@ impl Plugins {
         let data = &mut self.records;
         // Keep other forms' unsaved edits through a save and across tabs.
         // Rebind only if the original record, actor or schema changed.
-        let mut previous = std::mem::take(&mut data.cards);
         data.notes.clear();
         data.actor = actor(state, text(&state["selected_actor"]))
             .map_or("", |a| text(&a["name"]))
@@ -257,7 +260,8 @@ impl Plugins {
             cx.notify();
             return;
         }
-        for ty in rows(&self.listing["types"]) {
+        let mut previous = std::mem::take(&mut data.cards);
+        for ty in rows(&state["plugins"]["types"]) {
             if ty["kind"] == "component" && data.actor.is_empty() {
                 continue;
             }
@@ -305,7 +309,9 @@ impl Plugins {
                 _edits: edits,
             });
         }
-        if data.cards.is_empty() && data.notes.is_empty() && rows(&self.listing["types"]).is_empty()
+        if data.cards.is_empty()
+            && data.notes.is_empty()
+            && rows(&state["plugins"]["types"]).is_empty()
         {
             data.notes
                 .push("No installed plugins declare editable components or resources.".into());
