@@ -2,12 +2,12 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use blockstitch_gpui::{controls::Kit, paint_list, scene::Item};
+use blockstitch_gpui::controls::Kit;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, Div, Image, ImageFormat,
-    MouseButton, Pixels, Point, ResizeEdge, Size, Stateful, TitlebarOptions, Window,
+    MouseButton, Pixels, Point, ResizeEdge, Size, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowOptions,
-    canvas, div, img, point, prelude::*, px, size, white,
+    canvas, div, img, point, prelude::*, px, size,
 };
 
 /// Room for the shadow around a restored window (Main.qml `shadowPadding`).
@@ -184,37 +184,6 @@ fn title_bar(
         })
 }
 
-/// A Lucide icon at `size` in the token or color `tone`.
-pub fn icon(kit: &Kit, name: &str, size: f32, tone: &str) -> AnyElement {
-    let color = if tone.starts_with('#') {
-        tone.to_owned()
-    } else {
-        kit.painter().c(tone)
-    };
-    let item = Item::Icon {
-        x: 0.0,
-        y: 0.0,
-        w: f64::from(size),
-        h: f64::from(size),
-        name: name.into(),
-        body: kit.icons.body(name).into(),
-        color,
-        stroke_width: 2.0,
-        filled: false,
-        opacity: 1.0,
-        rotation: 0.0,
-    };
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, cx| {
-            paint_list(std::slice::from_ref(&item), bounds.origin, window, cx)
-        },
-    )
-    .size(px(size))
-    .flex_none()
-    .into_any_element()
-}
-
 /// The app icon in the title bar.
 pub fn logo(window: &Window) -> AnyElement {
     const SIZE: f32 = 20.0;
@@ -373,47 +342,9 @@ pub fn simple_header(kit: &Kit, moving: Rc<std::cell::Cell<bool>>, window: &Wind
     )
 }
 
-pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
-    let mut kit = Kit::new(cx, dark, None, vec![]);
-    // Use the same extra Lucide paths as the Qt host.
-    let source = include_str!("../../blockloom-qt/qml/Start.qml");
-    let paths = source
-        .split_once("paths: (")
-        .unwrap()
-        .1
-        .split_once("})")
-        .unwrap()
-        .0;
-    let icons: std::collections::HashMap<String, String> =
-        serde_json::from_str(&format!("{paths}}}")).expect("Blockloom icons");
-    kit.icons.add(icons);
-    Rc::new(kit)
-}
-
-pub fn button(kit: &Kit, label: &'static str, primary: bool) -> Stateful<Div> {
-    let hover = kit.c(if primary { "accentHover" } else { "hover" });
-    let accent = kit.c("accent");
-    div()
-        .id(label)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .flex_none()
-        .h(px(34.))
-        .px_3()
-        .text_size(px(13.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(kit.c(if primary { "accent" } else { "border" }))
-        .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
-        .when(primary, |b| b.text_color(white()))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .focus_visible(move |s| s.border_color(if primary { white() } else { accent }))
-        .tab_index(0)
-        .child(label)
-}
+#[path = "frame_controls.rs"]
+mod controls;
+pub use controls::{button, icon, kit};
 
 pub fn options(title: &str, id: &str, cx: &App) -> WindowOptions {
     let linux = cfg!(target_os = "linux");

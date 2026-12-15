@@ -814,7 +814,7 @@ dependencies = [
  "base64 0.22.1",
  "blockloom-plugin-api",
  "blockloom-schema-derive",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=efc9544a72c0597a974fa6724cf5ae68733f4037)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=e28090adfd56f188c4b1bc3665684db6aa6329e6)",
  "crc32fast",
  "dirs 7.0.0",
  "flate2",
@@ -862,7 +862,7 @@ dependencies = [
  "anyhow",
  "blockloom-core",
  "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=523e82853b325be1c570d517d02cb98a67b80984)",
- "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=efc9544a72c0597a974fa6724cf5ae68733f4037)",
+ "blockstitch-core 0.1.0 (git+https://github.com/Blockworked/blockstitch?rev=e28090adfd56f188c4b1bc3665684db6aa6329e6)",
  "blockstitch-gpui",
  "blockstitch-view",
  "gpui",
@@ -889,7 +889,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=efc9544a72c0597a974fa6724cf5ae68733f4037#efc9544a72c0597a974fa6724cf5ae68733f4037"
+source = "git+https://github.com/Blockworked/blockstitch?rev=e28090adfd56f188c4b1bc3665684db6aa6329e6#e28090adfd56f188c4b1bc3665684db6aa6329e6"
 dependencies = [
  "chrono",
  "rand 0.10.3",

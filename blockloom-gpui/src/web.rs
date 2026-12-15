@@ -5,9 +5,15 @@ mod backend;
 mod dialogs;
 #[allow(dead_code)]
 mod edits;
+#[path = "frame_controls.rs"]
+mod frame;
+mod interface;
 mod palette;
 #[path = "../web/src/preview.rs"]
 mod preview;
+mod sidebar;
+#[path = "../web/src/studio.rs"]
+mod studio;
 
 use backend::{Command, Session};
 use blockstitch_gpui::{
@@ -30,6 +36,8 @@ extern "C" {
     fn preview_only() -> bool;
     #[wasm_bindgen(js_name = isStudio)]
     fn is_studio() -> bool;
+    #[wasm_bindgen(js_name = studioDark)]
+    fn studio_dark() -> bool;
     #[wasm_bindgen(js_name = openGame)]
     fn open_game();
     #[wasm_bindgen(catch)]
@@ -37,6 +45,11 @@ extern "C" {
 }
 
 struct Editor {
+    actors: Option<Entity<sidebar::Actors>>,
+    layout: studio::Layout,
+    interface: interface::Interface,
+    state: Value,
+    reported: Option<(bool, bool, bool)>,
     session: Session,
     kit: Rc<Kit>,
     editor: Entity<StitchEditor>,
@@ -56,7 +69,7 @@ impl Editor {
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
-        let kit = Rc::new(Kit::new(cx, dark, None, vec![]));
+        let kit = frame::kit(cx, if is_studio() { studio_dark() } else { dark });
         let registry = actor::registry();
         let config = palette::config(
             &registry,
@@ -114,15 +127,24 @@ impl Editor {
             },
         )
         .detach();
-        ready();
-        Self {
+        let mut this = Self {
+            actors: None,
+            layout: Default::default(),
+            interface: Default::default(),
+            state: Value::Null,
+            reported: None,
             session,
             kit,
             editor,
             focus: cx.focus_handle(),
             modal: None,
             error: None,
+        };
+        if is_studio() {
+            this.connect(window, cx);
         }
+        ready();
+        this
     }
 
     fn request(&mut self, cmd: &'static str, args: Value, cx: &mut Context<Self>) {
@@ -143,6 +165,23 @@ impl Editor {
         }
         let previous = self.session.selection().to_owned();
         let result = self.session.apply((cmd, args));
+        if matches!(
+            cmd,
+            "undo"
+                | "redo"
+                | "edit_interface"
+                | "scene_edit"
+                | "add_actor"
+                | "rename_actor"
+                | "select_actor"
+                | "remove_actor"
+                | "duplicate_actor"
+                | "move_actor"
+                | "add_component"
+                | "set_property"
+        ) {
+            self.sync_panels(cx);
+        }
         self.error = result.as_ref().err().cloned();
         if let Ok(actor) = result.or_else(|_| self.session.canvas()) {
             let canvas = self.editor.read(cx).canvas.clone();
@@ -244,24 +283,66 @@ impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
         let width = f64::from(size.width);
-        let height = (f64::from(size.height) - 48.).max(1.);
-        let panel = (width * 0.36).clamp(190., 304.);
+        let embedded = self.actors.is_some();
+        let height = (f64::from(size.height) - if embedded { 0. } else { 48. }).max(1.);
+        let width = if embedded && self.layout.code > 0. {
+            f64::from(self.layout.code)
+        } else {
+            width
+        };
+        let panel = if embedded {
+            f64::from(self.layout.palette)
+        } else {
+            (width * 0.36).clamp(190., 304.)
+        };
         let editor = self.editor.read(cx);
         let (palette, canvas) = (editor.palette.clone(), editor.canvas.clone());
-        palette.update(cx, |p, cx| {
-            if (p.state.width, p.state.height) != (panel, height) {
-                p.state.width = panel;
-                p.state.height = height;
-                cx.notify();
-            }
-        });
-        let view_size = ((width - panel).max(1.), height);
-        if canvas.read(cx).view_size() != view_size {
-            canvas.update(cx, |c, cx| {
-                c.set_size(view_size);
-                cx.notify();
+        if !embedded || self.layout.code > 0. {
+            palette.update(cx, |p, cx| {
+                if (p.state.width, p.state.height) != (panel, height) {
+                    p.state.width = panel;
+                    p.state.height = height;
+                    cx.notify();
+                }
             });
+            let view_size = ((width - panel).max(1.), height);
+            if canvas.read(cx).view_size() != view_size {
+                canvas.update(cx, |c, cx| {
+                    c.set_size(view_size);
+                    cx.notify();
+                });
+            }
         }
+        let root = div()
+            .size_full()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .font_family(FONT_FAMILY)
+            .text_size(px(14.))
+            .bg(self.kit.c("window"))
+            .text_color(self.kit.c("text"));
+        let root = if embedded {
+            root.child(self.studio_body(window, cx))
+        } else {
+            root.child(self.standalone(cx))
+        };
+        root.children(self.modal.as_ref().map(|m| m.view.clone()))
+            .children(self.error.as_ref().map(|message| {
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .right_2()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(self.kit.c("dangerBackground"))
+                    .child(message.clone())
+            }))
+    }
+}
+
+impl Editor {
+    fn standalone(&self, cx: &Context<Self>) -> Div {
         let mut bar = div()
             .flex()
             .flex_none()
@@ -358,7 +439,6 @@ impl Render for Editor {
         }
         div()
             .size_full()
-            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .font_family(FONT_FAMILY)
@@ -373,17 +453,6 @@ impl Render for Editor {
                     .bg(self.kit.c("canvas"))
                     .child(self.editor.clone()),
             )
-            .children(self.modal.as_ref().map(|m| m.view.clone()))
-            .children(self.error.as_ref().map(|message| {
-                div()
-                    .absolute()
-                    .bottom_2()
-                    .right_2()
-                    .p_2()
-                    .rounded(px(6.))
-                    .bg(self.kit.c("dangerBackground"))
-                    .child(message.clone())
-            }))
     }
 }
 

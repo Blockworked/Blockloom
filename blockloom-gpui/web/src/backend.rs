@@ -1,4 +1,6 @@
 //! In-memory host for desktop canvas commands. Only a successful save advances history.
+#[path = "panels.rs"]
+mod panels;
 use blockloom_core::{
     blocks::{BlockPiece, InstructionKind, match_call_kind, normalize_block_color},
     project::Project,
@@ -29,6 +31,12 @@ struct Draft {
     selected_actor: String,
 }
 
+// The static development host has no starter API.
+#[wasm_bindgen]
+pub fn browser_starter() -> Result<String, JsValue> {
+    serde_json::to_string(&Draft::starter().project).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 impl Draft {
     fn starter() -> Self {
         let project = Project::starter("Untitled", Mode::TwoD);
@@ -39,9 +47,26 @@ impl Draft {
     }
 
     fn edit(&mut self, (name, args): Command) -> Result<(), String> {
-        if name == "select_actor" {
-            self.selected_actor = from_wire(args["actorId"].clone())?;
-            return Ok(());
+        match name {
+            "scene_edit" => {
+                *self = from_wire(args)?;
+                return Ok(());
+            }
+            "edit_interface" => {
+                if args["source"] != to_wire(&self.project.world.interface)? {
+                    return Err("Interface changed: reopen the designer".into());
+                }
+                return self
+                    .project
+                    .world
+                    .interface
+                    .apply_edit(&from_wire(args["edit"].clone())?);
+            }
+            "select_actor" | "add_actor" | "remove_actor" | "duplicate_actor" | "rename_actor"
+            | "move_actor" | "add_component" | "set_property" => {
+                return panels::edit(&mut self.project, &mut self.selected_actor, (name, args));
+            }
+            _ => {}
         }
         let graph = &mut self
             .project

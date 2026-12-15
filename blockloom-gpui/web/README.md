@@ -1,6 +1,6 @@
 # Blockloom browser editor
 
-This workspace builds the GPUI Code view for a browser. Keep Blockloom,
+This workspace builds the GPUI editor for a browser. Keep Blockloom,
 blockstitch and blockworked.com beside one another. The browser and native
 workspaces have separate manifests and lockfiles. The build script reads the
 unpublished Blockstitch revision from the sibling Git checkout. Publish that
@@ -26,19 +26,21 @@ origin. Clearing site data removes it. Downloads contain the project in
 the same format as `blockloom_core::project::export_project`. They exclude
 external assets. History is in memory and resets on reload.
 
-Choose **Game view** for the browser studio. The site also opens this studio
-directly for account projects and editable examples. Code runs in a
-same-origin frame with a synchronous draft adapter. The parent holds
-account projects in memory until Save. The two views exchange the complete
-draft on edit and re-open the code frame when scene edits invalidate it.
-Select an actor in Game to work on its blocks. Use the arrows in Code for
-large actor lists.
+Code and Game open together. Drag the divider to resize them, choose a tab
+to expand it or select Split to restore both. Actor selection, canvas edits,
+transforms and interface edits go through the same in-memory Session and
+undo history. A standalone Code host remains at `/code` for regression tests.
+Account drafts stay in the studio until the user saves them.
 
 ## What runs
 
 - `../src/web.rs` is a host for the native `actor`, `palette`, `dialogs` and `edits`
   modules and their real Blockstitch GPUI editor, controls, fonts and events.
   The native desktop executable remains independent.
+- `src/studio.rs` shares the desktop actor tree, inspector, dialogs,
+  Interface designer and icon set. The browser hosts the tabs, GPU surface,
+  appearance fields and device preview. The code frame stays mounted when
+  the editor switches views. Native device tools remain desktop-only.
 - `src/backend.rs` uses Blockloom's Project, wire codec and
   typed graph operations. As on desktop, the graph and GPUI depend on
   different Blockstitch commits. Keep `document-core` at the root project's
@@ -80,7 +82,7 @@ to compare callbacks and buffer writes at the same viewport and device scale.
    Cover invalid numeric buffers, coalesced undo, clipboard, collection
    contents and reporter branches. The web host handles ordinary stacks,
    values, notes, actor selection, data creation and custom definitions.
-2. Share the actor panel, inspector, project library and shortcuts.
+2. Share the project library and shortcuts. Extend the inspector to physics.
    Replace filesystem, thread, native menu and process dependencies with
    host services. Replace synchronous whole-document localStorage writes
    and snapshot history with IndexedDB revisions, transactional conflict
