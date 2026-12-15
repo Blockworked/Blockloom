@@ -113,6 +113,10 @@ steps. Preview and installation are separate actions. In **Project data**,
 edit the selected actor's plugin components and the project's resources
 using the fields provided by installed plugins.
 
+**Panels** shows the text, resource fields and commands a plugin contributes.
+Save any resource edits before running a panel command. Review its arguments
+and click Run to execute it.
+
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
 block to see it immediately over the canvas. Its + and × buttons work
@@ -146,6 +150,27 @@ legacy joints and behavior trees. Press Ctrl+K to find the following tools.
 
 Apply pending edits before linking assets, importing heights or running
 erosion. Use project-relative paths for files.
+
+In the inspector, choose **Add brain** to build a behavior tree. Use the
+plus button on a Selector or Sequence to insert a child. The arrows move a
+step and its children together. Each structural change has its own undo step.
+
+### Shader graphs
+
+Open **Material > Node graph**. The graph starts from the current built-in
+effect or loads the nodes saved with a generated shader. Choose **Add node**
+to insert an input or operation. To wire a node, select it, click an input
+such as A or B, then select the source from the list. **Use as output**
+chooses which node colors the surface. The preview uses a white base in
+place of the actor's texture. Time-dependent graphs show three samples.
+
+For an unchanged built-in effect, click **Export graph** first.
+**Apply graph** enables the effect and writes a new file under
+`assets/shaders`. Older files stay available to other actors and Undo.
+For a hand-edited shader, use **New graph** to start separately or keep
+editing the WESL file outside Blockloom.
+
+### Players, scenes and blocks
 
 Choose **Make this a player** in the inspector and preview a preset for
 the scene's dimension. If Blockloom needs to change the actor's physics,
@@ -199,7 +224,10 @@ or deletion. The eye and lock buttons affect only the design view.
 Use **Timeline** to key widget properties, move keys and scrub the animation.
 Check rotation in Game. Use **Layouts** to save and reuse a whole layout or
 turn a widget into a component. Instances keep their overrides until you
-reset them. Detach an instance to edit it independently.
+reset them. Detach an instance to edit it independently. To make space for
+per-instance content, select a container in the source component, name a
+slot and choose **Expose slot**. On the instance, choose a root widget
+and **Move here** to fill that slot.
 
 In Devices, start a scan to find Android devices and emulators. Select
 a device to see deployment, screen and log controls. Screen mirroring
@@ -221,6 +249,12 @@ between the editor camera and game camera with Scene. Use Move, Rotate,
 Scale, Snap, Grid and Frame selected in the scene toolbar. With the scene
 focused, W, E and R select tools, G toggles the grid and F frames the
 selection.
+
+In a stopped 3D scene, select a terrain actor and press B or choose the
+pencil icon. Drag on the surface to sculpt it. Each stroke is one undo
+step. The arrows beside **Heights** switch to holes, paint layers, grass
+and scatter. Adjust radius in metres, strength and falloff before painting.
+Noise and Terrace also expose scale and step height respectively.
 
 Open Run log (Ctrl + backtick) in either view. Filter by type or search
 by actor or message. Click a line to read or copy the full message.
