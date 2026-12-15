@@ -61,6 +61,7 @@ impl Tree {
 pub(super) struct Drag {
     start: Point<Pixels>,
     position: Point<Pixels>,
+    parent: TransformationMatrix,
     scale: f32,
     resize: bool,
     targets: BTreeSet<usize>,
@@ -77,7 +78,7 @@ impl Drag {
     }
 
     fn change(&self, w: &UiWidget) -> Option<UiEdit> {
-        let delta = self.position - self.start;
+        let delta = rotation::local_delta(self.parent, self.position - self.start);
         let d = [f32::from(delta.x), f32::from(delta.y)];
         if d[0].abs().max(d[1].abs()) < 2. {
             return None;
@@ -162,6 +163,7 @@ impl Designer {
                 targets,
                 start: event.position,
                 position: event.position,
+                parent: Default::default(),
                 scale,
                 resize,
             });
@@ -184,7 +186,8 @@ impl Designer {
         i: usize,
         w: &UiWidget,
         scale: f32,
-        rotation: Option<(rotation::Pose, rotation::Hits)>,
+        rotation: Option<rotation::Pose>,
+        hits: Option<rotation::Hits>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let e = &w.element;
@@ -288,12 +291,14 @@ impl Designer {
                     } else {
                         CursorStyle::PointingHand
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event, window, cx| {
-                            this.begin_drag(i, false, scale, event, window, cx)
-                        }),
-                    )
+                    .when(hits.is_none(), |item| {
+                        item.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event, window, cx| {
+                                this.begin_drag(i, false, scale, event, window, cx)
+                            }),
+                        )
+                    })
             });
         item = if percent[0] > 0. {
             item.w(relative(percent[0]))
@@ -335,7 +340,7 @@ impl Designer {
         } else {
             e.content.clone()
         };
-        if let Some((pose, hits)) = rotation {
+        if let (Some(pose), Some(hits)) = (rotation, hits.as_ref()) {
             let paint = rotation::Paint {
                 index: i,
                 interactive: !locked,
@@ -355,9 +360,16 @@ impl Designer {
             item = item
                 .bg(transparent_black())
                 .border_color(transparent_black())
-                .child(pose.layer(paint, hits));
-        } else if !label.is_empty() {
-            item = item.child(div().truncate().child(label));
+                .child(pose.layer(paint, hits.clone()));
+        } else {
+            if let Some(hits) = hits
+                && !locked
+            {
+                item = item.child(hits.ordinary(i));
+            }
+            if !label.is_empty() {
+                item = item.child(div().truncate().child(label));
+            }
         }
         item
     }
@@ -416,6 +428,7 @@ impl Designer {
                 poses.insert(&w.element.id, rotation::Pose::default());
             }
         }
+        let mixed = !poses.is_empty();
         for row in self.tree.rows.iter().rev() {
             let w = &self.document.widgets[row.index];
             if self.hierarchy.flags.hidden.contains(&w.element.id) {
@@ -427,7 +440,7 @@ impl Designer {
             let pose = poses.remove(w.element.id.as_str());
             let rotated = pose.is_some();
             let mut item =
-                self.stage_widget(row.index, w, scale, pose.map(|p| (p, hits.clone())), cx);
+                self.stage_widget(row.index, w, scale, pose, mixed.then(|| hits.clone()), cx);
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }
@@ -504,9 +517,11 @@ impl Designer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if let Some(index) = hits.at(event.position) {
-                        let id = this.document.widgets[index].element.id.clone();
-                        this.select(id, window, cx)
+                    if let Some(hit) = hits.at(event.position) {
+                        this.begin_drag(hit.index, false, scale, event, window, cx);
+                        if let Some(drag) = &mut this.drag {
+                            drag.parent = hit.parent;
+                        }
                     } else {
                         this.select(String::new(), window, cx)
                     }
@@ -559,6 +574,7 @@ mod tests {
         let mut drag = Drag {
             start: point(px(30.), px(60.)),
             position: point(px(31.), px(60.)),
+            parent: Default::default(),
             scale: 0.5,
             resize: false,
             targets: [0, 2].into(),
@@ -574,6 +590,29 @@ mod tests {
     }
 
     #[test]
+    fn drag_projects_the_pointer_into_the_parent_plane_before_unscaling() {
+        let mut widget = UiWidget::default();
+        widget.element.offset = [4., 8.];
+        widget.fx.rotation = -35.;
+        let drag = Drag {
+            start: point(px(10.), px(50.)),
+            position: point(px(5.), px(70.)),
+            parent: gpui::TransformationMatrix::unit()
+                .rotate(gpui::Radians(std::f32::consts::FRAC_PI_2)),
+            scale: 0.5,
+            resize: false,
+            targets: Default::default(),
+        };
+        assert_eq!(
+            drag.change(&widget),
+            Some(UiEdit::Move {
+                id: widget.element.id,
+                offset: [44., 18.]
+            })
+        );
+    }
+
+    #[test]
     fn resizing_a_centred_widget_keeps_the_opposite_corner_still_at_half_scale() {
         let mut w = UiWidget::default();
         w.element.anchor = UiAnchor::Center;
@@ -582,6 +621,7 @@ mod tests {
         let mut drag = Drag {
             start: point(px(30.), px(60.)),
             position: point(px(50.), px(65.)),
+            parent: Default::default(),
             scale: 0.5,
             resize: true,
             targets: Default::default(),
