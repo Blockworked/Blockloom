@@ -305,7 +305,12 @@ impl Designer {
             .child(input.field.clone())
     }
 
-    pub fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn inspector(
+        &mut self,
+        group: &super::arrange::Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let mut panel = div()
             .id("ui-properties")
             .track_scroll(&self.inspector_scroll)
@@ -371,7 +376,8 @@ impl Designer {
                     "{} widgets selected",
                     self.hierarchy.extra.len() + 1
                 )))
-                .child(self.commands(cx));
+                .child(self.commands(cx))
+                .child(self.arrange_controls(group, cx));
         }
         let kind = w.element.kind;
         let anchor = w.element.anchor;

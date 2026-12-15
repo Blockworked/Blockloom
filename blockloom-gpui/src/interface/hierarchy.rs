@@ -148,7 +148,28 @@ pub(super) fn batch(mut edits: Vec<UiEdit>) -> Option<UiEdit> {
     }
 }
 
-// Selecting a container and its contents must only copy or delete the subtree once.
+// A selected container already carries all of its children.
+pub(super) fn selection_roots<'a>(
+    doc: &'a UiDocument,
+    tree: &'a Tree,
+    primary: &'a str,
+    extra: &'a HashSet<String>,
+) -> impl Iterator<Item = usize> + 'a {
+    let mut skip = usize::MAX;
+    tree.rows.iter().filter_map(move |row| {
+        if row.depth >= skip {
+            return None;
+        }
+        skip = usize::MAX;
+        let id = &doc.widgets[row.index].element.id;
+        if id != primary && !extra.contains(id) {
+            return None;
+        }
+        skip = row.depth + 1;
+        Some(row.index)
+    })
+}
+
 pub(super) fn selection_edit(
     action: Action,
     doc: &UiDocument,
@@ -158,21 +179,12 @@ pub(super) fn selection_edit(
     flags: &Flags,
 ) -> Option<UiEdit> {
     let mut edits = Vec::new();
-    let mut skip = usize::MAX;
-    for row in &tree.rows {
-        if row.depth >= skip {
-            continue;
-        }
-        skip = usize::MAX;
-        let w = &doc.widgets[row.index];
+    for index in selection_roots(doc, tree, primary, extra) {
+        let w = &doc.widgets[index];
         let id = &w.element.id;
-        if id != primary && !extra.contains(id) {
-            continue;
-        }
         if !w.world_actor.is_empty() {
             return None;
         }
-        skip = row.depth + 1;
         let edit = match action {
             Action::Duplicate => duplicate(doc, w, tree.free(w)),
             Action::Delete => UiEdit::Delete { id: id.clone() },

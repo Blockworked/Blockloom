@@ -1,4 +1,5 @@
 //! Scene interface authoring. Only complete gestures go to the command worker.
+mod arrange;
 #[cfg(not(target_arch = "wasm32"))]
 mod author;
 mod fields;
@@ -641,12 +642,13 @@ impl Designer {
 
 impl Render for Designer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let group = self.arrangement();
         #[cfg(not(target_arch = "wasm32"))]
         let inspector = self
             .author_panel(window, cx)
-            .unwrap_or_else(|| self.inspector(window, cx));
+            .unwrap_or_else(|| self.inspector(&group, window, cx));
         #[cfg(target_arch = "wasm32")]
-        let inspector = self.inspector(window, cx);
+        let inspector = self.inspector(&group, window, cx);
         let mut center = div()
             .flex()
             .flex_col()
@@ -678,7 +680,7 @@ impl Render for Designer {
                     .child(format!("{w} × {h}")),
             ),
         );
-        center = center.child(self.stage(cx));
+        center = center.child(self.stage(group.ok(), cx));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(lanes) = self.timeline_lanes(cx) {
             center = center.child(lanes);

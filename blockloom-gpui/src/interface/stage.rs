@@ -140,6 +140,33 @@ impl Drag {
     }
 }
 
+// Fixed and proportional parts of the box before applying its anchor.
+pub(super) fn placement(
+    w: &UiWidget,
+    size: [f32; 2],
+    resizing: bool,
+) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let lengths = if resizing { None } else { w.layout.as_ref() }
+        .map(|l| [l.width, l.height])
+        .unwrap_or_default();
+    let mut fixed = [0.; 2];
+    let mut percent = [0.; 2];
+    for axis in 0..2 {
+        match lengths[axis] {
+            UiLength::Percent(n) => percent[axis] = n / 100.,
+            UiLength::Px(n) => fixed[axis] = n,
+            UiLength::Auto => {
+                fixed[axis] = if size[axis] > 0. {
+                    size[axis]
+                } else {
+                    [100., 32.][axis]
+                }
+            }
+        }
+    }
+    (fixed, percent, resize::anchor(w))
+}
+
 fn authored_color(text: &str) -> Option<Hsla> {
     let digits = text.strip_prefix('#')?;
     let n = u32::from_str_radix(digits, 16).ok()?;
@@ -248,32 +275,11 @@ impl Designer {
             _ => {}
         }
         let layout = w.layout.as_ref();
-        let lengths = layout.map(|l| [l.width, l.height]).unwrap_or_default();
-        let mut position = [px(0.); 2];
-        let mut dimensions = [px(0.); 2];
-        let mut percent = [0.; 2];
-        let anchor = resize::anchor(w);
-        for axis in 0..2 {
-            let base = if size[axis] > 0. {
-                size[axis]
-            } else if axis == 0 {
-                100.
-            } else {
-                32.
-            };
-            let length = if resizing {
-                UiLength::Px(base)
-            } else {
-                lengths[axis]
-            };
-            match length {
-                UiLength::Percent(n) => percent[axis] = n / 100.,
-                UiLength::Px(n) => dimensions[axis] = px(n * scale),
-                _ => dimensions[axis] = px(base * scale),
-            }
-            position[axis] =
-                px((offset[axis] + w.fx.offset[axis]) * scale) - dimensions[axis] * anchor[axis];
-        }
+        let (fixed, percent, anchor) = placement(w, size, resizing);
+        let dimensions = fixed.map(|n| px(n * scale));
+        let position: [_; 2] = std::array::from_fn(|axis| {
+            px((offset[axis] + w.fx.offset[axis]) * scale) - dimensions[axis] * anchor[axis]
+        });
         let paint = self
             .document
             .styles
@@ -410,7 +416,7 @@ impl Designer {
         item
     }
 
-    pub fn stage(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub fn stage(&self, group: Option<super::arrange::Group>, cx: &Context<Self>) -> Stateful<Div> {
         let [w, h] = self.document.reference_size.map(|n| n.max(1.));
         let area = self.area;
         let fit = (f32::from(area.width) / w)
@@ -452,6 +458,11 @@ impl Designer {
                     .top_0()
                     .left_0(),
             );
+        if let Some(group) = group.as_ref().filter(|g| g.parent.is_none()) {
+            group
+                .extent
+                .set(Some([inner_w * fit / scale, inner_h * fit / scale]));
+        }
         let mut containers = HashMap::<&str, Vec<Stateful<Div>>>::new();
         #[cfg(not(target_arch = "wasm32"))]
         let samples = self.timeline_samples();
@@ -487,6 +498,24 @@ impl Designer {
                 mixed.then(|| hits.clone()),
                 cx,
             );
+            if let Some(group) = group.as_ref().filter(|g| g.parent == Some(row.index)) {
+                let extent = group.extent.clone();
+                item = item.child(
+                    canvas(
+                        move |bounds, _, _| {
+                            extent.set(Some(
+                                [bounds.size.width, bounds.size.height]
+                                    .map(|n| f32::from(n) / scale),
+                            ));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                );
+            }
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }
