@@ -567,10 +567,18 @@ impl PlayerProfile {
         } else {
             visual
         };
+        // A profile carries settings across actors. Give new components their
+        // own identities. install_player retains any IDs already on the target.
         let parts = PresetParts {
             visual,
-            controller: self.controller.clone(),
-            motor: self.motor.clone(),
+            controller: CharacterControllerSpec {
+                id: super::ComponentId::generate(),
+                ..self.controller.clone()
+            },
+            motor: self.motor.as_ref().map(|motor| CharacterMotorSpec {
+                id: super::ComponentId::generate(),
+                ..motor.clone()
+            }),
             camera: self.camera,
             player_camera: self.player_camera,
             boom: None,
@@ -793,6 +801,42 @@ mod tests {
         assert!(c.character_motor().is_some());
         assert!(c.player_camera().is_some());
         assert!(input.find("Move").is_some());
+    }
+
+    #[test]
+    fn applying_a_profile_gives_new_components_unique_ids_and_preserves_existing_ones() {
+        let mut input = InputConfig::default();
+        let library = MaterialLibrary::default();
+        let (mut scene, id) = scene(Mode::ThreeD);
+        scene
+            .apply_player_preset(
+                &mut input,
+                &id,
+                PlayerPreset::ThirdPerson3d,
+                false,
+                &library,
+            )
+            .unwrap();
+        let profile = PlayerProfile::capture(&scene, &input, &id, "Hero").unwrap();
+        let ids = |scene: &Scene, index: usize| {
+            let parts = &scene.actors[index].components;
+            (
+                parts.character_controller().unwrap().id.clone(),
+                parts.character_motor().unwrap().id.clone(),
+            )
+        };
+        let original = ids(&scene, 1);
+        profile
+            .apply(&mut scene, &mut input, "ground", false, &library)
+            .unwrap();
+        let copied = ids(&scene, 0);
+        assert_ne!(original.0, copied.0);
+        assert_ne!(original.1, copied.1);
+        profile
+            .apply(&mut scene, &mut input, "ground", false, &library)
+            .unwrap();
+        assert_eq!(ids(&scene, 0), copied);
+        assert_eq!(ids(&scene, 1), original);
     }
 
     #[test]
