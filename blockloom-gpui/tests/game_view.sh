@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# After ./run-game.sh --build-only, run tests/game_view.sh x11|wayland [mjpeg].
+# Requires KWin, Spectacle, Pillow, numpy, xdotool and Blockwork's fake-input.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+platform=${1:-x11}
+mode=${2:-direct}
+[[ $mode == direct || $mode == mjpeg ]] || exit 2
+compositor=()
+case "$platform" in
+    x11) compositor+=(--xwayland) ;;
+    wayland) ;;
+    *) exit 2 ;;
+esac
+input=${PARITY_FAKE_INPUT:-$PWD/../../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
+app="$PWD/target/debug/blockloom-gpui"
+for file in "$input" "$app" "$PWD/target/debug/blockloom-runtime"; do
+    [[ -x $file ]] || { echo "Build $file first" >&2; exit 1; }
+done
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+testbin=$(cargo test --locked --target-dir target --no-run --test project --message-format=json |
+    python3 -c 'import json,sys
+paths = [m["executable"] for m in map(json.loads,sys.stdin)
+         if m.get("executable") and m["target"]["name"] == "project"]
+print(paths[0])')
+out=$(mktemp -d /tmp/loom-view.XXXXXX)
+echo "Game view captures in $out"
+export app input out platform mode
+export HOME=$out XDG_CONFIG_HOME=$out/config XDG_DATA_HOME=$out/data XDG_CACHE_HOME=$out/cache
+export XDG_RUNTIME_DIR=$out/r XDG_STATE_HOME=$out/state BLOCKLOOM_DATA_DIR=$out/data
+export XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6 XDG_SESSION_TYPE=wayland
+export KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1
+export BLOCKLOOM_GPUI_TRACE=1 QT_QPA_PLATFORM=wayland
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XAUTHORITY DBUS_SESSION_BUS_ADDRESS BLOCKLOOM_GPUI_MJPEG
+if [[ $mode == mjpeg ]]; then export BLOCKLOOM_GPUI_MJPEG=1; fi
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+cd "$out"
+BLOCKLOOM_GPUI_TEST_CHILD=1 "$testbin" --exact actor_block_survives_reopen
+python3 - <<'PY'
+import copy, json, pathlib, uuid
+path = pathlib.Path("projects/Bounce/assets/scenes/Scene 1.blockscene")
+scene = json.loads(path.read_text())
+ball = next(actor for actor in scene["actors"] if actor["name"] == "Ball")
+for trigger, steps in [({"type":"WhenKeyPressed","key":"space"},160), ({"type":"WhenClicked"},-120)]:
+    stack = copy.deepcopy(ball["strands"][0])
+    stack["id"] = uuid.uuid4().hex
+    stack["y"] += len(ball["strands"]) * 165
+    for block in stack["instructions"]:
+        block["id"] = uuid.uuid4().hex
+    stack["instructions"][0]["kind"] = trigger
+    stack["instructions"][1]["kind"]["steps"]["value"] = steps
+    ball["strands"].append(stack)
+path.write_text(json.dumps(scene))
+PY
+cat >session <<'INNER'
+#!/usr/bin/env bash
+set -eu
+if [[ $platform == x11 ]]; then
+    : "${DISPLAY:?missing private XWayland display}"
+    env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET "$app" "$out/projects/Bounce" >app.log 2>&1 &
+else
+    "$app" "$out/projects/Bounce" >app.log 2>&1 &
+fi
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+# Wait for the simulated ball to reach its expected position, including cold shader builds.
+at_ball() {
+    for attempt in {1..20}; do
+        kill -0 "$pid"
+        sleep .4
+        spectacle --background --nonotify --fullscreen --output "$out/check.png"
+        if python3 - "$2" <<'PY'
+import sys
+import numpy as np
+from PIL import Image
+r, g, b = np.asarray(Image.open("check.png").convert("RGB"))[535:640,620:1060].transpose(2,0,1)
+ys, xs = np.where((r>170) & (g>90) & (b<95))
+sys.exit(0 if len(xs)>2000 and abs(xs.mean()+620-int(sys.argv[1]))<2 else 1)
+PY
+        then mv check.png "$1.png"; return; fi
+        rm -f check.png
+    done
+    echo "Ball did not reach $2 during $1" >&2
+    exit 1
+}
+sleep 4
+"$input" key 63
+at_ball play 836
+"$input" press 57 wait 240 release 57
+at_ball keyboard 994
+"$input" move 994 588 down wait 180 up
+at_ball click 876
+if [[ $platform == x11 ]]; then
+    win=$(xdotool search --onlyvisible --name '^Blockloom$' | head -1)
+    xdotool windowsize "$win" 930 640
+    sleep .8
+    spectacle --background --nonotify --fullscreen --output "$out/resized.png"
+    xdotool windowsize "$win" 1120 760
+    at_ball restored 876
+fi
+"$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 900 key 63
+at_ball reopened 836
+"$input" press 42 key 63 release 42 wait 900 press 29 key 2 release 29 wait 800
+spectacle --background --nonotify --fullscreen --output "$out/closed.png"
+"$input" click 1175 206 wait 400 move 915 480 wait 200
+spectacle --background --nonotify --fullscreen --output "$out/no-tree.png"
+touch complete
+INNER
+chmod 700 session
+dbus-run-session -- kwin_wayland "${compositor[@]}" --virtual --no-lockscreen --no-global-shortcuts \
+    --no-kactivities --width 1600 --height 1100 --exit-with-session "$out/session" >kwin.log 2>&1
+[[ -e complete ]] || { tail -n 10 app.log kwin.log; exit 1; }
+# The empty strip beside the first event hats must stay solid as the editor moves.
+python3 - <<'CHECK'
+from PIL import Image
+for name, shift in [("closed", 0), ("no-tree", 224)]:
+    with Image.open(name + ".png") as image:
+        panel = image.crop((708-shift, 333, 760-shift, 581)).convert("RGB")
+        canvas = image.crop((1251, 333, 1332, 581)).convert("RGB")
+        if panel.getcolors(1) is None or canvas.getcolors(1) is not None:
+            raise SystemExit(f"Expected a solid palette and dotted canvas in {name}.png")
+CHECK
+imports=$(grep -c 'Game view: .*imported .*dma-bufs' app.log || true)
+if [[ $mode == direct ]]; then
+    [[ $imports -ge 2 ]] && ! grep -q MJPEG app.log || { tail -10 app.log; exit 1; }
+    if [[ $platform == x11 ]]; then grep -q 'X11 presented' app.log; fi
+else
+    [[ $imports == 0 ]]
+fi
+echo "$platform $mode passed"

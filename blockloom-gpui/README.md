@@ -69,3 +69,10 @@ Systems without compatible buffers use the MJPEG stream at up to 15 fps.
 Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Pointer capture also
 works with this stream on Wayland and X11. See the
 [Game view study](../docs/architecture/gpui-game-view.md).
+
+After staging the debug binaries, run `tests/game_view.sh wayland` or
+`tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
+fallback. The test opens a temporary project in a private KWin session,
+checks keyboard and pointer input, closes and reopens Game, then checks
+the palette background with and without the actor tree. The script lists
+the required tools and prints the directory containing the captures.
