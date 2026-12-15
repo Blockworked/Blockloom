@@ -75,6 +75,10 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Plugins(Entity<crate::plugins::Plugins>),
     #[cfg(not(target_arch = "wasm32"))]
+    Scripts(Entity<crate::scripts::Scripts>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Scene(Entity<crate::scene_tools::Form>),
+    #[cfg(not(target_arch = "wasm32"))]
     AppSettings(Entity<crate::app_settings::Settings>),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectSettings,
@@ -244,6 +248,10 @@ impl Editor {
                     (_, Content::AppSettings(form)) if form.read(cx).writing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Plugins(form)) if form.read(cx).applying() => {}
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Scripts(form)) => form.update(cx, |s, cx| s.close(cx)),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Scene(form)) if form.read(cx).busy() => {}
                     (DialogEvent::Button(1), Content::Form { .. }) => {
                         this.submit_dialog(window, cx)
                     }
@@ -457,6 +465,18 @@ impl Editor {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Modal {
+    pub(super) fn script_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Scripts(form) = &self.content {
+            form.update(cx, |form, cx| form.reply(token, result, cx));
+        }
+    }
+
+    pub(super) fn scene_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Scene(form) = &self.content {
+            form.update(cx, |form, cx| form.reply(token, result, cx));
+        }
+    }
+
     pub(super) fn plugin_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
         if let Content::Plugins(form) = &self.content {
             form.update(cx, |form, cx| form.receive(token, result, cx));

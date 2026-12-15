@@ -1,0 +1,477 @@
+//! Native actor and scene tools share draft handling and a single undo boundary.
+mod lighting;
+mod material;
+mod model;
+mod operations;
+mod terrain;
+#[cfg(test)]
+mod tests;
+
+use crate::{Editor, dialogs::Content, frame};
+use blockstitch_gpui::{
+    controls::{ControlEvent, Kit, StitchControl},
+    popups::StitchDialog,
+};
+use blockstitch_view::{
+    controls::{Combo, Control, Field, Switch},
+    popups::Dialog,
+};
+use gpui::{prelude::*, *};
+use model::{Kind, Sheet};
+use operations::Operation;
+use serde_json::Value;
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+enum Action {
+    Close,
+    Submit(Option<Operation>),
+}
+
+pub(super) struct Form {
+    kit: Rc<Kit>,
+    sheet: Sheet,
+    width: f64,
+    folder: std::path::PathBuf,
+    page: usize,
+    controls: Vec<Entity<StitchControl>>,
+    error: String,
+    pending: Option<u64>,
+}
+impl EventEmitter<Action> for Form {}
+
+impl Editor {
+    pub(super) fn open_scene_tool(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_some() {
+            return;
+        }
+        let sheet = match Sheet::new(id, &self.state) {
+            Ok(sheet) => sheet,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let inset = 2. * frame::inset(window);
+        let width = (f64::from(window.viewport_size().width) - inset - 36.).clamp(400., 690.);
+        let height = (f64::from(window.viewport_size().height) - inset - 128.).clamp(220., 482.);
+        let spec = Dialog {
+            title: sheet.title.clone(),
+            width,
+            content_height: height,
+            show_close: true,
+            buttons: vec![],
+        };
+        let body = cx.new(|cx| {
+            let mut form = Form {
+                kit: self.kit.clone(),
+                sheet,
+                width: width - 44.,
+                folder: self.state["project_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                page: 0,
+                controls: vec![],
+                error: String::new(),
+                pending: None,
+            };
+            form.select(0, window, cx);
+            form
+        });
+        let view =
+            cx.new(|cx| StitchDialog::new(self.kit.clone(), spec, body.clone().into(), window, cx));
+        let key = view.entity_id();
+        cx.subscribe_in(
+            &body,
+            window,
+            move |this, form, event: &Action, window, cx| {
+                if this
+                    .modal
+                    .as_ref()
+                    .is_none_or(|m| m.view.entity_id() != key)
+                {
+                    return;
+                }
+                match event {
+                    Action::Close => this.dismiss_dialog(window, cx),
+                    Action::Submit(op) => {
+                        form.update(cx, |form, cx| form.submit(this, *op, window, cx))
+                    }
+                }
+            },
+        )
+        .detach();
+        self.show_dialog(view, Content::Scene(body), window, cx);
+    }
+}
+
+impl Form {
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn reply(
+        &mut self,
+        token: u64,
+        result: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending != Some(token) {
+            return;
+        }
+        self.pending = None;
+        match result {
+            Ok(_) => cx.emit(Action::Close),
+            Err(e) => self.error = e,
+        }
+        cx.notify();
+    }
+
+    fn submit(
+        &mut self,
+        editor: &Editor,
+        op: Option<Operation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        if let Err(e) = self.sheet.check(&editor.state) {
+            self.error = e;
+            cx.notify();
+            return;
+        }
+        let data = match self.sheet.data() {
+            Ok(d) => d,
+            Err((i, e)) => {
+                self.select(i, window, cx);
+                self.error = e;
+                cx.notify();
+                return;
+            }
+        };
+        let command = if let Some(op) = op {
+            match self.sheet.operation(self.page, op, data) {
+                Ok(cmd) => Some(cmd),
+                Err(e) => {
+                    self.error = e;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            self.sheet.command(data)
+        };
+        let Some((cmd, mut args)) = command else {
+            cx.emit(Action::Close);
+            return;
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        args["_scene_tool"] = token.into();
+        if editor.commands.send((cmd, args)).is_err() {
+            self.error = "Editor stopped. Reopen Blockloom.".into();
+        } else {
+            self.pending = Some(token);
+            self.error.clear();
+        }
+        cx.notify();
+    }
+
+    fn browse(&self, index: usize, cx: &mut Context<Self>) {
+        let page = self.page;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a project file".into()),
+        });
+        cx.spawn(async move |form, cx| {
+            let choice = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = form.update(cx, |this, cx| {
+                if this.busy() {
+                    return;
+                }
+                let path = match choice {
+                    Ok(Some(mut paths)) => match paths.pop() {
+                        Some(path) => path,
+                        None => return,
+                    },
+                    Ok(None) => return,
+                    Err(e) => {
+                        this.error = e;
+                        cx.notify();
+                        return;
+                    }
+                };
+                match path.strip_prefix(&this.folder) {
+                    Ok(relative) => {
+                        let text = relative.to_string_lossy().replace('\\', "/");
+                        this.sheet.drafts[page][index] = text.clone();
+                        if page == this.page {
+                            this.controls[index].update(cx, |v, cx| v.set_text(&text, cx));
+                        }
+                        this.error.clear();
+                    }
+                    Err(_) => {
+                        this.error =
+                            "Import the file into this project first, then choose it here.".into()
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.page = page;
+        self.controls.clear();
+        self.error.clear();
+        let available = self.width - 172.;
+        let width = if available < 340. {
+            available
+        } else {
+            available - 154.
+        };
+        for (i, p) in self.sheet.pages[page].fields.iter().enumerate() {
+            let text = &self.sheet.drafts[page][i];
+            let kind = p.kind;
+            let spec = match kind {
+                Kind::Toggle => Control::Switch(Switch {
+                    name: p.label.into(),
+                    checked: text == "true",
+                    enabled: true,
+                    ..Default::default()
+                }),
+                Kind::Choice(items) => Control::Combo(Combo {
+                    model: items.iter().map(|s| s.to_string()).collect(),
+                    current_index: items.iter().position(|s| s == text).unwrap_or(usize::MAX),
+                    placeholder_text: "Choose…".into(),
+                    enabled: true,
+                    ..Default::default()
+                }),
+                _ => Control::Field(Field {
+                    text: text.clone(),
+                    placeholder_text: if matches!(kind, Kind::Path) {
+                        "Project path".into()
+                    } else {
+                        String::new()
+                    },
+                    enabled: true,
+                    ..Default::default()
+                }),
+            };
+            let input = cx.new(|cx| {
+                let mut v = StitchControl::new(spec, self.kit.clone(), window, cx);
+                v.size = Some((
+                    match kind {
+                        Kind::Toggle => available,
+                        Kind::Path => width - 90.,
+                        Kind::Color => width - 36.,
+                        _ => width,
+                    },
+                    32.,
+                ));
+                v.set_accessible_name(Some(p.label.into()), cx);
+                v
+            });
+            cx.subscribe(&input, move |this, source, event: &ControlEvent, cx| {
+                if this.page != page || this.controls.get(i) != Some(&source) || this.busy() {
+                    return;
+                }
+                let value = match (event, kind) {
+                    (ControlEvent::Edited(text), _) => text.clone(),
+                    (ControlEvent::Toggled(b), _) => b.to_string(),
+                    (ControlEvent::Selected(idx), Kind::Choice(items)) => match items.get(*idx) {
+                        Some(v) => v.to_string(),
+                        None => return,
+                    },
+                    _ => return,
+                };
+                this.sheet.drafts[page][i] = value;
+                this.error.clear();
+                cx.notify();
+            })
+            .detach();
+            self.controls.push(input);
+        }
+        cx.notify();
+    }
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let mut tabs = div()
+            .id("scene-sections")
+            .flex_none()
+            .w(px(146.))
+            .h_full()
+            .pr_2()
+            .border_r_1()
+            .border_color(kit.c("borderSoft"))
+            .overflow_y_scroll();
+        for (i, page) in self.sheet.pages.iter().enumerate() {
+            let hover = kit.c("hover");
+            tabs = tabs.child(
+                div()
+                    .id(("scene-section", i))
+                    .w_full()
+                    .rounded(px(6.))
+                    .p_2()
+                    .cursor_pointer()
+                    .when(i == self.page, |v| {
+                        v.bg(kit.c("selection")).text_color(kit.c("accent"))
+                    })
+                    .when(i != self.page, |v| v.hover(move |h| h.bg(hover)))
+                    .child(div().truncate().child(page.name.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(i, window, cx))),
+            );
+        }
+        let page = &self.sheet.pages[self.page];
+        let stack = self.width - 172. < 340.;
+        let mut body = div()
+            .id(("scene-form", self.page))
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .pl_4()
+            .pr_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child(page.name.clone()),
+            )
+            .when(!page.note.is_empty(), |v| {
+                v.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(kit.c("textDim"))
+                        .child(page.note.clone()),
+                )
+            });
+        for (i, (p, input)) in page.fields.iter().zip(&self.controls).enumerate() {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .when(stack, |v| v.flex_col())
+                    .when(!stack, |v| v.items_center())
+                    .when(!matches!(p.kind, Kind::Toggle), |v| {
+                        v.child(
+                            div()
+                                .flex_none()
+                                .when(!stack, |v| v.w(px(146.)))
+                                .child(p.label),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(("asset-field", i))
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(input.clone())
+                            .when(matches!(p.kind, Kind::Color), |v| {
+                                let color = model::swatch(&self.sheet.drafts[self.page][i]);
+                                v.child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(28.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(kit.c(if color.is_some() {
+                                            "border"
+                                        } else {
+                                            "danger"
+                                        }))
+                                        .when_some(color, |d, value| d.bg(rgb(value))),
+                                )
+                            })
+                            .when(matches!(p.kind, Kind::Path), |v| {
+                                v.child(frame::button(kit, "Browse…", false).on_click(
+                                    cx.listener(move |this, _, _, cx| this.browse(i, cx)),
+                                ))
+                            }),
+                    ),
+            );
+        }
+        if !page.actions.is_empty() {
+            let mut buttons = div().flex_none().flex().flex_wrap().gap_2();
+            for &op in &page.actions {
+                buttons =
+                    buttons.child(frame::button(kit, op.label(), false).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(Action::Submit(Some(op)))),
+                    ));
+            }
+            body = body.child(buttons);
+        }
+        let label = if self.sheet.original.is_none() {
+            "Add component"
+        } else {
+            "Apply"
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_size(px(13.))
+            .when(self.busy(), |v| {
+                v.child(div().flex_1().child("Applying changes…"))
+            })
+            .when(!self.busy(), |v| {
+                v.child(div().flex_1().min_h_0().flex().child(tabs).child(body))
+                    .when(!self.error.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .id("scene-tool-error")
+                                .max_h(px(64.))
+                                .overflow_y_scroll()
+                                .text_color(kit.c("danger"))
+                                .child(self.error.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                frame::button(kit, "Cancel", false)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
+                            )
+                            .when(page.actions.is_empty(), |v| {
+                                v.child(frame::button(kit, label, true).on_click(
+                                    cx.listener(|_, _, _, cx| cx.emit(Action::Submit(None))),
+                                ))
+                            }),
+                    )
+            })
+    }
+}

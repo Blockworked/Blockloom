@@ -106,6 +106,13 @@ Add plugin and select the folder containing `plugin.json`. Review
 its identity and permissions before installing. Only add plugins
 from sources you trust.
 
+Choose **New plugin** to create a Declarative, Portable, Native or Engine
+package. Select a parent folder. Blockloom creates a new subfolder named
+after the plugin ID. Follow the generated README for any build and sealing
+steps. Preview and installation are separate actions. In **Project data**,
+edit the selected actor's plugin components and the project's resources
+using the fields provided by installed plugins.
+
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
 block to see it immediately over the canvas. Its + and × buttons work
@@ -119,6 +126,26 @@ delete it, move it to the top level or save it as a prefab.
 Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
 upgrade an individual actor.
+
+### Actor and scene tools
+
+Stop playback and select an actor. The inspector includes physics constraints,
+legacy joints and behavior trees. Press Ctrl+K to find the following tools.
+
+- **Rust scripts** opens the actor's scripts. Press Ctrl+Space for suggestions,
+  Ctrl+S to save or Ctrl+Enter to save and check. Click a diagnostic to jump
+  to its location. Open larger files in your IDE.
+- **Material** edits the surface, textures, masks and shader settings. Save
+  a new material asset or link an existing one. Revert discards local
+  overrides. Unlink keeps the current appearance.
+- **Terrain** edits the ground, paint layers, grass and scatter. After adding
+  terrain, open Heightmap to add a paint layer or replace the heights from
+  a project file. Erosion offers thermal and hydraulic passes.
+- **Lighting** edits the scene, including the day colors and shadows.
+  Link a lighting asset to share settings or detach it to edit locally.
+
+Apply pending edits before linking assets, importing heights or running
+erosion. Use project-relative paths for files.
 
 Choose **Make this a player** in the inspector and preview a preset for
 the scene's dimension. If Blockloom needs to change the actor's physics,
@@ -168,6 +195,11 @@ lower-right handle to resize it. Edits join the project's undo history.
 Search the hierarchy by widget ID or text. Double-click a row or press F2
 to edit its ID. Ctrl-click to select several widgets for moving, duplication
 or deletion. The eye and lock buttons affect only the design view.
+
+Use **Timeline** to key widget properties, move keys and scrub the animation.
+Check rotation in Game. Use **Layouts** to save and reuse a whole layout or
+turn a widget into a component. Instances keep their overrides until you
+reset them. Detach an instance to edit it independently.
 
 In Devices, start a scan to find Android devices and emulators. Select
 a device to see deployment, screen and log controls. Screen mirroring

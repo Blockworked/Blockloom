@@ -8,6 +8,9 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    Scripts(u64, Result<Value, String>),
+    Scene(u64, Result<Value, String>),
+    Interface(u64, Result<Value, String>),
     Player(u64, Result<Value, String>),
     Assets(u64, Result<Value, String>),
     Plugins(u64, Result<Value, String>),
@@ -239,6 +242,38 @@ pub fn start(
                         } else {
                             PanelReply::Plugins(token, result)
                         });
+                    }
+                }
+                Ok((name, mut args))
+                    if args.get("_scripts").is_some() || args.get("_scene_tool").is_some() =>
+                {
+                    let script = args.get("_scripts").is_some();
+                    let key = if script { "_scripts" } else { "_scene_tool" };
+                    if let Some(token) = args
+                        .as_object_mut()
+                        .and_then(|m| m.remove(key))
+                        .and_then(|v| v.as_u64())
+                    {
+                        panel = Some(if script {
+                            PanelReply::Scripts(
+                                token,
+                                crate::scripts::dispatch(&backend, name, args),
+                            )
+                        } else {
+                            PanelReply::Scene(token, backend.dispatch(name, args))
+                        });
+                    }
+                }
+                Ok(("_gpui_interface", args)) => {
+                    if let (Some(token), Some(cmd)) = (args["token"].as_u64(), args["cmd"].as_str())
+                    {
+                        let result = match cmd {
+                            "save_interface_asset" | "load_interface_asset" | "list_assets" => {
+                                backend.dispatch(cmd, args["args"].clone())
+                            }
+                            _ => Err("Unknown layout action. Reopen Interface.".into()),
+                        };
+                        panel = Some(PanelReply::Interface(token, result));
                     }
                 }
                 Ok(("_gpui_player", args)) => {

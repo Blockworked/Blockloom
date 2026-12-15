@@ -32,6 +32,8 @@ mod ring {
 }
 mod palette;
 mod run_log;
+mod scene_tools;
+mod scripts;
 mod shortcuts;
 mod sidebar;
 mod startup;
@@ -149,6 +151,19 @@ impl Editor {
                             panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::Scripts(token, result)) => {
+                                if let Some(modal) = &this.modal {
+                                    modal.script_reply(token, result, cx);
+                                }
+                            }
+                            Some(backend::PanelReply::Interface(token, result)) => {
+                                this.interface.reply(token, result, cx);
+                            }
+                            Some(backend::PanelReply::Scene(token, result)) => {
+                                if let Some(modal) = &this.modal {
+                                    modal.scene_reply(token, result, cx);
+                                }
+                            }
                             Some(backend::PanelReply::Player(token, result)) => {
                                 if let Some(actors) = &this.actors {
                                     actors.read(cx).inspector.clone().update(cx, |view, cx| {
@@ -633,6 +648,13 @@ impl Render for Editor {
                             let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
                             let name = || args["name"].as_str().unwrap_or_default().to_string();
                             match *cmd {
+                                "_gpui_open" => {
+                                    if let Some(action) =
+                                        commands::ACTIONS.iter().find(|a| args == a.id)
+                                    {
+                                        this.run_action(action.id, window, cx);
+                                    }
+                                }
                                 "remove_actor" => this.open_dialog(
                                     dialogs::Action::DeleteActor(actor(), name()),
                                     window,

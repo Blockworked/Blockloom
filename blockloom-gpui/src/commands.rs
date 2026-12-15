@@ -55,6 +55,10 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.showDevices", "Devices", "View", "smartphone"),
     action("editor.split", "Game beside the code", "View", "columns-2"),
     action("editor.assets", "Assets", "View", "folder"),
+    action("editor.scripts", "Rust scripts…", "Actor", "code"),
+    action("editor.material", "Material…", "Actor", "palette"),
+    action("editor.terrain", "Terrain…", "Actor", "mountain"),
+    action("editor.lighting", "Lighting…", "Scene", "sun"),
     action("editor.plugins", "Plugins…", "Project", "plug-zap"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action("editor.problems", "Problems", "View", "triangle-alert"),
@@ -97,6 +101,10 @@ fn enabled(id: &str, state: &Value, game: bool) -> bool {
         "undo" => state["can_undo"] == true,
         "redo" => state["can_redo"] == true,
         "run_project" => !running,
+        "editor.terrain" | "editor.material" | "editor.scripts" => {
+            !running && state["selected_actor"].is_string()
+        }
+        "editor.lighting" => !running,
         "stop_project" | "editor.pause" => running,
         "step_project" => running && state["paused"] == true,
         "close_runtime" => game || state["runtime_open"] == true,
@@ -119,6 +127,10 @@ impl Editor {
             "editor.export" => self.export_project(cx),
             "editor.import" => self.import_project(cx),
             "editor.assets" => self.toggle_assets(window, cx),
+            "editor.scripts" => self.open_scripts(window, cx),
+            "editor.material" | "editor.terrain" | "editor.lighting" => {
+                self.open_scene_tool(id, window, cx)
+            }
             "editor.plugins" => self.open_plugins(window, cx),
             "editor.runLog" => self.toggle_log(window, cx),
             "editor.profiler" => self.toggle_profiler(window, cx),

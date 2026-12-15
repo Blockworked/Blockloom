@@ -485,6 +485,7 @@ impl Render for Inspector {
                 ("Rust script", "editor.scripts"),
                 ("Material", "editor.material"),
                 ("Terrain", "editor.terrain"),
+                ("Lighting", "editor.lighting"),
             ] {
                 tools = tools.child(
                     crate::frame::button(kit, name, false)
