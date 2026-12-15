@@ -113,7 +113,12 @@ impl Plugins {
                     form.value = old.value.clone();
                 }
                 let view = cx.new(|_| {
-                    StitchPropertyForm::new(self.kit.clone(), form, self.records.width - 28.)
+                    super::picker::form(
+                        &self.picker,
+                        self.kit.clone(),
+                        form,
+                        self.records.width - 28.,
+                    )
                 });
                 let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
                     let PropertyEvent::Changed(after) = event;

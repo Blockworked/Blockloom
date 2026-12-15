@@ -3,6 +3,7 @@ mod create;
 mod dock;
 mod model;
 mod panels;
+pub(crate) mod picker;
 mod records;
 pub(crate) use records::choices as plugin_choices;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub(crate) struct Plugins {
     kit: Rc<Kit>,
     folder: PathBuf,
     records: records::Records,
+    picker: Entity<picker::Picker>,
     panels: panels::Panels,
     draft: create::Draft,
     source: Entity<StitchControl>,
@@ -124,6 +126,7 @@ impl Plugins {
             .detach();
         }
         Self {
+            picker: cx.new(|_| picker::Picker::new(kit.clone(), &editor.state)),
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),

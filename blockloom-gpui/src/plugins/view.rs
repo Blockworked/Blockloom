@@ -368,6 +368,7 @@ impl Render for Plugins {
         };
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .gap_3()
@@ -382,5 +383,6 @@ impl Render for Plugins {
                     .child(body),
             )
             .child(footer)
+            .child(self.picker.clone())
     }
 }

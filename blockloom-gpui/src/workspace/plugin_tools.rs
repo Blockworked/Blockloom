@@ -1,6 +1,7 @@
 //! Editor preferences for a plugin's scene tools and overlays. The runtime
 //! performs the casts and sends hits back through the normal editor commands.
 use super::{Editor, Panels, Tool};
+use crate::plugins::picker;
 use blockloom_protocol::{PluginOverlayView, PluginToolView};
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
@@ -39,6 +40,7 @@ impl Render for Tip {
 struct Options {
     key: String,
     form: Entity<StitchPropertyForm>,
+    picker: Entity<picker::Picker>,
     focus: FocusHandle,
     dark: bool,
     _sub: Subscription,
@@ -208,7 +210,8 @@ impl Editor {
         }
         let Some(view) = tools.view() else { return };
         let form = PropertyForm::new(fields, view.options);
-        let form = cx.new(|_| StitchPropertyForm::new(self.kit.clone(), form, width));
+        let picker = cx.new(|_| picker::Picker::new(self.kit.clone(), &self.state));
+        let form = cx.new(|_| picker::form(&picker, self.kit.clone(), form, width));
         let sub = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
             let tools = &mut this.workspace.scene.plugins;
             let Some(editor) = tools.editor.as_ref().filter(|e| e.form == form) else {
@@ -225,6 +228,7 @@ impl Editor {
         tools.editor = Some(Options {
             key: id,
             form,
+            picker,
             focus: cx.focus_handle(),
             dark: self.kit.dark,
             _sub: sub,
@@ -338,14 +342,17 @@ impl Editor {
             );
             bar = bar.child(div().truncate().text_color(kit.c("textDim")).child(help));
             if let Some(editor) = &tools.editor {
-                bar = bar.child(
-                    div()
-                        .id("scene-plugin-options")
-                        .track_focus(&editor.focus)
-                        .max_h(px(118.))
-                        .overflow_y_scroll()
-                        .child(editor.form.clone()),
-                );
+                bar = bar
+                    .relative()
+                    .track_focus(&editor.focus)
+                    .child(
+                        div()
+                            .id("scene-plugin-options")
+                            .max_h(px(118.))
+                            .overflow_y_scroll()
+                            .child(editor.form.clone()),
+                    )
+                    .child(editor.picker.clone());
             }
         }
         bar

@@ -136,18 +136,43 @@ pub(crate) fn choices(field: &mut Value, state: &Value, plugin: &str) {
         "choice" => {
             let options = &state["plugins"]["choices"][plugin][text(&field["source"])];
             if !rows(options).is_empty() {
-                field["options"] = options.clone();
+                let mut values = Vec::new();
+                let mut labels = Vec::new();
+                for entry in rows(options) {
+                    if let Some(value) = entry.as_str().or_else(|| entry["value"].as_str()) {
+                        values.push(value.to_owned());
+                        labels.push(
+                            entry["label"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(value)
+                                .to_owned(),
+                        );
+                    }
+                }
+                if !values.is_empty() {
+                    field["options"] = values.into();
+                    field["labels"] = labels.into();
+                }
             }
         }
         "actor" => {
             let mut ids = vec![Value::String(String::new())];
-            ids.extend(
-                rows(&state["project"]["actors"])
-                    .iter()
-                    .map(|a| a["id"].clone()),
-            );
-            field["type"] = "choice".into();
+            let mut labels = vec!["Nothing".to_owned()];
+            for actor in rows(&state["project"]["actors"]) {
+                if let Some(id) = actor["id"].as_str().filter(|s| !s.is_empty()) {
+                    ids.push(id.into());
+                    labels.push(
+                        actor["name"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_owned(),
+                    );
+                }
+            }
             field["options"] = ids.into();
+            field["labels"] = labels.into();
         }
         _ => {}
     }
@@ -283,8 +308,9 @@ impl Plugins {
                 }
                 form.value = draft.value.clone();
             }
-            let view =
-                cx.new(|_| StitchPropertyForm::new(self.kit.clone(), form, data.width - 28.));
+            let view = cx.new(|_| {
+                super::picker::form(&self.picker, self.kit.clone(), form, data.width - 28.)
+            });
             let edits = cx.subscribe(&view, |this, source, event: &PropertyEvent, cx| {
                 if !matches!(this.page, Page::Data | Page::Panels)
                     || !this.records.cards.iter().any(|card| card.view == source)

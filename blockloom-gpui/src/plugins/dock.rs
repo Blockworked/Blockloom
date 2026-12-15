@@ -226,12 +226,14 @@ impl Plugins {
         }
         fresh.draft.template = self.draft.template;
         self.kit = fresh.kit;
+        self.picker = fresh.picker;
         self.source = fresh.source;
         self.id = fresh.id;
         self.draft = fresh.draft;
         for entity in self.records.views().chain(self.panels.views()) {
             entity.update(cx, |view, cx| {
-                *view = blockstitch_gpui::property_form::StitchPropertyForm::new(
+                *view = picker::form(
+                    &self.picker,
                     self.kit.clone(),
                     view.form.clone(),
                     view.width,
@@ -320,6 +322,7 @@ impl Plugins {
             body = body.child(self.note("Applying plugin changes…", false));
         }
         div()
+            .relative()
             .track_focus(&self.records.focus)
             .h(px(run_log::height(window) as f32))
             .w_full()
@@ -342,6 +345,7 @@ impl Plugins {
                     .overflow_y_scroll()
                     .child(body),
             )
+            .child(self.picker.clone())
     }
 }
 
