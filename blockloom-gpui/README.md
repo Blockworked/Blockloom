@@ -115,7 +115,10 @@ using the fields provided by installed plugins.
 
 **Panels** shows the text, resource fields and commands a plugin contributes.
 Save any resource edits before running a panel command. Review its arguments
-and click Run to execute it.
+and click Run to execute it. Choose **Dock** to keep the panel below the
+editor while you work. **Undock** moves the same form back into Plugins.
+In a 3D scene, **Plugin tools** in Game lists installed scene tools and
+overlays. Select a tool to edit its options before using it in the scene.
 
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
@@ -161,8 +164,11 @@ Open **Material > Node graph**. The graph starts from the current built-in
 effect or loads the nodes saved with a generated shader. Choose **Add node**
 to insert an input or operation. To wire a node, select it, click an input
 such as A or B, then select the source from the list. **Use as output**
-chooses which node colors the surface. The preview uses a white base in
-place of the actor's texture. Time-dependent graphs show three samples.
+chooses which node colors the surface. The preview samples a thumbnail
+of the actor's image or albedo texture with its tint and UV settings.
+If a texture cannot load, the preview shows a warning and falls back to
+the tint. Box projection shows one flat face. Time-dependent graphs show
+three samples.
 
 For an unchanged built-in effect, click **Export graph** first.
 **Apply graph** enables the effect and writes a new file under
@@ -216,15 +222,17 @@ reveal the shareable ZIP. Build again keeps your platform and folder.
 Stop the game before editing Interface. Click or drag a widget from the
 palette, select it in the hierarchy or on the stage, and use the inspector
 to edit it. Drag a widget in a free layout to reposition it, or drag its
-lower-right handle to resize it. Edits join the project's undo history.
+edge or corner handles to resize it, even inside a rotated parent.
+Middle-drag to pan, Ctrl-scroll to zoom at the pointer and choose **Fit**
+to return to the whole stage. Edits join the project's undo history.
 Search the hierarchy by widget ID or text. Double-click a row or press F2
 to edit its ID. Ctrl-click to select several widgets for moving, duplication
 or deletion. The eye and lock buttons affect only the design view.
 
 Use **Timeline** to key widget properties, move keys and scrub the animation.
-Check rotation in Game. Use **Layouts** to save and reuse a whole layout or
-turn a widget into a component. Instances keep their overrides until you
-reset them. Detach an instance to edit it independently. To make space for
+Preview rotation directly on the stage. Use **Layouts** to save and reuse
+a whole layout or turn a widget into a component. Instances keep their
+overrides until you reset them. Detach an instance to edit it independently. To make space for
 per-instance content, select a container in the source component, name a
 slot and choose **Expose slot**. On the instance, choose a root widget
 and **Move here** to fill that slot.
@@ -249,6 +257,24 @@ between the editor camera and game camera with Scene. Use Move, Rotate,
 Scale, Snap, Grid and Frame selected in the scene toolbar. With the scene
 focused, W, E and R select tools, G toggles the grid and F frames the
 selection.
+
+Use **View options** beside the grid to adjust snapping in pixels or metres,
+rotation and scale. **Display** shows exposure, clipping, bloom and other
+render passes. **Physics** draws colliders, bounding boxes, contacts, joints
+and axes. In 3D, **Lighting** controls volume bounds, blend diagnostics
+and the reference path tracer on supported devices. Leaving scene editing
+turns off tracing and releases the frozen blend. **Save EXR** captures
+linear output under the project's screenshots folder.
+
+Stop playback and select a Tilemap actor in a 2D or 3D scene. Expand
+**Tilemap** in the inspector to choose an image, import a Tiled tileset,
+set sheet and map dimensions or configure collision. Press T in Game
+or choose **Tiles**. Open **Tile sheet** to choose a tile. Shift-click to
+add variants and raise Jitter to mix them. You can also enter tile numbers
+starting at 0.
+Paint, erase, fill, draw lines or rectangles, scatter or pick a tile
+from the map. **Overlays** shows collision, regions, rooms, parallax
+and 2D guides.
 
 In a stopped 3D scene, select a terrain actor and press B or choose the
 pencil icon. Drag on the surface to sculpt it. Each stroke is one undo
