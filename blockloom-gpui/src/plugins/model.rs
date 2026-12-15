@@ -76,6 +76,7 @@ impl Change {
 
 #[derive(Debug)]
 pub(super) enum Request {
+    Record(super::records::Change),
     List,
     Check,
     Commands,
@@ -91,6 +92,7 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn command(&self) -> (&'static str, Value) {
         match self {
+            Self::Record(change) => change.command(),
             Self::List => ("plugin_list", json!({})),
             Self::Check => ("plugin_check", json!({})),
             Self::Commands => ("plugin_commands", json!({})),

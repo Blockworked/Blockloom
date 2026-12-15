@@ -1,5 +1,6 @@
 //! Manage packages in the open project through the same transactions as Qt.
 mod model;
+mod records;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,7 @@ use std::{
 };
 
 enum Action {
+    ShowData,
     Close,
     Request(&'static str, Value),
 }
@@ -30,6 +32,7 @@ enum Action {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Installed,
+    Data,
     Add,
     Diagnostics,
 }
@@ -42,6 +45,7 @@ struct Review {
 pub(crate) struct Plugins {
     kit: Rc<Kit>,
     folder: PathBuf,
+    records: records::Records,
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
     page: Page,
@@ -89,7 +93,7 @@ impl Editor {
         cx.subscribe_in(
             &body,
             window,
-            move |this, _, action: &Action, window, cx| {
+            move |this, body, action: &Action, window, cx| {
                 if this
                     .modal
                     .as_ref()
@@ -99,7 +103,25 @@ impl Editor {
                 }
                 match action {
                     Action::Close => this.dismiss_dialog(window, cx),
-                    Action::Request(name, args) => this.request(name, args.clone(), cx),
+                    Action::ShowData => {
+                        body.update(cx, |panel, cx| panel.load_data(&this.state, cx))
+                    }
+                    Action::Request(name, args) => {
+                        if let Some(token) = args["_plugins"].as_u64()
+                            && let Some(Request::Record(change)) = body.read(cx).pending.get(&token)
+                            && !change.current(&this.state)
+                        {
+                            body.update(cx, |panel, cx| {
+                                panel.receive(
+                                    token,
+                                    Err("Plugin data changed. Refresh and try again.".into()),
+                                    cx,
+                                )
+                            });
+                            return;
+                        }
+                        this.request(name, args.clone(), cx)
+                    }
                 }
             },
         )
@@ -147,6 +169,7 @@ impl Plugins {
         }
         Self {
             kit,
+            records: records::Records::new(width, cx),
             folder: PathBuf::from(text(&editor.state["project_path"])),
             source,
             id,
@@ -167,6 +190,7 @@ impl Plugins {
             matches!(
                 request,
                 Request::Apply(_)
+                    | Request::Record(_)
                     | Request::Inspect {
                         confirm: Some(_),
                         ..
@@ -248,7 +272,16 @@ impl Plugins {
         };
         let outcome = result.and_then(|value| {
             match request {
-                Request::List => self.listing = value,
+                Request::List => {
+                    self.listing = value;
+                    if self.page == Page::Data {
+                        cx.emit(Action::ShowData);
+                    }
+                }
+                Request::Record(change) => {
+                    self.message = change.message();
+                    cx.emit(Action::ShowData);
+                }
                 Request::Check => self.check = value,
                 Request::Commands => self.commands = value["commands"].clone(),
                 Request::Diagnostics => self.diagnostics = model::diagnostics(&value),

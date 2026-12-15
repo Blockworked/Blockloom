@@ -8,7 +8,7 @@ fn heading(value: impl Into<SharedString>) -> Div {
 }
 
 impl Plugins {
-    fn note(&self, message: impl Into<SharedString>, warning: bool) -> Div {
+    pub(super) fn note(&self, message: impl Into<SharedString>, warning: bool) -> Div {
         div()
             .w_full()
             .flex_none()
@@ -217,7 +217,7 @@ impl Render for Plugins {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let busy = !self.pending.is_empty();
-        let mut top = div().flex_none().flex().gap_2();
+        let mut top = div().flex_none().flex().flex_wrap().gap_2();
         if self.review.is_some() {
             top = top.child(heading("Review package changes"));
         } else {
@@ -225,6 +225,7 @@ impl Render for Plugins {
                 (Page::Installed, "Installed"),
                 (Page::Add, "Add plugin"),
                 (Page::Diagnostics, "Diagnostics"),
+                (Page::Data, "Project data"),
             ] {
                 top = top.child(
                     frame::button(kit, name, false)
@@ -233,7 +234,13 @@ impl Render for Plugins {
                         })
                         .when(!busy, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| {
+                                if this.page == page {
+                                    return;
+                                }
                                 this.page = page;
+                                if page == Page::Data {
+                                    cx.emit(Action::ShowData);
+                                }
                                 this.message.clear();
                                 this.error.clear();
                                 cx.notify();
@@ -301,6 +308,7 @@ impl Render for Plugins {
                 );
         } else {
             body = match self.page {
+                Page::Data => self.data_view(body, cx),
                 Page::Installed => self.installed(body,cx),
                 Page::Diagnostics => self.report(body),
                 Page::Add => body.child(heading("Package source"))
@@ -329,6 +337,7 @@ impl Render for Plugins {
         } else {
             match self.page {
                 Page::Installed => "plugins-installed",
+                Page::Data => "plugins-data",
                 Page::Add => "plugins-add",
                 Page::Diagnostics => "plugins-diagnostics",
             }
