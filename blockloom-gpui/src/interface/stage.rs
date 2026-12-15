@@ -178,8 +178,13 @@ impl Designer {
         }
     }
 
-    fn stage_widget(&self, i: usize, scale: f32, cx: &Context<Self>) -> Stateful<Div> {
-        let w = &self.document.widgets[i];
+    fn stage_widget(
+        &self,
+        i: usize,
+        w: &UiWidget,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let e = &w.element;
         let selected = self.picked(&e.id);
         let locked = self.hierarchy.flags.locked.contains(&e.id);
@@ -264,6 +269,7 @@ impl Designer {
             .flex()
             .flex_none()
             .bg(bg)
+            .opacity(w.fx.opacity)
             .text_color(text)
             .text_size(px((style.text_size.unwrap_or(16.) * scale).clamp(8., 128.)))
             .rounded(px((style.radius.unwrap_or(5.) * scale).clamp(0., 200.)))
@@ -373,13 +379,17 @@ impl Designer {
                     .left_0(),
             );
         let mut containers = HashMap::<&str, Vec<Stateful<Div>>>::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let samples = self.timeline_samples();
         for row in self.tree.rows.iter().rev() {
             let w = &self.document.widgets[row.index];
             if self.hierarchy.flags.hidden.contains(&w.element.id) {
                 containers.remove(w.element.id.as_str());
                 continue;
             }
-            let mut item = self.stage_widget(row.index, scale, cx);
+            #[cfg(not(target_arch = "wasm32"))]
+            let w = samples.get(&row.index).unwrap_or(w);
+            let mut item = self.stage_widget(row.index, w, scale, cx);
             if let Some(children) = containers.remove(w.element.id.as_str()) {
                 item = item.children(children.into_iter().rev());
             }

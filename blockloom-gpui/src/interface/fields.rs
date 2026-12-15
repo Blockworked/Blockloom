@@ -208,6 +208,8 @@ impl Designer {
         };
         let id = widget.element.id.clone();
         self.hierarchy.extra.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.author.close();
         self.inspector_scroll.set_offset(Default::default());
         cx.notify();
         let view = cx.entity().downgrade();

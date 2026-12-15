@@ -1,4 +1,6 @@
 //! Scene interface authoring. Only complete gestures go to the command worker.
+#[cfg(not(target_arch = "wasm32"))]
+mod author;
 mod fields;
 mod hierarchy;
 mod stage;
@@ -104,6 +106,11 @@ impl Editor {
                 this.request("edit_interface", edit_request(&this.state, edit), cx);
             })
             .detach();
+            #[cfg(not(target_arch = "wasm32"))]
+            cx.subscribe(&designer, |this, _, request: &author::Request, cx| {
+                this.request("_gpui_interface", request.0.clone(), cx);
+            })
+            .detach();
             designer
         });
         if designer.read(cx).source.as_ref() != Some(raw) {
@@ -130,6 +137,8 @@ struct Designer {
     frame: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
     problem: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    author: author::Author,
 }
 
 impl EventEmitter<UiEdit> for Designer {}
@@ -272,6 +281,8 @@ impl Designer {
             frame: Default::default(),
             drag: None,
             problem: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            author: Default::default(),
         }
     }
 
@@ -286,6 +297,8 @@ impl Designer {
             Ok(doc) => {
                 self.tree = Tree::new(&doc);
                 self.document = doc;
+                #[cfg(not(target_arch = "wasm32"))]
+                self.author.sync(&self.document, cx);
                 if !self.tree.indices.contains_key(&self.selected) {
                     self.selected.clear();
                 }
@@ -626,6 +639,11 @@ impl Designer {
 
 impl Render for Designer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(not(target_arch = "wasm32"))]
+        let inspector = self
+            .author_panel(window, cx)
+            .unwrap_or_else(|| self.inspector(window, cx));
+        #[cfg(target_arch = "wasm32")]
         let inspector = self.inspector(window, cx);
         let mut center = div()
             .flex()
@@ -636,20 +654,26 @@ impl Render for Designer {
             .p_3()
             .gap_2();
         let [w, h] = self.document.reference_size;
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(title("Scene layout").flex_1());
+        #[cfg(not(target_arch = "wasm32"))]
+        let header = self.author_header(header, cx);
         center = center.child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .child(title("Scene layout"))
-                .child(
-                    div()
-                        .text_color(self.kit.c("textDim"))
-                        .child(format!("{w} × {h}")),
-                ),
+            header.child(
+                div()
+                    .text_color(self.kit.c("textDim"))
+                    .child(format!("{w} × {h}")),
+            ),
         );
         center = center.child(self.stage(cx));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(lanes) = self.timeline_lanes(cx) {
+            center = center.child(lanes);
+        }
         if let Some(problem) = &self.problem {
             center = center.child(
                 div()

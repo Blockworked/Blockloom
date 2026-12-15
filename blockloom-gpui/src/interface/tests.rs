@@ -235,5 +235,46 @@ fn scene_interface_round_trips_through_transactions_undo_and_disk() {
     assert_eq!(e.content, "Coins");
     assert_eq!(e.offset, [112., 20.]);
     assert_eq!(e.size, [220., 40.]);
+    use blockloom_core::ui::{UiAnimation, UiEase, UiKey, UiKeyValue, UiProp, UiTrack};
+    let animation = UiAnimation {
+        duration: 2.,
+        looping: true,
+        tracks: vec![UiTrack {
+            widget: "label1".into(),
+            property: UiProp::Opacity,
+            keys: vec![UiKey {
+                time: 0.,
+                value: UiKeyValue::Number(0.5),
+                ease: UiEase::EaseInOut,
+            }],
+        }],
+    };
+    send(UiEdit::SetAnimation {
+        name: "Pulse".into(),
+        animation: Some(animation.clone()),
+    })
+    .unwrap();
+    let path = backend
+        .dispatch("save_interface_asset", json!({"name":"hud.json"}))
+        .unwrap();
+    assert_eq!(path, "assets/ui/hud.json");
+    let entries = backend
+        .dispatch("list_assets", json!({"path":"assets/ui"}))
+        .unwrap();
+    assert_eq!(entries[0]["path"], path);
+    send(UiEdit::SetAnimation {
+        name: "Pulse".into(),
+        animation: None,
+    })
+    .unwrap();
+    assert!(document().animations.is_empty());
+    backend
+        .dispatch("load_interface_asset", json!({"path":path}))
+        .unwrap();
+    assert_eq!(document().animations["Pulse"], animation);
+    backend.dispatch("undo", json!({})).unwrap();
+    assert!(document().animations.is_empty());
+    backend.dispatch("redo", json!({})).unwrap();
+    assert_eq!(document().animations["Pulse"], animation);
     backend.shutdown();
 }
