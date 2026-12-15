@@ -1,5 +1,5 @@
 [package]
-name = "blockloom-hub"
+name = "blockloom-hub-qt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

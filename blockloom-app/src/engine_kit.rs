@@ -51,6 +51,14 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
     let profile = profile_dir();
     let dir = project_runtime::generate(&build, &src, &[])?;
     // Only units that compile print their command, so these two always do.
+    for name in ["blockloom-engine", "blockloom-project-runtime"] {
+        let units = target.join(profile).join("build").join(name);
+        if let Ok(entries) = std::fs::read_dir(units) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_dir_all(entry.path().join("fingerprint"));
+            }
+        }
+    }
     if let Ok(entries) = std::fs::read_dir(target.join(profile).join(".fingerprint")) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -491,15 +499,62 @@ fn prune(target: &Path, profile: &str) -> Result<(), String> {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    for entry in std::fs::read_dir(dir.join("deps"))
+    if dir.join("deps").is_dir() {
+        prune_legacy_outputs(&dir)?;
+    } else {
+        // Cargo 1.100 keeps both library artifacts and generated native
+        // libraries in build/<package>/<unit>/out. Keep those paths intact
+        // because they are embedded in rustc's --extern and -L arguments.
+        for package in std::fs::read_dir(dir.join("build"))
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            for unit in std::fs::read_dir(package.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let _ = std::fs::remove_dir_all(unit.path().join("fingerprint"));
+                let _ = std::fs::remove_dir_all(unit.path().join("run"));
+                prune_artifacts(&unit.path().join("out"))?;
+            }
+        }
+    }
+    // Any other profile was left by someone else.
+    for entry in std::fs::read_dir(target)
         .map_err(|e| e.to_string())?
         .flatten()
     {
+        if entry.file_name() != profile {
+            let path = entry.path();
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+fn prune_artifacts(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".d") || name.starts_with("blockloom_runtime-") {
+        if name.ends_with(".d")
+            || name.starts_with("blockloom_runtime-")
+            || matches!(
+                name.as_str(),
+                "build_script_build" | "build_script_build.exe"
+            )
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+    Ok(())
+}
+
+fn prune_legacy_outputs(dir: &Path) -> Result<(), String> {
+    prune_artifacts(&dir.join("deps"))?;
     // A build script's `out` may hold native libraries the link searches.
     for entry in std::fs::read_dir(dir.join("build"))
         .map_err(|e| e.to_string())?
@@ -519,17 +574,6 @@ fn prune(target: &Path, profile: &str) -> Result<(), String> {
             } else {
                 let _ = std::fs::remove_file(&path);
             }
-        }
-    }
-    // Any other profile was left by someone else.
-    for entry in std::fs::read_dir(target)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if entry.file_name() != profile {
-            let path = entry.path();
-            let _ = std::fs::remove_dir_all(&path);
-            let _ = std::fs::remove_file(&path);
         }
     }
     Ok(())
@@ -673,6 +717,42 @@ fn pick<'a>(kit: &'a Kit, dep: &Dep) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pruned_kit_can_link_a_fresh_runtime_after_moving() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("kit");
+        let engine = root.join("src/blockloom-engine");
+        std::fs::create_dir_all(engine.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/Cargo.toml"),
+            "[workspace]\nmembers = [\"blockloom-engine\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            engine.join("Cargo.toml"),
+            r#"[package]
+name = "blockloom-engine"
+version = "0.0.1"
+edition = "2024"
+[features]
+desktop = []
+portable = []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            engine.join("src/lib.rs"),
+            "pub fn run(f: impl FnOnce()) { f() }",
+        )
+        .unwrap();
+        let kit = capture(&root).unwrap();
+        std::fs::write(root.join(KIT_FILE), serde_json::to_vec(&kit).unwrap()).unwrap();
+        let moved = temp.path().join("installed kit");
+        std::fs::rename(root, &moved).unwrap();
+        let runtime = link(&moved, &temp.path().join("check"), &[]).unwrap();
+        assert!(Command::new(runtime).status().unwrap().success());
+    }
 
     #[test]
     fn cargo_commands_split_like_a_shell() {

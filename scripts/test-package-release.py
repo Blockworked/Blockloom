@@ -83,6 +83,26 @@ class PackageTests(unittest.TestCase):
             self.assertIsNone(packaging.framework_root(plain, directory))
             self.assertIsNone(packaging.framework_root(bundle / ".." / "other", root / "elsewhere"))
 
+    def test_gpui_bundles_skip_qt_and_sign_native_binaries(self):
+        import struct
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            header = b"\xcf\xfa\xed\xfe" + struct.pack("<III", 0x0100000C, 2, 2)
+            (root / "tools").mkdir()
+            (root / "tools" / "rustc").write_bytes(header)
+            (root / "blockloom").write_bytes(header)
+            with patch.object(packaging, "deploy_qt") as qt, \
+                    patch.object(packaging, "_is_windows", return_value=False), \
+                    patch.object(packaging.sys, "platform", "darwin"), \
+                    patch.object(packaging.subprocess, "check_output", return_value=""), \
+                    patch.object(packaging.subprocess, "run") as run:
+                packaging.deploy(root)
+                qt.assert_not_called()
+                signed = [call.args[0][-1] for call in run.call_args_list if call.args[0][0] == "codesign"]
+                self.assertEqual(signed, [str(root / "blockloom")])
+                self.assertNotIn("install_name_tool", [call.args[0][0] for call in run.call_args_list])
+            self.assertFalse((root / "qt.conf").exists())
+
     def test_deploy_qt_signs_frameworks_as_bundles(self):
         import struct
         with tempfile.TemporaryDirectory() as temporary:
@@ -208,6 +228,8 @@ class PackageTests(unittest.TestCase):
                     binary = directory / (name + suffix)
                     binary.write_bytes(b"exe")
                     binary.chmod(0o755)
+                for name in ("blockloom-qt", "blockloom-hub-qt"):
+                    (directory / (name + suffix)).write_bytes(b"legacy")
                 (directory / "unused.rlib").write_bytes(b"cache")
                 for target in ("fixture", "wasm32-unknown-unknown"):
                     player = directory / "players" / target

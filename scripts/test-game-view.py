@@ -14,7 +14,7 @@ def main():
     parser.add_argument("--exe", type=Path)
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
-    exe = args.exe or root / "target/release/blockloom.exe"
+    exe = args.exe or root / "target/release/blockloom-qt.exe"
     output = Path(tempfile.mkdtemp(prefix="game-view-", dir=root / "target"))
     environment = os.environ.copy()
     environment.update(
@@ -35,7 +35,7 @@ def main():
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            print("Timed out. Build with --features blockloom/qml-preview first.")
+            print("Timed out. Build with --features blockloom-qt/qml-preview first.")
             return 1
     log = (output / "stderr.log").read_text(errors="replace")
     screenshots = [output / f"{mode}-{phase}.png" for mode in ("TwoD", "ThreeD") for phase in (0, 1)]

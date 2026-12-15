@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package editor, Hub, players, Qt and pinned Rust for a release catalog."""
+"""Package the GPUI editor, Hub, players and pinned Rust for a release catalog."""
 
 import argparse
 import hashlib
@@ -126,7 +126,7 @@ def macos_sign(path):
     identity = os.environ.get("BLOCKLOOM_MACOS_SIGN_IDENTITY", "")
     if not identity:
         return ["codesign", "--force", "--sign", "-", str(path)]
-    # QML's JIT and the project scripts the editor builds and loads need these.
+    # The editor loads native scripts and engine plugins.
     return ["codesign", "--force", "--timestamp", "--options", "runtime",
             "--entitlements", str(ENTITLEMENTS), "--sign", identity, str(path)]
 
@@ -165,7 +165,7 @@ def windows_sign(directory):
 
 
 def _is_windows():
-    """Platform switch for deploy_qt, patched by tests to cover other hosts."""
+    """Platform switch for deployment, patched by tests to cover other hosts."""
     return os.name == "nt"
 
 
@@ -190,49 +190,66 @@ def deploy_qt(directory, qmake):
                 copy_tree(file, output / file.name, symlinks=True)
             elif ".so" in file.name or file.suffix == ".dylib":
                 shutil.copy2(file, output / file.name)
-        frameworks = set()
-        for file in directory.rglob("*"):
-            if not file.is_file() or file.is_symlink():
-                continue
-            # The bundled Rust toolchain is self-contained and its deep
-            # binaries lack room for longer load commands, so leave it alone.
-            try:
-                top = file.relative_to(directory).parts[0]
-            except (ValueError, IndexError):
-                top = ""
-            if top == "tools":
-                continue
-            with file.open("rb") as stream:
-                magic = stream.read(4)
-            relative = os.path.relpath(output, file.parent).replace(os.sep, "/")
-            if sys.platform == "linux" and magic == b"\x7fELF":
-                # Qt ships intermediate relocatable objects next to its QML
-                # files; patchelf only handles executables and shared objects.
-                if elf_type(file) not in (2, 3):
-                    continue
-                subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN:$ORIGIN/{relative}", str(file)], check=True)
-            elif sys.platform == "darwin" and magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe"):
-                if not macho_needs_rpath(file):
-                    continue
-                dependencies = subprocess.check_output(["otool", "-L", str(file)], text=True).splitlines()[1:]
-                for line in dependencies:
-                    name = line.strip().split(" (", 1)[0]
-                    if name.startswith(str(libraries) + "/"):
-                        new = "@rpath/" + name[len(str(libraries)) + 1:]
-                        subprocess.run(["install_name_tool", "-change", name, new, str(file)], check=True)
-                wanted = f"@loader_path/{relative}"
-                if wanted not in existing_rpaths(file):
-                    subprocess.run(["install_name_tool", "-add_rpath", wanted, str(file)], check=True)
-                root = framework_root(file, directory)
-                if root is not None:
-                    # Signing the inner binary directly fails with
-                    # "bundle format is ambiguous"; the bundle is signed below.
-                    frameworks.add(root)
-                    continue
-                subprocess.run(macos_sign(file), check=True)
-        for framework in sorted(frameworks):
-            subprocess.run(macos_sign(framework), check=True)
+        prepare_binaries(directory, libraries)
     (directory / "qt.conf").write_text("[Paths]\nPrefix=.\nLibraries=lib\nPlugins=plugins\nQmlImports=qml\n", encoding="utf-8")
+
+
+def prepare_binaries(directory, libraries=None):
+    """Set native library search paths and sign Mach-O outputs outside the toolchain."""
+    output = directory / "lib"
+    frameworks = set()
+    for file in directory.rglob("*"):
+        if not file.is_file() or file.is_symlink():
+            continue
+        # The bundled Rust toolchain is self-contained and its deep
+        # binaries lack room for longer load commands, so leave it alone.
+        try:
+            top = file.relative_to(directory).parts[0]
+        except (ValueError, IndexError):
+            top = ""
+        if top == "tools":
+            continue
+        with file.open("rb") as stream:
+            magic = stream.read(4)
+        relative = os.path.relpath(output, file.parent).replace(os.sep, "/")
+        if sys.platform == "linux" and magic == b"\x7fELF":
+            # Qt ships intermediate relocatable objects next to its QML
+            # files; patchelf only handles executables and shared objects.
+            if elf_type(file) not in (2, 3):
+                continue
+            subprocess.run(["patchelf", "--set-rpath", f"$ORIGIN:$ORIGIN/{relative}", str(file)], check=True)
+        elif sys.platform == "darwin" and magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe"):
+            if not macho_needs_rpath(file):
+                continue
+            if libraries is None:
+                subprocess.run(macos_sign(file), check=True)
+                continue
+            dependencies = subprocess.check_output(["otool", "-L", str(file)], text=True).splitlines()[1:]
+            for line in dependencies:
+                name = line.strip().split(" (", 1)[0]
+                if name.startswith(str(libraries) + "/"):
+                    new = "@rpath/" + name[len(str(libraries)) + 1:]
+                    subprocess.run(["install_name_tool", "-change", name, new, str(file)], check=True)
+            wanted = f"@loader_path/{relative}"
+            if wanted not in existing_rpaths(file):
+                subprocess.run(["install_name_tool", "-add_rpath", wanted, str(file)], check=True)
+            root = framework_root(file, directory)
+            if root is not None:
+                # Signing the inner binary directly fails with
+                # "bundle format is ambiguous"; the bundle is signed below.
+                frameworks.add(root)
+                continue
+            subprocess.run(macos_sign(file), check=True)
+    for framework in sorted(frameworks):
+        subprocess.run(macos_sign(framework), check=True)
+
+
+def deploy(directory, qmake=None):
+    if qmake:
+        deploy_qt(directory, qmake)
+    elif not _is_windows():
+        prepare_binaries(directory)
+    windows_sign(directory)
 
 
 def archive(directory, destination):
@@ -256,7 +273,7 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
     parser.add_argument("--tag")
     parser.add_argument("--repo", default="Blockworked/Blockloom")
-    parser.add_argument("--qmake", default=os.environ.get("QMAKE") or shutil.which("qmake6") or "qmake")
+    parser.add_argument("--qmake", help="Explicitly include a Qt kit for legacy builds")
     args = parser.parse_args()
     version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
     hub_download.version(version)
@@ -280,8 +297,7 @@ def main():
                     "android_versions": hub_download.android_versions(Path(__file__).resolve().parent.parent)}
         hub.validate_tools(directory, manifest["tools"])
         hub.write_json(directory / hub.MANIFEST, manifest)
-        deploy_qt(directory, args.qmake)
-        windows_sign(directory)
+        deploy(directory, args.qmake)
         name = f"blockloom-{version}-{target}.zip"
         entry = {**archive(directory, args.output / name), **manifest, "asset": name,
                  "url": f"https://github.com/{args.repo}/releases/download/{quote(tag, safe='')}/{name}"}
@@ -290,8 +306,7 @@ def main():
         launcher.mkdir()
         suffix = ".exe" if os.name == "nt" else ""
         shutil.copy2(Path("target/release") / ("blockloom-hub" + suffix), launcher)
-        deploy_qt(launcher, args.qmake)
-        windows_sign(launcher)
+        deploy(launcher, args.qmake)
         (launcher / "README.txt").write_text("Private releases use gh auth login.\n")
         archive(launcher, args.output / f"blockloom-hub-{version}-{target}.zip")
         notarize(args.output / name)

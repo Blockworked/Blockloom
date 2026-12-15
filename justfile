@@ -54,10 +54,21 @@ default: build
 prepare-patched-deps:
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py scripts/prepare-patched-deps.sh
 
-# Build everything. The editor launches `blockloom-runtime` from beside itself,
-# so the whole workspace has to be built, not just the `blockloom` package.
+# Default editor and Hub use GPUI. Keep the runtime and worker beside them.
+desktop := "--workspace --exclude blockloom-qt --exclude blockloom-hub-qt"
+
 build *args: prepare-patched-deps
-    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo build --release --workspace {{args}}
+    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo build --release {{desktop}} {{args}}
+
+# Explicit Qt builds have distinct names and never replace the GPUI binaries.
+build-qt *args: prepare-patched-deps
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/prune-target.py --run cargo build --release -p blockloom-qt -p blockloom-hub-qt -p blockloom-runtime -p blockloom-plugin-host {{args}}
+
+run-qt: build-qt
+    target/release/blockloom-qt{{if os() == "windows" { ".exe" } else { "" }}}
+
+hub-run-qt: build-qt
+    target/release/blockloom-hub-qt{{if os() == "windows" { ".exe" } else { "" }}}
 
 # Trim old caches, preserving final binaries and staged players.
 prune-target *args:
@@ -350,7 +361,7 @@ android-smoke apk app device="":
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py scripts/android-smoke.sh "{{apk}}" "{{app}}" "{{device}}"
 
 test: prepare-patched-deps
-    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo test --workspace
+    {{if os() == "linux" { "python3 scripts/prune-target.py --run" } else if os() == "windows" { "python scripts/prune-target.py --run" } else { "" }}} cargo test {{desktop}}
 
 # Qt Quick tests against the pinned (or `blockstitch-local`) blockstitch QML.
 # Needs no build; set QMLTESTRUNNER to Qt 6.12's qmltestrunner if it isn't on PATH.

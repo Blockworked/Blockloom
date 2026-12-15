@@ -4,7 +4,7 @@ This file provides guidance to coding agents (Codex, opencode and others) when w
 
 ## Project
 
-Blockloom is a Qt/QML desktop app (Windows/Linux/macOS) for building games out
+Blockloom is a GPUI desktop app (Windows/Linux/macOS) for building games out
 of blocks - a Scratch-style block editor driving a real game world, in 2D or
 in 3D. A project is a world plus a set of actors, each with its own block
 canvas; pressing Play runs those blocks against a Bevy world, shown in the
@@ -18,14 +18,16 @@ Before invoking Cargo directly on a fresh checkout, run `just prepare-patched-de
 See `patches/README.md` for prerequisites and updating patches.
 
 ```bash
-just build              # cargo build --release --workspace (the normal build)
+just build              # release build with the GPUI editor, Hub and runtime
 just run                # build, then launch target/release/blockloom
+just hub-run            # build and launch the standalone GPUI Hub
+just run-qt             # optional Qt editor (also just hub-run-qt)
 just qml-preview        # Qt 6.12 live QML edits, with the real backend
 just replace-fast       # Linux: rebuild/reinstall editor and runtime, reuse staged players
 just replace [jobs]     # build editor/web concurrently, reuse runtime, reinstall
 just prune-target --dry-run          # inspect the 20 GiB build-cache budget
-cargo build --workspace && target/debug/blockloom   # debug build/run - faster iteration
-just test               # cargo test --workspace (blockloom-core has the bulk of them)
+cargo build --locked && target/debug/blockloom   # debug build/run - faster iteration
+just test               # workspace tests excluding the two Qt apps
 just qml-test           # every QML test against the pinned blockstitch, no build
 just smoke              # shell flows: edit, undo, Play, Build, run the player, a scripted project (needs a display)
 just corpus [--bless]   # play corpus projects to a fixed tick, held to tests/corpus/
@@ -66,11 +68,9 @@ It locks Cargo profile directories and skips active builds. Temporary overshoot
 and protected outputs are allowed; this is not a filesystem quota. Direct Cargo
 commands need `just prune-target` afterward. See README.md's Build Cache Budget.
 
-Build the whole workspace, not just `-p blockloom`: off Linux (or with
-`BLOCKLOOM_RUNTIME=process`) the editor starts the `blockloom-runtime` binary
-sitting next to it, and a stale or missing runtime is exactly what `cargo run -p
-blockloom` would leave you with. The editor says so in a banner rather than
-letting Play do nothing.
+Use the default Cargo members or `just build` to keep the editor, runtime and
+plugin worker together. `cargo run -p blockloom` alone can leave the separate
+runtime missing or stale. Explicit `--workspace` builds include both Qt apps.
 
 `rust-toolchain.toml` pins the Rust version (rustup installs it on first
 build). There's no clippy.toml/rustfmt.toml - just `cargo clippy`/`cargo fmt` with
@@ -83,33 +83,36 @@ defaults.
 - A refusal names the fix: what is wrong, then a colon and what to do about it ("No project is open: open or create one on the Dashboard"), the way `preflight` does.
 - Write comments like a human: short and terse, 1-2 lines. State what and why briefly. No multi-paragraph essays, no history lessons ("Previously..."), no dangling "see X docs" pointers unless X exists.
 
-### Frontend (`blockloom-qt/qml/`, QML)
+### Default frontend (`blockloom-gpui/`)
+
+The editor and Hub share the root lockfile and standalone GPUI pin.
+Read `blockloom-gpui/README.md` and `docs/architecture/editor.md` for the
+desktop UI. Test both with `cargo test --locked -p blockloom -p blockloom-hub`.
+
+### Optional Qt frontend (`blockloom-qt/qml/`, QML)
 
 The QML is compiled into the binary by `blockloom-qt/build.rs` (cxx-qt's
-`CxxQtBuilder` + qmlcachegen), so a plain `cargo build` picks up every edit.
+`CxxQtBuilder` + qmlcachegen), so a `cargo build -p blockloom-qt` picks up every edit.
 It needs Qt 6.12 or newer with Quick, QuickControls2, QuickDialogs2 and Multimedia; use
 Qt 6's `qml`/`qmlls` (`/usr/lib/qt6/bin` on Arch), not Qt 5's. A new `.qml`
 file must also be listed in `build.rs`'s `QmlModule`.
 
-For live edits, `just qml-preview` builds the workspace with the development-only
-`blockloom/qml-preview` feature and watches both QML modules through the selected
+For live edits, `just qml-preview` builds the Qt editor with the development-only
+`blockloom-qt/qml-preview` feature and watches both QML modules through the selected
 Qt kit's `qmlpreview`. It needs Python 3. Use `restart` for structural edits that
 lose state; Rust/C++ changes and new QML files still need a rebuild. Run `just
-build` before installing or shipping. See README.md's QML Hot Reload section.
+build-qt` before distributing the Qt binary. See README.md's QML Hot Reload section.
 
 ### Local `blockstitch` development
 
-`blockstitch` is a separate sibling repo shared with any other app built on
-the same block editor. Two halves of it are used here:
+`blockstitch` is a sibling repo. The desktop apps use `blockstitch-core`
+for document and editor operations, `blockstitch-view` and `blockstitch-gpui`
+for native controls, and `blockstitch-qml` for Qt. Keep their Git revisions
+and the accessibility patch together in the root manifest. The release
+engine kit vendors each dependency by name and version.
 
-- `crates/blockstitch-core`, the Rust backend (value system, document model,
-  editor operations);
-- the QML block canvas and controls (`blockstitch-qml` at the repo root,
-  module `com.blockworked.Blockstitch`), which lives on blockstitch's `qml`
-  branch.
-
-Both are git dependencies in the root `Cargo.toml`, pinned to the same
-commit. To build against a local checkout instead:
+The local override covers the core and QML packages. To change all pins,
+choose a published revision containing both frontends.
 
 ```bash
 just blockstitch-local [path]        # default path: ../blockstitch, relative to the repo root
@@ -173,13 +176,12 @@ Build/test with `cd mcp && pnpm install && pnpm run build && pnpm test`.
 
 ### Cargo workspace
 
-The editor, and the game world. On Linux the world runs on a thread inside the
-editor and draws straight into its Game view (see Game view in `docs/architecture/runtime.md`); on
-Windows it runs on a thread too, but reads its target back and the view
-uploads those bytes as an image. Elsewhere it is a child process.
-
-- **`blockloom-qt`** (package `blockloom`) - the editor window and the app's
-  entry point: Qt Quick over cxx-qt. It owns `blockloom-app` directly - there
+- **`blockloom-gpui`** (package `blockloom`) owns the editor and drives
+  `blockloom-app` on a command thread. Game uses a child runtime, with direct
+  GPU sharing on supported Linux systems and a compatibility stream elsewhere.
+- **`blockloom-gpui/hub`** (package `blockloom-hub`) runs the standalone Hub
+  over `blockloom-hub-state`.
+- **`blockloom-qt`** is the optional Qt Quick editor. It uses cxx-qt and owns `blockloom-app` directly - there
   is no daemon. `src/app_bridge.rs` is the one QObject QML talks to:
   `invokeCommand` runs a `Backend::dispatch` command on a worker thread, in
   order, and answers with `replied(token, {ok, result, error})`; the

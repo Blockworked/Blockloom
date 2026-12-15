@@ -35,8 +35,9 @@ def qt_tool():
 
 def build(profile, qmake):
     command = [
-        "cargo", "build", "--workspace", "--profile", profile,
-        "--features", "blockloom/qml-preview", "--message-format=json-render-diagnostics",
+        "cargo", "build", "-p", "blockloom-qt", "-p", "blockloom-runtime", "-p", "blockloom-plugin-host",
+        "--profile", profile,
+        "--features", "blockloom-qt/qml-preview", "--message-format=json-render-diagnostics",
     ]
     resources = set()
     executable = None
@@ -59,7 +60,7 @@ def build(profile, qmake):
                 out = Path(message["out_dir"])
                 resources.update(out.glob("qt-build-utils/qml_modules/**/*.qrc"))
             elif reason == "compiler-artifact":
-                if message["target"]["name"] == "blockloom" and message.get("executable"):
+                if message["target"]["name"] == "blockloom-qt" and message.get("executable"):
                     executable = Path(message["executable"])
         if process.wait():
             raise RuntimeError("Workspace build failed.")

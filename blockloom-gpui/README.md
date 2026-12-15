@@ -1,20 +1,20 @@
-# Blockloom GPUI preview
+# Blockloom GPUI editor
 
-From the Blockloom checkout, run the preview in its own Cargo workspace.
+From the Blockloom checkout, build the editor, Hub, runtime and plugin worker
+together. On a fresh checkout, prepare the patched engine dependencies first.
 
 ```sh
-cd blockloom-gpui
-cargo run --locked
-# Or open a project folder directly
-cargo run --locked -- /path/to/project
-cargo test --locked
+just prepare-patched-deps
+cargo build --locked
+cargo run --locked -p blockloom
+cargo run --locked -p blockloom -- /path/to/project
+cargo test --locked -p blockloom -p blockloom-hub
 ```
 
-This workspace pins Rust 1.100 and standalone GPUI. The Qt workspace and
-its Blockstitch revision are unchanged. The backend and the canvas exchange
-JSON, so the two revisions of Blockstitch do not share Rust types.
+The root workspace pins Rust 1.100 and standalone GPUI. Both desktop
+frontends and the backend use the same Blockstitch revision.
 
-The preview uses the real project library. It saves after 1.5 seconds of
+The editor uses the real project library. It saves after 1.5 seconds of
 inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
@@ -33,11 +33,11 @@ keys to select a match, Enter to open it, and Escape to clear the search.
 ## Standalone Blockloom Hub
 
 The Hub is a separate application. Build both executables in the same folder
-so the Hub can start the preview editor for new and unassigned projects.
+so the Hub can start the editor for new and unassigned projects.
 
 ```sh
-cargo build --locked --bins
-cargo run --locked --bin blockloom-hub-gpui
+cargo build --locked
+cargo run --locked -p blockloom-hub
 ```
 
 The Hub uses the same project list, editor installations and backups as the
@@ -71,7 +71,13 @@ actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the
 top level. Right-click an actor to rename, duplicate, hide, show or
 delete it, move it to the top level or save it as a prefab.
-Use the inspector on the right to edit its transform, visibility and 2D draw layer.
+Use the inspector on the right to edit its transform, visibility, 2D draw layer,
+Rigidbody and colliders. You can edit older Body components in place or
+upgrade an individual actor.
+
+Use the scene name beside the panel toggles to switch scenes, create a 2D
+or 3D scene, rename, duplicate, choose the default or delete a scene.
+Stop playback before changing scenes. Each project keeps at least one scene.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
 or a value slot. Drag a block back to the palette to remove it. Undo and
@@ -107,7 +113,7 @@ needed to deploy. Leaving the tab closes the mirror.
 ## Game view on Linux
 
 Run `./run-game.sh` from this directory to build the matching debug runtime
-and editor. The script links the runtime beside the preview executable.
+and editor. The script also builds the Hub and plugin worker.
 Use `./run-game.sh --build-only` to stage both without opening a window.
 It leaves the system installation alone. Use an absolute project path if
 passing one on the command line.
@@ -151,6 +157,7 @@ fallback. The test opens a temporary project in a private KWin session,
 checks keyboard and pointer input, switches tabs, exercises split view,
 closes and reopens Game, and copies speech and project test results from
 the Run log. It checks the palette background with and without the actor
-tree and saves an Interface edit before returning to the editor library.
+tree. Before returning to the library, it edits an Interface button, changes
+actor gravity and creates a 3D scene. It checks the saved project on disk.
 Run `tests/hub.sh` to check the separate Hub and editor processes. Each script lists
 the required tools and prints the directory containing the captures.

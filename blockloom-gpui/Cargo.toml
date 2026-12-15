@@ -1,41 +1,33 @@
-[workspace]
-resolver = "2"
-
 [package]
-name = "blockloom-gpui"
-default-run = "blockloom-gpui"
-edition = "2024"
-version = "0.0.1"
-license = "AGPL-3.0-or-later"
+name = "blockloom"
+default-run = "blockloom"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
 rust-version = "1.100"
 publish = false
 
-[[bin]]
-name = "blockloom-hub-gpui"
-path = "src/hub_main.rs"
+[lib]
+name = "blockloom_gpui"
 
 [dependencies]
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
-blockloom-hub-state = { path = "../blockloom-hub-state" }
 anyhow = "1"
-base64 = "0.22"
+base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json.workspace = true
 tokio = { version = "1", features = ["full"] }
 async-channel = "2"
-blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
-blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
-blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
-gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
-gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", features = ["wayland", "x11"] }
+blockstitch-gpui.workspace = true
+blockstitch-view.workspace = true
+blockstitch-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-
-[patch.crates-io]
-accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
+tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 blockloom-protocol = { path = "../blockloom-protocol" }
@@ -48,18 +40,5 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
-# Keep the preview's frame path optimized while debugging the app and backend.
-[profile.dev.package.gpui]
-opt-level = 3
-[profile.dev.package.gpui_platform_linux]
-opt-level = 3
-[profile.dev.package.gpui_renderer_wgpu]
-opt-level = 3
-[profile.dev.package.gpui_sum_tree]
-opt-level = 3
-[profile.dev.package.taffy]
-opt-level = 3
-[profile.dev.package.blockstitch-gpui]
-opt-level = 2
-[profile.dev.package.blockstitch-view]
-opt-level = 2
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

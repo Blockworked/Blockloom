@@ -281,7 +281,10 @@ impl Hub {
             .get("workspace")
             .and_then(|w| w.get("members"))
             .and_then(|m| m.as_array())
-            .is_some_and(|m| m.iter().any(|x| x.as_str() == Some("blockloom-qt")));
+            .is_some_and(|m| {
+                m.iter()
+                    .any(|x| matches!(x.as_str(), Some("blockloom-gpui" | "blockloom-qt")))
+            });
         if !member || !repo.join("justfile").is_file() {
             return Err(Error::new(
                 "Select a Blockloom repository containing its workspace and justfile",
@@ -1017,10 +1020,15 @@ mod tests {
         .unwrap();
         assert!(f.hub.add_dev(&repo).is_err());
         std::fs::write(repo.join("justfile"), "").unwrap();
+        let legacy = f.hub.add_dev(&repo).unwrap();
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"blockloom-gpui\"]\n[workspace.package]\nversion = \"0.0.9\"\n",
+        ).unwrap();
         let added = f.hub.add_dev(&repo).unwrap();
         assert_eq!(added["status"], "unbuilt");
         assert_eq!(added["version"], "0.0.9");
-        assert_eq!(f.hub.add_dev(&repo).unwrap()["id"], added["id"]);
+        assert_eq!(legacy["id"], added["id"]);
         assert!(
             f.hub
                 .install_dev(added["id"].as_str().unwrap(), &[], false, None)

@@ -4,7 +4,7 @@ Build the real editor with the development QML entry override, then run both
 the shared-image path and the readback fallback on a Windows GPU:
 
 ```sh
-cargo build --release --workspace --features blockloom/qml-preview
+just build-qt --features blockloom-qt/qml-preview
 python scripts/test-game-view.py
 python scripts/test-game-view.py --backend opengl
 ```
@@ -15,5 +15,5 @@ the view, opens a 3D world, resizes again and exits. Logs and four PNG captures
 stay in that folder for inspection. The Vulkan run requires four successful
 zero-copy ring imports; the OpenGL run requires readback.
 
-The normal release build ignores `BLOCKLOOM_QML_ENTRY`. Run `just build` after
+The normal release build ignores `BLOCKLOOM_QML_ENTRY`. Run `just build-qt` after
 testing to restore the editor without the QML debugging feature.

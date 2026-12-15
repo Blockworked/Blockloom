@@ -1,8 +1,16 @@
 # Editor frontend and Hub
 
-The QML editor's structure, docks, actions, asset tray, projects and Hub coordination. Split out of `CLAUDE.md`; the index there lists every page.
+The GPUI editor, standalone Hub and optional Qt applications share the project backend and on-disk formats.
 
-## GPUI preview (`blockloom-gpui/`)
+## Default GPUI editor (`blockloom-gpui/`)
+
+`blockloom` opens the library or a project. Its framed workspace hosts
+Code, Game, Interface and Devices. The scene selector in `src/workspace/scenes.rs`
+uses undoable backend commands and locks scene changes during play and pause.
+The separate `blockloom-hub` package in `hub/` builds `src/hub_main.rs`.
+It manages projects and installations through `blockloom-hub-state`.
+`src/startup.rs` handles project paths, `--project` and `--new-project`.
+The editor worker polls for Hub reuse and activation requests while open.
 
 The command worker in `src/backend.rs` decodes the backend's ordered
 `Event::State` messages. `src/updates.rs` applies the initial snapshot and
@@ -15,10 +23,10 @@ Quit drains queued commands and closes the project before shutting down.
 Only the visible range gets row elements. Actor switches reuse the palette
 and canvas and reset the view. `src/dialogs.rs` handles actor and Data
 actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
-overrides for supported actions. See the [preview guide](../../blockloom-gpui/README.md)
+overrides for supported actions. See the [GPUI guide](../../blockloom-gpui/README.md)
 and [Game view study](gpui-game-view.md) for interaction and runtime details.
 
-## Frontend (`blockloom-qt/qml/`)
+## Optional Qt frontend (`blockloom-qt/qml/`)
 
 `Start.qml` is the entry point: it adds the Lucide icons blockstitch doesn't
 carry (`Icons.add`) and then creates `Main`. Trigger (hat) labels are

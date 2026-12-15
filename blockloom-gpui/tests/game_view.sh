@@ -2,7 +2,8 @@
 # After ./run-game.sh --build-only, run tests/game_view.sh x11|wayland [mjpeg].
 # Requires KWin, Spectacle, Pillow, numpy, xdotool, wl-paste and Blockwork's fake-input.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
+bin=$(realpath "${CARGO_TARGET_DIR:-target}/debug")
 platform=${1:-x11}
 mode=${2:-direct}
 [[ $mode == direct || $mode == mjpeg ]] || exit 2
@@ -12,13 +13,13 @@ case "$platform" in
     wayland) ;;
     *) exit 2 ;;
 esac
-input=${PARITY_FAKE_INPUT:-$PWD/../../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
-app="$PWD/target/debug/blockloom-gpui"
-for file in "$input" "$app" "$PWD/target/debug/blockloom-runtime"; do
+input=${PARITY_FAKE_INPUT:-$PWD/../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
+app="$bin/blockloom"
+for file in "$input" "$app" "$bin/blockloom-runtime"; do
     [[ -x $file ]] || { echo "Build $file first" >&2; exit 1; }
 done
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
-testbin=$(cargo test --locked --target-dir target --no-run --test project --message-format=json |
+testbin=$(cargo test --locked -p blockloom --no-run --test project --message-format=json |
     python3 -c 'import json,sys
 paths = [m["executable"] for m in map(json.loads,sys.stdin)
          if m.get("executable") and m["target"]["name"] == "project"]
@@ -154,7 +155,15 @@ spectacle --background --nonotify --fullscreen --output "$out/away.png"
 spectacle --background --nonotify --fullscreen --output "$out/interface.png"
 "$input" press 29 key 5 release 29 wait 500
 spectacle --background --nonotify --fullscreen --output "$out/devices.png"
-"$input" click 307 196 wait 1000
+# Return to Code. Enter commits the gravity field. Blurring it must not
+# resend its previous value while the backend sends the actor patch.
+"$input" click 282 241 wait 450 click 1262 652 wait 250 press 29 key 30 release 29 key 3 key 28 wait 600
+"$input" click 1082 522 wait 450
+spectacle --background --nonotify --fullscreen --output "$out/physics.png"
+# Type in the focused scene field, submit, and switch back to the original.
+"$input" click 1203 242 wait 450 click 1130 365 wait 450 text cave key 28 wait 850
+spectacle --background --nonotify --fullscreen --output "$out/created-scene.png"
+"$input" click 1208 241 wait 550 click 307 196 wait 1000
 spectacle --background --nonotify --fullscreen --output "$out/library.png"
 touch complete
 INNER
@@ -169,6 +178,13 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 scene = json.loads(Path("projects/Bounce/assets/scenes/Scene 1.blockscene").read_text())
+player = next(a for a in scene["actors"] if a["name"] == "Player")
+body = next(c for c in player["components"] if c["component"] == "Body")
+if body["physics"]["gravity_scale"] != 2:
+    raise SystemExit("Physics edit lost after pressing Enter and leaving the field")
+cave = json.loads(Path("projects/Bounce/assets/scenes/cave.blockscene").read_text())
+if not any(c["component"] == "Dimension" and c["mode"] == "ThreeD" for c in cave["components"]):
+    raise SystemExit("New scene has the wrong dimension")
 ui = next(c for c in scene["components"] if c["component"] == "Interface")
 widgets = [w["element"] for w in ui["document"]["widgets"]]
 if not any(w["kind"] == "Button" and w["content"] == "launch" and w["offset"][0] > 200 for w in widgets):

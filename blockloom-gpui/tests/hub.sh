@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Requires KWin, Xwayland, xdotool, Spectacle and Blockwork's fake-input.
-# Build both debug binaries with cargo build --locked --bins first.
+# Build both debug binaries with cargo build --locked -p blockloom -p blockloom-hub first.
 set -euo pipefail
-cd "$(dirname "$0")/.."
-bin="$PWD/target/debug"
-input=${PARITY_FAKE_INPUT:-$PWD/../../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
-for file in "$input" "$bin/blockloom-gpui" "$bin/blockloom-hub-gpui"; do
+cd "$(dirname "$0")/../.."
+bin=$(realpath "${CARGO_TARGET_DIR:-target}/debug")
+input=${PARITY_FAKE_INPUT:-$PWD/../Blockwork/blockwork-gpui/parity/fake-input/target/debug/fake-input}
+for file in "$input" "$bin/blockloom" "$bin/blockloom-hub"; do
     [[ -x $file ]] || { echo "Build $file first" >&2; exit 1; }
 done
 out=$(mktemp -d /tmp/loom-hub.XXXXXX)
@@ -23,7 +23,7 @@ cat >session <<'INNER'
 set -euo pipefail
 trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 : "${DISPLAY:?missing private XWayland display}"
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET "$bin/blockloom-hub-gpui" >hub.log 2>&1 &
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET "$bin/blockloom-hub" >hub.log 2>&1 &
 hub=$!
 trap 'kill "$hub" 2>/dev/null || true; wait "$hub" || true' EXIT
 window() { timeout 18 xdotool search --onlyvisible --sync --name "^$1$" | head -1; }
@@ -31,7 +31,7 @@ capture() { spectacle --background --nonotify --fullscreen --output "$out/$1.png
 open_editor() {
     editor=$(window Blockloom)
     pid=$(xdotool getwindowpid "$editor")
-    [[ $pid != "$hub" && /proc/$pid/exe -ef $bin/blockloom-gpui ]]
+    [[ $pid != "$hub" && /proc/$pid/exe -ef $bin/blockloom ]]
     sleep 1
 }
 close_window() {

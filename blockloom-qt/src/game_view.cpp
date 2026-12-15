@@ -1,5 +1,5 @@
 #include "game_view.h"
-#include "blockloom/src/game_view.cxx.h"
+#include "blockloom-qt/src/game_view.cxx.h"
 #include "pointer_lock.h"
 
 #include <QtCore/QCoreApplication>

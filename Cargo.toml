@@ -1,5 +1,7 @@
 [workspace]
 members = [
+    "blockloom-gpui",
+    "blockloom-gpui/hub",
     "blockloom-hub",
     "blockloom-hub-state",
     "blockloom-net",
@@ -24,7 +26,9 @@ members = [
 resolver = "2"
 
 default-members = [
-    "blockloom-qt",
+    "blockloom-gpui",
+    "blockloom-gpui/hub",
+    "blockloom-runtime",
     "blockloom-hub-state",
     "blockloom-app",
     "blockloom-core",
@@ -41,10 +45,14 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
-# Both halves come from one blockstitch commit; `just blockstitch-published`
-# moves them together and `just blockstitch-local` overrides both.
-blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "efc9544a72c0597a974fa6724cf5ae68733f4037" }
-blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "efc9544a72c0597a974fa6724cf5ae68733f4037" }
+# The GPUI renderer and its view model use the standalone GPUI revision.
+blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
+blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", features = ["wayland", "x11"] }
+# Keep the backend and both renderers together so Cargo can vendor a single core.
+blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
+blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
 bevy = "0.20.1"
 # The crates.io bindings for Bevy 0.20, on rapier 0.36.
 bevy_rapier2d = "0.37.0"
@@ -109,6 +117,7 @@ strip = "symbols"
 # Generated from pinned release archives and patches/ by
 # `just prepare-patched-deps`. See patches/README.md for the Mali workarounds.
 [patch.crates-io]
+accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", rev = "e28090adfd56f188c4b1bc3665684db6aa6329e6" }
 # Engine-tier plugins name the facade by version; it is always this tree's.
 blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
