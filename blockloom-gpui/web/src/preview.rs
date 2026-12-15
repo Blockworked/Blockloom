@@ -46,7 +46,7 @@ pub struct Preview {
     vm: Vm,
     motion: HashMap<String, Motion>,
     input: LiveInput,
-    guest_connected: bool,
+    connected: [bool; 7],
     time: f64,
     wall: f64,
     remainder: f64,
@@ -89,7 +89,7 @@ impl Preview {
             vm,
             motion,
             input: LiveInput::default(),
-            guest_connected: false,
+            connected: [false; 7],
             time: 0.,
             wall: 0.,
             remainder: 0.,
@@ -98,7 +98,7 @@ impl Preview {
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
-        self.step_frame(seconds, keys, None)
+        self.step_frame(seconds, keys, &[])
     }
 
     // The trusted host passes an empty array for an idle guest and null for an empty seat.
@@ -112,17 +112,48 @@ impl Preview {
         if !self.project.multiplayer.enabled {
             return Err("Multiplayer is off: enable it before starting an online game".into());
         }
-        let guest = parse_guest(guest_keys)
-            .ok_or_else(|| JsValue::from_str("Invalid guest controls: reconnect the player"))?;
-        self.step_frame(seconds, keys, guest)
+        if guest_keys.len() > 128 {
+            return Err(INVALID_KEYS.into());
+        }
+        let codes =
+            serde_json::from_str(guest_keys).map_err(|_| JsValue::from_str(INVALID_KEYS))?;
+        let guest = parse_guest(codes).ok_or_else(|| JsValue::from_str(INVALID_KEYS))?;
+        self.step_frame(seconds, keys, &[guest])
+    }
+
+    // Position in the list assigns the player number. Keep holes on disconnect.
+    #[wasm_bindgen(js_name = stepRoom)]
+    pub fn step_room(&mut self, seconds: f64, keys: &str, seats: &str) -> Result<String, JsValue> {
+        let settings = &self.project.multiplayer;
+        if !settings.enabled {
+            return Err("Multiplayer is off: enable it before starting an online game".into());
+        }
+        if seats.len() > 1024 {
+            return Err(INVALID_KEYS.into());
+        }
+        let inputs: Vec<Option<Vec<String>>> =
+            serde_json::from_str(seats).map_err(|_| JsValue::from_str(INVALID_KEYS))?;
+        // Older two-player web projects saved the native default of eight guests.
+        let capacity = match settings.max_guests {
+            1..=7 => settings.max_guests,
+            _ => 1,
+        };
+        if inputs.len() != capacity {
+            return Err("Room size mismatch: reopen the game".into());
+        }
+        let guests = inputs
+            .into_iter()
+            .map(parse_guest)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| JsValue::from_str(INVALID_KEYS))?;
+        self.step_frame(seconds, keys, &guests)
     }
 }
 
-fn parse_guest(source: &str) -> Option<Option<HashSet<String>>> {
-    if source.len() > 128 {
-        return None;
-    }
-    let Some(codes) = serde_json::from_str::<Option<Vec<String>>>(source).ok()? else {
+const INVALID_KEYS: &str = "Invalid guest controls: reconnect the player";
+
+fn parse_guest(codes: Option<Vec<String>>) -> Option<Option<HashSet<String>>> {
+    let Some(codes) = codes else {
         return Some(None);
     };
     let mut keys = HashSet::new();
@@ -143,7 +174,7 @@ impl Preview {
         &mut self,
         seconds: f64,
         keys: &str,
-        guest: Option<HashSet<String>>,
+        guests: &[Option<HashSet<String>>],
     ) -> Result<String, JsValue> {
         if !seconds.is_finite() || keys.len() > 4096 {
             return Err("Invalid preview input: restart the preview".into());
@@ -155,7 +186,7 @@ impl Preview {
         self.remainder = (self.remainder + seconds.max(0.)).min(4. * DT);
         while self.remainder >= DT {
             self.remainder -= DT;
-            self.tick(&keys, guest.as_ref())?;
+            self.tick(&keys, guests)?;
         }
         let frame: Vec<_> = self
             .project
@@ -194,7 +225,7 @@ impl Preview {
     fn tick(
         &mut self,
         keys: &HashSet<String>,
-        guest: Option<&HashSet<String>>,
+        guests: &[Option<HashSet<String>>],
     ) -> Result<(), JsValue> {
         self.wall += DT;
         let dt = if self.vm.is_paused() {
@@ -216,17 +247,21 @@ impl Preview {
             keys: keys.clone(),
             ..Default::default()
         };
-        if let Some(keys) = guest {
-            sensors.guest_players.push(2);
-            sensors.guest_keys.insert(2, keys.clone());
-        }
-        if self.guest_connected != guest.is_some() {
-            self.guest_connected = guest.is_some();
-            self.vm.fire(if self.guest_connected {
-                Event::PlayerJoined(2)
-            } else {
-                Event::PlayerLeft(2)
-            });
+        for (index, connected) in self.connected.iter_mut().enumerate() {
+            let player = index as u8 + 2;
+            let guest = guests.get(index).and_then(Option::as_ref);
+            if let Some(keys) = guest {
+                sensors.guest_players.push(player);
+                sensors.guest_keys.insert(player, keys.clone());
+            }
+            if *connected != guest.is_some() {
+                *connected = guest.is_some();
+                self.vm.fire(if *connected {
+                    Event::PlayerJoined(player)
+                } else {
+                    Event::PlayerLeft(player)
+                });
+            }
         }
         for key in keys.difference(&self.input.keys) {
             self.vm.fire(Event::Key(key.clone()));

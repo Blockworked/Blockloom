@@ -83,10 +83,18 @@ impl Draft {
         match name {
             "multiplayer" => {
                 let enabled = from_wire::<bool>(args["enabled"].clone())?;
-                self.project.multiplayer.enabled = enabled;
+                let players = from_wire::<Option<u8>>(args["players"].clone())?.unwrap_or(2);
+                if !(2..=8).contains(&players) {
+                    return Err("Invalid room size: choose 2 to 8 players".into());
+                }
+                self.project.multiplayer = Default::default();
+                if enabled {
+                    self.project.multiplayer.enabled = true;
+                    self.project.multiplayer.max_guests = usize::from(players - 1);
+                }
                 if let Some(player) = from_wire::<Option<u8>>(args["controls"].clone())? {
-                    if !enabled || !(1..=2).contains(&player) {
-                        return Err("Invalid controls: choose player 1 or 2".into());
+                    if !enabled || !(1..=players).contains(&player) {
+                        return Err("Invalid controls: choose a player in this room".into());
                     }
                     let graph = &mut self
                         .project

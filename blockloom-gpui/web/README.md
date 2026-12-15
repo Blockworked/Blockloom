@@ -68,11 +68,15 @@ arrow] down?** as its condition and change X by 4 in its body. Change the
 player number to 1 to use the host's keys. Use WHEN PLAYER [2] JOINS and
 WHEN PLAYER [2] LEAVES to show and hide the guest actor.
 
-`Preview.stepOnline(seconds, keysJson, guestKeysJson)` requires a project
-with `multiplayer.enabled`. Both inputs are JSON strings. An idle guest
-sends `[]`, a disconnected seat sends `null`, and the guest's held
-keys can include ArrowLeft, ArrowRight, ArrowUp, ArrowDown and Space.
-The regular `step` method runs solo. The preview never opens a socket.
+`Preview.stepRoom(seconds, keysJson, seatsJson)` requires multiplayer
+enabled. The host is player 1. Each entry in the guest array stands for
+one player from 2 through 8. An empty array means connected with no keys,
+and null means disconnected. Keep gaps when a player leaves. Keys can be
+ArrowLeft, ArrowRight, ArrowUp, ArrowDown and Space. Older projects with
+the native default of eight guests have one web guest. New web projects
+store the chosen number of guests from one to seven.
+The older `stepOnline` method accepts a single guest. The regular `step`
+method runs solo. The preview never opens a socket.
 
 ## Canvas performance
 

@@ -285,9 +285,10 @@ put back by `restore_poses`, read to Rapier as moved bodies there.
 ### Multiplayer input in the browser preview
 
 The browser preview runs the project's VM on the host. Each simulation
-tick samples local keys for player 1 and a separate control set for
-player 2. A change in occupancy fires `PlayerJoined(2)` or `PlayerLeft(2)`
-once. Only the host can trigger ordinary key hats. Both the web VM and
+tick samples local keys for player 1 and one control set for each connected
+guest from player 2 through 8. Each seat change queues `PlayerJoined(n)` or
+`PlayerLeft(n)` once. Simultaneous events targeting the same hat restart it
+under the usual VM rules. Only the host can trigger ordinary key hats. Both the web VM and
 the native runtime publish `Sensors::guest_players` for the player count
 and connection reporters.
 
