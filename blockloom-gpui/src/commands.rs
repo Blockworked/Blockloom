@@ -43,6 +43,7 @@ pub(super) const ACTIONS: &[Action] = &[
         "File",
         "settings",
     ),
+    action("editor.appSettings", "App settings…", "Edit", "settings"),
     action("editor.import", "Import a project…", "File", "upload"),
     action("editor.export", "Export this project…", "File", "download"),
     action("close_project", "All projects", "File", "folder-open"),
@@ -113,6 +114,7 @@ impl Editor {
                 self.open_commands(id == "editor.shortcuts", window, cx)
             }
             "editor.build" => self.open_build(window, cx),
+            "editor.appSettings" => self.open_app_settings(window, cx),
             "editor.projectSettings" => self.open_project_settings(window, cx),
             "editor.export" => self.export_project(cx),
             "editor.import" => self.import_project(cx),
@@ -572,6 +574,19 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn every_default_editor_binding_reaches_the_native_command_map() {
+        let keys = shortcuts::bindings(&Default::default());
+        for binding in blockloom_app::keymap::KEYMAP {
+            assert_eq!(
+                keys.keys(binding.action),
+                binding.keys,
+                "{}",
+                binding.action
+            );
+        }
+    }
+
+    #[test]
     fn command_search_ranks_enabled_actions_and_accepts_keys_and_groups() {
         let keys = shortcuts::bindings(&Default::default());
         let entries: Vec<_> = ACTIONS
@@ -586,6 +601,7 @@ mod tests {
         };
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
+        assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);
         assert_eq!(ids("ctrl+shift+a", false), ["editor.assets"]);
         assert_eq!(ids("ctrl+shift+x", false), ["editor.plugins"]);
         assert_eq!(ids("diagnostics physics", false), ["physics_check"]);

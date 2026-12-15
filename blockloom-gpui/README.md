@@ -30,6 +30,18 @@ In Projects, create a game from a template, import a folder, or locate
 a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
 keys to select a match, Enter to open it, and Escape to clear the search.
 
+## App settings
+
+Use the settings button in Projects, press Ctrl+Alt+, or search for
+App settings in the editor command palette. General lets you follow the
+system theme or choose light or dark for the GPUI editor and its library.
+Automatic crash reporting starts off. When reports are waiting, Projects
+lets you send them once, enable automatic reporting or delete them.
+
+Open Android to check the installed tools. Clear a folder field to use its
+default. **Save paths and check** writes the paths immediately. Installing
+packages and accepting licenses each require an explicit action.
+
 ## Standalone Blockloom Hub
 
 The Hub is a separate application. Build both executables in the same folder
@@ -84,6 +96,10 @@ folder, the up arrow or the root icon to move it. Clear the search
 to import files or create a folder, file or scene in the current folder.
 Refresh picks up changes from other programs.
 
+Select a PNG or JPEG to preview it. **Inspect import** shows how the
+pipeline processes it. Use **Change role** to set its purpose, then
+**Reimport** to process that image again.
+
 Open Plugins with Ctrl+Shift+X to inspect installed packages, check
 diagnostics or preview a package change. For a local plugin, choose
 Add plugin and select the folder containing `plugin.json`. Review
@@ -103,6 +119,12 @@ delete it, move it to the top level or save it as a prefab.
 Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
 upgrade an individual actor.
+
+Choose **Make this a player** in the inspector and preview a preset for
+the scene's dimension. If Blockloom needs to change the actor's physics,
+review the changes and select **Convert physics** before applying them.
+Adjust the controller, motor and camera, then save a profile to reuse the
+setup on another actor.
 
 Use the scene name beside the panel toggles to switch scenes, create a 2D
 or 3D scene, rename, duplicate, choose the default or delete a scene.

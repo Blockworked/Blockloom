@@ -380,6 +380,15 @@ impl Editor {
         .detach();
     }
 
+    pub(super) fn refresh_library_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.library.search.take() {
+            let text = old.read(cx).text().unwrap_or_default();
+            let search = self.search_field(window, cx);
+            search.update(cx, |input, cx| input.set_text(&text, cx));
+            self.library.search = Some(search);
+        }
+    }
+
     fn search_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<StitchControl> {
         let search = self.library_field("Search projects", "", 210., window, cx);
         cx.subscribe(&search, |this, field, event: &ControlEvent, cx| {
@@ -430,7 +439,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.library.menu.is_some() || self.library.opening.is_some() {
+        if self.modal.is_some() || self.library.menu.is_some() || self.library.opening.is_some() {
             return;
         }
         let modifiers = ev.keystroke.modifiers;
@@ -439,6 +448,13 @@ impl Editor {
             "tab" => window.focus_next(cx),
             "escape" if self.library.has_form() => self.cancel_form(window, cx),
             _ if self.library.has_form() => return,
+            _ if crate::shortcuts::action(&self.shortcuts, &ev.keystroke)
+                == Some("editor.appSettings") =>
+            {
+                if !ev.is_held {
+                    self.open_app_settings(window, cx);
+                }
+            }
             "f" if modifiers == Modifiers::secondary_key(cx) => {
                 if self.library.search.is_none() {
                     self.library.search = Some(self.search_field(window, cx));
@@ -660,6 +676,7 @@ impl Editor {
         if let Some(form) = &self.library.form {
             return self.render_form(form, window, cx).into_any_element();
         }
+        self.check_reports(cx);
         let entries = self.state["library"]
             .as_array()
             .map(Vec::as_slice)
@@ -735,7 +752,12 @@ impl Editor {
                     .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Import, cx))),
             )
             .child(div().flex_1())
-            .children(self.library.search.clone());
+            .children(self.library.search.clone())
+            .child(
+                crate::workspace::tool(kit, "App settings", "settings", false, false).on_click(
+                    cx.listener(|this, _, window, cx| this.open_app_settings(window, cx)),
+                ),
+            );
         let page = div()
             .flex()
             .flex_col()
@@ -757,6 +779,7 @@ impl Editor {
                 )
             })
             .child(actions)
+            .children(self.crash_notice(cx))
             .child(rows);
         page.children(self.library.menu.clone()).into_any_element()
     }

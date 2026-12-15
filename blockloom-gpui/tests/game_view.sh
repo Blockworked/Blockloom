@@ -158,7 +158,7 @@ spectacle --background --nonotify --fullscreen --output "$out/interface.png"
 spectacle --background --nonotify --fullscreen --output "$out/devices.png"
 # Return to Code. Enter commits the gravity field. Blurring it must not
 # resend its previous value while the backend sends the actor patch.
-"$input" click 282 241 wait 450 click 1262 652 wait 250 press 29 key 30 release 29 key 3 key 28 wait 600
+"$input" click 282 241 wait 450 click 1262 692 wait 250 press 29 key 30 release 29 key 3 key 28 wait 600
 "$input" click 1082 522 wait 450
 spectacle --background --nonotify --fullscreen --output "$out/physics.png"
 # Open Project settings via the palette. Apply must commit the focused field.
@@ -194,6 +194,13 @@ spectacle --background --nonotify --fullscreen --output "$out/plugins.png"
 spectacle --background --nonotify --fullscreen --output "$out/created-scene.png"
 "$input" click 1150 241 wait 550 click 307 196 wait 1000
 spectacle --background --nonotify --fullscreen --output "$out/library.png"
+# App settings and project settings use different shortcuts. Save an
+# explicit theme in the temporary library and verify the editor wrote it.
+"$input" press 29 press 56 key 51 release 56 release 29 wait 500 click 670 443 wait 250
+spectacle --background --nonotify --fullscreen --output "$out/app-settings.png"
+"$input" click 1062 774 wait 450
+grep -qx light "$BLOCKLOOM_DATA_DIR/blockloom/editor-theme"
+spectacle --background --nonotify --fullscreen --output "$out/light-library.png"
 touch complete
 INNER
 chmod 700 session

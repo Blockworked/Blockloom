@@ -75,6 +75,8 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Plugins(Entity<crate::plugins::Plugins>),
     #[cfg(not(target_arch = "wasm32"))]
+    AppSettings(Entity<crate::app_settings::Settings>),
+    #[cfg(not(target_arch = "wasm32"))]
     ProjectSettings,
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
@@ -238,6 +240,8 @@ impl Editor {
                 match (event, &modal.content) {
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Build(form)) if form.read(cx).busy() => {}
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::AppSettings(form)) if form.read(cx).writing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Plugins(form)) if form.read(cx).applying() => {}
                     (DialogEvent::Button(1), Content::Form { .. }) => {

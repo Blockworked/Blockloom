@@ -4,6 +4,7 @@
 )]
 
 mod actor;
+mod app_settings;
 mod assets;
 mod backend;
 mod build_game;
@@ -52,6 +53,8 @@ impl Global for CursorPlatform {}
 struct Editor {
     moving: Rc<std::cell::Cell<bool>>,
     focus: FocusHandle,
+    appearance: app_settings::Appearance,
+    reports: app_settings::Reports,
     shortcuts: shortcuts::Shortcuts,
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
@@ -231,11 +234,14 @@ impl Editor {
         })
         .detach();
         Self::watch_library(window, cx);
+        let appearance = app_settings::Appearance::load();
         let mut editor = Self {
             moving: Default::default(),
             focus,
             shortcuts: shortcuts::bindings(&blockloom_app::keymap::overrides()),
-            kit: frame::kit(cx, dark(window)),
+            kit: frame::kit(cx, appearance.is_dark(dark(window))),
+            appearance,
+            reports: Default::default(),
             editor: None,
             actors: None,
             workspace: Default::default(),
@@ -580,8 +586,10 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.kit.dark != dark(window) {
-            self.kit = frame::kit(cx, dark(window));
+        let dark = self.appearance.is_dark(dark(window));
+        if self.kit.dark != dark {
+            self.kit = frame::kit(cx, dark);
+            self.refresh_library_theme(window, cx);
             self.editor = None;
             self.actors = None;
             self.interface = Default::default();
@@ -609,7 +617,6 @@ impl Render for Editor {
             self.dirty.selection = false;
             if self.state["project"].is_null() {
                 self.actors = None;
-                self.modal = None;
             } else {
                 let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
                 if self
@@ -752,6 +759,7 @@ impl Render for Editor {
                     page.children(self.error_row(cx))
                 })
                 .child(div().flex_1().min_h_0().child(self.dashboard(window, cx)))
+                .children(self.modal.as_ref().map(|m| m.view.clone()))
         } else {
             root.child(
                 div()
