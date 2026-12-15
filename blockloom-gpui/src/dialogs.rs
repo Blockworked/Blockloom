@@ -42,7 +42,7 @@ impl Action {
     }
 }
 
-struct Body {
+pub(super) struct Body {
     text: Option<String>,
     field: Option<Entity<StitchControl>>,
     share: Option<Entity<StitchControl>>,
@@ -71,7 +71,11 @@ pub struct Modal {
     content: Content,
 }
 
-enum Content {
+pub(super) enum Content {
+    #[cfg(not(target_arch = "wasm32"))]
+    ProjectSettings,
+    #[cfg(not(target_arch = "wasm32"))]
+    Commands,
     #[cfg(not(target_arch = "wasm32"))]
     Build(Entity<crate::build_game::BuildForm>),
     Form {
@@ -215,7 +219,7 @@ impl Editor {
         self.show_dialog(view, Content::Form { body, action }, window, cx);
     }
 
-    fn show_dialog(
+    pub(super) fn show_dialog(
         &mut self,
         view: Entity<StitchDialog>,
         content: Content,
@@ -249,7 +253,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
         self.focus.focus(window, cx);
         cx.notify();

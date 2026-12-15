@@ -1,0 +1,632 @@
+//! Shared command routing for the native palette and the editor's keymap.
+use crate::{Editor, Tab, dialogs::Content, frame, shortcuts};
+use blockstitch_gpui::{
+    controls::{ControlEvent, Kit, StitchControl},
+    popups::StitchDialog,
+};
+use blockstitch_view::{
+    controls::{Control, Field},
+    popups::Dialog,
+};
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+type Text = &'static str;
+#[derive(Clone, Copy)]
+pub(super) struct Action {
+    pub id: Text,
+    title: Text,
+    group: Text,
+    icon: Text,
+}
+const fn action(id: Text, title: Text, group: Text, icon: Text) -> Action {
+    Action {
+        id,
+        title,
+        group,
+        icon,
+    }
+}
+const INSPECT: Text = "Diagnostics";
+pub(super) const ACTIONS: &[Action] = &[
+    action("save_project", "Save project", "File", "save"),
+    action(
+        "editor.build",
+        "Build a standalone game…",
+        "File",
+        "package",
+    ),
+    action(
+        "editor.projectSettings",
+        "Project settings…",
+        "File",
+        "settings",
+    ),
+    action("editor.import", "Import a project…", "File", "upload"),
+    action("editor.export", "Export this project…", "File", "download"),
+    action("close_project", "All projects", "File", "folder-open"),
+    action("undo", "Undo", "Edit", "undo-2"),
+    action("redo", "Redo", "Edit", "redo-2"),
+    action("editor.showCode", "Code", "View", "blocks"),
+    action("editor.showGame", "Game", "View", "gamepad-2"),
+    action("editor.showInterface", "Interface", "View", "layout-grid"),
+    action("editor.showDevices", "Devices", "View", "smartphone"),
+    action("editor.split", "Game beside the code", "View", "columns-2"),
+    action("editor.runLog", "Run log", "View", "scroll"),
+    action("editor.problems", "Problems", "View", "triangle-alert"),
+    action("editor.profiler", "Profiler", "View", "gauge"),
+    action("run_project", "Play", "Run", "play"),
+    action("stop_project", "Stop", "Run", "square"),
+    action("editor.pause", "Pause", "Run", "pause"),
+    action("step_project", "Advance one tick", "Run", "step-forward"),
+    action("run_tests", "Run playmode tests", "Run", "flask-conical"),
+    action("close_runtime", "Close game", "Run", "monitor-x"),
+    action("editor.palette", "Command palette…", "Edit", "search"),
+    action(
+        "editor.shortcuts",
+        "Keyboard shortcuts…",
+        "Edit",
+        "keyboard",
+    ),
+    // Only expose queries that can run without arguments or an extra confirmation.
+    action("physics_check", "Check physics", INSPECT, "activity"),
+    action(
+        "pipeline_status",
+        "Asset pipeline status",
+        INSPECT,
+        "folder",
+    ),
+    action("plugin_list", "List plugins", INSPECT, "plug-zap"),
+    action(
+        "plugin_diagnostics",
+        "Plugin diagnostics",
+        INSPECT,
+        "plug-zap",
+    ),
+    action("session_status", "Session status", INSPECT, "activity"),
+    action("list_locales", "List project languages", INSPECT, "globe"),
+];
+
+fn enabled(id: &str, state: &Value, game: bool) -> bool {
+    let running = state["running"] == true;
+    match id {
+        "undo" => state["can_undo"] == true,
+        "redo" => state["can_redo"] == true,
+        "run_project" => !running,
+        "stop_project" | "editor.pause" => running,
+        "step_project" => running && state["paused"] == true,
+        "close_runtime" => game || state["runtime_open"] == true,
+        _ => true,
+    }
+}
+
+impl Editor {
+    pub(super) fn run_action(&mut self, id: Text, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state["project"].is_null() || !enabled(id, &self.state, self.game.is_some()) {
+            return;
+        }
+        match id {
+            "editor.palette" | "editor.shortcuts" => {
+                self.open_commands(id == "editor.shortcuts", window, cx)
+            }
+            "editor.build" => self.open_build(window, cx),
+            "editor.projectSettings" => self.open_project_settings(window, cx),
+            "editor.export" => self.export_project(cx),
+            "editor.import" => self.import_project(cx),
+            "editor.runLog" => self.toggle_log(window, cx),
+            "editor.profiler" => self.toggle_profiler(window, cx),
+            "editor.problems" => self.toggle_problems(window, cx),
+            "editor.showCode" => self.show_tab(Tab::Code, window, cx),
+            "editor.showGame" => self.show_tab(Tab::Game, window, cx),
+            "editor.showInterface" => self.show_tab(Tab::Interface, window, cx),
+            "editor.showDevices" => self.show_tab(Tab::Devices, window, cx),
+            "editor.split" => self.toggle_split(window, cx),
+            "editor.pause" => self.request(
+                "pause_project",
+                json!({"paused":self.state["paused"] != true}),
+                cx,
+            ),
+            "run_tests" => self.run_tests(window, cx),
+            "run_project" => self.play(window, cx),
+            "close_runtime" => self.close_runtime(window, cx),
+            "save_project" | "close_project" | "undo" | "redo" | "step_project"
+            | "stop_project" => self.request(id, json!({}), cx),
+            _ => {
+                if let Some(query) = ACTIONS.iter().find(|a| a.id == id && a.group == INSPECT) {
+                    self.show_output(window, cx);
+                    self.request(id, json!({"_diagnostic":query.title}), cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_commands(
+        &mut self,
+        editing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_some() || self.state["project"].is_null() {
+            return;
+        }
+        let inset = 2. * frame::inset(window);
+        let width = (f64::from(window.viewport_size().width) - inset - 36.).clamp(300., 550.);
+        let height = (f64::from(window.viewport_size().height) - inset - 130.).clamp(180., 418.);
+        let spec = Dialog {
+            title: if editing {
+                "Keyboard shortcuts"
+            } else {
+                "Command palette"
+            }
+            .into(),
+            width,
+            content_height: height,
+            buttons: vec![],
+            show_close: true,
+        };
+        let body = cx.new(|cx| Picker::new(self, editing, width - 44., window, cx));
+        let view = cx.new(|cx| {
+            let mut dialog =
+                StitchDialog::new(self.kit.clone(), spec, body.clone().into(), window, cx);
+            dialog.focus_on_open(body.read(cx).field.focus_handle(cx));
+            dialog
+        });
+        cx.subscribe_in(
+            &body,
+            window,
+            |this, _, event: &Choice, window, cx| match event {
+                Choice::Run(id) => {
+                    this.dismiss_dialog(window, cx);
+                    this.run_action(id, window, cx);
+                }
+                Choice::Rebound(keys) => this.shortcuts = keys.clone(),
+            },
+        )
+        .detach();
+        self.show_dialog(view, Content::Commands, window, cx);
+    }
+}
+
+struct Entry {
+    action: Action,
+    keys: Vec<String>,
+    live: bool,
+    search: String,
+}
+impl Entry {
+    fn new(mut action: Action, keys: &shortcuts::Shortcuts, state: &Value, game: bool) -> Self {
+        let live = enabled(action.id, state, game);
+        if action.id == "editor.pause" && state["paused"] == true {
+            action.title = "Resume";
+            action.icon = "play";
+        }
+        let keys = keys.keys(action.id).to_vec();
+        let search = format!("{} {} {}", action.title, action.id, keys.join(" ")).to_lowercase();
+        Self {
+            action,
+            keys,
+            live,
+            search,
+        }
+    }
+}
+
+fn matches(entries: &[Entry], query: &str, editing: bool) -> Vec<usize> {
+    let query = query.to_lowercase();
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut scored = vec![];
+    for (i, entry) in entries.iter().enumerate() {
+        if !editing && (entry.action.id == "editor.palette" || (words.is_empty() && !entry.live)) {
+            continue;
+        }
+        let mut score = if editing || entry.live { 10 } else { 0 };
+        let mut hit = true;
+        for word in &words {
+            score += if entry.search.starts_with(word) {
+                3
+            } else if entry.search.contains(word) {
+                2
+            } else if entry.action.group.to_ascii_lowercase().contains(word) {
+                1
+            } else {
+                hit = false;
+                break;
+            };
+        }
+        if hit {
+            scored.push((i, score));
+        }
+    }
+    scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    scored.into_iter().map(|(i, _)| i).collect()
+}
+
+enum Choice {
+    Run(Text),
+    Rebound(shortcuts::Shortcuts),
+}
+struct Picker {
+    kit: Rc<Kit>,
+    field: Entity<StitchControl>,
+    scroll: UniformListScrollHandle,
+    entries: Vec<Entry>,
+    results: Vec<usize>,
+    selected: usize,
+    editing: bool,
+    capture: Option<usize>,
+    capture_focus: FocusHandle,
+    error: String,
+}
+impl EventEmitter<Choice> for Picker {}
+
+impl Picker {
+    fn new(
+        editor: &Editor,
+        editing: bool,
+        width: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let kit = editor.kit.clone();
+        let prompt = if editing {
+            "Find an action or shortcut"
+        } else {
+            "Search actions and commands"
+        };
+        let field = cx.new(|cx| {
+            let mut field = StitchControl::new(
+                Control::Field(Field {
+                    enabled: true,
+                    placeholder_text: prompt.into(),
+                    ..Default::default()
+                }),
+                kit.clone(),
+                window,
+                cx,
+            );
+            field.size = Some((width, 34.));
+            field.set_accessible_name(Some(prompt.into()), cx);
+            field
+        });
+        cx.subscribe_in(
+            &field,
+            window,
+            |this, _, event: &ControlEvent, window, cx| match event {
+                ControlEvent::Edited(query) => {
+                    this.results = matches(&this.entries, query, this.editing);
+                    this.selected = 0;
+                    this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+                ControlEvent::Accepted => this.choose(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        let entries: Vec<_> = ACTIONS
+            .iter()
+            .map(|action| {
+                Entry::new(
+                    *action,
+                    &editor.shortcuts,
+                    &editor.state,
+                    editor.game.is_some(),
+                )
+            })
+            .collect();
+        let results = matches(&entries, "", editing);
+        Self {
+            kit,
+            field,
+            entries,
+            results,
+            editing,
+            selected: 0,
+            scroll: Default::default(),
+            capture: None,
+            capture_focus: cx.focus_handle(),
+            error: String::new(),
+        }
+    }
+
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&i) = self.results.get(self.selected) else {
+            return;
+        };
+        let entry = &self.entries[i];
+        if self.editing {
+            self.capture = Some(i);
+            self.error.clear();
+            self.capture_focus.focus(window, cx);
+            cx.notify();
+        } else if entry.live {
+            cx.emit(Choice::Run(entry.action.id));
+        }
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.capture = None;
+        self.error.clear();
+        self.field.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn bind(&mut self, keys: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) {
+        use blockloom_app::keymap;
+        let Some(i) = self.capture else { return };
+        let id = self.entries[i].action.id;
+        let defaults = keymap::KEYMAP
+            .iter()
+            .find(|b| b.action == id)
+            .map(|b| b.keys)
+            .unwrap_or_default();
+        let requested = keys
+            .as_ref()
+            .map(|s| s.iter().map(String::as_str).collect::<Vec<_>>())
+            .unwrap_or_else(|| defaults.to_vec());
+        let mut overrides = keymap::overrides();
+        for (other, assigned) in keymap::effective(&overrides) {
+            if other != id
+                && let Some(key) = assigned
+                    .iter()
+                    .find(|key| requested.iter().any(|k| k.eq_ignore_ascii_case(key)))
+            {
+                let name = ACTIONS
+                    .iter()
+                    .find(|a| a.id == other)
+                    .map_or(other.as_str(), |a| a.title);
+                self.error = format!("{key} is assigned to {name}. Change that shortcut first.");
+                cx.notify();
+                return;
+            }
+        }
+        if let Err(e) = keymap::set_keybinding(id, keys.clone()) {
+            self.error = e;
+            cx.notify();
+            return;
+        }
+        if let Some(keys) = keys {
+            overrides.insert(id.to_owned(), keys);
+        } else {
+            overrides.remove(id);
+        }
+        let map = shortcuts::bindings(&overrides);
+        let entry = &mut self.entries[i];
+        entry.keys = map.keys(id).to_vec();
+        entry.search =
+            format!("{} {} {}", entry.action.title, id, entry.keys.join(" ")).to_lowercase();
+        self.results = matches(
+            &self.entries,
+            &self.field.read(cx).text().unwrap_or_default(),
+            true,
+        );
+        self.selected = self.selected.min(self.results.len().saturating_sub(1));
+        cx.emit(Choice::Rebound(map));
+        self.back(window, cx);
+    }
+
+    fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        if self.capture.is_some() {
+            cx.stop_propagation();
+            if ev.is_held {
+                return;
+            }
+            if key == "escape" {
+                self.back(window, cx);
+                return;
+            }
+            let m = ev.keystroke.modifiers;
+            if !(m.control
+                || m.platform
+                || m.alt
+                || key
+                    .strip_prefix('f')
+                    .is_some_and(|s| s.parse::<u8>().is_ok()))
+            {
+                self.error = "Include Ctrl, Alt or Command, or use a function key.".into();
+                cx.notify();
+                return;
+            }
+            self.bind(Some(vec![shortcuts::chord(&ev.keystroke)]), window, cx);
+            return;
+        }
+        let last = self.results.len().saturating_sub(1);
+        self.selected = match key {
+            "up" => self.selected.saturating_sub(1),
+            "down" => (self.selected + 1).min(last),
+            _ => return,
+        };
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn row(&self, idx: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let entry = &self.entries[self.results[idx]];
+        let action = entry.action;
+        let kit = &self.kit;
+        let hover = kit.c("hover");
+        let live = entry.live || self.editing;
+        div()
+            .id(("action", idx))
+            .w_full()
+            .role(Role::Button)
+            .aria_label(action.title)
+            .flex()
+            .items_center()
+            .h(px(39.))
+            .px_2()
+            .gap_3()
+            .rounded(px(5.))
+            .when(idx == self.selected, |d| d.bg(kit.c("selection")))
+            .when(!live, |d| d.opacity(0.45))
+            .when(live, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected = idx;
+                        this.choose(window, cx);
+                    }))
+            })
+            .child(frame::icon(kit, action.icon, 15., "textDim"))
+            .child(div().flex_1().min_w_0().truncate().child(action.title))
+            .child(div().text_size(px(12.)).text_color(kit.c("textDim")).child(
+                if entry.keys.is_empty() {
+                    if self.editing {
+                        "Unassigned".to_owned()
+                    } else {
+                        action.group.to_owned()
+                    }
+                } else {
+                    entry.keys.join("  ")
+                },
+            ))
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(14.))
+            .track_focus(&self.capture_focus)
+            .capture_key_down(cx.listener(Self::key));
+        if let Some(i) = self.capture {
+            let entry = &self.entries[i];
+            return body
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(entry.action.title),
+                )
+                .child(
+                    div()
+                        .text_color(kit.c("textDim"))
+                        .child(if entry.keys.is_empty() {
+                            "No shortcut assigned".to_owned()
+                        } else {
+                            entry.keys.join("  ")
+                        }),
+                )
+                .child("Press a new shortcut to replace the current binding.")
+                .when(!self.error.is_empty(), |b| {
+                    b.child(div().text_color(kit.c("danger")).child(self.error.clone()))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            frame::button(kit, "Cancel", false)
+                                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        )
+                        .child(frame::button(kit, "Clear", false).on_click(
+                            cx.listener(|this, _, window, cx| this.bind(Some(vec![]), window, cx)),
+                        ))
+                        .child(frame::button(kit, "Restore default", false).on_click(
+                            cx.listener(|this, _, window, cx| this.bind(None, window, cx)),
+                        )),
+                );
+        }
+        let body = body.child(self.field.clone());
+        if self.results.is_empty() {
+            return body.child(
+                div()
+                    .p_2()
+                    .text_color(kit.c("textDim"))
+                    .child("No matching actions"),
+            );
+        }
+        body.child(
+            div().flex_1().min_h_0().overflow_hidden().child(
+                uniform_list(
+                    "editor-commands",
+                    self.results.len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|i| this.row(i, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIONS, Entry, enabled, matches};
+    use crate::shortcuts;
+    use serde_json::json;
+
+    #[test]
+    fn command_search_ranks_enabled_actions_and_accepts_keys_and_groups() {
+        let keys = shortcuts::bindings(&Default::default());
+        let entries: Vec<_> = ACTIONS
+            .iter()
+            .map(|a| Entry::new(*a, &keys, &json!({}), false))
+            .collect();
+        let ids = |text: &str, editing: bool| {
+            matches(&entries, text, editing)
+                .into_iter()
+                .map(|i| entries[i].action.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
+        assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
+        assert_eq!(ids("diagnostics physics", false), ["physics_check"]);
+        assert!(ids("xmlnothing", false).is_empty());
+        assert!(!ids("", false).contains(&"undo"));
+        assert!(ids("", true).contains(&"undo"));
+        assert!(ids("", true).contains(&"editor.palette"));
+        assert!(ids("", false).iter().all(|id| *id != "editor.palette"));
+    }
+
+    #[test]
+    fn diagnostics_are_queries_with_no_required_arguments() {
+        let commands: serde_json::Value =
+            serde_json::from_str(&blockloom_app::shell::specs_json()).unwrap();
+        for action in ACTIONS.iter().filter(|a| a.group == super::INSPECT) {
+            let command = commands["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["cmd"] == action.id)
+                .unwrap();
+            assert!(
+                command["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|arg| arg["required"] != true),
+                "{}",
+                action.id
+            );
+        }
+    }
+
+    #[test]
+    fn command_gates_follow_runtime_and_pause_state() {
+        let live = json!({"running":true});
+        let paused = json!({"running":true,"paused":true});
+        assert!(!enabled("run_project", &live, true));
+        assert!(enabled("editor.pause", &live, true));
+        assert!(!enabled("step_project", &live, true));
+        assert!(enabled("step_project", &paused, true));
+        assert!(!enabled("close_runtime", &json!({}), false));
+        let action = *ACTIONS.iter().find(|a| a.id == "editor.pause").unwrap();
+        let keys = shortcuts::bindings(&Default::default());
+        assert_eq!(
+            Entry::new(action, &keys, &paused, true).action.title,
+            "Resume"
+        );
+    }
+}

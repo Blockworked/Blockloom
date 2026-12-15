@@ -291,6 +291,16 @@ impl Editor {
         self.show_tab(tab, window, cx);
     }
 
+    pub(super) fn close_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.split = false;
+        if self.workspace.tab == Tab::Game {
+            self.workspace.tab = Tab::Code;
+        }
+        self.close_game(window, cx);
+        self.request("close_runtime", json!({}), cx);
+        cx.notify();
+    }
+
     fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let name = self.state["project"]["name"]
@@ -324,6 +334,18 @@ impl Editor {
                         .child(name),
                 ),
             );
+        row = row
+            .child(
+                tool(kit, "Command palette", "search", false, false).on_click(
+                    cx.listener(|this, _, window, cx| this.open_commands(false, window, cx)),
+                ),
+            )
+            .child(
+                tool(kit, "Project settings", "settings", false, false).on_click(
+                    cx.listener(|this, _, window, cx| this.open_project_settings(window, cx)),
+                ),
+            )
+            .child(divider(kit));
         for (name, label, glyph, enabled) in [
             ("undo", "Undo", "undo-2", self.state["can_undo"] == true),
             ("redo", "Redo", "redo-2", self.state["can_redo"] == true),
@@ -348,13 +370,7 @@ impl Editor {
         if self.game.is_some() {
             row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
                 cx.listener(|this, _, window, cx| {
-                    this.workspace.split = false;
-                    if this.workspace.tab == Tab::Game {
-                        this.workspace.tab = Tab::Code;
-                    }
-                    this.close_game(window, cx);
-                    this.request("close_runtime", json!({}), cx);
-                    cx.notify();
+                    this.close_runtime(window, cx);
                 }),
             ));
         }
@@ -522,6 +538,24 @@ impl Editor {
                         }),
                     ),
                 );
+        }
+        if layout.width >= 900. {
+            row = row.child(
+                tool(
+                    kit,
+                    "Problems",
+                    "triangle-alert",
+                    self.problems.is_some(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_problems(window, cx))),
+            );
+        }
+        if layout.width >= 830. {
+            row = row.child(
+                tool(kit, "Profiler", "gauge", self.profiler.is_some(), false)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_profiler(window, cx))),
+            );
         }
         row = row.child(
             tool(kit, "Run log", "scroll", self.run_log.is_some(), false)

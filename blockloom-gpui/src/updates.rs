@@ -10,6 +10,7 @@ pub enum Message {
     Full(Value),
     Patch(Patch),
     Log(Log),
+    Status(Value),
 }
 
 #[derive(Deserialize)]
@@ -47,6 +48,7 @@ pub struct Dirty {
     pub selection: bool,
     pub game: bool,
     pub log: bool,
+    pub status: bool,
 }
 
 impl Dirty {
@@ -57,6 +59,7 @@ impl Dirty {
             selection: true,
             game: true,
             log: true,
+            status: true,
         }
     }
 
@@ -65,6 +68,11 @@ impl Dirty {
             Message::Full(full) => {
                 *state = full;
                 *self = Self::all();
+                return;
+            }
+            Message::Status(status) => {
+                state["status"] = status;
+                self.status = true;
                 return;
             }
             Message::Log(log) => {
@@ -84,6 +92,7 @@ impl Dirty {
                 }
                 "plugins" if state["plugins"]["blocks"] != value["blocks"] => self.canvas = true,
                 "log" => self.log = true,
+                "status" => self.status = true,
                 "preview_port" | "running" | "pointer_locked" => self.game = true,
                 _ => {}
             }
@@ -196,6 +205,19 @@ mod tests {
             assert_eq!(dirty.canvas, refresh);
             assert!(!dirty.game && !dirty.actors);
         }
+    }
+
+    #[test]
+    fn runtime_samples_only_refresh_the_profiler() {
+        let mut state = json!({"project":{"actors":[]}});
+        let mut dirty = Dirty::default();
+        dirty.apply(&mut state, Message::Status(json!({"fps":60})));
+        assert_eq!(state["status"]["fps"], 60);
+        assert!(dirty.status && !dirty.log && !dirty.canvas && !dirty.game && !dirty.actors);
+        dirty.status = false;
+        let patch = json!({"patch":{"set":{"status":null}}});
+        dirty.apply(&mut state, serde_json::from_value(patch).unwrap());
+        assert!(dirty.status && state["status"].is_null());
     }
 
     #[test]

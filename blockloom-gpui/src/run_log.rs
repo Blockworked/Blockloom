@@ -120,6 +120,8 @@ impl Editor {
                 self.focus.focus(window, cx);
             }
         } else {
+            self.close_problems();
+            self.profiler = None;
             let view = cx.new(|cx| RunLog::new(self.kit.clone(), &self.state, window, cx));
             cx.subscribe_in(
                 &view,
@@ -136,7 +138,7 @@ impl Editor {
         cx.notify();
     }
 
-    pub(super) fn run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_log.is_none() {
             self.toggle_log(window, cx);
         }
@@ -149,6 +151,10 @@ impl Editor {
                 log.refilter(cx);
             });
         }
+    }
+
+    pub(super) fn run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_output(window, cx);
         self.request("run_tests", serde_json::json!({}), cx);
     }
 }

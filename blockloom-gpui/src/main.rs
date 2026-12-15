@@ -6,9 +6,13 @@
 mod actor;
 mod backend;
 mod build_game;
+mod commands;
 mod devices;
 mod dialogs;
 mod interface;
+mod problems;
+mod profiler;
+mod project_settings;
 mod workspace;
 use workspace::{Panels, Tab, Workspace};
 mod edits;
@@ -60,6 +64,11 @@ struct Editor {
     route: ring::Route,
     game: Option<Entity<game::Game>>,
     run_log: Option<Entity<run_log::RunLog>>,
+    profiler: Option<Entity<profiler::Profiler>>,
+    watching_metrics: bool,
+    problems: Option<Entity<problems::Problems>>,
+    problems_refresh: Option<Task<()>>,
+    problems_query: u64,
     dirty: updates::Dirty,
     editor_3d: bool,
     plugins: palette::Plugins,
@@ -104,20 +113,19 @@ impl Editor {
                             startup::activate_from_hub(window);
                         }
                         let on_dashboard = this.state["project"].is_null();
-                        let modal_project = this
-                            .modal
-                            .as_ref()
-                            .map(|_| this.state["project_path"].clone());
+                        let project_path = this.state["project_path"].clone();
                         let mut refresh =
                             reply.error.is_some() || this.can_paste != reply.can_paste;
+                        let check_project = this.problems.is_some()
+                            && reply.messages.iter().any(|m| {
+                                matches!(m, updates::Message::Full(_) | updates::Message::Patch(_))
+                            });
                         for message in reply.messages {
-                            refresh |= !matches!(message, updates::Message::Log(_));
+                            refresh |= !matches!(
+                                message,
+                                updates::Message::Log(_) | updates::Message::Status(_)
+                            );
                             this.dirty.apply(&mut this.state, message);
-                        }
-                        // The Hub may switch between two open projects without a dashboard
-                        // transition. Never carry one project's dialog into the next.
-                        if modal_project.is_some_and(|path| path != this.state["project_path"]) {
-                            this.modal = None;
                         }
                         // Wait for the backend's default project directory before opening the form.
                         if create && !this.state.is_null() {
@@ -129,6 +137,11 @@ impl Editor {
                         {
                             log.update(cx, |log, cx| log.sync(&this.state, cx));
                         }
+                        if std::mem::take(&mut this.dirty.status)
+                            && let Some(panel) = &this.profiler
+                        {
+                            panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
+                        }
                         if let Some(reply) = reply.build
                             && let Some(modal) = &this.modal
                         {
@@ -138,10 +151,18 @@ impl Editor {
                             this.device_reply(result, cx);
                             refresh = true;
                         }
+                        if let Some((token, result)) = reply.problems
+                            && token == this.problems_query
+                            && let Some(panel) = &this.problems
+                        {
+                            panel.update(cx, |p, cx| p.receive(result, cx));
+                        }
                         if !refresh {
                             return;
                         }
-                        if on_dashboard != this.state["project"].is_null() {
+                        if on_dashboard != this.state["project"].is_null()
+                            || (!on_dashboard && project_path != this.state["project_path"])
+                        {
                             this.library = Default::default();
                             this.interface = Default::default();
                             this.devices = Default::default();
@@ -152,7 +173,17 @@ impl Editor {
                             this.actors = None;
                             this.dirty = updates::Dirty::all();
                             this.run_log = None;
+                            this.profiler = None;
+                            this.close_problems();
                             this.focus.focus(window, cx);
+                        }
+                        if check_project && this.problems.is_some() {
+                            this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(700))
+                                    .await;
+                                let _ = editor.update(cx, |this, cx| this.refresh_problems(cx));
+                            }));
                         }
                         if let Some(error) = reply.error {
                             // Restore any inspector edit the backend rejected.
@@ -193,6 +224,11 @@ impl Editor {
             route,
             game: None,
             run_log: None,
+            profiler: None,
+            watching_metrics: false,
+            problems: None,
+            problems_refresh: None,
+            problems_query: 0,
             dirty: Default::default(),
             editor_3d: false,
             plugins: Default::default(),
@@ -391,6 +427,53 @@ impl Editor {
         cx.notify();
     }
 
+    fn close_problems(&mut self) {
+        self.problems_refresh = None;
+        self.problems = None;
+    }
+
+    fn refresh_problems(&mut self, cx: &mut Context<Self>) {
+        if self.problems.is_some() {
+            self.problems_query += 1;
+            self.request("read_problems", self.problems_query.into(), cx);
+        }
+    }
+
+    fn toggle_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use problems::{Action, Problems};
+        if self.problems.is_some() {
+            self.close_problems();
+            self.focus.focus(window, cx);
+        } else {
+            self.run_log = None;
+            self.profiler = None;
+            let panel = cx.new(|cx| Problems::new(self.kit.clone(), window, cx));
+            cx.subscribe_in(
+                &panel,
+                window,
+                |this, source, event: &Action, window, cx| {
+                    if this.problems.as_ref() != Some(source) {
+                        return;
+                    }
+                    match event {
+                        Action::Close => this.toggle_problems(window, cx),
+                        Action::Refresh => {
+                            this.problems_refresh = None;
+                            this.refresh_problems(cx);
+                        }
+                        Action::Reveal(path) => {
+                            this.request("open_asset_location", json!({"path":path}), cx)
+                        }
+                    }
+                },
+            )
+            .detach();
+            self.problems = Some(panel);
+            self.refresh_problems(cx);
+        }
+        cx.notify();
+    }
+
     fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.state["project"].is_null() {
             self.dashboard_key(event, window, cx);
@@ -413,24 +496,8 @@ impl Editor {
             self.scene_key(event, window, cx);
             return;
         };
-        match cmd {
-            "editor.build" if !event.is_held => self.open_build(window, cx),
-            "editor.runLog" if !event.is_held => self.toggle_log(window, cx),
-            "run_tests" if !event.is_held => self.run_tests(window, cx),
-            "editor.showCode" => self.show_tab(Tab::Code, window, cx),
-            "editor.showGame" => self.show_tab(Tab::Game, window, cx),
-            "editor.showInterface" => self.show_tab(Tab::Interface, window, cx),
-            "editor.showDevices" => self.show_tab(Tab::Devices, window, cx),
-            "editor.split" if !event.is_held => self.toggle_split(window, cx),
-            "stop_project" if self.state["running"] == true => self.request(cmd, json!({}), cx),
-            "step_project" if self.state["paused"] == true => self.request(cmd, json!({}), cx),
-            "run_project" if self.state["running"] != true && !event.is_held => {
-                self.play(window, cx)
-            }
-            "undo" if self.state["can_undo"] == true => self.request(cmd, json!({}), cx),
-            "redo" if self.state["can_redo"] == true => self.request(cmd, json!({}), cx),
-            "save_project" | "close_project" if !event.is_held => self.request(cmd, json!({}), cx),
-            _ => return,
+        if !event.is_held || matches!(cmd, "undo" | "redo" | "step_project") {
+            self.run_action(cmd, window, cx);
         }
         cx.stop_propagation();
     }
@@ -495,9 +562,19 @@ impl Render for Editor {
             self.dirty = updates::Dirty::all();
             if self.run_log.take().is_some() {
                 self.toggle_log(window, cx);
+            } else if self.profiler.take().is_some() {
+                self.toggle_profiler(window, cx);
+            } else if self.problems.take().is_some() {
+                self.toggle_problems(window, cx);
             }
         }
         let open = !self.state["project"].is_null();
+        if self.watching_metrics != self.profiler.is_some() {
+            self.watching_metrics = self.profiler.is_some();
+            let _ = self
+                .commands
+                .send(("watch_render_metrics", self.watching_metrics.into()));
+        }
         self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
         let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;
         if self.dirty.actors || self.dirty.selection || sync_canvas {
@@ -583,11 +660,12 @@ impl Render for Editor {
         if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
-            let log_height = if self.run_log.is_some() {
-                run_log::height(window)
-            } else {
-                0.
-            };
+            let log_height =
+                if self.run_log.is_some() || self.profiler.is_some() || self.problems.is_some() {
+                    run_log::height(window)
+                } else {
+                    0.
+                };
             let error_height = if self.error.is_some() {
                 ERROR_HEIGHT
             } else {
@@ -652,6 +730,8 @@ impl Render for Editor {
                     .child(self.project(&layout, window, cx)),
             )
             .children(self.run_log.clone())
+            .children(self.profiler.clone())
+            .children(self.problems.clone())
             .children(self.modal.as_ref().map(|m| m.view.clone()))
         };
         frame::frame(page.into_any_element(), &self.kit, window)

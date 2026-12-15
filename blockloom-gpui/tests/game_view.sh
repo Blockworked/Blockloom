@@ -138,7 +138,7 @@ spectacle --background --nonotify --fullscreen --output "$out/play-test.png"
 "$input" press 29 key 41 release 29 wait 400
 "$input" press 42 key 63 release 42 wait 900 click 1123 196 wait 800
 spectacle --background --nonotify --fullscreen --output "$out/closed.png"
-"$input" click 1279 241 wait 400 move 915 480 wait 200
+"$input" click 1217 241 wait 400 move 915 480 wait 200
 spectacle --background --nonotify --fullscreen --output "$out/no-tree.png"
 # Narrow the palette with the actor tree hidden. WHEN SCENE STARTS crosses
 # its new right edge by 44 px. Moving away must restore the uncovered grid.
@@ -160,10 +160,15 @@ spectacle --background --nonotify --fullscreen --output "$out/devices.png"
 "$input" click 282 241 wait 450 click 1262 652 wait 250 press 29 key 30 release 29 key 3 key 28 wait 600
 "$input" click 1082 522 wait 450
 spectacle --background --nonotify --fullscreen --output "$out/physics.png"
+# Open Project settings via the palette. Apply must commit the focused field.
+"$input" press 29 key 37 release 29 wait 400 text settings wait 250 key 28 wait 450
+"$input" click 458 490 wait 250 click 865 380 press 29 key 30 release 29 text 64 wait 250
+spectacle --background --nonotify --fullscreen --output "$out/settings.png"
+"$input" click 1148 823 wait 600
 # Type in the focused scene field, submit, and switch back to the original.
-"$input" click 1203 242 wait 450 click 1130 365 wait 450 text cave key 28 wait 850
+"$input" click 1141 242 wait 450 click 1130 365 wait 450 text cave key 28 wait 850
 spectacle --background --nonotify --fullscreen --output "$out/created-scene.png"
-"$input" click 1208 241 wait 550 click 307 196 wait 1000
+"$input" click 1150 241 wait 550 click 307 196 wait 1000
 spectacle --background --nonotify --fullscreen --output "$out/library.png"
 touch complete
 INNER
@@ -178,6 +183,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 scene = json.loads(Path("projects/Bounce/assets/scenes/Scene 1.blockscene").read_text())
+project = json.loads(Path("projects/Bounce/project.blockloom").read_text())
+if abs(project["settings"]["sound"]["master_volume"] - 0.64) > 1e-5:
+    raise SystemExit("Project settings did not save the edited master volume")
 player = next(a for a in scene["actors"] if a["name"] == "Player")
 body = next(c for c in player["components"] if c["component"] == "Body")
 if body["physics"]["gravity_scale"] != 2:

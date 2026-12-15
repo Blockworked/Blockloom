@@ -250,7 +250,16 @@ impl Editor {
                 if let Ok(choice @ (1 | 2)) = answer.await {
                     let _ = editor.update(cx, |this, cx| {
                         if !project.is_null() && this.state["project_path"] == project {
-                            this.request("close_project", json!({"discard": choice == 2}), cx);
+                            if let Some(path) = opening {
+                                this.library.opening = Some(path.clone());
+                                this.request(
+                                    "import_project",
+                                    json!({"path":path,"discard":choice == 2}),
+                                    cx,
+                                );
+                            } else {
+                                this.request("close_project", json!({"discard": choice == 2}), cx);
+                            }
                         }
                     });
                 }
@@ -261,7 +270,52 @@ impl Editor {
         }
     }
 
+    pub(super) fn import_project(&mut self, cx: &mut Context<Self>) {
+        self.pick(Pick::Import, cx);
+    }
+
+    pub(super) fn export_project(&mut self, cx: &mut Context<Self>) {
+        let project = self.state["project_path"].clone();
+        let folder = std::path::Path::new(
+            self.state["default_project_location"]
+                .as_str()
+                .unwrap_or("."),
+        );
+        let name = blockloom_core::project::folder_name(
+            self.state["project"]["name"].as_str().unwrap_or("Project"),
+        );
+        let picker = cx.prompt_for_new_path(folder, Some(&format!("{name}.blockloom")));
+        cx.spawn(async move |editor, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = editor.update(cx, |this, cx| {
+                if project != this.state["project_path"] {
+                    return;
+                }
+                match result {
+                    Ok(Some(path))
+                        if path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("blockloom")) =>
+                    {
+                        this.request("export_project", json!({"path":path}), cx);
+                    }
+                    Ok(Some(_)) => {
+                        this.error = Some("Choose a file name ending in .blockloom.".into())
+                    }
+                    Ok(None) => return,
+                    Err(e) => this.error = Some(format!("Couldn't choose an export file: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let project = self.state["project_path"].clone();
         let files = matches!(pick, Pick::Import);
         let prompt = match pick {
             Pick::Open => "Open project",
@@ -281,7 +335,7 @@ impl Editor {
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
             let _ = editor.update(cx, |this, cx| {
-                if !this.state["project"].is_null() {
+                if project != this.state["project_path"] {
                     return;
                 }
                 let path = match result {

@@ -174,6 +174,7 @@ impl Editor {
                 self.focus.focus(window, cx);
             }
         } else {
+            self.close_problems();
             self.run_log = None;
             let panel = cx.new(|cx| Profiler::new(self.kit.clone(), &self.state, window, cx));
             cx.subscribe_in(

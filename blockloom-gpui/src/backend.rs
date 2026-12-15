@@ -14,6 +14,7 @@ pub struct Reply {
     pub error: Option<String>,
     pub device: Option<crate::devices::Reply>,
     pub build: Option<crate::build_game::Reply>,
+    pub problems: Option<(u64, Result<Value, String>)>,
 }
 
 // Keep fragments on the command worker so a cut finishes before the next actor selection.
@@ -24,6 +25,22 @@ pub(crate) fn dispatch(
     mut args: Value,
 ) -> Result<(), String> {
     match name {
+        _ if args.get("_diagnostic").is_some() => {
+            let label = args["_diagnostic"].as_str().unwrap_or(name);
+            let (kind, answer) = match backend.dispatch(name, json!({})) {
+                Ok(v) => ("info", v.to_string()),
+                Err(e) => ("error", e),
+            };
+            let mut text: String = answer.chars().take(2000).collect();
+            if text.len() != answer.len() {
+                text.push('…');
+            }
+            backend.dispatch(
+                "push_log",
+                json!({"kind":kind, "text":format!("{label}: {text}")}),
+            )?;
+        }
+        "import_project_icon" => crate::project_settings::import_icon(backend, args)?,
         "edit_interface" => crate::interface::dispatch(backend, args)?,
         "show_game" => {
             backend.dispatch("set_preview_headless", json!({"headless":true}))?;
@@ -47,7 +64,7 @@ pub(crate) fn dispatch(
         }
         _ => {
             backend.dispatch(name, args)?;
-            if name == "close_project" {
+            if matches!(name, "close_project" | "import_project") {
                 *copied = None;
             }
         }
@@ -86,8 +103,17 @@ pub fn start(
     let (send, replies) = async_channel::unbounded();
     let worker = std::thread::spawn(move || {
         let (publish, incoming) = mpsc::channel();
+        // Hidden profilers should not enqueue or decode status snapshots.
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let metrics = Arc::new(AtomicBool::new(false));
+        let subscribed = metrics.clone();
         let handle = AppHandle::new(move |event| {
-            if matches!(event, Event::State(_) | Event::Log(_)) {
+            if matches!(event, Event::State(_) | Event::Log(_))
+                || (matches!(event, Event::Status(_)) && subscribed.load(Ordering::Relaxed))
+            {
                 let _ = publish.send(event);
             }
         })
@@ -101,6 +127,7 @@ pub fn start(
         let mut can_paste = false;
         let mut device = None;
         let mut build = None;
+        let mut problems = None;
         // Target discovery invokes external compilers. Keep edits and quit responsive
         // if the dialog closes before a toolchain probe finishes. Only the newest
         // still-open dialog can use the result of a queued scan.
@@ -145,6 +172,7 @@ pub fn start(
             for event in incoming.try_iter() {
                 let decoded = match event {
                     Event::State(json) => serde_json::from_str(&json),
+                    Event::Status(json) => serde_json::from_str(&json).map(Message::Status),
                     Event::Log(json) => serde_json::from_str(&json).map(Message::Log),
                     _ => continue,
                 };
@@ -164,6 +192,7 @@ pub fn start(
                 || can_paste != copied.is_some()
                 || error.is_some()
                 || device.is_some()
+                || problems.is_some()
                 || build.is_some()
             {
                 can_paste = copied.is_some();
@@ -175,6 +204,7 @@ pub fn start(
                     error: error.take(),
                     device: device.take(),
                     build: build.take(),
+                    problems: problems.take(),
                 });
             }
             if last_sync.elapsed() >= Duration::from_secs(3) {
@@ -183,6 +213,13 @@ pub fn start(
             }
             match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(("read_problems", token)) => {
+                    problems = Some((
+                        token.as_u64().unwrap_or_default(),
+                        backend.dispatch("problems", json!({})),
+                    ));
+                }
+                Ok(("watch_render_metrics", on)) => metrics.store(on == true, Ordering::Relaxed),
                 Ok((name, mut args)) if args.get("_build").is_some() => {
                     let token = args
                         .as_object_mut()
@@ -479,6 +516,28 @@ mod tests {
             .unwrap();
         assert_eq!(ball["name"], "Player ball");
         assert_eq!(ball["strands"][0]["y"], 456);
+
+        // Importing from the editor switches projects without a separate close.
+        // A failed import must keep both the current document and its clipboard.
+        let archive = json!({"path":root.join("Test.blockloom")});
+        let mut copied = Some(json!({"source":actor}));
+        let mut send = |name| super::dispatch(&backend, &mut copied, name, archive.clone());
+        assert!(send("import_project").is_err());
+        send("export_project").unwrap();
+        assert!(copied.is_some());
+        super::dispatch(&backend, &mut copied, "import_project", archive).unwrap();
+        assert!(copied.is_none());
+        let imported: Value = serde_json::from_str(&backend.frontend_state().unwrap()).unwrap();
+        assert_ne!(
+            imported["full"]["project_path"],
+            reopened["full"]["project_path"]
+        );
+        assert!(
+            imported["full"]["project"]["actors"]
+                .as_array()
+                .unwrap()
+                .contains(ball)
+        );
         backend.shutdown();
     }
 }

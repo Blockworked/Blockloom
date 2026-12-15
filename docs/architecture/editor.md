@@ -19,6 +19,17 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
+`src/commands.rs` routes both palette choices and keyboard actions.
+`src/shortcuts.rs` resolves the editor actions against the shared keymap
+and user overrides. The palette sends a fixed set of diagnostic queries
+to the Run log. Each accepts an empty argument list. Project settings
+in `src/project_settings.rs` keep drafts in the dialog until Apply.
+
+The Run log, Problems and Profiler panels are mutually exclusive.
+`src/problems.rs` debounces checks and discards superseded replies.
+`src/profiler.rs` samples runtime status while visible and keeps a
+rolling window of 30 samples. Pausing the profiler leaves playback running.
+
 `src/build_game.rs` uses the backend's build jobs. Platform probes run on
 a separate worker because checking the toolchains can take several seconds.
 The dialog matches replies by request token and polls one job at a time.

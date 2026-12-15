@@ -56,10 +56,20 @@ tabs. Stop returns to scene editing. Close game ends the runtime.
 When a project has multiple scenes, use the arrows beside the scene
 name to change scenes while stopped.
 
-The title bar groups undo, redo, save and playback. The Run log button
-sits at the right of the tabs beside the Actors and Inspector toggles. Narrow layouts
-fold panels to keep the center usable. In Code, use the panel button
-beside the tabs to toggle the blocks.
+The title bar groups undo, redo, save and playback. Narrow layouts fold
+panels to keep the center usable. In Code, use the panel button beside
+the tabs to toggle the blocks.
+
+Open the command palette with the search button, Ctrl+K or Ctrl+Shift+P.
+Type part of an action name, use the arrow keys to select a match and
+press Enter. Search for Keyboard shortcuts to record a new binding,
+clear a shortcut or restore the default. The editor flags conflicts
+before saving a new binding.
+
+Open Project settings with Ctrl+, and search for a setting such as
+master volume or the startup scene. Apply saves the changes to the
+project and supports Undo. Use the command palette to export the
+project or Ctrl+O to import a `.blockloom` archive.
 
 Drag the right edge of the actor tree or block palette to resize it.
 Double-click the edge to restore the default width. Hover over a clipped
@@ -89,8 +99,6 @@ the palette before a drag or edited on the canvas afterward.
 
 In Data, make a variable, list or dictionary for the current actor or
 share it with every actor. Use the checkboxes to show collection cards.
-The editor reads your saved keyboard shortcuts for undo, redo, save,
-close project, Game, Code, play, stop and step.
 
 Run `node export-palette.mjs` after changing the Qt block groups, defaults
 or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
@@ -146,6 +154,13 @@ by actor or message. Click a line to read or copy the full message.
 Pause log freezes the display while the game continues. Resume log
 shows the latest output. Run tests (Ctrl+F5) opens the log and runs
 the project's tests.
+
+Problems (Ctrl+Shift+M) lists project errors and warnings. Select a
+problem to read the details, copy them or reveal the associated script
+when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
+and timing groups during playback. Filter by name and pause sampling
+to inspect the latest, average and peak values over up to 30 samples.
+Run log, Problems and Profiler share the same panel space.
 
 On Wayland and X11, the Game view fits Bevy's shared Vulkan buffers to
 the available space. The picture stays at 960 x 720 as you resize the
