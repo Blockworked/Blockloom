@@ -1,10 +1,10 @@
-//! A slot belongs to the child until Finished, then to the compositor until wl_buffer.release.
+//! A slot belongs to the child until Finished, then to the viewer until GPU use ends.
 use blockloom_protocol::frames::{FromView, FromWorld, read_frame, write_frame};
 use std::{
     io,
     os::{fd::OwnedFd, unix::net::UnixStream},
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default, Clone)]
@@ -66,6 +66,45 @@ impl Slots {
     fn release(&mut self, i: usize) {
         if self.owners.get(i) == Some(&Owner::Display) {
             self.owners[i] = Owner::Free;
+        }
+    }
+}
+
+/// A fixed-size ring for one offscreen child, paced by GPUI animation frames.
+pub struct Session {
+    sockets: mpsc::Receiver<UnixStream>,
+    pub link: Option<Link>,
+    since: Instant,
+}
+
+impl Session {
+    pub fn new(route: &Route) -> Self {
+        Self {
+            sockets: route.listen(),
+            link: None,
+            since: Instant::now(),
+        }
+    }
+
+    pub fn poll(&mut self, modifiers: &[u64], shown: bool) -> anyhow::Result<Option<Images>> {
+        if let Ok(socket) = self.sockets.try_recv() {
+            anyhow::ensure!(self.link.is_none(), "runtime replaced its frame socket");
+            let tiled = modifiers.iter().copied().filter(|&m| m != 0).collect();
+            self.link = Some(Link::start(socket, tiled)?);
+            self.since = Instant::now();
+        }
+        anyhow::ensure!(
+            shown || self.since.elapsed() < Duration::from_secs(12),
+            "no shared frame received"
+        );
+        let Some(link) = &self.link else {
+            return Ok(None);
+        };
+        link.tick();
+        match link.images.try_recv() {
+            Ok(images) => Ok(Some(images)),
+            Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("frame socket closed"),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
         }
     }
 }
@@ -211,6 +250,31 @@ mod tests {
         slots.finish(0);
         assert_eq!(slots.present(), Some(0));
         assert_eq!(slots.claim(), Some(1));
+    }
+
+    #[test]
+    fn direct_session_offers_tiled_modifiers_and_stops_before_fallback() {
+        let route = Route::default();
+        let mut session = Session::new(&route);
+        let (socket, mut child) = UnixStream::pair().unwrap();
+        child
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert!(route.offer(socket));
+        assert!(session.poll(&[0, 42], false).unwrap().is_none());
+        let receive = |s: &mut UnixStream| read_frame::<FromView>(s).unwrap().0;
+        assert!(matches!(receive(&mut child), FromView::Viewport { .. }));
+        assert!(
+            matches!(receive(&mut child), FromView::Offer { modifiers, .. } if modifiers == [42])
+        );
+        assert!(matches!(receive(&mut child), FromView::Presented));
+        session.since -= Duration::from_secs(13);
+        assert!(session.poll(&[], true).is_ok());
+        assert!(session.poll(&[], false).is_err());
+        assert!(route.offer(UnixStream::pair().unwrap().0));
+        assert!(session.poll(&[], true).is_err());
+        drop(session);
+        assert!(!route.offer(UnixStream::pair().unwrap().0));
     }
 
     #[test]

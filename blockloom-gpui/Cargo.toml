@@ -33,6 +33,10 @@ accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", r
 [target.'cfg(target_os = "linux")'.dependencies]
 blockloom-protocol = { path = "../blockloom-protocol" }
 raw-window-handle = "0.6"
+glow = "0.18"
+khronos-egl = { version = "6", features = ["dynamic"] }
+x11-dl = "2.21"
+x11rb = { version = "0.13", features = ["shape"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

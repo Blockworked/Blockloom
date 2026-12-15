@@ -53,13 +53,18 @@ Choose Game to open the current scene. Play runs the scripts. Click the
 picture to give it keyboard focus. Pause, step, resume or stop from the
 toolbar. Close game ends the runtime and returns to the block editor.
 
-On Wayland, the compositor displays Bevy's shared Vulkan buffers in the
-Game view. The view fits the 960 x 720 picture to the available space.
-When a game requests pointer lock, press Escape to release it and click
-the picture to capture it again. In the 3D editor, hold the right mouse
-button to look around. Switching windows releases capture.
+On Wayland and X11, the Game view fits Bevy's shared Vulkan buffers to
+the available space. The picture stays at 960 x 720 as you resize the
+window. On Wayland the compositor scales it. On X11 an input-transparent
+child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling
+go to the same GPUI controls on both systems.
 
-X11 and systems without compatible buffers use the MJPEG stream at up
-to 15 fps. Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Wayland
-pointer capture also works with this stream. X11 pointer capture and
-touch remain open. See the [Game view study](../docs/architecture/gpui-game-view.md).
+On Wayland, press Escape to release pointer capture and click the picture
+to capture it again. In the 3D editor, hold the right mouse button to look
+around. Switching windows releases capture. X11 pointer capture and touch
+remain open.
+
+Systems without compatible buffers use the MJPEG stream at up to 15 fps.
+Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Wayland pointer capture
+also works with this stream. See the
+[Game view study](../docs/architecture/gpui-game-view.md).

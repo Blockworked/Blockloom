@@ -52,9 +52,10 @@ impl Game {
             hint: None,
             escape_consumed: false,
             #[cfg(target_os = "linux")]
-            native: crate::native::Native::new(window, _route)
-                .map_err(|e| eprintln!("Game view: {e}"))
-                .ok(),
+            native: crate::native::Native::new(window, _route).unwrap_or_else(|e| {
+                eprintln!("Game view: {e:#}, using MJPEG");
+                None
+            }),
             requested: false,
             suspended: false,
             editing_3d: false,
@@ -89,7 +90,7 @@ impl Game {
     fn release_lock(&mut self) {
         self.suspended = true;
         #[cfg(target_os = "linux")]
-        if let Some(native) = &mut self.native {
+        if let Some(native) = self.native.as_mut().and_then(|n| n.pointer()) {
             native.unlock();
         }
     }
@@ -252,7 +253,7 @@ fn key_code(key: &str) -> Option<String> {
 impl Render for Game {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "linux")]
-        if let Some(native) = &mut self.native {
+        if let Some(native) = self.native.as_mut().and_then(|n| n.pointer()) {
             let was_locked = native.locked();
             let (lost, delta) = native.motion();
             if lost {
@@ -287,24 +288,33 @@ impl Render for Game {
                 self.hint = hint;
                 cx.emit(HintChanged);
             }
-            if native.direct() || acquiring {
+            if acquiring {
                 window.request_animation_frame();
-            }
-            if native.direct() {
-                match native.present(self.bounds.get()) {
-                    Ok(true) => self.status.clear(),
-                    Ok(false) => {}
-                    Err(e) => {
-                        eprintln!("Game view: {e}, retrying with MJPEG");
-                        native.fallback();
-                        self.status = "Starting compatibility preview…".into();
-                        let _ = self.commands.send(("close_runtime", json!({})));
-                        let _ = self.commands.send(("show_game", json!({})));
-                    }
-                }
             }
             if want && delta != (0., 0.) {
                 self.input(json!({"kind":"mouse_delta","dx":delta.0,"dy":delta.1}));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(native) = &mut self.native
+            && native.direct()
+        {
+            window.request_animation_frame();
+            match native.present(self.bounds.get(), window.scale_factor()) {
+                Ok(true) => self.status.clear(),
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("Game view: {e:#}, retrying with MJPEG");
+                    if let Some(host) = native.pointer() {
+                        host.fallback();
+                    } else {
+                        self.native = None;
+                    }
+                    self.bounds.set(Bounds::default());
+                    self.status = "Starting compatibility preview…".into();
+                    let _ = self.commands.send(("close_runtime", json!({})));
+                    let _ = self.commands.send(("show_game", json!({})));
+                }
             }
         }
         let mut view = div()
@@ -324,7 +334,12 @@ impl Render for Game {
             .on_key_down(cx.listener(|game, e: &KeyDownEvent, _, cx| {
                 #[cfg(target_os = "linux")]
                 if e.keystroke.key == "escape"
-                    && (game.escape_consumed || game.native.as_ref().is_some_and(|n| n.capturing()))
+                    && (game.escape_consumed
+                        || game
+                            .native
+                            .as_mut()
+                            .and_then(|n| n.pointer())
+                            .is_some_and(|n| n.capturing()))
                 {
                     game.escape_consumed = true;
                     game.release_lock();

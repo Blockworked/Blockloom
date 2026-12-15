@@ -1,13 +1,9 @@
 //! Present shared Vulkan images in a transparent-to-input Wayland subsurface.
-use crate::ring::{Images, Link, Route};
+use crate::ring::{Images, Route, Session};
 use anyhow::{Result, ensure};
 use gpui::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use std::{
-    os::{fd::AsFd, unix::net::UnixStream},
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use std::os::fd::AsFd;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -184,9 +180,7 @@ struct Plane {
     sub: wl_subsurface::WlSubsurface,
     viewport: wp_viewport::WpViewport,
     dma: dma::ZwpLinuxDmabufV1,
-    sockets: mpsc::Receiver<UnixStream>,
-    link: Option<Link>,
-    since: Instant,
+    session: Session,
     shown: bool,
     geometry: [i32; 4],
 }
@@ -270,9 +264,7 @@ impl Native {
                 sub,
                 viewport,
                 dma: dma.clone(),
-                sockets: route.listen(),
-                link: None,
-                since: Instant::now(),
+                session: Session::new(route),
                 shown: false,
                 geometry: [0; 4],
             })
@@ -394,37 +386,16 @@ impl Native {
         let Some(p) = &mut self.plane else {
             return Ok(false);
         };
-        if let Ok(socket) = p.sockets.try_recv() {
-            ensure!(p.link.is_none(), "runtime replaced its frame socket");
-            p.link = Some(Link::start(
-                socket,
-                self.events
-                    .modifiers
-                    .iter()
-                    .copied()
-                    .filter(|&m| m != 0)
-                    .collect(),
-            )?);
-            p.since = Instant::now();
-        }
-        ensure!(
-            p.shown || p.since.elapsed() < Duration::from_secs(12),
-            "no shared frame received"
-        );
-        let Some(link) = &p.link else {
-            return Ok(false);
-        };
-        match link.images.try_recv() {
-            Ok(images) => self.import(images)?,
-            Err(mpsc::TryRecvError::Disconnected) => anyhow::bail!("frame socket closed"),
-            _ => {}
+        if let Some(images) = p.session.poll(&self.events.modifiers, p.shown)? {
+            self.import(images)?;
         }
         let p = self.plane.as_mut().unwrap();
-        let link = p.link.as_ref().unwrap();
+        let Some(link) = &p.session.link else {
+            return Ok(false);
+        };
         for i in self.events.released.drain(..) {
             link.release(i);
         }
-        link.tick();
         let [x, y, w, h] = [b.origin.x, b.origin.y, b.size.width, b.size.height]
             .map(|v| f32::from(v).round() as i32);
         if w <= 0 || h <= 0 {

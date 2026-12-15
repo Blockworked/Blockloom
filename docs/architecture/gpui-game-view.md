@@ -1,25 +1,44 @@
 # A Linux Game view in GPUI
 
 The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a
-windowless child. On Wayland, GPUI supplies the parent surface. The Game
-view creates an input-transparent subsurface on the same display and
-uses the compositor's viewport to fit a fixed 960 x 720 image. The
-compositor imports the Vulkan buffers directly. The GPUI renderer never
-downloads, decodes or uploads their pixels. Ordinary GPUI controls must
-stay outside the picture because the subsurface sits above the window.
+windowless child. Both Linux hosts use the same 960 x 720 Vulkan ring.
+The host offers tiled XB24 modifiers over the frame socket. The runtime
+sends dma-bufs via SCM_RIGHTS, using a linear copy when it cannot draw
+into a shared tiled image. The Game view takes the latest finished slot
+on each animation frame. A superseded, unused slot is free immediately.
+Pacing alone never frees a displayed slot.
 
-The host offers the compositor's XB24 modifiers over the existing Linux
-frame socket. The runtime sends a ring of dma-bufs via SCM_RIGHTS. The
-Game view presents the latest finished slot on each animation frame.
-A superseded, unattached slot can be reused immediately. An attached
-slot stays busy until Wayland sends wl_buffer.release. The pacing signal
-alone never frees a slot. The fixed viewport keeps input coordinates and
-the ring stable across window resizes.
+Both hosts fit the picture to the same logical rectangle GPUI uses for
+mouse input. Resizing leaves the runtime and ring alone. The native
+picture sits above the GPUI window, so controls must stay outside it.
+Neither host reads pixels back to the CPU.
 
-When sharing is unavailable the child captures the SDR image as MJPEG.
-A failed import or missing first frame restarts the child in this mode,
-which resets any running simulation. Set `BLOCKLOOM_GPUI_MJPEG=1` to
-select this mode at launch. The Qt host keeps its own frame exchange.
+- On Wayland an input-transparent subsurface shares GPUI's display.
+  The compositor imports the buffers and scales them with a viewport.
+  A slot stays busy until the compositor sends `wl_buffer.release`.
+- On X11 the host creates a child of GPUI's XCB window using the EGL
+  config's visual. An empty Shape input region passes input through to
+  GPUI. The child follows the fitted edges in device pixels and unmaps
+  when the view has no area. A private EGL 1.5 display and GLES 3
+  context import each dma-buf once and sample it into the window.
+  A shader flips the vertical axis, ignores alpha and scales the image.
+  The last slot stays reserved for resize and Expose events. Older slots
+  return to the runtime only after their GL fences signal. Closing Game
+  drops the socket, EGL context and surface, then the X11 connection
+  owning the child and colormap.
+
+When setup fails the child starts with an SDR MJPEG stream. A failed
+import, lost socket, failed swap or 12-second first-frame timeout
+switches to this stream by restarting the child, resetting any running
+simulation. Set `BLOCKLOOM_GPUI_MJPEG=1` to select it at launch.
+The Qt host keeps its own frame exchange.
+
+For an X11 smoke test, use a GPU-backed X server with dma-buf import
+and unset `WAYLAND_DISPLAY` for the editor. Check for
+`Game view: X11 EGL imported`, then verify the picture's colors and
+orientation. Resize while paused, test clicks near the edges and in the
+bars, then close and reopen Game. The child window should disappear on
+close. Repeat with forced MJPEG and check that no child window appears.
 
 The remaining design notes describe the initial alternatives considered at
 Blockloom `dff463fe7fad9453c0df473c84c6e8d519635` and
