@@ -19,20 +19,28 @@ inactivity and flushes pending edits when you close the project or quit.
 Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
 directory to isolate the library. Close the project in Qt before opening it.
 
+In Projects, create a game from a template, import a folder, or locate
+a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
+keys to select a match, Enter to open it, and Escape to clear the search.
+
 Drag the right edge of the actor tree or block palette to resize it.
-Double-click the edge to restore the default width. Pause over a clipped
-block to see the rest of it over the canvas.
+Double-click the edge to restore the default width. Hover over a clipped
+block to see it immediately over the canvas. Its + and × buttons work
+across the edge. The rest of the preview leaves the canvas clickable.
 
 Use Actors to hide or show the tree. Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the
 top level. The selection controls rename, duplicate or delete an actor.
+Expand the inspector to edit its transform, visibility and 2D draw layer.
 
 Select an actor, search for blocks, then drag one onto the canvas, a stack
 or a value slot. Drag a block back to the palette to remove it. Undo and
 redo apply to these edits. Right-click a block to duplicate, delete, cut,
 copy or annotate it. Paste on the canvas of any actor in the same project.
-Closing the project clears the block clipboard.
+Closing the project clears the block clipboard. Use Make a Block in
+My blocks to define a custom block. Its optional inputs can be set in
+the palette before a drag or edited on the canvas afterward.
 
 In Data, make a variable, list or dictionary for the current actor or
 share it with every actor. Use the checkboxes to show collection cards.
@@ -69,7 +77,9 @@ In the 3D editor, hold the right mouse button to look around. On X11,
 movement follows the desktop pointer speed and acceleration. Touch
 input is still missing.
 
-Systems without compatible buffers use the MJPEG stream at up to 15 fps.
+If the runtime disconnects before the first frame, the view tries a
+fresh GPU connection once. Systems without compatible buffers use
+the MJPEG stream at up to 15 fps.
 Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Pointer capture also
 works with this stream on Wayland and X11. See the
 [Game view study](../docs/architecture/gpui-game-view.md).
