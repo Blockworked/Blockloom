@@ -177,6 +177,51 @@ fn apply_undo_and_reopen_surface_terrain_and_lighting() {
     assert!(root.join("Surface").join(path).is_file());
     apply("editor.material", UnlinkMaterial, "");
     apply("editor.material", LinkMaterial, path);
+    let linked = || Sheet::new("editor.material", &state()).unwrap();
+    let mut local = linked();
+    edit(&mut local, "/material/metallic", "0.75");
+    edit(&mut local, "/material/roughness", "0.5");
+    let (cmd, args) = local.command(local.data().unwrap()).unwrap();
+    run(cmd, args);
+    let change = |op| {
+        let form = linked();
+        let page = form
+            .pages
+            .iter()
+            .position(|p| p.actions.contains(&ApplyMaterial))
+            .unwrap();
+        form.operation(page, op, form.data().unwrap()).unwrap()
+    };
+    let (name, stale) = change(ApplyMaterial);
+    let key = linked().source["source"]["overrides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|v| v == "roughness")
+        .unwrap();
+    let (cmd, args) = change(RevertField(key));
+    super::dispatch(&backend, cmd, args).unwrap();
+    assert_eq!(linked().source["material"]["roughness"], 0.25);
+    assert_eq!(linked().source["material"]["metallic"], 0.75);
+    assert!(super::dispatch(&backend, name, stale).is_err());
+    let file = || blockloom_core::material_asset::read(&root.join("Surface"), path).unwrap();
+    assert_ne!(file().metallic, 0.75);
+    let (cmd, args) = change(ApplyMaterial);
+    let before = file();
+    let mut changed = before.clone();
+    changed.roughness = 0.9;
+    blockloom_core::material_asset::write(&root.join("Surface"), path, &changed).unwrap();
+    assert!(super::dispatch(&backend, cmd, args.clone()).is_err());
+    assert_eq!(file().roughness, 0.9);
+    blockloom_core::material_asset::write(&root.join("Surface"), path, &before).unwrap();
+    super::dispatch(&backend, cmd, args).unwrap();
+    assert_eq!(file().metallic, 0.75);
+    assert!(
+        linked().source["source"]["overrides"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+
     let day = "assets/day.blocklighting";
     std::fs::write(
         root.join("Surface").join(day),
@@ -195,6 +240,38 @@ fn apply_undo_and_reopen_surface_terrain_and_lighting() {
         image::Luma([(x * 5000) as u16])
     });
     image.save(map).unwrap();
+    let original = state();
+    let bake = json!({
+        "project":original["project_path"], "scene":original["project"]["active_scene"],
+        "actor":selected, "source":"assets/map.png","strength":4.
+    });
+    let run_bake = |args| super::dispatch(&backend, "_gpui_bake_normal", args);
+    let mut stale = bake.clone();
+    stale["actor"] = "wrong".into();
+    assert!(run_bake(stale).is_err());
+    let reply = run_bake(bake).unwrap();
+    let preview = super::normals::unpack(&reply).unwrap();
+    assert_eq!(preview.width(), preview.height());
+    let saved = reply["path"].clone();
+    assert_eq!(saved, "assets/map_n.png");
+    let mut surface = Sheet::new("editor.material", &state()).unwrap();
+    edit(&mut surface, "/_tool/height_image", "assets/map.png");
+    edit(&mut surface, "/_tool/bump", "unfinished");
+    assert_eq!(surface.data().unwrap(), surface.source);
+    edit(
+        &mut surface,
+        "/material/normal_texture",
+        saved.as_str().unwrap(),
+    );
+    let (cmd, args) = surface.command(surface.data().unwrap()).unwrap();
+    run(cmd, args);
+    run("undo", json!({}));
+    assert_ne!(
+        Sheet::new("editor.material", &state()).unwrap().source["material"]["normal_texture"],
+        saved
+    );
+    assert!(root.join("Surface/assets/map_n.png").is_file());
+    run("redo", json!({}));
     apply("editor.terrain", Import, "assets/map.png");
     assert!(!terrain()["heights"].as_str().unwrap().is_empty());
     apply("editor.terrain", Thermal, "");
@@ -210,6 +287,10 @@ fn apply_undo_and_reopen_surface_terrain_and_lighting() {
     assert_eq!(
         Sheet::new("editor.material", &reopened).unwrap().source["material"]["roughness"],
         0.25
+    );
+    assert_eq!(
+        Sheet::new("editor.material", &reopened).unwrap().source["material"]["normal_texture"],
+        saved
     );
     assert_eq!(
         reopened["project"]["world"]["lighting"]["illuminance"],

@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 #[derive(Copy, Clone, PartialEq)]
 pub(super) enum Operation {
     SaveMaterial,
+    ApplyMaterial,
+    RevertField(usize),
     LinkMaterial,
     RevertMaterial,
     UnlinkMaterial,
@@ -24,6 +26,8 @@ impl Operation {
     pub fn label(self) -> &'static str {
         match self {
             SaveMaterial => "Save as new asset",
+            ApplyMaterial => "Apply to asset",
+            RevertField(_) => "Revert",
             LinkMaterial => "Use material",
             RevertMaterial => "Revert all overrides",
             UnlinkMaterial => "Unlink",
@@ -38,7 +42,8 @@ impl Operation {
 }
 
 pub(super) fn defaults(data: &mut Value) {
-    data["_tool"] = json!({"path":"","strength":0.3,"iterations":20,"talus":35.});
+    data["_tool"] =
+        json!({"path":"","strength":0.3,"iterations":20,"talus":35.,"height_image":"","bump":4.});
 }
 
 pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut Vec<Page>) {
@@ -50,7 +55,13 @@ pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut 
                 .unwrap_or_default();
             let mut buttons = vec![LinkMaterial, SaveMaterial];
             let note = if data["source"].is_object() {
-                buttons.extend([RevertMaterial, UnlinkMaterial]);
+                if data["source"]["overrides"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    buttons.extend([ApplyMaterial, RevertMaterial]);
+                }
+                buttons.push(UnlinkMaterial);
                 format!(
                     "Linked to {path}. Revert removes this actor’s overrides. Unlink keeps its current appearance."
                 )
@@ -113,7 +124,12 @@ pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut 
 impl Sheet {
     pub fn operation(&self, page: usize, op: Operation, data: Value) -> Result<Command, String> {
         let section = &self.pages[page];
-        if !section.actions.contains(&op) {
+        let required = if matches!(op, RevertField(_)) {
+            RevertMaterial
+        } else {
+            op
+        };
+        if !section.actions.contains(&required) {
             return Err("Reopen this section and try again.".into());
         }
         if data != self.source {
@@ -146,7 +162,25 @@ impl Sheet {
         Ok(match op {
             SaveMaterial => ("create_material_asset", target),
             LinkMaterial => ("assign_material", json!({"actorId":actor,"path":path})),
-            RevertMaterial => ("revert_material", target),
+            ApplyMaterial | RevertField(_) | RevertMaterial => {
+                let key = if let RevertField(i) = op {
+                    Some(
+                        data["source"]["overrides"][i]
+                            .as_str()
+                            .filter(|p| !p.is_empty())
+                            .ok_or("Reopen Material to refresh the overrides.")?,
+                    )
+                } else {
+                    None
+                };
+                (
+                    super::linked::COMMAND,
+                    json!({
+                        "actorId":actor, "scene":self.scene, "project":self.project_path,
+                        "before":data, "apply":op == ApplyMaterial, "path":key
+                    }),
+                )
+            }
             UnlinkMaterial => ("unlink_material", target),
             LinkLighting | UnlinkLighting => (
                 "set_scene_lighting_asset",

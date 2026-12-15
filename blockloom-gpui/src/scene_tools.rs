@@ -1,9 +1,11 @@
 //! Native actor and scene tools share draft handling and a single undo boundary.
+mod authoring;
 mod graph;
-pub(crate) use graph::storage::dispatch;
 mod lighting;
+mod linked;
 mod material;
 mod model;
+mod normals;
 mod operations;
 mod terrain;
 #[cfg(test)]
@@ -27,8 +29,21 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+pub(crate) fn dispatch(
+    backend: &blockloom_app::Backend,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    match name {
+        linked::COMMAND => linked::dispatch(backend, args),
+        normals::BAKE => normals::dispatch(backend, args),
+        _ => graph::storage::dispatch(backend, name, args),
+    }
+}
+
 enum Action {
     Close,
+    Bake,
     Submit(Option<Operation>),
 }
 
@@ -37,6 +52,7 @@ pub(super) struct Form {
     sheet: Sheet,
     graph: graph::Draft,
     preview: graph::Preview,
+    authoring: authoring::Tools,
     width: f64,
     folder: std::path::PathBuf,
     page: usize,
@@ -87,6 +103,7 @@ impl Editor {
                 sheet,
                 graph: Default::default(),
                 preview: Default::default(),
+                authoring: Default::default(),
                 width: width - 44.,
                 folder: self.state["project_path"]
                     .as_str()
@@ -116,6 +133,7 @@ impl Editor {
                 }
                 match event {
                     Action::Close => this.dismiss_dialog(window, cx),
+                    Action::Bake => form.update(cx, |form, cx| form.bake(this, cx)),
                     Action::Submit(op) => {
                         form.update(cx, |form, cx| form.submit(this, *op, window, cx))
                     }
@@ -142,9 +160,11 @@ impl Form {
         }
         self.pending = None;
         match result {
+            Ok(value) if self.authoring.baking => self.baked(value),
             Ok(_) => cx.emit(Action::Close),
             Err(e) => self.error = e,
         }
+        self.authoring.baking = false;
         cx.notify();
     }
 
@@ -198,10 +218,19 @@ impl Form {
         } else {
             self.sheet.command(data)
         };
-        let Some((cmd, mut args)) = command else {
+        let Some(command) = command else {
             cx.emit(Action::Close);
             return;
         };
+        self.send(editor, command, cx);
+    }
+
+    fn send(
+        &mut self,
+        editor: &Editor,
+        (cmd, mut args): crate::backend::Command,
+        cx: &mut Context<Self>,
+    ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         args["_scene_tool"] = token.into();
@@ -247,6 +276,11 @@ impl Form {
                     Ok(relative) => {
                         let text = relative.to_string_lossy().replace('\\', "/");
                         this.sheet.drafts[page][index] = text.clone();
+                        this.authoring.changed(
+                            &this.sheet.pages[page].fields[index].path,
+                            &text,
+                            cx,
+                        );
                         if page == this.page {
                             this.controls[index].update(cx, |v, cx| v.set_text(&text, cx));
                         }
@@ -267,6 +301,7 @@ impl Form {
         if self.busy() {
             return;
         }
+        self.begin_authoring(page, window, cx);
         self.page = page;
         self.controls.clear();
         self.error.clear();
@@ -336,6 +371,8 @@ impl Form {
                     },
                     _ => return,
                 };
+                this.authoring
+                    .changed(&this.sheet.pages[page].fields[i].path, &value, cx);
                 this.sheet.drafts[page][i] = value;
                 this.error.clear();
                 cx.notify();
@@ -430,6 +467,7 @@ impl Render for Form {
                             .child(input.clone())
                             .when(matches!(p.kind, Kind::Color), |v| {
                                 let color = model::swatch(&self.sheet.drafts[self.page][i]);
+                                let accent = kit.c("accent");
                                 v.child(
                                     div()
                                         .flex_none()
@@ -441,7 +479,19 @@ impl Render for Form {
                                         } else {
                                             "danger"
                                         }))
-                                        .when_some(color, |d, value| d.bg(rgb(value))),
+                                        .when_some(color, |d, value| d.bg(rgb(value)))
+                                        .id(("color-swatch", i))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Choose {} color", p.label))
+                                        .tab_index(0)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.border_color(accent))
+                                        .focus_visible(move |s| s.border_color(accent))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.authoring.swatches =
+                                                (this.authoring.swatches != Some(i)).then_some(i);
+                                            cx.notify();
+                                        })),
                                 )
                             })
                             .when(matches!(p.kind, Kind::Path), |v| {
@@ -451,6 +501,18 @@ impl Render for Form {
                             }),
                     ),
             );
+            if self.authoring.swatches == Some(i) {
+                body = body.child(self.swatches(i, stack, cx));
+            }
+            if p.path == "/material/emissive_energy" {
+                body = body.child(self.glow_row(i, stack));
+            }
+        }
+        if page.name == normals::TITLE {
+            body = body.child(self.normal_panel(cx));
+        }
+        if page.name == "Shader" {
+            body = body.child(self.shader_tools(cx));
         }
         if page.name == graph::TITLE {
             body = body.child(self.graph_panel(cx));
@@ -458,12 +520,18 @@ impl Render for Form {
         if !page.actions.is_empty() {
             let mut buttons = div().flex_none().flex().flex_wrap().gap_2();
             for &op in &page.actions {
+                if op == Operation::ApplyMaterial {
+                    continue;
+                }
                 buttons =
                     buttons.child(frame::button(kit, op.label(), false).on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(Action::Submit(Some(op)))),
                     ));
             }
             body = body.child(buttons);
+            if page.actions.contains(&Operation::ApplyMaterial) {
+                body = body.child(self.material_overrides(cx));
+            }
         }
         let label = if self.graph.dirty {
             "Apply graph"
@@ -479,7 +547,11 @@ impl Render for Form {
             .gap_3()
             .text_size(px(13.))
             .when(self.busy(), |v| {
-                v.child(div().flex_1().child("Applying changes…"))
+                v.child(div().flex_1().child(if self.authoring.baking {
+                    "Baking normal map…"
+                } else {
+                    "Applying changes…"
+                }))
             })
             .when(!self.busy(), |v| {
                 v.child(div().flex_1().min_h_0().flex().child(tabs).child(body))

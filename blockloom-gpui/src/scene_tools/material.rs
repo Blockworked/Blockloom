@@ -101,6 +101,21 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
         .hint(effect_hint),
     );
     pages.push(Page::new(super::graph::TITLE, vec![]));
+    let hint = "Lighter pixels rise above darker ones. Bake saves a new PNG beside the source image, even if you cancel the material edits.";
+    pages.push(
+        Page::new(
+            super::normals::TITLE,
+            vec![
+                field("Height image", "/_tool/height_image", Path),
+                field(
+                    "Strength",
+                    "/_tool/bump",
+                    Number(0., blockloom_core::normalmap::MAX_STRENGTH),
+                ),
+            ],
+        )
+        .hint(hint),
+    );
     pages.extend(detail_pages("/material/detail", false));
     pages
 }

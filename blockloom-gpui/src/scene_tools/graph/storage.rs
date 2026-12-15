@@ -32,7 +32,7 @@ fn source(graph: &ShaderGraph) -> Result<String, String> {
     Ok(format!("{PREFIX}{metadata}\n{body}"))
 }
 
-pub(crate) fn load(project: &Path, path: &str) -> Result<ShaderGraph, String> {
+pub(crate) fn read_shader(project: &Path, path: &str) -> Result<String, String> {
     if !path.ends_with(".wesl") || assets::normalize(path).as_deref() != Some(path) {
         return Err("Choose a project-relative .wesl file.".into());
     }
@@ -46,8 +46,13 @@ pub(crate) fn load(project: &Path, path: &str) -> Result<ShaderGraph, String> {
         .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut contents))
         .map_err(|e| format!("Could not read {path}: {e}"))?;
     if contents.len() as u64 > MAX_BYTES {
-        return Err("This shader is too large for the graph editor.".into());
+        return Err("Choose a shader file up to 128 KiB.".into());
     }
+    Ok(contents)
+}
+
+pub(crate) fn load(project: &Path, path: &str) -> Result<ShaderGraph, String> {
+    let contents = read_shader(project, path)?;
     let metadata = contents
         .strip_prefix(PREFIX)
         .and_then(|s| s.split_once('\n'))

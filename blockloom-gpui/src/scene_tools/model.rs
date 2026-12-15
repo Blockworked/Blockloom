@@ -142,6 +142,7 @@ pub(super) struct Sheet {
     pub target: &'static str,
     pub original: Option<Value>,
     pub scene: Value,
+    pub project_path: Value,
     pub look: Option<blockloom_core::scene::Visual>,
     pub three_d: bool,
 }
@@ -213,6 +214,7 @@ impl Sheet {
             target,
             original,
             scene: project["active_scene"].clone(),
+            project_path: state["project_path"].clone(),
             three_d: three,
             look: if target == "Material" {
                 selected_actor(state)
@@ -226,7 +228,12 @@ impl Sheet {
 
     pub fn check(&self, state: &Value) -> Result<(), String> {
         let project = &state["project"];
-        if project.is_null() || self.scene != project["active_scene"] || state["running"] == true {
+        if project.is_null()
+            || self.project_path != state["project_path"]
+            || self.scene != project["active_scene"]
+            || state["running"] == true
+            || state["paused"] == true
+        {
             return Err("Stop playback and reopen this tool for the current scene.".into());
         }
         let current = if let Some(id) = &self.actor {
@@ -252,7 +259,7 @@ impl Sheet {
     pub fn data(&self) -> Result<Value, (usize, String)> {
         let mut data = self.prepared();
         for (i, page) in self.pages.iter().enumerate() {
-            if !page.actions.is_empty() {
+            if !page.actions.is_empty() || page.name == super::normals::TITLE {
                 continue;
             }
             for (field, draft) in page.fields.iter().zip(&self.drafts[i]) {
