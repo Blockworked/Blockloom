@@ -649,12 +649,14 @@ Triangle, chunk and instance counts reach the profiler as `terrain/*`.
 flat layers, 3D only. Coverage is an image's luma or tileable FBM baked from
 the layer's seed (`bake_coverage`), always at `COVERAGE_SIZE`, and `remap`
 turns it into cloud by coverage and contrast; `cloud_layers.wesl` mirrors
-`remap`, so change the two together. `paint-cloud-layer` paints strokes
-(`paint`, wrapping at the tile's edges) into `assets/clouds/layer-N.png` and
-bumps the layer's `revision`, which is how the runtime knows to reread a file
-whose path didn't change. Each stroke keeps a snapshot per revision under
-`.blockloom/cloud-paint`, and undo/redo call `restore_painted` to put the
-file back. `set cloud layer` lands in `SkyRun::cloud_layers`
+`remap`, so change the two together. The GPUI panel under
+`project_settings/clouds` calls `extend_paint` as the pointer moves.
+Apply sends the layer settings first, then one `paint_cloud_layer` per
+stroke. Each stroke wraps at the tile edges and bumps `revision` so the
+runtime reloads coverage. The first stroke picks an unused filename
+starting with `assets/clouds/layer-N.png`. The filename stays with the
+layer when its index changes. Undo and redo call `restore_painted` with
+the corresponding revision under `.blockloom/cloud-paint`. `set cloud layer` lands in `SkyRun::cloud_layers`
 (`CloudLayerOverrides`), laid over the project's layers each frame. `blockloom-runtime/src/cloud_layers.rs` loads or
 bakes every layer into one texture array when their keys change, and draws
 them in `CloudPass`: layers beyond the volumetric slab before `CloudMarch`,

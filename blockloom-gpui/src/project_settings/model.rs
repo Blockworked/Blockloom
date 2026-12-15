@@ -26,7 +26,7 @@ pub(super) struct Setting {
 }
 
 impl Setting {
-    fn new(key: &str, label: &str, kind: Kind, value: &Value) -> Self {
+    pub(super) fn new(key: &str, label: &str, kind: Kind, value: &Value) -> Self {
         let initial = match (&kind, value) {
             (Kind::Volume, _) => ((value.as_f64().unwrap_or(1.) * 100.).round() as i32).to_string(),
             (Kind::Vector, Value::Array(nums)) => {
@@ -46,7 +46,7 @@ impl Setting {
         }
     }
 
-    fn value(&self) -> Result<Value, String> {
+    pub(super) fn value(&self) -> Result<Value, String> {
         let text = self.draft.trim();
         let error = |reason: &str| format!("{}: {reason}", self.label);
         Ok(match &self.kind {
@@ -431,7 +431,10 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         let Some(name) = field["name"].as_str() else {
             continue;
         };
-        if matches!(name, "mode" | "interface" | "director" | "environment") {
+        if matches!(
+            name,
+            "mode" | "interface" | "director" | "environment" | "cloud_layers"
+        ) {
             continue;
         }
         let current = &project["world"][name];
@@ -472,6 +475,18 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         "Save a copy, edit its values and use it by name in a weather blend block.",
         vec![],
     ));
+    if project["world"]["mode"] == "ThreeD" {
+        let mut layers = Page::new(
+            "layers",
+            "Cloud layers",
+            "Paint coverage on the tile. White adds cloud. Black clears the sky.",
+            vec![],
+        );
+        layers
+            .search
+            .push_str(" brush eraser blur advect tint shadow coverage texture flow map wind");
+        pages.push(layers);
+    }
     pages.extend(world);
     let mut environment = Page::new(
         "environment",

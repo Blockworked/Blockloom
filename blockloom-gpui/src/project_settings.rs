@@ -1,5 +1,6 @@
 //! A searchable settings tree. Keep binding drafts across page changes.
 mod actions;
+mod clouds;
 mod director;
 mod environment;
 mod model;
@@ -36,6 +37,7 @@ struct Settings {
     inputs: Vec<Input>,
     actions: Result<Entity<actions::InputPage>, String>,
     environment: environment::Asset,
+    clouds: Option<Entity<clouds::Panel>>,
     director: Option<Result<Entity<director::Panel>, String>>,
     director_source: Result<blockloom_core::director::Director, String>,
     search: Input,
@@ -148,6 +150,18 @@ impl Settings {
                 })
             }),
             environment: environment::Asset::new(project),
+            clouds: (project["world"]["mode"] == "ThreeD").then(|| {
+                cx.new(|cx| {
+                    clouds::Panel::new(
+                        editor.kit.clone(),
+                        project,
+                        PathBuf::from(editor.state["project_path"].as_str().unwrap_or_default()),
+                        width - nav - 24.,
+                        window,
+                        cx,
+                    )
+                })
+            }),
             director: None,
             director_source: director::read(project),
             search,
@@ -166,6 +180,11 @@ impl Settings {
         self.inputs.clear();
         let body_width = self.width - self.nav - 24.;
         let group = self.pages[index].group;
+        if group == "layers"
+            && let Some(panel) = &self.clouds
+        {
+            panel.update(cx, |p, cx| p.activate(window, cx));
+        }
         if matches!(group, "director" | "weather") {
             if self.director.is_none() {
                 self.director = Some(self.director_source.clone().map(|data| {
@@ -298,6 +317,10 @@ impl Settings {
             let result = if group == "environment" {
                 self.environment
                     .commands(project, &self.folder, !commands.is_empty())
+            } else if group == "layers"
+                && let Some(panel) = &self.clouds
+            {
+                panel.read(cx).commands(project)
             } else if matches!(group, "director" | "weather")
                 && let Some(Ok(panel)) = &self.director
             {
@@ -315,7 +338,7 @@ impl Settings {
                 Ok(cmds)
                     if editor.state["running"] == true
                         && !cmds.is_empty()
-                        && matches!(group, "director" | "weather" | "environment") =>
+                        && matches!(group, "director" | "weather" | "environment" | "layers") =>
                 {
                     self.error = "Stop playback before editing the environment.".into();
                     cx.notify();
@@ -433,6 +456,11 @@ impl Render for Settings {
                         .mb_2()
                         .child(page.note),
                 );
+            if page.group == "layers"
+                && let Some(panel) = &self.clouds
+            {
+                body = body.child(panel.clone());
+            }
             if page.group == "environment" {
                 body = self.environment_view(body, cx);
             }

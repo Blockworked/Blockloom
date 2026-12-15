@@ -220,6 +220,15 @@ presets** lets you make an editable copy. Under **Environment asset**,
 save or link a scene look, revert local changes, update the shared asset
 or unlink. In 3D you can also bake cloud noise.
 
+In a 3D scene, open **Project settings > Cloud layers** to add up to four
+layers. Start from the seed or choose a coverage image in the project.
+Paint with **Cloud**, clear with **Eraser**, soften edges with **Blur**
+or drag with **Advect** to move coverage. Strokes wrap around tile edges.
+Radius is a percentage of tile width. **Undo stroke** removes the last
+stroke on the selected layer. **Cancel** discards the draft. **Apply**
+writes the painted PNGs under `assets/clouds` and keeps the source images
+intact. Use the editor's Undo and Redo to revisit applied strokes.
+
 Under **Material**, change the glow strength and emissive color or check
 a draft WESL shader. Play to verify engine-provided imports. In **Normal
 map**, choose a height image up to 8 MB and 16 megapixels. Preview and
