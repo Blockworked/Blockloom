@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 //! The project and installation manager has its own process and no editor backend.
 mod hub;
 
@@ -76,6 +81,10 @@ impl Render for Launcher {
 }
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--hubctl") {
+        std::process::exit(blockloom_hub_state::cli::run(&args.collect::<Vec<_>>()));
+    }
     Application::with_platform(gpui_platform::current_platform(false)).run(|cx| {
         load_fonts(cx).expect("Load Blockstitch fonts");
         cx.on_window_closed(|cx, _| {
@@ -85,7 +94,7 @@ fn main() {
         })
         .detach();
         cx.open_window(
-            frame::options("Blockloom Hub", "com.blockworked.BlockloomHub.GPUI", cx),
+            frame::options("Blockloom Hub", "blockloom-hub", cx),
             |window, cx| cx.new(|cx| Launcher::new(window, cx)),
         )
         .detach_and_log_err(cx);

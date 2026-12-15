@@ -8,6 +8,7 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub struct Reply {
+    pub activate: bool,
     pub messages: Vec<Message>,
     pub can_paste: bool,
     pub error: Option<String>,
@@ -53,6 +54,26 @@ pub(crate) fn dispatch(
     Ok(())
 }
 
+// Service the Hub on the ordered worker so an open cannot interleave with
+// a local edit. The backend checks ownership and rejects requests while busy.
+fn poll_hub(backend: &Backend) -> Result<bool, String> {
+    let mut poll = backend.dispatch("hub_poll", json!({}))?;
+    let request = poll["open"].take();
+    if request.is_null() {
+        return Ok(poll["focus"] == true);
+    }
+    let result = match request["action"].as_str() {
+        Some("open") => backend.dispatch("open_project", json!({"path":request["path"]})),
+        Some("create") => backend.dispatch("create_project", request["project"].clone()),
+        _ => Err("Unknown Hub request: update Blockloom Hub".into()),
+    };
+    backend.dispatch(
+        "hub_reply",
+        json!({"id":request["id"], "error":result.err()}),
+    )?;
+    Ok(true)
+}
+
 pub fn start(
     _route: crate::ring::Route,
 ) -> (
@@ -87,8 +108,16 @@ pub fn start(
             Ok(first) => messages.push(first),
             Err(e) => error = Some(e),
         }
+        let _ = blockloom_app::attach::serve_attach(backend.clone());
         let mut last_sync = Instant::now();
+        let mut last_poll = Instant::now();
         loop {
+            let activate = if last_poll.elapsed() >= Duration::from_millis(1500) {
+                last_poll = Instant::now();
+                poll_hub(&backend).unwrap_or(false)
+            } else {
+                false
+            };
             // The publisher emits under the backend lock. Decode here so callbacks
             // stay short and the UI never reparses the entire project after a drag.
             for event in incoming.try_iter() {
@@ -105,7 +134,8 @@ pub fn start(
             if device.is_none() {
                 device = observations.try_recv().ok();
             }
-            if !messages.is_empty()
+            if activate
+                || !messages.is_empty()
                 || can_paste != copied.is_some()
                 || error.is_some()
                 || device.is_some()
@@ -113,6 +143,7 @@ pub fn start(
                 can_paste = copied.is_some();
                 // Drain edits queued before quit even if the window has already closed.
                 let _ = send.send_blocking(Reply {
+                    activate,
                     messages: std::mem::take(&mut messages),
                     can_paste,
                     error: error.take(),
@@ -173,6 +204,89 @@ mod tests {
     use std::{env, process};
 
     #[test]
+    fn hub_presence_create_focus_and_reopen_obey_the_project_lock() {
+        use blockloom_core::hub;
+        use std::fs;
+
+        const CHILD: &str = "BLOCKLOOM_HUB_EDITOR_TEST";
+        if env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let status = process::Command::new(env::current_exe().unwrap())
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .env("BLOCKLOOM_DATA_DIR", dir.path().join("data"))
+                .env(hub::INSTALLATION_ENV, "release-1.2.3")
+                .env(CHILD, "1")
+                .args([
+                    "--exact",
+                    "backend::tests::hub_presence_create_focus_and_reopen_obey_the_project_lock",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(dir.path().join("projects/Orbit/project.blockloom").exists());
+            return;
+        }
+        let root = env::current_dir().unwrap();
+        let dir = hub::editors_dir();
+        assert_eq!(dir, root.join("data/blockloom/editors"));
+        let backend = Backend::start(AppHandle::new(|_| {}));
+        let pid = process::id();
+        let presence = hub::presence_path(&dir, pid);
+        assert!(!poll_hub(&backend).unwrap());
+        let info: hub::Presence = serde_json::from_slice(&fs::read(&presence).unwrap()).unwrap();
+        assert_eq!(info.installation.as_deref(), Some("release-1.2.3"));
+        assert_eq!(info.project, None);
+
+        let request = |id: &str, mut args: Value, activate: bool| {
+            args["schema"] = 1.into();
+            args["id"] = id.into();
+            args["requested_at"] = blockloom_core::sync::now_secs().into();
+            hub::write_file_atomic(&hub::request_path(&dir, pid), &args.to_string()).unwrap();
+            assert_eq!(poll_hub(&backend).unwrap(), activate);
+            let answer: hub::Reply =
+                serde_json::from_slice(&fs::read(hub::reply_path(&dir, pid)).unwrap()).unwrap();
+            assert_eq!(answer.id, id);
+            answer
+        };
+        let path = root.join("projects/Orbit");
+        let create = request(
+            "1",
+            json!({"action":"create","project":{
+                "name":"Orbit", "mode":"ThreeD", "location":root.join("projects")
+            }}),
+            true,
+        );
+        assert!(create.ok, "{:?}", create.error);
+        assert_eq!(
+            hub::bound_installation(&path).as_deref(),
+            Some("release-1.2.3")
+        );
+        let busy = request("2", json!({"action":"open","path":path}), false);
+        assert!(!busy.ok);
+        let info: hub::Presence = serde_json::from_slice(&fs::read(&presence).unwrap()).unwrap();
+        assert_eq!(info.project.as_deref(), path.to_str());
+        let focus = path.join(".blockloom/focus.json");
+        fs::write(
+            &focus,
+            json!({"requested_at":blockloom_core::sync::now_secs(),"pid":pid}).to_string(),
+        )
+        .unwrap();
+        assert!(poll_hub(&backend).unwrap());
+        assert!(!focus.exists());
+        backend.dispatch("close_project", json!({})).unwrap();
+        let invalid = request(
+            "3",
+            json!({"action":"open","path":root.join("Missing")}),
+            true,
+        );
+        assert!(!invalid.ok && invalid.error.is_some());
+        assert!(request("4", json!({"action":"open","path":path}), true).ok);
+        backend.shutdown();
+        assert!(!presence.exists());
+    }
+
+    #[test]
     fn ordered_edits_survive_closing_before_the_idle_save() {
         const CHILD: &str = "BLOCKLOOM_EDIT_TEST";
         if env::var_os(CHILD).is_none() {
@@ -217,6 +331,18 @@ mod tests {
             dirty
         };
         read(&mut state);
+        #[cfg(unix)]
+        {
+            let mut client = blockloom_app::attach::AttachClient::connect().unwrap();
+            assert_eq!(
+                client.roundtrip("hub_poll", Value::Null).unwrap()["ok"],
+                false
+            );
+            assert_eq!(
+                client.roundtrip("get_state", Value::Null).unwrap()["ok"],
+                true
+            );
+        }
         let dispatch = |cmd, args, state: &mut Value| {
             send.send((cmd, args)).unwrap();
             read(state)

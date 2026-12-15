@@ -1,4 +1,5 @@
 //! Standalone Hub views. Opening a project hands it to its editor.
+mod creation;
 mod operations;
 
 use crate::{Launcher, frame};
@@ -20,6 +21,7 @@ pub(super) struct Hub {
     revision: u64,
     refreshing: bool,
     search: Option<Entity<StitchControl>>,
+    creation: Option<creation::Draft>,
 }
 
 impl Hub {
@@ -122,6 +124,7 @@ impl Launcher {
                             Ok(data) => {
                                 if hub.screen != screen {
                                     hub.scroll = ScrollHandle::new();
+                                    hub.creation = None;
                                 }
                                 hub.screen = screen;
                                 hub.data = data;
@@ -173,6 +176,19 @@ impl Launcher {
         select: impl Fn(PathBuf) -> Job + Clone + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        self.pick_directory(
+            label,
+            move |this, path, cx| this.hub_run(select(path), cx),
+            cx,
+        )
+    }
+
+    fn pick_directory(
+        &self,
+        label: &'static str,
+        select: impl Fn(&mut Self, PathBuf, &mut Context<Self>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         frame::button(&self.kit, label, false).on_click(cx.listener(move |this, _, _, cx| {
             let select = select.clone();
             let origin = this.hub.screen.clone();
@@ -194,7 +210,7 @@ impl Launcher {
                     match result {
                         Ok(Some(paths)) => {
                             if let Some(path) = paths.into_iter().next() {
-                                this.hub_run(select(path), cx);
+                                select(this, path, cx);
                             }
                         }
                         Ok(None) => {}
@@ -585,7 +601,10 @@ impl Launcher {
     }
 
     pub(super) fn hub_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let projects = matches!(self.hub.screen, Screen::Projects | Screen::Project(_));
+        let projects = matches!(
+            self.hub.screen,
+            Screen::Projects | Screen::Project(_) | Screen::NewProject
+        );
         let mut header = div()
             .flex()
             .flex_none()
@@ -681,6 +700,7 @@ impl Launcher {
         }
         let body = match &self.hub.screen {
             Screen::Projects => self.hub_projects(window, cx),
+            Screen::NewProject => self.creation_form(window, cx),
             Screen::Project(path) => self.hub_project(path, cx),
             Screen::Installations => self.hub_installations(cx),
             Screen::Editor(id) => self.hub_editor(id, cx),

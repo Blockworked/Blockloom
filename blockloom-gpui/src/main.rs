@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod actor;
 mod backend;
 mod devices;
@@ -21,6 +26,7 @@ mod palette;
 mod run_log;
 mod shortcuts;
 mod sidebar;
+mod startup;
 mod stream;
 mod updates;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
@@ -30,7 +36,8 @@ use blockstitch_gpui::{editor::StitchEditor, palette::StitchPalette};
 use blockstitch_gpui::{FONT_FAMILY, controls::Kit, load_fonts};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{path::Path, rc::Rc, sync::mpsc::Sender};
+use startup::Startup;
+use std::{rc::Rc, sync::mpsc::Sender};
 
 struct CursorPlatform(Rc<dyn Platform>);
 impl Global for CursorPlatform {}
@@ -86,13 +93,15 @@ impl Editor {
             }
         })
         .detach();
-        let mut args = std::env::args_os().skip(1);
-        let arg = args.next();
-        let mut create = arg.as_deref() == Some(std::ffi::OsStr::new("--new-project"));
+        let startup = startup::parse(std::env::args_os().skip(1));
+        let mut create = matches!(startup, Startup::NewForm);
         cx.spawn_in(window, async move |editor, cx| {
             while let Ok(reply) = replies.recv().await {
                 if editor
                     .update_in(cx, |this, window, cx| {
+                        if reply.activate {
+                            window.activate_window();
+                        }
                         let on_dashboard = this.state["project"].is_null();
                         let mut refresh =
                             reply.error.is_some() || this.can_paste != reply.can_paste;
@@ -174,14 +183,10 @@ impl Editor {
             state: Value::Null,
             error: None,
         };
-        if let Some(arg) = arg {
-            if arg == "--project" {
-                if let Some(path) = args.next() {
-                    editor.open_folder(Path::new(&path), cx);
-                }
-            } else if !arg.to_string_lossy().starts_with("--") {
-                editor.open_folder(Path::new(&arg), cx);
-            }
+        match startup {
+            Startup::Open(path) => editor.open_folder(&path, cx),
+            Startup::Create(args) => editor.request("create_project", args, cx),
+            Startup::NewForm | Startup::Library => {}
         }
         editor
     }
@@ -627,6 +632,7 @@ impl Render for Editor {
 }
 
 fn main() {
+    blockloom_core::crash::install("editor");
     let platform = gpui_platform::current_platform(false);
     Application::with_platform(platform.clone()).run(move |cx| {
         cx.set_global(CursorPlatform(platform));
@@ -638,7 +644,7 @@ fn main() {
         })
         .detach();
         cx.open_window(
-            frame::options("Blockloom", "com.blockworked.Blockloom.GPUI", cx),
+            frame::options("Blockloom", "com.blockworked.Blockloom", cx),
             |window, cx| cx.new(|cx| Editor::new(window, cx)),
         )
         .detach_and_log_err(cx);

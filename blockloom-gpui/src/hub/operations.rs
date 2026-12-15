@@ -1,12 +1,13 @@
 //! Hub transactions run off the UI thread. Reload from disk after each change.
 use blockloom_hub_state::{Hub as Store, Result};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub(super) enum Screen {
     #[default]
     Projects,
+    NewProject,
     Project(PathBuf),
     Installations,
     Editor(String),
@@ -17,6 +18,10 @@ impl Screen {
     pub fn load(&self, store: &Store) -> Result<Value> {
         Ok(match self {
             Self::Projects => json!(store.projects()?),
+            Self::NewProject => json!({
+                "editors": store.installations()?,
+                "default": store.default_installation()?,
+            }),
             Self::Project(path) => json!({
                 "project": store.project(path)?,
                 "active": store.project_owner(path).is_some(),
@@ -54,6 +59,13 @@ pub(super) enum Job {
     Forget(PathBuf),
     Relocate(PathBuf, PathBuf),
     New,
+    Create {
+        name: String,
+        location: String,
+        mode: &'static str,
+        sample: Option<&'static str>,
+        installation: String,
+    },
     Open(PathBuf),
     Bind(PathBuf, String),
     Backup(PathBuf),
@@ -78,6 +90,7 @@ impl Job {
             Self::Backup(_) => "Backing up project…",
             Self::Restore(..) => "Saving a backup and restoring the project…",
             Self::Remember(_) | Self::Forget(_) | Self::Relocate(..) => "Updating projects…",
+            Self::Create { .. } => "Creating project…",
             Self::New | Self::Open(_) | Self::Launch(_) | Self::Focus(_) => "Opening editor…",
             Self::Register(_) => "Adding repository…",
             Self::Import(_) | Self::InstallBuild(..) => "Installing editor…",
@@ -105,13 +118,41 @@ impl Job {
                 (Projects, "Project folder updated.")
             }
             Self::New => {
-                start_editor(None)?;
-                (Projects, "")
+                if store.default_installation()?.is_some() {
+                    (NewProject, "")
+                } else {
+                    start_editor(None)?;
+                    (Projects, "")
+                }
+            }
+            Self::Create {
+                name,
+                location,
+                mode,
+                sample,
+                installation,
+            } => {
+                let location = location.trim();
+                let result = store.new_project(
+                    name.trim(),
+                    Some(&installation),
+                    (!location.is_empty()).then_some(location),
+                    mode,
+                    sample,
+                )?;
+                (
+                    Projects,
+                    if result["opened"] == true {
+                        ""
+                    } else {
+                        "The editor is still creating the project."
+                    },
+                )
             }
             Self::Open(path) => {
                 // The editor may have released its lock since the last list update.
                 if store.project_active(&path) {
-                    store.focus(&path)?;
+                    return Ok((Projects, focus_editor(store, &path)?));
                 } else if store.project(&path)?["installation"].is_string()
                     || store.default_installation()?.is_some()
                 {
@@ -145,8 +186,8 @@ impl Job {
                 (Project(path), "Sent the project to its editor.")
             }
             Self::Focus(path) => {
-                store.focus(&path)?;
-                (Project(path), "Switched to the running editor.")
+                let notice = focus_editor(store, &path)?;
+                (Project(path), notice)
             }
             Self::Import(path) => {
                 store.install(&path, &[], false)?;
@@ -196,11 +237,39 @@ impl Job {
     }
 }
 
-// Unbound projects can use the preview built beside this launcher. Never
-// search PATH or the working directory for a project-provided executable.
-fn start_editor(project: Option<&std::path::Path>) -> Result<()> {
-    let exe = std::env::current_exe()?
-        .with_file_name(format!("blockloom-gpui{}", std::env::consts::EXE_SUFFIX));
+fn focus_editor(store: &Store, path: &Path) -> Result<&'static str> {
+    if store.focus(path)?["acknowledged"] == true {
+        Ok("")
+    } else {
+        Ok("The editor didn’t respond. Switch to its window to check the project.")
+    }
+}
+
+// Only launch a sibling build or the editor in the matching install layout.
+// Never search PATH or the project directory for the executable.
+fn editor_path(launcher: &Path) -> Option<PathBuf> {
+    use blockloom_hub_state::installs::{editor_name, exe};
+    let dir = launcher.parent()?;
+    let sibling = if launcher.file_stem()? == "blockloom-hub-gpui" {
+        dir.join(exe("blockloom-gpui"))
+    } else {
+        dir.join(editor_name())
+    };
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    let editor_dir = match dir.file_name()?.to_str()? {
+        "Blockloom Hub" => "Blockloom",
+        "blockloom-hub" => "blockloom",
+        _ => return None,
+    };
+    let installed = dir.parent()?.join(editor_dir).join(editor_name());
+    installed.is_file().then_some(installed)
+}
+
+fn start_editor(project: Option<&Path>) -> Result<()> {
+    let exe = editor_path(&std::env::current_exe()?)
+        .ok_or("No editor found: install Blockloom on the Installations tab")?;
     let mut command = std::process::Command::new(&exe);
     match project {
         Some(folder) => {
@@ -223,6 +292,27 @@ fn start_editor(project: Option<&std::path::Path>) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn editor_lookup_matches_the_staged_and_installed_layouts() {
+        use blockloom_hub_state::installs::exe;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (hub, editor) in [
+            ("blockloom-hub", "blockloom"),
+            ("blockloom-hub-gpui", "blockloom-gpui"),
+            ("blockloom-hub/blockloom-hub", "blockloom/blockloom"),
+            ("Blockloom Hub/blockloom-hub", "Blockloom/blockloom"),
+        ] {
+            let launcher = root.join(exe(hub));
+            let target = root.join(exe(editor));
+            assert_eq!(editor_path(&launcher), None);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(&target, "").unwrap();
+            assert_eq!(editor_path(&launcher), Some(target.clone()));
+            fs::remove_file(target).unwrap();
+        }
+    }
 
     #[test]
     fn launcher_uses_the_shared_registry_and_never_deletes_the_folder() {
@@ -281,6 +371,9 @@ mod tests {
         let manifest = json!({"id":id,"kind":"release","target":host_target(),
             "status":"ready","version":"1.2.3","tools":{"rust":{"channel":"1.100.0"}}});
         fs::write(slot.join(MANIFEST), manifest.to_string()).unwrap();
+        let (creation, _) = Job::New.execute(&store).unwrap();
+        assert_eq!(creation, Screen::NewProject);
+        assert_eq!(creation.load(&store).unwrap()["default"], id);
         let (screen, _) = Job::Bind(path, id.into()).execute(&store).unwrap();
         let data = screen.load(&store).unwrap();
         assert_eq!(data["project"]["installation"], id);
