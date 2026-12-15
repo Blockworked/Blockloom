@@ -11,6 +11,7 @@ pub struct Reply {
     pub messages: Vec<Message>,
     pub can_paste: bool,
     pub error: Option<String>,
+    pub device: Option<crate::devices::Reply>,
 }
 
 // Keep fragments on the command worker so a cut finishes before the next actor selection.
@@ -21,6 +22,7 @@ pub(crate) fn dispatch(
     mut args: Value,
 ) -> Result<(), String> {
     match name {
+        "edit_interface" => crate::interface::dispatch(backend, args)?,
         "show_game" => {
             backend.dispatch("set_preview_headless", json!({"headless":true}))?;
             backend.dispatch("set_preview_enabled", json!({"enabled":true}))?;
@@ -75,6 +77,8 @@ pub fn start(
         let mut error = None;
         let mut copied = None;
         let mut can_paste = false;
+        let mut device = None;
+        let (observed, observations) = mpsc::channel();
         let mut messages = Vec::new();
         match backend
             .frontend_state()
@@ -98,13 +102,21 @@ pub fn start(
                     Err(e) => error = Some(e.to_string()),
                 }
             }
-            if !messages.is_empty() || can_paste != copied.is_some() || error.is_some() {
+            if device.is_none() {
+                device = observations.try_recv().ok();
+            }
+            if !messages.is_empty()
+                || can_paste != copied.is_some()
+                || error.is_some()
+                || device.is_some()
+            {
                 can_paste = copied.is_some();
                 // Drain edits queued before quit even if the window has already closed.
                 let _ = send.send_blocking(Reply {
                     messages: std::mem::take(&mut messages),
                     can_paste,
                     error: error.take(),
+                    device: device.take(),
                 });
             }
             if last_sync.elapsed() >= Duration::from_secs(3) {
@@ -113,6 +125,33 @@ pub fn start(
             }
             match jobs.recv_timeout(Duration::from_millis(100)) {
                 Ok(("quit", _)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok((name, mut args)) if args.get("_devices").is_some() => {
+                    let token = args
+                        .as_object_mut()
+                        .and_then(|a| a.remove("_devices"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or_default();
+                    if name == "scan_devices" {
+                        // Slow adb probes must not hold up edits on the Code tab.
+                        let observed = observed.clone();
+                        let scan = std::thread::Builder::new()
+                            .name("device-scan".into())
+                            .spawn(move || {
+                                let _ = observed.send(crate::devices::Reply::scan(token));
+                            });
+                        if let Err(e) = scan {
+                            device = Some(crate::devices::Reply {
+                                token,
+                                result: Err(e.to_string()),
+                            });
+                        }
+                    } else {
+                        device = Some(crate::devices::Reply {
+                            token,
+                            result: backend.dispatch(name, args),
+                        });
+                    }
+                }
                 Ok((name, args)) => {
                     error = dispatch(&backend, &mut copied, name, args).err();
                 }
