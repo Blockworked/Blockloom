@@ -77,6 +77,7 @@ pub(super) struct Hierarchy {
     pub flags: Flags,
     pub focus: FocusHandle,
     pub extra: HashSet<String>,
+    pub multiple: bool,
     scroll: UniformListScrollHandle,
     filter: Entity<StitchControl>,
     query: String,
@@ -125,6 +126,7 @@ impl Hierarchy {
             flags: Flags::default(),
             focus: cx.focus_handle(),
             extra: HashSet::new(),
+            multiple: false,
             filter,
             query: String::new(),
             visible: Vec::new(),
@@ -459,8 +461,9 @@ impl Designer {
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 let m = event.modifiers();
-                this.pick_row(at, m.shift || m.control || m.platform, window, cx);
-                if event.click_count() == 2 {
+                let toggle = this.hierarchy.multiple || m.shift || m.control || m.platform;
+                this.pick_row(at, toggle, window, cx);
+                if !toggle && event.click_count() == 2 {
                     this.rename_from_tree(window, cx);
                 }
             }))
@@ -469,6 +472,48 @@ impl Designer {
     pub(super) fn hierarchy(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let hover = self.kit.c("hover");
         let count = self.hierarchy.visible.len();
+        let scene = div()
+            .id("interface-root")
+            .flex_none()
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(self.selected.is_empty(), |s| s.bg(self.kit.c("selection")))
+            .hover(move |s| s.bg(hover))
+            .child("Scene")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.select(String::new(), window, cx);
+                this.hierarchy.focus.focus(window, cx);
+            }));
+        #[cfg(target_arch = "wasm32")]
+        let scene = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(scene.flex_1())
+            .when(self.document.widgets.len() > 1, |row| {
+                let active = self.hierarchy.multiple;
+                let label = if active {
+                    "Done selecting"
+                } else {
+                    "Select multiple"
+                };
+                row.child(
+                    self.action(label)
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .when(active, |s| s.bg(self.kit.c("selection")))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.hierarchy.multiple = !this.hierarchy.multiple;
+                            this.focus.focus(window, cx);
+                            this.drag = None;
+                            this.problem = None;
+                            cx.notify();
+                        })),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -477,22 +522,7 @@ impl Designer {
             .min_h(px(105.))
             .h(relative(0.35))
             .child(self.hierarchy.filter.clone())
-            .child(
-                div()
-                    .id("interface-root")
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .when(self.selected.is_empty(), |s| s.bg(self.kit.c("selection")))
-                    .hover(move |s| s.bg(hover))
-                    .child("Scene")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.select(String::new(), window, cx);
-                        this.hierarchy.focus.focus(window, cx);
-                    })),
-            )
+            .child(scene)
             .child(
                 div()
                     .id("widget-tree")

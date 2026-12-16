@@ -892,6 +892,7 @@ dependencies = [
  "blockstitch-view",
  "gpui",
  "gpui_platform",
+ "image",
  "rapier2d",
  "rapier3d",
  "serde",

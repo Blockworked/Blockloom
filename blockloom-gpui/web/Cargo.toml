@@ -20,6 +20,7 @@ blockloom-example-palette = { path = "../../plugins/examples/palette", features 
 blockloom-voxel = { path = "../../plugins/voxel", features = ["embedded"] }
 blockloom-core = { path = "../../blockloom-core" }
 anyhow = "1"
+image = { version = "0.25", default-features = false }
 rapier2d = "=0.36.1"
 rapier3d = "=0.36.1"
 serde = { version = "1", features = ["derive"] }

@@ -301,6 +301,9 @@ impl Designer {
             Ok(doc) => {
                 self.tree = Tree::new(&doc);
                 self.document = doc;
+                if self.document.widgets.len() < 2 {
+                    self.hierarchy.multiple = false;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 self.author.sync(&self.document, cx);
                 if !self.tree.indices.contains_key(&self.selected) {
@@ -336,6 +339,7 @@ impl Designer {
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.selected = id;
+        self.hierarchy.multiple = false;
         self.hierarchy.extra.clear();
         self.reveal();
         self.drag = None;
@@ -363,6 +367,7 @@ impl Designer {
                     match edits.first() {
                         Some(UiEdit::Create { widget }) => {
                             self.selected = widget.element.id.clone();
+                            self.hierarchy.multiple = false;
                             self.hierarchy.extra.clear();
                             self.hierarchy.flags.unfold(&widget.element.parent);
                         }
@@ -374,6 +379,7 @@ impl Designer {
                         }
                         Some(UiEdit::Delete { .. }) => {
                             self.selected.clear();
+                            self.hierarchy.multiple = false;
                             self.hierarchy.extra.clear();
                         }
                         _ => {}

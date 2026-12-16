@@ -3,6 +3,8 @@
 mod panels;
 #[path = "plugins.rs"]
 pub(crate) mod plugins;
+#[path = "prefabs.rs"]
+mod prefabs;
 #[path = "scenes.rs"]
 mod scenes;
 use blockloom_core::{
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+pub(crate) const PROJECT_BYTES: usize = 8 * 1024 * 1024;
 pub type Command = (&'static str, Value);
 use wasm_bindgen::prelude::*;
 
@@ -467,6 +470,7 @@ impl Session {
             _ => {
                 let mut next = self.draft.clone();
                 next.edit(command)?;
+                prefabs::sync(&mut next.project)?;
                 next
             }
         };
@@ -475,8 +479,13 @@ impl Session {
             return Err("Draft changed in another tab: reload to continue".into());
         }
         let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
-        if name == "manage_scene" && saved.len() > 2 * 1024 * 1024 {
-            return Err("Project over 2 MiB: reduce the project size before adding a scene".into());
+        if saved.len() > PROJECT_BYTES
+            && serde_json::to_vec(&next.project)
+                .map_err(|e| e.to_string())?
+                .len()
+                > PROJECT_BYTES
+        {
+            return Err("Project over 8 MiB: remove unused assets or choose smaller files".into());
         }
         if saved != self.saved {
             write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
@@ -495,7 +504,9 @@ impl Session {
                         self.redo.clear();
                     }
                     self.undo.push_back(previous);
-                    if self.undo.len() > 40 {
+                    // Large images are shared by actors, but history owns full drafts.
+                    let limit = (80 * 1024 * 1024 / self.saved.len()).clamp(1, 40);
+                    while self.undo.len() > limit {
                         self.undo.pop_front();
                     }
                 }

@@ -15,6 +15,10 @@ pub(super) enum Property {
     Y,
     Width,
     Height,
+    Rotation,
+    Opacity,
+    OffsetX,
+    OffsetY,
     Background,
     TextColor,
     TextSize,
@@ -58,6 +62,10 @@ impl Property {
             Y => "Y",
             Width => "Width",
             Height => "Height",
+            Rotation => "Rotation",
+            Opacity => "Opacity",
+            OffsetX => "Offset X",
+            OffsetY => "Offset Y",
             Background => "Fill",
             TextColor => "Text color",
             TextSize => "Text size",
@@ -89,6 +97,10 @@ impl Property {
             Y => e.offset[1].to_string(),
             Width => e.size[0].to_string(),
             Height => e.size[1].to_string(),
+            Rotation => w.fx.rotation.to_string(),
+            Opacity => w.fx.opacity.to_string(),
+            OffsetX => w.fx.offset[0].to_string(),
+            OffsetY => w.fx.offset[1].to_string(),
             Background => paint.background.clone().unwrap_or_default(),
             TextColor => paint.text_color.clone().unwrap_or_default(),
             TextSize => paint.text_size.map(|n| n.to_string()).unwrap_or_default(),
@@ -162,6 +174,19 @@ impl Property {
                     size,
                     offset: w.element.offset,
                 });
+            }
+            Rotation | Opacity | OffsetX | OffsetY => {
+                let mut fx = w.fx;
+                let n = number()?;
+                if n.abs() > 1_000_000. {
+                    return Err("Value out of range: enter a smaller number.".into());
+                }
+                match self {
+                    Rotation => fx.rotation = n,
+                    Opacity => fx.opacity = n,
+                    _ => fx.offset[usize::from(self == OffsetY)] = n,
+                }
+                UiPropertyEdit::Fx(fx)
             }
             Background | TextColor | TextSize | Radius => {
                 let mut style = w.style.clone();
@@ -486,6 +511,17 @@ impl Designer {
         panel = panel.child(title("Style").mt_2());
         for prop in [Background, TextColor, TextSize, Radius] {
             panel = panel.child(self.field(prop, window, cx));
+        }
+        if cfg!(target_arch = "wasm32") {
+            panel = panel.child(title("Effects").mt_2());
+            for prop in [Rotation, Opacity] {
+                panel = panel.child(self.field(prop, window, cx));
+            }
+            if free {
+                for prop in [OffsetX, OffsetY] {
+                    panel = panel.child(self.field(prop, window, cx));
+                }
+            }
         }
         panel = panel
             .child(title("Broadcast").mt_2())

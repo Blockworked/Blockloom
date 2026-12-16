@@ -1,5 +1,7 @@
 //! Web entry point. Compile the native editor's adapters against a browser session.
 mod actor;
+#[path = "../web/src/audio.rs"]
+mod audio;
 #[path = "../web/src/backend.rs"]
 mod backend;
 mod dialogs;
@@ -8,9 +10,13 @@ mod edits;
 #[path = "frame_controls.rs"]
 mod frame;
 mod interface;
+#[path = "../web/src/normals.rs"]
+mod normals;
 mod palette;
 #[path = "../web/src/preview.rs"]
 mod preview;
+#[path = "../web/src/shader.rs"]
+mod shader;
 mod sidebar;
 #[path = "../web/src/studio.rs"]
 mod studio;
@@ -26,7 +32,7 @@ use blockstitch_gpui::{
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::{cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(raw_module = "./browser.js")]
@@ -462,6 +468,26 @@ thread_local! {
     static APPLICATION: RefCell<Option<ApplicationHandle>> = const { RefCell::new(None) };
 }
 
+// GPUI's SVG renderer has its own font database for rotated widget labels.
+// Supply the same bundled face as Blockstitch in its fixed sans-serif slot.
+struct SvgFonts;
+
+impl AssetSource for SvgFonts {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" {
+            Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../res/fonts/AtkinsonHyperlegibleNext-Regular.ttf"
+            ))))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
 #[wasm_bindgen(start)]
 pub fn start() -> Result<(), JsValue> {
     blockloom_core::init();
@@ -471,7 +497,8 @@ pub fn start() -> Result<(), JsValue> {
     gpui_platform::web_init();
     let session = Session::open()?;
     let actor = session.canvas()?;
-    let handle = gpui_platform::single_threaded_web().run_embedded(move |cx| {
+    let app = gpui_platform::single_threaded_web().with_assets(SvgFonts);
+    let handle = app.run_embedded(move |cx| {
         load_fonts(cx).expect("Load Blockstitch fonts");
         cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(|cx| Editor::new(session, actor, window, cx))

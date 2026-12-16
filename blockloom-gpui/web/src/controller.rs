@@ -26,6 +26,7 @@ use std::{cell::Cell, collections::BTreeMap};
 
 #[derive(Default)]
 pub(super) struct Controllers {
+    safe: blockloom_core::movers::Invulnerable,
     tick: u64,
     motors: Vec<usize>,
     jump_held: HashMap<usize, bool>,
@@ -155,6 +156,12 @@ impl Simulation {
                 {
                     carry = now - before;
                 }
+                if !MODE.is_3d()
+                    && let Some(belt) = support.components.conveyor()
+                {
+                    let [x, y] = belt.velocity(support.placement().rotation[2].to_radians());
+                    carry += vector([x, y, 0.]) * dt;
+                }
             } else {
                 self.controllers.supports.remove(&i);
             }
@@ -177,6 +184,9 @@ impl Simulation {
                 project.actors[i].components.placement_mut().rotation =
                     [0., (own_yaw + delta.clamp(-step, step)).to_degrees(), 0.];
             }
+        }
+        if !MODE.is_3d() {
+            self.controllers.strike_hazards(project, vm);
         }
         for (actor, event) in motor::take_events() {
             if vm.pending_events().len() < 128 {
@@ -222,6 +232,42 @@ impl Simulation {
                 }
             }
         }
+    }
+}
+
+impl Controllers {
+    fn strike_hazards(&mut self, project: &Project, vm: &mut Vm) {
+        sense::read(|s| {
+            for &i in &self.motors {
+                let victim = &project.actors[i];
+                let Some(state) = s.actors.get(&victim.id) else {
+                    continue;
+                };
+                // As on desktop, simultaneous hits are ordered by actor ID.
+                let Some((hazard, spec)) = state
+                    .touching
+                    .iter()
+                    .filter_map(|id| {
+                        let actor = project.actor(id)?;
+                        let spec = actor.components.hazard()?;
+                        spec.enabled.then_some((actor, spec))
+                    })
+                    .min_by(|(a, _), (b, _)| a.id.cmp(&b.id))
+                else {
+                    continue;
+                };
+                if !self.safe.strike(&victim.id, s.time, spec.invulnerability) {
+                    continue;
+                }
+                let [hx, hy, _] = hazard.placement().position;
+                let [x, y, _] = victim.placement().position;
+                let [vx, vy] = spec.throw([hx, hy], [x, y]);
+                let _ = motor::run_op(&victim.id, "push", [vx, vy, 0.]);
+                if !spec.message.is_empty() && vm.pending_events().len() < 128 {
+                    vm.fire(Event::Message(spec.message.clone()));
+                }
+            }
+        });
     }
 }
 

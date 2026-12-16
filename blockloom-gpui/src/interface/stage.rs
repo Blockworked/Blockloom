@@ -204,7 +204,11 @@ impl Designer {
         if self.hierarchy.flags.locked.contains(&id) {
             return;
         }
-        if event.modifiers.shift || event.modifiers.control || event.modifiers.platform {
+        if self.hierarchy.multiple
+            || event.modifiers.shift
+            || event.modifiers.control
+            || event.modifiers.platform
+        {
             self.focus.focus(window, cx);
             self.drag = None;
             self.toggle_selection(&id);
@@ -532,6 +536,7 @@ impl Designer {
             if self.selected == w.element.id
                 && self.tree.free(w)
                 && self.hierarchy.extra.is_empty()
+                && !self.hierarchy.multiple
                 && !self.hierarchy.flags.locked.contains(&w.element.id)
             {
                 let draft = self.drag.as_ref().and_then(|drag| match drag.change(w) {

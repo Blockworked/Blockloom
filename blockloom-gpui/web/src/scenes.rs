@@ -5,12 +5,26 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(super) enum Edit {
-    Open { id: String },
-    Create { name: String },
-    Duplicate { id: String },
-    Rename { id: String, name: String },
-    Delete { id: String },
-    Default { id: String },
+    Open {
+        id: String,
+    },
+    Create {
+        name: String,
+        mode: Option<super::Mode>,
+    },
+    Duplicate {
+        id: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+    },
+    Default {
+        id: String,
+    },
 }
 
 fn check_name(name: &str) -> Result<(), String> {
@@ -39,10 +53,10 @@ impl Draft {
         match edit {
             Edit::Open { id } => project.set_active_scene(&id)?,
             Edit::Default { id } => project.set_default_scene(&id)?,
-            Edit::Create { name } => {
+            Edit::Create { name, mode } => {
                 check_name(name.trim())?;
-                let mode = project.world.mode;
-                project.add_scene(name.trim(), None);
+                let mode = mode.unwrap_or(project.world.mode);
+                project.add_scene(name.trim(), Some(mode));
                 // A browser scene always has an actor for the block canvas.
                 let mut starter = Project::starter("", mode);
                 project.actors = std::mem::take(&mut starter.actors);
@@ -62,7 +76,26 @@ impl Draft {
                 check_name(name.trim())?;
                 project.rename_scene(&id, &name)?;
             }
-            Edit::Delete { id } => project.remove_scene(&id)?,
+            Edit::Delete { id } => {
+                project.remove_scene(&id)?;
+                // Duplicate scenes share coverage until one of them is painted.
+                let used: std::collections::HashSet<_> = project
+                    .scenes
+                    .iter()
+                    .flat_map(|s| s.world.cloud_layers.iter())
+                    .map(|layer| &layer.coverage_texture)
+                    .collect();
+                project.plugin_resources.retain_mut(|r| {
+                    if r.plugin == "com.blockworked.loom"
+                        && r.type_id == "CloudCoverage"
+                        && let Some(images) = r.payload.as_object_mut()
+                    {
+                        images.retain(|id, _| used.contains(id));
+                        return !images.is_empty();
+                    }
+                    true
+                });
+            }
         }
         // The scene switch block compares names without ASCII case distinctions.
         for (index, scene) in project.scenes.iter().enumerate() {

@@ -74,6 +74,10 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
 impl Editor {
     pub(super) fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         ROOT.with_borrow_mut(|root| *root = Some((cx.to_async(), cx.weak_entity())));
+        self.mount_actors(window, cx);
+    }
+
+    fn mount_actors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let actors = cx.new(|cx| {
             sidebar::Actors::new(
                 self.kit.clone(),
@@ -115,12 +119,20 @@ impl Editor {
             .collect();
         self.state = json!({"selected_actor":self.session.selection(),"project":{
             "id":project.id,"active_scene":project.active_scene().id,
-            "actors":items,"world":{"interface":project.world.interface}
+            "actors":items,"world":{"interface":project.world.interface,"mode":project.world.mode}
         }});
         actors.update(cx, |panel, cx| panel.sync(&self.state, true, cx));
     }
 
     pub(super) fn studio_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // Shape menus and numeric fields depend on the active scene's axes.
+        if self
+            .actors
+            .as_ref()
+            .is_some_and(|a| a.read(cx).three_d != self.session.project().world.mode.is_3d())
+        {
+            self.mount_actors(window, cx);
+        }
         let actors = self.actors.as_ref().unwrap().clone();
         let state = (
             self.session.can_undo(),

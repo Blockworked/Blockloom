@@ -4,8 +4,10 @@ use std::sync::Arc;
 use blockloom_core::{
     material::Tilemap,
     scene::Placement,
-    tilemap::{AutotileSet, LevelSense, RegionKind, TileBrush, TilemapSense, region_touching},
-    vm::{Effect, Vm},
+    tilemap::{
+        AutotileSet, LevelSense, RegionKind, RoomSense, TileBrush, TilemapSense, region_touching,
+    },
+    vm::{Effect, Event, Vm},
 };
 use rapier3d::glamx::Quat;
 use serde::Deserialize;
@@ -131,12 +133,24 @@ impl Layer {
 #[derive(Default)]
 pub(super) struct Maps {
     layers: Vec<Layer>,
+    flat: bool,
+    rooms: Vec<usize>,
+    occupants: Vec<(usize, Option<String>)>,
+    initialized: bool,
 }
 
 impl Maps {
     pub fn new(project: &Project) -> Self {
-        let mut maps = Self::default();
+        let mut maps = Self {
+            flat: !project.world.mode.is_3d(),
+            ..Self::default()
+        };
         for (index, actor) in project.actors.iter().enumerate() {
+            if actor.components.room().is_some() {
+                maps.rooms.push(index);
+            } else {
+                maps.occupants.push((index, None));
+            }
             let Some(Visual::Tilemap { tilemap }) = actor.visual() else {
                 continue;
             };
@@ -156,15 +170,54 @@ impl Maps {
             layer.place(actor.placement());
             maps.layers.push(layer);
         }
+        maps.rooms.sort_by_key(|&i| &project.actors[i].id);
+        maps.occupants.sort_by_key(|(i, _)| &project.actors[*i].id);
         maps
     }
 
-    pub fn publish(&mut self, actors: &[Actor], level: &mut LevelSense) {
+    pub fn publish(&mut self, actors: &[Actor], level: &mut LevelSense, vm: &mut Vm) {
         for layer in &mut self.layers {
             layer.place(actors[layer.index].placement());
             level.tilemaps.push(layer.sense.clone());
         }
         level.tilemaps.sort_by(|a, b| a.id.cmp(&b.id));
+        if self.rooms.is_empty() {
+            return;
+        }
+        for &index in &self.rooms {
+            let actor = &actors[index];
+            let p = actor.placement();
+            let room = actor.components.room().unwrap();
+            level.rooms.push(RoomSense {
+                id: actor.id.clone(),
+                name: actor.name.clone(),
+                bounds: room.bounds(p.position, p.scale3(), self.flat),
+            });
+        }
+        if vm.is_paused() {
+            return;
+        }
+        for (index, last) in &mut self.occupants {
+            let actor = &actors[*index];
+            let current = level.room_at(actor.placement().position);
+            if current.map(|room| &room.id) == last.as_ref() {
+                continue;
+            }
+            *last = current.map(|room| room.id.clone());
+            if self.initialized
+                && let Some(r) = current
+            {
+                let name = r.name.clone();
+                level.entered.insert(actor.id.clone(), name.clone());
+                if vm.pending_events().len() < 128 {
+                    vm.fire(Event::EnteredRoom {
+                        actor: actor.id.clone(),
+                        room: name,
+                    });
+                }
+            }
+        }
+        self.initialized = true;
     }
 
     pub fn paint(&mut self, actors: &[Actor], vm: &Vm, effect: &Effect) {

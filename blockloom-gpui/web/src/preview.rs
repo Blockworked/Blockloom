@@ -7,15 +7,19 @@ use blockloom_core::{
     input::{ActionSense, LiveInput, normalize_action},
     project::{Actor, Project, Scene},
     scene::{BodyKind, Visual},
-    sense::{self, ActorSense, Sensors},
+    sense::{self, ActorSense, Sensors, TouchSense},
     vm::{Effect, Event, Vm},
 };
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+#[path = "cloud.rs"]
+mod cloud;
 #[path = "flipbook.rs"]
 mod flipbook;
 use flipbook::Player;
+#[path = "director.rs"]
+mod director;
 #[path = "flat.rs"]
 mod flat;
 #[path = "native.rs"]
@@ -102,15 +106,20 @@ pub struct Preview {
     pending: Option<usize>,
     scene_index: usize,
     environment_changed: bool,
+    director: director::Clock,
+    cloud_layers: blockloom_core::cloud_layers::CloudLayerOverrides,
     tracing_available: bool,
     vm: Vm,
     physics: Option<physics::Simulation>,
     flat: Option<flat::Simulation>,
     maps: tilemap::Maps,
+    audio: crate::audio::Mixer,
     controllers: blockloom_core::physics::controller::ControllerState,
     rigs: skeleton::Rigs,
     motion: HashMap<String, Motion>,
     input: LiveInput,
+    touches: Vec<TouchSense>,
+    touch_started: bool,
     connected: [bool; 7],
     time: f64,
     wall: f64,
@@ -122,15 +131,14 @@ pub struct Preview {
 impl Preview {
     #[wasm_bindgen(constructor)]
     pub fn new(project: &str) -> Result<Preview, JsValue> {
-        if project.len() > 2 * 1024 * 1024 {
+        if project.len() > crate::backend::PROJECT_BYTES {
             return Err(TOO_BUSY.into());
         }
         let project: Project = serde_json::from_str(project)
             .map_err(|_| JsValue::from_str("Invalid preview project: reopen the draft"))?;
         if !(1..=16).contains(&project.scenes.len())
             || project.scenes.iter().any(|s| {
-                s.world.mode != project.world.mode
-                    || s.actors.len() > 128
+                !(1..=128).contains(&s.actors.len())
                     || s.actors
                         .iter()
                         .map(|a| a.components.colliders().count())
@@ -162,23 +170,50 @@ impl Preview {
             physics: project.world.mode.is_3d().then(Default::default),
             flat: (!project.world.mode.is_3d()).then(Default::default),
             maps: tilemap::Maps::new(&project),
+            audio: crate::audio::Mixer::new(&project),
             controllers: Default::default(),
             original: (project.scenes.len() > 1).then(|| project.active_scene().clone()),
             pending: None,
             scene_index,
             environment_changed: false,
+            director: director::Clock::new(&project.world),
+            cloud_layers: Default::default(),
             tracing_available: false,
             project,
             vm,
             motion,
             rigs,
             input: LiveInput::default(),
+            touches: Vec::new(),
+            touch_started: false,
             connected: [false; 7],
             time: 0.,
             wall: 0.,
             remainder: 0.,
             speed: 1.,
         })
+    }
+
+    // Keep presses until a fixed tick runs, including taps between rendered frames.
+    #[wasm_bindgen(js_name = setTouches)]
+    pub fn set_touches(&mut self, sample: &str) -> Result<(), JsValue> {
+        const INVALID: &str = "Invalid touch input: restart the preview";
+        if sample.len() > 2048 {
+            return Err(INVALID.into());
+        }
+        let (points, started): (Vec<TouchSense>, Option<bool>) =
+            serde_json::from_str(sample).map_err(|_| JsValue::from_str(INVALID))?;
+        if points.len() > 16
+            || points
+                .iter()
+                .any(|p| !p.position.iter().all(|v| v.is_finite()))
+        {
+            return Err(INVALID.into());
+        }
+        self.touches = points;
+        // Loss of focus cancels pending presses as well as held contacts.
+        self.touch_started = started.is_some_and(|pressed| pressed || self.touch_started);
+        Ok(())
     }
 
     // The canvas raycasts locally. Only IDs from this project can trigger a hat.
@@ -197,7 +232,8 @@ impl Preview {
 
     #[wasm_bindgen(js_name = setTracingAvailable)]
     pub fn set_tracing_available(&mut self, supported: bool) {
-        self.tracing_available = supported && self.physics.is_some();
+        // A later scene can be 3D even when the host starts with a 2D menu.
+        self.tracing_available = supported;
     }
 
     // The host retains the last environment until another block or scene changes it.
@@ -206,7 +242,23 @@ impl Preview {
             return None;
         }
         let world = &self.project.world;
-        serde_json::to_string(&(&world.post, &world.fog, &world.lighting.ray_tracing)).ok()
+        let layers: Vec<_> = world
+            .cloud_layers
+            .iter()
+            .map(|l| [l.coverage, l.opacity, l.contrast, l.altitude, l.spin])
+            .collect();
+        serde_json::to_string(&(
+            &world.post,
+            &world.fog,
+            &world.lighting.ray_tracing,
+            director::snapshot(world),
+            layers,
+        ))
+        .ok()
+    }
+
+    pub fn audio(&mut self) -> Option<String> {
+        self.audio.snapshot(&self.project)
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
@@ -385,11 +437,14 @@ impl Preview {
             wall_time: self.wall,
             paused: self.vm.is_paused(),
             keys: keys.clone(),
+            touches: self.touches.clone(),
             current_scene: self.project.active_scene().name.clone(),
             scene_names: self.project.scenes.iter().map(|s| s.name.clone()).collect(),
             ..Default::default()
         };
         if self.physics.is_some() {
+            self.director
+                .sense(&self.project.world, &mut sensors.atmosphere);
             sensors.atmosphere.ray_tracing_available = self.tracing_available;
             sensors.atmosphere.ray_tracing =
                 self.tracing_available && self.project.world.lighting.ray_tracing.enabled;
@@ -420,6 +475,9 @@ impl Preview {
                 });
             }
         }
+        if std::mem::take(&mut self.touch_started) && !sensors.paused {
+            self.vm.fire(Event::Touched);
+        }
         for key in keys.difference(&self.input.keys) {
             self.vm.fire(Event::Key(key.clone()));
         }
@@ -442,7 +500,8 @@ impl Preview {
             );
         }
         self.input = input;
-        self.maps.publish(&self.project.actors, &mut sensors.level);
+        self.maps
+            .publish(&self.project.actors, &mut sensors.level, &mut self.vm);
         for a in &self.project.actors {
             let p = a.placement();
             let state = self.motion.get_mut(&a.id).unwrap();
@@ -478,6 +537,7 @@ impl Preview {
                 },
             );
         }
+        self.audio.tick(DT, &mut sensors);
         sense::publish(sensors);
         if let Some(physics) = &mut self.physics {
             physics.joints.publish(&self.project.actors);
@@ -499,6 +559,7 @@ impl Preview {
         // Let the outgoing scene run its SceneEnded hats for one tick before the swap.
         let switch = self.pending;
         for effect in effects {
+            self.audio.apply(&effect);
             self.apply(effect);
         }
         for index in self.maps.refresh(&mut self.project.actors) {
@@ -521,14 +582,24 @@ impl Preview {
 
     fn enter_scene(&mut self, index: usize) {
         self.pending = None;
+        let previous_mode = self.project.world.mode;
         if let Some(authored) = self.original.take() {
             self.project.scenes[self.scene_index] = authored;
         }
         self.scene_index = index;
         self.environment_changed = true;
         self.project.active_scene = self.project.scenes[index].id.clone();
+        if previous_mode != self.project.world.mode {
+            // Touch coordinates belong to the previous camera and world units.
+            self.touches.clear();
+            self.touch_started = false;
+        }
         self.original = Some(self.project.active_scene().clone());
+        self.cloud_layers
+            .apply(&mut self.project.world.cloud_layers);
+        self.director = director::Clock::new(&self.project.world);
         self.vm.load_scene(&self.project);
+        self.audio.reset(&self.project);
         self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
@@ -539,6 +610,9 @@ impl Preview {
     }
 
     fn apply(&mut self, effect: Effect) {
+        if self.physics.is_some() && self.director.apply(&self.project.world, &effect) {
+            return;
+        }
         if surface::apply(&mut self.project, &effect) {
             if !matches!(
                 effect,
@@ -554,6 +628,18 @@ impl Preview {
         }
         use Effect::*;
         let id = match &effect {
+            SetCloudLayer {
+                layer,
+                property,
+                value,
+            } => {
+                if self.cloud_layers.set(*layer, *property, *value) {
+                    self.cloud_layers
+                        .apply(&mut self.project.world.cloud_layers);
+                    self.environment_changed = true;
+                }
+                return;
+            }
             PaintTile { .. } => {
                 self.maps.paint(&self.project.actors, &self.vm, &effect);
                 return;
@@ -781,6 +867,11 @@ impl Preview {
     }
 
     fn advance(&mut self, dt: f32) {
+        if self.physics.is_some() {
+            self.environment_changed |=
+                self.director
+                    .step(&mut self.project.world, &mut self.vm, dt);
+        }
         for actor in &mut self.project.actors {
             let state = self.motion.get_mut(&actor.id).unwrap();
             state.player.advance(actor, &mut self.vm, dt);
