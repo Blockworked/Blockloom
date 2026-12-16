@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 const MISSING: &str = "Missing prefab: restore the asset or unpack this actor";
-use super::PROJECT_BYTES as LIMIT;
+use super::DOCUMENT_BYTES as LIMIT;
 
 // Component ids identify a particular instance, even when its properties match.
 fn align_ids(source: &mut Actor, instance: &Actor, create: bool) {
@@ -135,7 +135,10 @@ pub fn edit_prefab(
                 rebuild(actor, &mut source)?;
                 bytes += serde_json::to_vec(actor).map_err(|e| e.to_string())?.len();
                 if bytes > LIMIT {
-                    return Err("Project over 8 MiB: reduce the number of copies".into());
+                    return Err(
+                        "Scene data exceeds 8 MiB without media. Reduce the number of copies."
+                            .into(),
+                    );
                 }
             }
         }
@@ -159,7 +162,7 @@ pub fn edit_prefab(
     sync(&mut project)?;
     let saved = serde_json::to_string(&project).map_err(|e| e.to_string())?;
     if saved.len() > LIMIT {
-        return Err("Project over 8 MiB: reduce the project size".into());
+        return Err("Scene data exceeds 8 MiB without media. Simplify the project.".into());
     }
     Ok(saved)
 }

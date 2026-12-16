@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
-pub(crate) const PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 pub type Command = (&'static str, Value);
 use wasm_bindgen::prelude::*;
 
@@ -27,7 +27,7 @@ extern "C" {
     #[wasm_bindgen(catch, js_name = readDraft)]
     fn read_draft() -> Result<Option<String>, JsValue>;
     #[wasm_bindgen(catch, js_name = writeDraft)]
-    fn write_draft(saved: &str) -> Result<(), JsValue>;
+    fn write_draft(saved: &str, action: &str, history_limit: usize) -> Result<(), JsValue>;
 }
 const STORAGE_ERROR: &str =
     "Cannot save this edit: enable site storage or free space and try again";
@@ -434,7 +434,7 @@ impl Session {
             None => {
                 let draft = Draft::starter();
                 let saved = serde_json::to_string(&draft).map_err(|e| e.to_string())?;
-                write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
+                write_draft(&saved, "init", 0).map_err(|_| STORAGE_ERROR)?;
                 (draft, saved)
             }
         };
@@ -479,16 +479,19 @@ impl Session {
             return Err("Draft changed in another tab: reload to continue".into());
         }
         let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
-        if saved.len() > PROJECT_BYTES
+        if saved.len() > DOCUMENT_BYTES
             && serde_json::to_vec(&next.project)
                 .map_err(|e| e.to_string())?
                 .len()
-                > PROJECT_BYTES
+                > DOCUMENT_BYTES
         {
-            return Err("Project over 8 MiB: remove unused assets or choose smaller files".into());
+            return Err(
+                "Scene and script data exceeds 8 MiB without media. Simplify the project.".into(),
+            );
         }
         if saved != self.saved {
-            write_draft(&saved).map_err(|_| STORAGE_ERROR)?;
+            let limit = (80 * 1024 * 1024 / saved.len()).clamp(1, 40);
+            write_draft(&saved, name, limit).map_err(|_| STORAGE_ERROR)?;
             self.saved = saved;
             let previous = std::mem::replace(&mut self.draft, next);
             match name {
@@ -504,8 +507,7 @@ impl Session {
                         self.redo.clear();
                     }
                     self.undo.push_back(previous);
-                    // Large images are shared by actors, but history owns full drafts.
-                    let limit = (80 * 1024 * 1024 / self.saved.len()).clamp(1, 40);
+                    // The host keeps immutable media outside the undo snapshots.
                     while self.undo.len() > limit {
                         self.undo.pop_front();
                     }

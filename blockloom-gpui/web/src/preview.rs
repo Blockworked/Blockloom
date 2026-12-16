@@ -131,7 +131,7 @@ pub struct Preview {
 impl Preview {
     #[wasm_bindgen(constructor)]
     pub fn new(project: &str) -> Result<Preview, JsValue> {
-        if project.len() > crate::backend::PROJECT_BYTES {
+        if project.len() > crate::backend::DOCUMENT_BYTES {
             return Err(TOO_BUSY.into());
         }
         let project: Project = serde_json::from_str(project)

@@ -50,12 +50,17 @@ impl Mixer {
                 else {
                     continue;
                 };
-                let samples = chunks
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(str::len)
-                    .sum::<usize>()
-                    / 4;
+                // Studio supplies byte counts instead of copying the PCM into the VM.
+                let samples = if chunks.first().and_then(|v| v.as_str()) == Some("media1") {
+                    chunks.get(2).and_then(|v| v.as_u64()).unwrap_or(0) as usize / 4
+                } else {
+                    chunks
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::len)
+                        .sum::<usize>()
+                        / 4
+                };
                 if !name.is_empty() && name.len() <= 256 && (1..=220500).contains(&samples) {
                     clips.insert(name.to_owned(), samples as f64 / SAMPLE_RATE);
                 }
