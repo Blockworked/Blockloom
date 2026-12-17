@@ -1046,6 +1046,15 @@ fn runner() -> Project {
         .find(|a| a.components.character_motor().is_some())
         .unwrap();
     player.name = "Runner".into();
+    // A rig that only follows the stance, so the crouch reaches the eye.
+    player.components.insert(ActorComponent::PlayerCamera {
+        player_camera: blockloom_core::player_camera::PlayerCameraSpec {
+            look: false,
+            turn_body: false,
+            collision: false,
+            ..Default::default()
+        },
+    });
     player.graph.create_variable("hops").unwrap();
     let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
     let space = |a: Slot, b: Slot| op("Join", vec![a, op("Join", vec![Slot::text("|"), b])]);

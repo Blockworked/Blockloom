@@ -121,6 +121,10 @@ struct FrameActor<'a> {
     orbit_yaw: Option<f32>,
     #[serde(rename = "lookTarget", skip_serializing_if = "Option::is_none")]
     look_target: Option<&'a str>,
+    /// How far a crouch has pulled a first-person eye down, in metres, for
+    /// a camera that follows the stance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crouch: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sprite: Option<usize>,
     #[serde(rename = "spriteClip", skip_serializing_if = "Option::is_none")]
@@ -659,8 +663,9 @@ impl Preview {
             .project
             .actors
             .iter()
-            .filter(|a| !self.gone.contains(&a.id))
-            .map(|a| {
+            .enumerate()
+            .filter(|(_, a)| !self.gone.contains(&a.id))
+            .map(|(i, a)| {
                 let motion = &self.motion[&a.id];
                 FrameActor {
                     id: &a.id,
@@ -692,6 +697,14 @@ impl Preview {
                         .filter(|c| c.enabled && c.look)
                         .map(|_| -motion.orbit_yaw.unwrap_or(a.placement().rotation[1])),
                     look_target: motion.look_target.as_deref().filter(|_| !motion.limp),
+                    crouch: a
+                        .components
+                        .player_camera()
+                        .filter(|c| c.enabled && c.eye_follows_stance)
+                        .and(a.components.character_controller())
+                        .zip(self.physics.as_ref().and_then(|p| p.controller_height(i)))
+                        .map(|(standing, live)| (standing.height - live).max(0.))
+                        .filter(|drop| *drop > 1e-4),
                     sprite: motion.player.index.map(|_| motion.player.frame),
                     sprite_clip: motion.player.index,
                     sprite_fade: motion.player.fading(a),

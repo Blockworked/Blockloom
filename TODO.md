@@ -76,8 +76,9 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       custom camera. Check the view when switching scenes.
       Exporter keeps the world camera and any valid Player camera. The
       browser turns, zooms, smooths, turns the body and pulls in from walls.
-      Still to do: gamepad look (with the camera input item below), the
-      crouch eye drop, and checking Arena's camera and the scene switch.
+      The right stick turns the view, and a first-person eye that follows
+      the stance drops with a crouch. Still to do: checking Arena's camera
+      and the scene switch.
 
 ### Models and components
 
@@ -171,8 +172,7 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       is held or dragged (a browser reports no motion for a plain hover
       over the game). The camera view, fov and pitch blocks export, and
       camera position and direction read the view the page draws, before
-      its smoothing and wall clearance. The crouch eye drop is still
-      desktop only.
+      its smoothing and wall clearance.
 - [x] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
       `ActionValue`. Test a single press, a held action and analog input.
       Progress: actions answer keys, mouse buttons, gamepad buttons and

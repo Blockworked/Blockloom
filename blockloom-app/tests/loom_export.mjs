@@ -217,6 +217,12 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       // The motor reports its jump after the step, so the hat runs on the next.
       now = say();
       assert.deepEqual(now.slice(4), ["1", "2", "0"], "one jump spent of three, off the ground");
+      // Holding crouch once landed lowers a first-person eye that follows the stance.
+      let me;
+      for (let i = 0; i < 120; i++) me = JSON.parse(vm.step(1 / 60, '["KeyC"]'))[at];
+      assert.ok(me.crouch > 0.9 && me.crouch < 1.1, "the crouch reaches the camera: " + me.crouch);
+      for (let i = 0; i < 120; i++) me = JSON.parse(vm.step(1 / 60, "[]"))[at];
+      assert.equal(me.crouch, undefined, "standing again");
     } finally {
       vm.free();
     }

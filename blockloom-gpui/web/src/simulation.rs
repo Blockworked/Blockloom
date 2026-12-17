@@ -62,6 +62,11 @@ impl Simulation {
         Some((xyz(ray.point_at(hit.time_of_impact)), xyz(hit.normal)))
     }
 
+    /// The live height of the controller at `index`, after any crouch.
+    pub(crate) fn controller_height(&self, index: usize) -> Option<f32> {
+        self.controllers.spec(index).map(|spec| spec.height)
+    }
+
     /// The actor at `index` was swapped mid-run, by a clone or a delete:
     /// its body, contacts, joints and controller start over from `actor`.
     pub(crate) fn replace(&mut self, index: usize, actor: &Actor) {
