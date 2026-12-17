@@ -296,7 +296,11 @@ impl Designer {
         match if source.is_null() {
             Ok(UiDocument::default())
         } else {
-            UiDocument::deserialize(source)
+            // The scene saves a tree; the designer edits the flat document
+            // it lowers to.
+            blockloom_core::ui_tree::UiScreen::deserialize(source)
+                .map_err(|e| e.to_string())
+                .and_then(|screen| screen.lower())
         } {
             Ok(doc) => {
                 self.tree = Tree::new(&doc);

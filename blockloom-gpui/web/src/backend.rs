@@ -136,11 +136,13 @@ impl Draft {
                 if args["source"] != to_wire(&self.project.world.interface)? {
                     return Err("Interface changed: reopen the designer".into());
                 }
-                return self
-                    .project
-                    .world
-                    .interface
-                    .apply_edit(&from_wire(args["edit"].clone())?);
+                // The scene saves a tree: the edit applies to the flat
+                // document it lowers to, then maps back onto the tree.
+                let interface = &mut self.project.world.interface;
+                let mut document = interface.lower()?;
+                document.apply_edit(&from_wire(args["edit"].clone())?)?;
+                *interface = blockloom_core::ui_tree::UiScreen::from_edit(interface, &document);
+                return Ok(());
             }
             "select_actor" | "add_actor" | "remove_actor" | "duplicate_actor" | "rename_actor"
             | "move_actor" | "add_component" | "set_property" => {

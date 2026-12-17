@@ -955,13 +955,7 @@ impl Engine {
             Event::UiChanged { id, value } => (id, UiEventKind::Change, Some(value)),
             _ => return,
         };
-        let Some(widget) = self
-            .interface
-            .widgets
-            .iter()
-            .chain(&self.project.world.interface.widgets)
-            .find(|w| &w.element.id == id)
-        else {
+        let Some(widget) = self.interface.widgets.iter().find(|w| &w.element.id == id) else {
             return;
         };
         let actions: Vec<UiDo> = widget
@@ -1050,7 +1044,7 @@ mod tests {
                 },
             },
         ];
-        engine.project.world.interface.widgets.push(slider);
+        engine.interface.widgets.push(slider);
         engine.fire(Event::UiChanged {
             id: "volume".into(),
             value: Evaluated::Number(7.0),

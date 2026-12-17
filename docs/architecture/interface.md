@@ -79,8 +79,8 @@ close. In the Game view the editor holds it on the world's behalf (see Game
 view above). The one safety net is that showing a modal while the pointer is locked
 logs a warning, since a locked hidden cursor can't press anything.
 
-UI v2 (`blockloom-core/src/ui_tree.rs`) is the tree the saved interface
-moves to: a `UiScreen` of `UiNode`s, each with a `Widget` carrying only its
+UI v2 (`blockloom-core/src/ui_tree.rs`) is the only saved interface form:
+a `UiScreen` of `UiNode`s, each with a `Widget` carrying only its
 kind's fields, a `LayoutItem` (flowing in its parent, or `Anchored` by
 anchors, pivot and position) apart from the container its widget is, and
 `Spacing` overrides over the kind's own (`kind_spacing`, which mirrors the
@@ -151,14 +151,26 @@ run, but the palette lists Screens instead of Showing and their vocabulary
 entries say so. Not yet: a script ABI verb for screens, an `is screen open?`
 reporter, and setting a screen's inputs while it runs.
 
+A scene's own interface (`World.interface`, and the `Interface` scene
+component's `screen`) is a `UiScreen` too, saved in the scene file the way
+a `.blockui` holds one. The flat form from before UI v2 no longer loads:
+`ui_tree::screen_only` refuses a scene whose interface has `widgets`, and
+`load-interface-asset` refuses such a file. `UiDocument` lives on only as
+what `lower` produces for the runtime and the designer, and as the shape
+`UiEdit`s apply to; `ui_layers::scene_interface` lowers the scene's screen
+when it composes the run's interface.
+
 The designer edits either the scene's interface or one of the screens the
 scene or game lists (the toolbar's Editing picker, `UiDesigner.target`).
-For a screen, `begin_interface_edit screen=<path>` starts from the file
-lowered (`screen-document` shows the same thing), and commit writes
-`UiScreen::from_edit` back: the edited flat document read as a tree, with
+Both start from the screen lowered (`screen-document` shows the same thing
+for a file; the GPUI designer and the web studio lower
+`world.interface` themselves), and commit writes `UiScreen::from_edit`
+back: the edited flat document read as a tree, with
 each expanded instance folded back into a reference when lowering the fold
 gives the same widgets, and the screen's inputs kept. A file edit is not a
-document change, so it has no undo step yet.
+document change, so it has no undo step yet; the scene's own screen is,
+and undoes like any scene edit. `set-interface` still takes a flat document
+and stores the tree it reads as.
 
 ## Interface editor
 

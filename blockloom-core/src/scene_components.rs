@@ -19,7 +19,7 @@ use crate::nav::NavSettings;
 use crate::scene::{Camera, DisplayOutput, Lighting, Mode, PostProcess, SpeechBubbleStyle, World};
 use crate::sky::Sky;
 use crate::sound::SoundMixer;
-use crate::ui::UiDocument;
+use crate::ui_tree::UiScreen;
 use crate::vfx::VfxSettings;
 use crate::wind::Wind;
 use blockloom_schema_derive::Schema;
@@ -111,8 +111,11 @@ pub enum SceneComponent {
     Cutscenes {
         cutscenes: Vec<crate::cinematic::Cutscene>,
     },
-    /// The screen-space interface document.
-    Interface { document: UiDocument },
+    /// The scene's own screen.
+    Interface {
+        #[schema(opaque)]
+        screen: UiScreen,
+    },
     /// The 2D lit look: ambient, its ramp and where lighting stops.
     Lighting2d {
         lighting2d: crate::light2d::Lighting2d,
@@ -254,7 +257,7 @@ impl SceneComponents {
                 cutscenes: world.cutscenes.clone(),
             },
             SceneComponent::Interface {
-                document: world.interface.clone(),
+                screen: world.interface.clone(),
             },
             SceneComponent::Lighting2d {
                 lighting2d: world.lighting2d.clone(),
@@ -345,7 +348,7 @@ impl SceneComponents {
                 SceneComponent::Surface { surface } => world.surface.clone_from(surface),
                 SceneComponent::Vfx { settings } => world.vfx.clone_from(settings),
                 SceneComponent::Cutscenes { cutscenes } => world.cutscenes.clone_from(cutscenes),
-                SceneComponent::Interface { document } => world.interface.clone_from(document),
+                SceneComponent::Interface { screen } => world.interface.clone_from(screen),
                 SceneComponent::Lighting2d { lighting2d } => {
                     world.lighting2d.clone_from(lighting2d)
                 }

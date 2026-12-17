@@ -560,7 +560,10 @@
           ]
         },
         "interface": {
-          "prefabs": {},
+          "version": 2,
+          "nodes": [],
+          "theme": "Dark",
+          "scale": "ConstantPixel",
           "reference_size": [
             960.0,
             720.0
@@ -570,13 +573,7 @@
             0.0,
             0.0,
             0.0
-          ],
-          "scale": "ConstantPixel",
-          "styles": {},
-          "stylesheets": [],
-          "theme": "Dark",
-          "version": 1,
-          "widgets": []
+          ]
         },
         "lighting": {
           "ambient_brightness": 80.0,
@@ -1282,7 +1279,10 @@
       ]
     },
     "interface": {
-      "prefabs": {},
+      "version": 2,
+      "nodes": [],
+      "theme": "Dark",
+      "scale": "ConstantPixel",
       "reference_size": [
         960.0,
         720.0
@@ -1292,13 +1292,7 @@
         0.0,
         0.0,
         0.0
-      ],
-      "scale": "ConstantPixel",
-      "styles": {},
-      "stylesheets": [],
-      "theme": "Dark",
-      "version": 1,
-      "widgets": []
+      ]
     },
     "lighting": {
       "ambient_brightness": 80.0,

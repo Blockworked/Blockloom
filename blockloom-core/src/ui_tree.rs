@@ -1,8 +1,9 @@
 //! Interface documents as a tree (UI v2). A node says how it sits in its
 //! parent (`LayoutItem`) apart from how it lays out its children (its
 //! widget's container), and each widget kind carries only its own fields.
-//! The runtime still draws a flat `UiDocument`: `UiScreen::lower` writes one,
-//! and `UiScreen::from_document` reads an old one without moving anything.
+//! This is the only saved form. The runtime and the designer still work on a
+//! flat `UiDocument`: `UiScreen::lower` makes one, and `UiScreen::from_edit`
+//! takes an edited one back into the tree.
 
 use crate::ui::{
     UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport, UiFx,
@@ -680,10 +681,23 @@ pub struct Legacy {
     pub absolute: bool,
 }
 
-// ─── Reading an old document ──────────────────────────────────────────────
+/// Reads a scene's own interface. A flat document from before UI v2 is
+/// refused rather than read as an empty screen.
+pub fn screen_only<'de, D: serde::Deserializer<'de>>(d: D) -> Result<UiScreen, D::Error> {
+    use serde::de::Error;
+    let value = serde_json::Value::deserialize(d)?;
+    if value.get("widgets").is_some() {
+        return Err(D::Error::custom(
+            "the scene's interface is in the flat format from before UI v2, which no longer loads",
+        ));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
+
+// ─── Reading an edited flat document ──────────────────────────────────────
 
 impl UiScreen {
-    /// The tree an old document describes. Every widget lands under its
+    /// The tree a flat document describes. Every widget lands under its
     /// parent in document order; one whose parent is missing becomes a root.
     pub fn from_document(doc: &UiDocument) -> Self {
         Self {

@@ -112,11 +112,17 @@ pub fn layers<'a>(world: &'a World, settings: &'a GameSettings) -> Vec<&'a UiLay
 /// The document the runtime draws for a scene. Without a folder only the
 /// scene's own interface is drawn.
 pub fn scene_interface(dir: Option<&Path>, world: &World, settings: &GameSettings) -> Composed {
+    let mut out = Composed::default();
+    let own = match world.interface.lower() {
+        Ok(document) => document,
+        Err(message) => {
+            out.errors.push(format!("the scene's interface: {message}"));
+            UiDocument::default()
+        }
+    };
     let Some(dir) = dir else {
-        return Composed {
-            document: world.interface.clone(),
-            ..Composed::default()
-        };
+        out.document = own;
+        return out;
     };
     // The game's theme goes under each document's own stylesheets.
     let themed = |doc: &UiDocument| -> UiDocument {
@@ -126,12 +132,11 @@ pub fn scene_interface(dir: Option<&Path>, world: &World, settings: &GameSetting
         }
         doc
     };
-    let mut out = Composed::default();
-    out.document = match themed(&world.interface).with_stylesheets(dir) {
+    out.document = match themed(&own).with_stylesheets(dir) {
         Ok(document) => document,
         Err(message) => {
             out.errors.push(message);
-            world.interface.clone()
+            own.clone()
         }
     };
     let screens: Vec<(&UiLayer, Result<UiDocument, String>)> = layers(world, settings)
@@ -144,7 +149,7 @@ pub fn scene_interface(dir: Option<&Path>, world: &World, settings: &GameSetting
             (layer, document)
         })
         .collect();
-    let mut first = world.interface.widgets.is_empty();
+    let mut first = own.widgets.is_empty();
     for (layer, document) in screens {
         let merged = document.and_then(|doc| {
             merge(&mut out.document, doc, first).map_err(|e| format!("{}: {e}", layer.screen))
@@ -303,7 +308,7 @@ mod tests {
         write(dir.path(), "assets/ui/hud.blockui", &menu("hud")).unwrap();
         write(dir.path(), "assets/ui/pause.blockui", &menu("pause")).unwrap();
         let mut world = World::default();
-        world.interface = menu("own").lower().unwrap();
+        world.interface = menu("own");
         world.screens = vec![
             UiLayer::new("assets/ui/hud.blockui"),
             UiLayer::new("assets/ui/missing.blockui"),
@@ -369,7 +374,7 @@ mod tests {
         write(dir.path(), "assets/ui/hud.blockui", &hud).unwrap();
 
         let mut world = World::default();
-        world.interface = menu("own").lower().unwrap();
+        world.interface = menu("own");
         let settings = GameSettings {
             style: "assets/ui/game.blockstyle".into(),
             ..GameSettings::default()

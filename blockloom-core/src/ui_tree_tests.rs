@@ -296,12 +296,9 @@ fn the_golden_projects_interfaces_round_trip() {
         let mut found = Vec::new();
         find_interfaces(&json, &mut found);
         for value in found {
-            let Ok(doc) = serde_json::from_value::<UiDocument>(value.clone()) else {
-                continue;
-            };
-            if doc.validate().is_err() {
-                continue;
-            }
+            let screen: UiScreen = serde_json::from_value(value.clone())
+                .unwrap_or_else(|e| panic!("{}: {e}", entry.display()));
+            let doc = screen.lower().expect("lowers");
             round_trip(&doc);
             seen += 1;
         }
@@ -329,7 +326,8 @@ fn find_interfaces<'a>(json: &'a serde_json::Value, out: &mut Vec<&'a serde_json
     match json {
         serde_json::Value::Object(map) => {
             for (key, value) in map {
-                if key == "interface" && value.get("widgets").is_some() {
+                // A scene's own screen, or an Interface component's.
+                if (key == "interface" || key == "screen") && value.get("nodes").is_some() {
                     out.push(value);
                 } else {
                     find_interfaces(value, out);

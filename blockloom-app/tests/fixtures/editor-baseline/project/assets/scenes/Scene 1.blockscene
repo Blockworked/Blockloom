@@ -702,12 +702,10 @@
     },
     {
       "component": "Interface",
-      "document": {
-        "version": 1,
-        "widgets": [],
+      "screen": {
+        "version": 2,
+        "nodes": [],
         "theme": "Dark",
-        "styles": {},
-        "stylesheets": [],
         "scale": "ConstantPixel",
         "reference_size": [
           960.0,
@@ -718,8 +716,7 @@
           0.0,
           0.0,
           0.0
-        ],
-        "prefabs": {}
+        ]
       }
     }
   ],

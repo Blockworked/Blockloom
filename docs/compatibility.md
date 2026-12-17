@@ -2,12 +2,15 @@
 
 What Blockloom promises from 0.1 until 1.0, and what it doesn't yet.
 
-## Projects always open
+## Projects open in later releases
 
-A project saved by any Blockloom release opens in every later one: loading
-migrates older documents forward (`project.rs`'s `migrate_*` steps, and
-`physics/migrate.rs`), so a newer editor never refuses an older project. A
-change that can't be migrated is a bug, not a policy. Opening a project in a newer
+From 1.0, a project saved by any Blockloom release opens in every later
+one: loading migrates older documents forward (`project.rs`'s `migrate_*`
+steps, and `physics/migrate.rs`), so a newer editor never refuses an older
+project, and a change that can't be migrated is a bug, not a policy. Before
+1.0 a format change may drop older saves instead: the scene's own interface
+is saved only as a UI v2 tree, and a scene or interface asset in the flat
+form from before v2 no longer opens (the error says so). Opening a project in a newer
 editor can upgrade it: once saved there, an older editor may not open it
 again, and the Dashboard says which editor a project was last saved with.
 Going backwards is not promised.
