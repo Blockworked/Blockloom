@@ -177,11 +177,13 @@ every scene). List order is execution order. A missing list means no systems,
 and `systems::validate` refuses duplicate ids, paths outside the scripts
 folder, non-Rust entries and scenes that no longer exist, each with its fix.
 
-Systems run only in the sandbox: Play and desktop exports compile every enabled
+Systems run only as wasm: Play, desktop and web exports compile every enabled
 system, in every scene, to core wasm (`wasm32-unknown-unknown` is required, and
-its absence is an error, not a fallback), and the build copies that module.
-Android and web builds, and hosted Loom publishing, refuse a project with
-enabled systems.
+its absence is an error, not a fallback), and the build copies that module. A
+desktop runs it sandboxed under wasmi; a web build puts it flat in
+`.blockloom/build/`, where the page compiles it like an actor's script, and the
+player opens it the same way. Android builds and hosted Loom publishing refuse a
+project with enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
 active scene's systems fresh after its actors' scripts, so a scene switch

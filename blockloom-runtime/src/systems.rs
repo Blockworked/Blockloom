@@ -33,6 +33,44 @@ pub trait SystemModule {
     fn is_stopped(&self) -> bool;
 }
 
+/// In a browser a system is a wasm module the page compiled, opened the way
+/// an actor's script is.
+#[cfg(target_arch = "wasm32")]
+impl SystemModule for crate::script::LoadedScript {
+    fn start(&self, owner: &str, asked: &mut Asked) {
+        crate::script::LoadedScript::start(self, owner, asked);
+    }
+    fn tick(&self, owner: &str, asked: &mut Asked, dt: f32) {
+        crate::script::LoadedScript::tick(self, owner, asked, dt);
+    }
+    fn event(&self, owner: &str, asked: &mut Asked, event: &ScriptEvent) {
+        crate::script::LoadedScript::event(self, owner, asked, event);
+    }
+    fn is_stopped(&self) -> bool {
+        crate::script::LoadedScript::is_stopped(self)
+    }
+}
+
+/// Opens one system's module: sandboxed under wasmi on a desktop, the page's
+/// compiled module in a browser.
+fn load_module(engine: &Engine, path: &str) -> Result<Box<dyn SystemModule>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = engine;
+        crate::script::LoadedScript::load(std::path::Path::new(""), path)
+            .map(|script| Box::new(script) as Box<dyn SystemModule>)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = engine
+            .project_dir
+            .clone()
+            .ok_or_else(|| "the game has no folder to load it from".to_string())?;
+        crate::script_wasm::WasmScript::load_file(&dir, path)
+            .map(|script| Box::new(script) as Box<dyn SystemModule>)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl SystemModule for crate::script_wasm::WasmScript {
     fn start(&self, owner: &str, asked: &mut Asked) {
@@ -82,35 +120,28 @@ pub(crate) fn open_systems(engine: &mut Engine, project: &Project) {
     if wanted.is_empty() {
         return;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        report(
-            "This game has systems, which the web player can't run yet: build it for desktop"
-                .to_string(),
-        );
-    }
+    // A desktop run with no project folder (a bare test world) has nowhere
+    // to load modules from, and nothing to say about it.
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(dir) = engine.project_dir.clone() else {
-            return;
-        };
-        for system in wanted {
-            let owner = system.owner();
-            crate::script::forget_script_data(&owner);
-            match crate::script_wasm::WasmScript::load_file(&dir, &system.path) {
-                Ok(script) => engine.systems.push(RunningSystem {
-                    id: system.id.clone(),
-                    owner,
-                    script: Box::new(script),
-                    started: false,
-                    stopped: false,
-                    warned: false,
-                }),
-                Err(error) => report(format!(
-                    "System \"{}\" couldn't load {}: {error}. Press Play to build it, with the wasm32-unknown-unknown target installed",
-                    system.id, system.path
-                )),
-            }
+    if engine.project_dir.is_none() {
+        return;
+    }
+    for system in wanted {
+        let owner = system.owner();
+        crate::script::forget_script_data(&owner);
+        match load_module(engine, &system.path) {
+            Ok(script) => engine.systems.push(RunningSystem {
+                id: system.id.clone(),
+                owner,
+                script,
+                started: false,
+                stopped: false,
+                warned: false,
+            }),
+            Err(error) => report(format!(
+                "System \"{}\" couldn't load {}: {error}. Press Play to build it, with the wasm32-unknown-unknown target installed",
+                system.id, system.path
+            )),
         }
     }
 }

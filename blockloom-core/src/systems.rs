@@ -160,7 +160,7 @@ pub fn check_target(project: &Project, target_label: &str, supported: bool) -> R
         return Ok(());
     }
     Err(format!(
-        "This project has game systems, which {target_label} can't run yet: build for desktop or turn the systems off"
+        "This project has game systems, which {target_label} can't run yet: build for desktop or the web, or turn the systems off"
     ))
 }
 

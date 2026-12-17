@@ -1826,11 +1826,7 @@ fn copy_scripts(
     game: &Path,
     target: &Target,
 ) -> Result<usize, String> {
-    crate::systems::check_target(
-        project,
-        target.label,
-        !target.is_web() && !target.is_android(),
-    )?;
+    crate::systems::check_target(project, target.label, !target.is_android())?;
     let systems = copy_system_modules(project, project_dir, game, target)?;
     let mut paths: Vec<&str> = project
         .scenes
@@ -1888,7 +1884,9 @@ fn copy_scripts(
 }
 
 /// Copies each game system's core wasm module. Systems run in the sandbox on
-/// every desktop, so the one module serves them all.
+/// every desktop and as the page's own module in a browser, so the one
+/// module serves them all. A browser finds it where it finds actor scripts:
+/// flat in the build folder, under the name a wasm player looks for.
 fn copy_system_modules(
     project: &Project,
     project_dir: &Path,
@@ -1911,7 +1909,11 @@ fn copy_system_modules(
                 target.label
             ));
         }
-        let to = script::library_path_for(game, relative, wasm);
+        let to = if target.is_web() {
+            script::build_dir(game).join(module.file_name().unwrap_or_default())
+        } else {
+            script::library_path_for(game, relative, wasm)
+        };
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
@@ -2816,7 +2818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_build_ships_each_system_module_and_other_targets_refuse() {
+    fn desktop_and_web_builds_ship_each_system_module_and_android_refuses() {
         let root = temp("system-modules");
         let (mut project, project_dir, _) = a_project(&root);
         let desktop = host().unwrap();
@@ -2853,6 +2855,18 @@ mod tests {
         let error = copy_scripts(&project, &project_dir, &game, desktop).unwrap_err();
         assert!(error.contains("rename one of them"), "{error}");
         project.systems.pop();
+
+        // The web ships it flat in the build folder, under the name the
+        // player looks up, which is where the page compiles script modules.
+        let web = target(crate::script::WEB_TARGET).unwrap();
+        let web_game = root.join("web-game");
+        assert_eq!(
+            copy_scripts(&project, &project_dir, &web_game, web).unwrap(),
+            1
+        );
+        let flat = crate::script::build_dir(&web_game).join(module.file_name().unwrap());
+        assert_eq!(flat.file_name().unwrap(), "waves.wasm");
+        assert_eq!(std::fs::read(flat).unwrap(), b"fake-wasm");
 
         // Android can't run systems yet, and says so.
         let android = target(android::ARM64_TRIPLE).unwrap();

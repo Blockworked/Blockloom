@@ -280,6 +280,11 @@ impl LoadedScript {
                 .call(actor, asked, browser::Entry::Event(event))
         });
     }
+
+    /// Trapped: the browser won't call back into it.
+    pub fn is_stopped(&self) -> bool {
+        self.instance.is_stopped()
+    }
 }
 
 /// One event on its way to a script's `event` entry point.
@@ -2876,6 +2881,10 @@ mod browser {
         /// Runs `start`, `tick` or `event`, inside the actor's sensing
         /// scope as natively. A trap stops the script for the rest of the
         /// game, with the panic's own message where it left one.
+        pub fn is_stopped(&self) -> bool {
+            self.stopped.get()
+        }
+
         pub fn call(&self, actor: &str, asked: &mut Asked, entry: Entry) {
             if self.stopped.get() {
                 return;
