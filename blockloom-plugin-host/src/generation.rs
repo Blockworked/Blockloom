@@ -118,6 +118,9 @@ pub struct GraphRun {
     tile: Tile,
     seed: u64,
     extra: Value,
+    /// Who computes the nodes: plugin id and module hash, so two plugins
+    /// with a same-named node, or a reloaded module, never share entries.
+    owner: String,
     next: usize,
     /// `node.port` to its value and the hash it stands for.
     values: BTreeMap<String, (Value, String)>,
@@ -146,11 +149,18 @@ impl GraphRun {
             tile,
             seed: args.get("seed").and_then(Value::as_u64).unwrap_or(0),
             extra: args.get("extra").cloned().unwrap_or(Value::Null),
+            owner: String::new(),
             next: 0,
             values: BTreeMap::new(),
             evaluated: 0,
             cached: 0,
         })
+    }
+
+    /// Keys this run's cache entries to `owner`.
+    pub fn owned_by(mut self, owner: &str) -> GraphRun {
+        self.owner = owner.to_string();
+        self
     }
 
     pub fn is_done(&self) -> bool {
@@ -191,6 +201,7 @@ impl GraphRun {
             inputs.insert(port.clone(), value.clone());
         }
         let key = hash_hex(&json!([
+            self.owner,
             schema.name,
             schema.version,
             params,
@@ -299,7 +310,16 @@ mod tests {
 
     /// A module: `node.noise` answers scale + seed; `node.double` doubles its input.
     fn run(a: &Value, cache: &mut GraphCache, calls: &mut Vec<(String, Value)>) -> GraphRun {
-        let mut run = GraphRun::new(&schemas(), a).unwrap();
+        run_as("", a, cache, calls)
+    }
+
+    fn run_as(
+        owner: &str,
+        a: &Value,
+        cache: &mut GraphCache,
+        calls: &mut Vec<(String, Value)>,
+    ) -> GraphRun {
+        let mut run = GraphRun::new(&schemas(), a).unwrap().owned_by(owner);
         let mut module = |op: &str, input: &Value| -> Result<Value, String> {
             calls.push((op.to_string(), input.clone()));
             match op {
@@ -315,6 +335,18 @@ mod tests {
             run.step(cache, &mut module).unwrap();
         }
         run
+    }
+
+    #[test]
+    fn plugins_and_reloaded_modules_never_share_cache_entries() {
+        let mut cache = GraphCache::default();
+        let mut calls = Vec::new();
+        let a = args(3.0, 1);
+        assert_eq!(run_as("a@1", &a, &mut cache, &mut calls).cached, 0);
+        assert_eq!(run_as("a@1", &a, &mut cache, &mut calls).cached, 2);
+        // Same node names and versions from another plugin, or a new build.
+        assert_eq!(run_as("b@1", &a, &mut cache, &mut calls).cached, 0);
+        assert_eq!(run_as("a@2", &a, &mut cache, &mut calls).cached, 0);
     }
 
     #[test]
