@@ -4,11 +4,11 @@
 //! platform adapter; Loom mirrors it into hidden DOM nodes.
 
 use crate::input::{Boxes, Fired};
-use crate::tree::{Node as Widget, Screen};
+use crate::tree::Screen;
 use accesskit::{
     Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, Toggled, Tree, TreeId, TreeUpdate,
 };
-use blockloom_core::ui::UiKind;
+use blockloom_core::ui::{UiAccess, UiKind, UiRole};
 use blockloom_core::value::Evaluated;
 
 /// The window every screen hangs under.
@@ -24,12 +24,48 @@ pub fn node_id(id: &str) -> NodeId {
     NodeId(hash.max(1))
 }
 
-fn role(widget: &Widget, id: &str) -> Role {
-    if id.contains("::row:") {
+/// One widget as a screen reader hears it, read off whichever player holds
+/// it, so the desktop adapter and Loom's mirror describe it alike.
+#[derive(Debug, Clone, Copy)]
+pub struct Spoken<'a> {
+    pub kind: UiKind,
+    /// A pooled row of a list, select or tab strip.
+    pub row: bool,
+    /// Its own words: a label's text, a button's caption, a select's pick.
+    pub words: &'a str,
+    /// An input's placeholder, from its spec's content.
+    pub placeholder: &'a str,
+    pub value: &'a Evaluated,
+    pub range: [f32; 2],
+    pub step: f32,
+    pub expanded: bool,
+    pub tooltip: &'a str,
+    pub enabled: bool,
+    /// The topmost modal panel, which keeps a screen reader inside it.
+    pub modal: bool,
+    pub access: &'a UiAccess,
+}
+
+/// What a widget is to a screen reader: its authored role, or its kind's.
+pub fn role(spoken: &Spoken) -> Role {
+    if let Some(role) = spoken.access.role {
+        return match role {
+            UiRole::Heading => Role::Heading,
+            UiRole::Button => Role::Button,
+            UiRole::Link => Role::Link,
+            UiRole::Image => Role::Image,
+            UiRole::Text => Role::Label,
+            UiRole::Group => Role::Group,
+            UiRole::Status => Role::Status,
+            UiRole::Alert => Role::Alert,
+            UiRole::Decoration => Role::GenericContainer,
+        };
+    }
+    if spoken.row {
         return Role::ListBoxOption;
     }
-    match widget.kind {
-        UiKind::Panel if widget.modal => Role::Dialog,
+    match spoken.kind {
+        UiKind::Panel if spoken.modal => Role::Dialog,
         UiKind::Panel => Role::Group,
         UiKind::Label | UiKind::RichText => Role::Label,
         UiKind::Button => Role::Button,
@@ -49,10 +85,89 @@ fn role(widget: &Widget, id: &str) -> Role {
     }
 }
 
-/// Whether a widget is worth a node: spacers and empty layout boxes say
-/// nothing, so their children hang off the nearest one that does.
-fn speaks(widget: &Widget) -> bool {
-    !matches!(widget.kind, UiKind::Spacer)
+/// Whether a widget is worth a node: spacers say nothing, so their
+/// children hang off the nearest one that does.
+pub fn speaks(kind: UiKind) -> bool {
+    !matches!(kind, UiKind::Spacer)
+}
+
+/// A widget's node with no bounds and no children, which each player adds
+/// from its own layout. A decoration is hidden.
+pub fn describe(spoken: &Spoken) -> Node {
+    let mut node = Node::new(role(spoken));
+    if spoken.access.role == Some(UiRole::Decoration) {
+        node.set_hidden();
+        return node;
+    }
+    let words = spoken.words;
+    match spoken.kind {
+        UiKind::Input => {
+            node.set_value(spoken.value.as_text());
+            if !spoken.placeholder.is_empty() {
+                node.set_placeholder(spoken.placeholder.to_string());
+            }
+            node.set_label(spoken.placeholder.to_string());
+            node.add_action(Action::SetValue);
+        }
+        UiKind::Slider | UiKind::Progress | UiKind::RadialProgress | UiKind::Scrollbar => {
+            let [low, high] = spoken.range;
+            node.set_numeric_value(spoken.value.as_number().unwrap_or(0.));
+            node.set_min_numeric_value(low as f64);
+            node.set_max_numeric_value(high as f64);
+            if spoken.step > 0. {
+                node.set_numeric_value_step(spoken.step as f64);
+            }
+            if spoken.kind == UiKind::Slider {
+                node.add_action(Action::Increment);
+                node.add_action(Action::Decrement);
+                node.add_action(Action::SetValue);
+            }
+        }
+        UiKind::Toggle => {
+            node.set_toggled(if spoken.value.as_bool() {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+        }
+        UiKind::Select => {
+            node.set_value(words.to_string());
+            node.set_expanded(spoken.expanded);
+            node.add_action(if spoken.expanded {
+                Action::Collapse
+            } else {
+                Action::Expand
+            });
+        }
+        _ => {}
+    }
+    if !words.is_empty() && spoken.kind != UiKind::Input {
+        node.set_label(words.to_string());
+    }
+    if !spoken.access.label.is_empty() {
+        node.set_label(spoken.access.label.clone());
+    }
+    if spoken.kind.focusable() {
+        node.add_action(Action::Focus);
+    }
+    if spoken.row
+        || matches!(
+            spoken.kind,
+            UiKind::Button | UiKind::Toggle | UiKind::Select
+        )
+    {
+        node.add_action(Action::Click);
+    }
+    if !spoken.tooltip.is_empty() {
+        node.set_description(spoken.tooltip.to_string());
+    }
+    if !spoken.enabled {
+        node.set_disabled();
+    }
+    if spoken.modal {
+        node.set_modal();
+    }
+    node
 }
 
 impl Screen {
@@ -67,12 +182,12 @@ impl Screen {
             let Some(widget) = self.get(id) else {
                 continue;
             };
-            if !speaks(widget) || !self.shown(widget) {
+            if !speaks(widget.kind) || !self.shown(widget) {
                 continue;
             }
             // Hang it off the nearest parent that has a node of its own.
             let mut parent = widget.parent.clone();
-            while let Some(p) = self.get(&parent).filter(|p| !speaks(p)) {
+            while let Some(p) = self.get(&parent).filter(|p| !speaks(p.kind)) {
                 parent = p.parent.clone();
             }
             children.entry(parent).or_default().push(node_id(id));
@@ -81,77 +196,28 @@ impl Screen {
             let Some(widget) = self.get(id) else {
                 continue;
             };
-            if !speaks(widget) || !self.shown(widget) {
+            if !speaks(widget.kind) || !self.shown(widget) {
                 continue;
             }
-            let mut node = Node::new(role(widget, id));
+            let words = widget.text();
+            let mut node = describe(&Spoken {
+                kind: widget.kind,
+                row: id.contains("::row:"),
+                words: &words,
+                placeholder: &widget.spec.content,
+                value: &widget.value,
+                range: widget.range,
+                step: widget.step(),
+                expanded: widget.expanded,
+                tooltip: &widget.tooltip,
+                enabled: widget.enabled,
+                modal: widget.modal && modal.as_deref() == Some(id.as_str()),
+                access: &widget.access,
+            });
             if let Some([x, y, w, h]) = boxes.rect(id) {
                 let s = scale_factor as f64;
                 let (x, y, w, h) = (x as f64 * s, y as f64 * s, w as f64 * s, h as f64 * s);
                 node.set_bounds(Rect::new(x, y, x + w, y + h));
-            }
-            let words = widget.text();
-            match widget.kind {
-                UiKind::Input => {
-                    node.set_value(widget.value.as_text());
-                    if !widget.spec.content.is_empty() {
-                        node.set_placeholder(widget.spec.content.clone());
-                    }
-                    node.set_label(widget.spec.content.clone());
-                    node.add_action(Action::SetValue);
-                }
-                UiKind::Slider | UiKind::Progress | UiKind::RadialProgress | UiKind::Scrollbar => {
-                    let [low, high] = widget.range;
-                    node.set_numeric_value(widget.value.as_number().unwrap_or(0.));
-                    node.set_min_numeric_value(low as f64);
-                    node.set_max_numeric_value(high as f64);
-                    if widget.step() > 0. {
-                        node.set_numeric_value_step(widget.step() as f64);
-                    }
-                    if widget.kind == UiKind::Slider {
-                        node.add_action(Action::Increment);
-                        node.add_action(Action::Decrement);
-                        node.add_action(Action::SetValue);
-                    }
-                }
-                UiKind::Toggle => {
-                    node.set_toggled(if widget.value.as_bool() {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    });
-                }
-                UiKind::Select => {
-                    node.set_value(words.clone());
-                    node.set_expanded(widget.expanded);
-                    node.add_action(if widget.expanded {
-                        Action::Collapse
-                    } else {
-                        Action::Expand
-                    });
-                }
-                _ => {}
-            }
-            if !words.is_empty() && widget.kind != UiKind::Input {
-                node.set_label(words);
-            }
-            if widget.kind.focusable() {
-                node.add_action(Action::Focus);
-            }
-            if matches!(
-                widget.kind,
-                UiKind::Button | UiKind::Toggle | UiKind::Select
-            ) {
-                node.add_action(Action::Click);
-            }
-            if !widget.tooltip.is_empty() {
-                node.set_description(widget.tooltip.clone());
-            }
-            if !widget.enabled {
-                node.set_disabled();
-            }
-            if widget.modal && modal.as_deref() == Some(id.as_str()) {
-                node.set_modal();
             }
             if let Some(kids) = children.remove(id) {
                 node.set_children(kids);

@@ -558,6 +558,7 @@ impl UiDocument {
             if !widget.instance_of.is_empty() && !self.prefabs.contains_key(&widget.instance_of) {
                 return Err(format!("{id} is an instance of a missing prefab"));
             }
+            widget.access.validate().map_err(|e| format!("{id}: {e}"))?;
             if widget.bindings.iter().any(|b| {
                 !matches!(
                     b.property,

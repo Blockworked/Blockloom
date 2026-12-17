@@ -121,3 +121,53 @@ fn hidden_widgets_leave_the_tree() {
     assert_eq!(update.nodes.len(), 1);
     assert!(screen.act(&request("done", Action::Click, None)).is_empty());
 }
+
+#[test]
+fn an_authored_name_and_role_win_over_the_kind() {
+    let screen: UiScreen = serde_json::from_value(json!({"nodes": [
+        {"name": "title", "widget": {"kind": "Label", "text": "Options"},
+         "access": {"role": "Heading"}},
+        {"name": "gear", "widget": {"kind": "Button", "caption": "⚙"},
+         "access": {"label": "Settings"}},
+        {"name": "flourish", "widget": {"kind": "Image"},
+         "access": {"role": "Decoration", "label": "ignored"}}
+    ]}))
+    .unwrap();
+    let mut screen = Screen::new(&screen).unwrap();
+    let viewport = Viewport {
+        physical: [960, 720],
+        scale_factor: 1.,
+    };
+    let mut interface = screen.lay_out(viewport, [0.; 4]);
+    let boxes = Boxes::new(&mut interface, screen.frame([0.; 4]), viewport);
+    let update = screen.access(&boxes, 1.);
+    let node = |id: &str| {
+        &update
+            .nodes
+            .iter()
+            .find(|(n, _)| *n == node_id(id))
+            .unwrap()
+            .1
+    };
+    assert_eq!(node("title").role(), Role::Heading);
+    assert_eq!(node("title").label(), Some("Options"));
+    assert_eq!(node("gear").role(), Role::Button);
+    assert_eq!(node("gear").label(), Some("Settings"));
+    assert!(node("flourish").is_hidden());
+    assert_eq!(node("flourish").label(), None);
+}
+
+#[test]
+fn a_spoken_name_is_one_short_line() {
+    use blockloom_core::ui::UiAccess;
+    let long = UiAccess {
+        label: "x".repeat(201),
+        role: None,
+    };
+    assert!(long.validate().is_err());
+    let lines = UiAccess {
+        label: "a\nb".into(),
+        role: None,
+    };
+    assert!(lines.validate().is_err());
+}

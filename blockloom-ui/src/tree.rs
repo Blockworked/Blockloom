@@ -7,8 +7,8 @@ use crate::layout::{Frame, Interface, Viewport};
 use crate::paint::Palette;
 use crate::widget::{TEXT_SIZE, Widget};
 use blockloom_core::ui::{
-    ShownText, TextCaret, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind,
-    UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiWidget,
+    ShownText, TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx,
+    UiKind, UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiWidget,
 };
 use blockloom_core::ui_tree::UiScreen;
 use blockloom_core::value::Evaluated;
@@ -74,6 +74,8 @@ pub struct Node {
     /// The responsive variant in force, by index.
     pub variant: Option<usize>,
     pub fx: UiFx,
+    /// What a screen reader hears of it, as authored.
+    pub access: UiAccess,
 }
 
 impl Node {
@@ -110,6 +112,7 @@ impl Node {
             preedit: String::new(),
             variant: None,
             fx: UiFx::default(),
+            access: UiAccess::default(),
         }
     }
 
@@ -207,6 +210,9 @@ pub struct Screen {
     pub binding_writes: Vec<(UiBinding, Evaluated)>,
     /// The document animations running, by name, and how far in.
     pub(crate) playing: Vec<(String, f32)>,
+    /// The person's text size, 1 to 2 times what the screen asks for; 0
+    /// until set, which is 1.
+    text_scale: f32,
 }
 
 impl Screen {
@@ -229,6 +235,28 @@ impl Screen {
 
     pub fn document(&self) -> &UiDocument {
         &self.document
+    }
+
+    /// How much larger the person wants text: 1 to 2.
+    pub fn text_scale(&self) -> f32 {
+        if self.text_scale > 0. {
+            self.text_scale
+        } else {
+            1.
+        }
+    }
+
+    /// Sets the person's text size, kept between 100% and 200%. Answers
+    /// whether it changed.
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        let scale = if scale.is_finite() {
+            scale.clamp(1., 2.)
+        } else {
+            1.
+        };
+        let changed = scale != self.text_scale();
+        self.text_scale = scale;
+        changed
     }
 
     pub fn ids(&self) -> &[String] {
@@ -303,6 +331,7 @@ impl Screen {
             n.tab_index = widget.tab_index;
             n.transition = widget.transition.max(0.);
             n.fx = widget.fx;
+            n.access = widget.access;
         }
     }
 
@@ -494,6 +523,10 @@ impl Screen {
         paint.background = node.style.background.clone().or(paint.background);
         paint.text_color = node.style.text_color.clone().or(paint.text_color);
         paint.text_size = node.style.text_size.or(paint.text_size);
+        let scale = self.text_scale();
+        if scale != 1. {
+            paint.text_size = Some(paint.text_size.unwrap_or(TEXT_SIZE) * scale);
+        }
         paint.radius = node.style.corner_radius.or(paint.radius);
         paint
     }

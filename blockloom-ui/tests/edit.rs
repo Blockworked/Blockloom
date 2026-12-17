@@ -232,3 +232,35 @@ fn a_page_sends_edits_as_json() {
         assert!(edit_json(bad).is_none(), "{bad}");
     }
 }
+
+#[test]
+fn text_grows_with_the_persons_text_size_and_survives_a_new_scene() {
+    let label = json!([
+        {"name": "hello", "widget": {"kind": "Label", "text": "Hello there"},
+         "place": {"mode": at([0., 0.], [0., 0.])}}
+    ]);
+    let mut p = player(label.clone());
+    let size = |p: &Player| {
+        p.draws()
+            .unwrap()
+            .items
+            .iter()
+            .find_map(|d| match d {
+                Draw::Text { id, segments, .. } if id == "hello" => Some(segments[0].size),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let normal = size(&p);
+    p.set_text_scale(2.);
+    assert!(p.frame(0.).is_some());
+    assert!((size(&p) - normal * 2.).abs() < 0.01);
+    p.set_text_scale(9.);
+    assert_eq!(p.screen.text_scale(), 2.);
+    let screen: UiScreen = serde_json::from_value(json!({ "nodes": label })).unwrap();
+    p.load(Composed {
+        document: screen.lower().unwrap(),
+        ..Default::default()
+    });
+    assert_eq!(p.screen.text_scale(), 2.);
+}

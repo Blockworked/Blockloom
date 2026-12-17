@@ -90,9 +90,11 @@ impl Player {
     pub fn load(&mut self, composed: Composed) {
         let viewport = self.viewport;
         let insets = self.insets;
+        let text_scale = self.screen.text_scale();
         *self = Self::default();
         self.viewport = viewport;
         self.insets = insets;
+        self.screen.set_text_scale(text_scale);
         self.screen.load(&composed.document);
         for id in &composed.closed {
             self.screen
@@ -118,6 +120,11 @@ impl Player {
             self.insets = insets;
             self.stale = true;
         }
+    }
+
+    /// The person's text size, 1 (100%) to 2 (200%).
+    pub fn set_text_scale(&mut self, scale: f32) {
+        self.stale |= self.screen.set_text_scale(scale);
     }
 
     /// What the host has to do since it last asked.

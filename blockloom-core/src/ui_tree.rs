@@ -6,8 +6,8 @@
 //! takes an edited one back into the tree.
 
 use crate::ui::{
-    UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport, UiFx,
-    UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiVariant, UiWidget,
+    UiAccess, UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport,
+    UiFx, UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiVariant, UiWidget,
 };
 use crate::value::Evaluated;
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,9 @@ pub struct UiNode {
     /// The tab page it shows on, under a Tabs parent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
+    /// What a screen reader hears of it, over its kind and words.
+    #[serde(skip_serializing_if = "UiAccess::is_default")]
+    pub access: UiAccess,
     /// On an instance's root: the component it came from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instance_of: String,
@@ -156,6 +159,7 @@ impl Default for UiNode {
             actions: Vec::new(),
             variants: Vec::new(),
             page: None,
+            access: UiAccess::default(),
             instance_of: String::new(),
             instance: None,
             legacy: None,
@@ -1188,6 +1192,7 @@ fn node_of(widget: &UiWidget, free: bool) -> UiNode {
         actions: widget.actions.clone(),
         variants: widget.variants.clone(),
         page: widget.tab_index,
+        access: widget.access.clone(),
         instance_of: widget.instance_of.clone(),
         instance: None,
         legacy: (legacy != Legacy::default()).then_some(legacy),
@@ -1307,6 +1312,7 @@ fn widget_of(node: &UiNode, parent: Option<&UiNode>) -> Result<UiWidget, String>
         transition: node.transition,
         fx: node.fx,
         instance_of: node.instance_of.clone(),
+        access: node.access.clone(),
     })
 }
 
