@@ -1,4 +1,5 @@
 //! A disposable Loom document with bounded, embedded assets.
+mod clouds;
 mod models;
 mod plugins;
 mod scripts;
@@ -114,8 +115,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         for key in ["mode", "background", "gravity"] {
             expected[key] = doc["world"][key].clone();
         }
-        if three && let Err(reason) = web_world(&doc["world"], &mut expected) {
-            errors.push(format!("{name}: {reason}"));
+        if three {
+            match web_world(&doc["world"], &mut expected, root, &mut images) {
+                // Cloud layers name Library images now, as Loom reads them.
+                Ok(()) => doc["world"]["cloud_layers"] = expected["cloud_layers"].clone(),
+                Err(reason) => errors.push(format!("{name}: {reason}")),
+            }
         }
         let mut off = Vec::new();
         differences(&doc["world"], &expected, "", &mut off);
@@ -387,7 +392,12 @@ fn pointer(path: &str) -> String {
 }
 
 // Copy the 3D world settings Loom validates and renders onto the expected world.
-fn web_world(world: &Value, expected: &mut Value) -> Result<(), String> {
+fn web_world(
+    world: &Value,
+    expected: &mut Value,
+    root: Option<&Path>,
+    images: &mut Images,
+) -> Result<(), String> {
     let camera = &world["camera"];
     let point = |v: &Value, max: f64| {
         v.as_array()
@@ -466,6 +476,11 @@ fn web_world(world: &Value, expected: &mut Value) -> Result<(), String> {
     expected["vfx"] = vfx.clone();
     // Loom validates the Director's keys, tracks and weather presets itself.
     expected["director"] = world["director"].clone();
+    clouds::weather(&world["clouds"])?;
+    expected["clouds"] = world["clouds"].clone();
+    let mut layers = world["cloud_layers"].clone();
+    clouds::layers(&mut layers, root, images)?;
+    expected["cloud_layers"] = layers;
     Ok(())
 }
 

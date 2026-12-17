@@ -202,6 +202,7 @@ fn loom_worker_and_preview() {
         web_copy(&runner(), None).unwrap(),
         web_copy(&digger(), None).unwrap(),
         web_copy(&cloner(), None).unwrap(),
+        web_copy(&cloudy(dir.path()), Some(dir.path())).unwrap(),
     ];
     let mut cases = cases.to_vec();
     if builds_web_scripts() {
@@ -582,6 +583,66 @@ fn keeps_web_world_settings() {
     assert_eq!(out["world"]["camera"]["zoom"], 2.0);
     assert_eq!(out["world"]["sky"]["kind"], "Gradient");
     assert_eq!(out["world"]["fog"]["height"]["enabled"], true);
+}
+
+/// Authored cloud weather and two cloud layers, one painted from an image.
+fn cloudy(root: &Path) -> Project {
+    use blockloom_core::{cloud_layers::CloudLayer, clouds::CloudQuality};
+    let path = "assets/clouds.png";
+    fs::create_dir_all(root.join("assets")).unwrap();
+    image::GrayImage::from_fn(64, 64, |x, y| image::Luma([((x ^ y) * 4) as u8]))
+        .save(root.join(path))
+        .unwrap();
+    let mut p = Project::starter("Cloudy", Mode::ThreeD);
+    p.actors[0].name = "Cloudy".into();
+    let world = &mut p.active_scene_mut().world;
+    world.clouds.enabled = true;
+    world.clouds.coverage = 0.7;
+    world.clouds.top = 5000.;
+    world.clouds.quality = CloudQuality::Medium;
+    world.cloud_layers = vec![
+        CloudLayer {
+            name: "Painted".into(),
+            coverage_texture: path.into(),
+            altitude: 2500.,
+            ..CloudLayer::default()
+        },
+        CloudLayer {
+            name: "Noise".into(),
+            seed: 7,
+            ..CloudLayer::default()
+        },
+    ];
+    p
+}
+
+#[test]
+fn keeps_cloud_weather_and_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = cloudy(dir.path());
+    let out = web_copy(&p, Some(dir.path())).unwrap();
+    let world = &out["world"];
+    assert_eq!(world["clouds"]["enabled"], true);
+    assert_eq!(world["clouds"]["quality"], "Medium");
+    assert_eq!(world["clouds"]["top"], 5000.0);
+    let layers = world["cloud_layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    let id = layers[0]["coverage_texture"].as_str().unwrap();
+    assert!(id.starts_with("image-"), "{id}");
+    assert!(out["plugin_resources"][0]["payload"][id]["pixels"].is_array());
+    assert_eq!(layers[1]["coverage_texture"], "");
+    assert!(!out.to_string().contains("assets/clouds.png"));
+
+    // Custom noise volumes and a fifth layer are named.
+    let mut volume = p.clone();
+    volume.active_scene_mut().world.clouds.shape_volume = "assets/shape.vol".into();
+    let error = web_copy(&volume, Some(dir.path())).unwrap_err();
+    assert!(error.contains("clear clouds shape_volume"), "{error}");
+    let mut many = p.clone();
+    let layer = many.active_scene_mut().world.cloud_layers[1].clone();
+    many.active_scene_mut().world.cloud_layers = vec![layer; 5];
+    let error = web_copy(&many, Some(dir.path())).unwrap_err();
+    assert!(error.contains("up to 4 cloud layers"), "{error}");
 }
 
 #[test]
