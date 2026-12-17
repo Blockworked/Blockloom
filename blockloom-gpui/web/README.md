@@ -37,7 +37,12 @@ Account drafts stay in the studio until the user saves them.
 `build.sh` also stages `blockloom_collab.{js,bin}` and the editor's
 `snippets/` folder. The module, built from `collab/`, holds Loro and is
 fetched only when someone shares or joins (`src/coedit.rs`), so the editor's
-own download doesn't grow. The browser has no link to share over yet.
+own download doesn't grow. Studio's **Share** in `blockworked.com/apps/loom`
+(`public/sharing.js`, relay in `src/edit-rooms.js`) owns the socket and calls
+the exports in `src/sharing.rs`: `shareProject`, `joinProject`,
+`receiveEdits`, `shareSnapshot` and `stopSharing`. Each local edit leaves
+through `sendEdits` in `browser.js`. While sharing, Undo and Redo step only
+this editor's own edits, and a teammate's edits replace local history.
 
 ## Connected agents (local experiment)
 

@@ -4,8 +4,6 @@ mod actor;
 mod audio;
 #[path = "../web/src/backend.rs"]
 mod backend;
-// Unused until the browser has a link to share over.
-#[allow(dead_code)]
 #[path = "../web/src/coedit.rs"]
 mod coedit;
 mod dialogs;
@@ -21,6 +19,8 @@ mod palette;
 mod preview;
 #[path = "../web/src/shader.rs"]
 mod shader;
+#[path = "../web/src/sharing.rs"]
+mod sharing;
 mod sidebar;
 #[path = "../web/src/studio.rs"]
 mod studio;
@@ -66,6 +66,7 @@ struct Editor {
     modal: Option<dialogs::Modal>,
     focus: FocusHandle,
     error: Option<String>,
+    shared: Option<coedit::CoEdit>,
 }
 
 impl Editor {
@@ -149,6 +150,7 @@ impl Editor {
             focus: cx.focus_handle(),
             modal: None,
             error: None,
+            shared: None,
         };
         if is_studio() {
             this.connect(window, cx);
@@ -176,7 +178,26 @@ impl Editor {
         let previous = self.session.selection().to_owned();
         let new_stack =
             cmd == "create_block" || (cmd == "multiplayer" && !args["controls"].is_null());
+        if self.shared.is_some() && matches!(cmd, "undo" | "redo") {
+            let result = self.shared_step(cmd == "undo");
+            return self.show(cmd, &previous, false, result, cx);
+        }
         let result = self.session.apply((cmd, args));
+        if result.is_ok() && cmd != "select_actor" {
+            self.share_edit();
+        }
+        self.show(cmd, &previous, new_stack, result, cx);
+    }
+
+    // Updates the panels and canvas after the project changed.
+    fn show(
+        &mut self,
+        cmd: &str,
+        previous: &str,
+        new_stack: bool,
+        result: Result<actor::ActorCanvas, String>,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(
             cmd,
             "undo"
@@ -192,6 +213,7 @@ impl Editor {
                 | "move_actor"
                 | "add_component"
                 | "set_property"
+                | "coedit"
         ) {
             self.sync_panels(cx);
         }
@@ -422,8 +444,8 @@ impl Editor {
         }
         bar = bar.child(div().flex_1());
         for (enabled, label, name) in [
-            (self.session.can_undo(), "Undo", "undo"),
-            (self.session.can_redo(), "Redo", "redo"),
+            (self.can_step(true), "Undo", "undo"),
+            (self.can_step(false), "Redo", "redo"),
         ] {
             if enabled {
                 bar = bar.child(self.button(

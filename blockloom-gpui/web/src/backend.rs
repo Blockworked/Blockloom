@@ -493,6 +493,43 @@ impl Session {
         Ok(preview)
     }
 
+    /// Takes a teammate's merged edits. Shared undo lives in the co-editing
+    /// session, so local history ends here.
+    pub fn adopt(
+        &mut self,
+        change: &blockloom_core::change::Change,
+    ) -> Result<crate::actor::ActorCanvas, String> {
+        let mut next = self.draft.clone();
+        change.apply(&mut next.project, true);
+        if next.project.actor(&next.selected_actor).is_none() {
+            next.selected_actor = next
+                .project
+                .actors
+                .first()
+                .ok_or("Shared project has no actors: ask the host to add one")?
+                .id
+                .clone();
+        }
+        let canvas = next.canvas()?;
+        if read_draft().map_err(|_| STORAGE_ERROR)?.as_ref() != Some(&self.saved) {
+            return Err("Draft changed in another tab: reload to continue".into());
+        }
+        let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        if saved != self.saved {
+            write_draft(&saved, "coedit", 0).map_err(|_| STORAGE_ERROR)?;
+            self.saved = saved;
+            self.draft = next;
+        }
+        self.forget_history();
+        Ok(canvas)
+    }
+
+    pub fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.staged = None;
+    }
+
     pub fn apply(&mut self, command: Command) -> Result<crate::actor::ActorCanvas, String> {
         let name = command.0;
         let staged = self.staged.take();
