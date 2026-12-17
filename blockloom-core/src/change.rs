@@ -400,6 +400,7 @@ pub fn header_of(p: &Project) -> Project {
         physics,
         multiplayer,
         localization,
+        systems,
         settings,
     } = p;
     Project {
@@ -417,6 +418,7 @@ pub fn header_of(p: &Project) -> Project {
         physics: physics.clone(),
         multiplayer: multiplayer.clone(),
         localization: localization.clone(),
+        systems: systems.clone(),
         settings: settings.clone(),
     }
 }
@@ -437,6 +439,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         physics,
         multiplayer,
         localization,
+        systems,
         settings,
     } = a;
     *id == b.id
@@ -452,6 +455,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         && *physics == b.physics
         && *multiplayer == b.multiplayer
         && *localization == b.localization
+        && *systems == b.systems
         && *settings == b.settings
 }
 

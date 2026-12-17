@@ -149,10 +149,21 @@ pub fn step_scripts(
         *slot += (ms - *slot) * 0.1;
     }
     engine.scripts_started.extend(fresh);
+    apply_script_asks(&mut engine, asked, &mut effects.0);
+}
+
+/// Applies what scripts or systems asked for this step: broadcasts fire,
+/// clones and new actors get made, says and errors reach the editor and a
+/// scene switch is asked for. What's left for the world to apply joins `out`.
+pub(crate) fn apply_script_asks(
+    engine: &mut Engine,
+    mut asked: crate::script::Asked,
+    out: &mut Vec<Effect>,
+) {
     for message in asked.messages.drain(..) {
         engine.fire(Event::Message(message));
     }
-    script_lifetimes(&mut engine, &mut asked);
+    script_lifetimes(engine, &mut asked);
     for effect in &asked.effects {
         // Says and errors go to the editor the same way the VM's do.
         match effect {
@@ -171,11 +182,11 @@ pub fn step_scripts(
                 actor,
                 scene,
                 transition,
-            } => request_scene_switch(&mut engine, actor, scene, transition, &mut effects.0),
+            } => request_scene_switch(engine, actor, scene, transition, out),
             _ => {}
         }
     }
-    effects.0.append(&mut asked.effects);
+    out.append(&mut asked.effects);
 }
 
 /// Once per rendered frame: `frame` while unpaused (camera and UI motion on

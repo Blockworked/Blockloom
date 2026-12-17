@@ -537,6 +537,14 @@ pub struct Engine {
     pub scripts_started: HashSet<(String, String)>,
     /// Events fired since scripts last ran, for their `event` entry points.
     pub script_events: Vec<blockloom_core::vm::Event>,
+    /// The active scene's game systems, in list order.
+    pub systems: Vec<crate::systems::RunningSystem>,
+    /// Events for the systems' next tick, stamped with the tick they fired in.
+    pub system_inbox: Vec<(u64, blockloom_core::vm::Event)>,
+    /// More events fired than the inbox holds; reported once.
+    pub system_inbox_full: bool,
+    /// Fixed ticks the systems have run this scene.
+    pub system_tick: u64,
     /// Interface animations asked for since the last frame: (name, play or stop).
     pub ui_animations: Vec<(String, bool)>,
     /// Which components each actor is carrying right now. Seeded from the
@@ -708,6 +716,10 @@ impl Engine {
             scripts: HashMap::new(),
             scripts_started: HashSet::new(),
             script_events: Vec::new(),
+            systems: Vec::new(),
+            system_inbox: Vec::new(),
+            system_inbox_full: false,
+            system_tick: 0,
             ui_animations: Vec::new(),
             // Smoothed milliseconds per script path, for the profiler's
             // `script/*` rows. Timed around each entry's callbacks so one
@@ -984,6 +996,7 @@ impl Engine {
         if self.running && !self.scripts.is_empty() {
             self.script_events.push(event.clone());
         }
+        crate::systems::queue(self, &event);
         if let Some(logic) = &mut self.logic {
             logic.fire(event, &self.project);
         } else {

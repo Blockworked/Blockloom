@@ -4921,3 +4921,9 @@ blockloom::export!(tick = tick);
         assert!(error.contains("isn't a Blockloom script"), "{error}");
     }
 }
+
+/// Forgets one owner's script storage, so a system that starts again in a
+/// new scene starts empty.
+pub fn forget_script_data(actor: &str) {
+    SCRIPT_DATA.with(|data| data.borrow_mut().clear_actor(actor));
+}

@@ -167,6 +167,36 @@ repo's own folder. A runtime test builds `templates/minimal.c` through
 `build_guest` and opens it through `ScriptBackend`, holding its effects to the
 WAT fixture's.
 
+## Game systems
+
+A project's Systems list (`project.systems`, `blockloom-core/src/systems.rs`)
+holds Rust entry files that run once per fixed tick with no actor: a wave
+director, scoring, match rules. Each row has a stable id, a `.rs` path under
+`assets/scripts/`, an enabled flag and the scene ids it runs in (none means
+every scene). List order is execution order. A missing list means no systems,
+and `systems::validate` refuses duplicate ids, paths outside the scripts
+folder, non-Rust entries and scenes that no longer exist, each with its fix.
+
+Systems run only in the sandbox: Play and desktop exports compile every enabled
+system, in every scene, to core wasm (`wasm32-unknown-unknown` is required, and
+its absence is an error, not a fallback), and the build copies that module.
+Android and web builds refuse a project with enabled systems.
+
+At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
+active scene's systems fresh after its actors' scripts, so a scene switch
+starts them at tick zero with empty data. `SimStep::Systems` runs between
+`Scripts` and `PluginFixed`, authority only, `tick` and `event` only (no
+`frame` or `ui`). The calls run as `system:<id>`, never an actor id. Events
+reach systems through their own bounded inbox (`INBOX_LIMIT`): everything fired
+in tick N is heard on tick N + 1, once, in firing order; contacts stay with the
+actors touching, and nothing is queued while paused. Each call fills its own
+`Asked`; a trap discards that whole buffer, stops the system for the scene and
+logs one line naming it, while the others carry on. An ask aimed at the system
+itself (say, move, clone or delete "myself") is dropped and reported once.
+What a system asks is then applied by `apply_script_asks`, the same path as
+scripts. Variable and list writes still land at once through the shared
+stores, so a trap can't undo the ones it made before trapping.
+
 ## Compiling the blocks
 
 `blockloom-core/src/codegen/` emits a project's blocks as Rust source: an
