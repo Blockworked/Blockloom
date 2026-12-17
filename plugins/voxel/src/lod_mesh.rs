@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, VecDeque};
 pub const TILE: i32 = 8;
 pub const MAX_TILES: usize = 4;
 pub const BASE_VISITS_PER_POLL: usize = 65536;
-pub const PROCEDURAL_BASE_VISITS_PER_POLL: usize = 1024;
+/// Unloaded procedural cells read in bulk rows cost about 40 ns each in a
+/// release build, so this keeps a poll near 0.7 ms (study 046).
+pub const PROCEDURAL_BASE_VISITS_PER_POLL: usize = 16384;
 pub const MAX_OUTPUT_WORDS: usize = 262144;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,21 +192,25 @@ impl Tile {
         } else {
             BASE_VISITS_PER_POLL
         };
+        // Whole rows of samples at once: one bulk read covers a row's cells, so
+        // shared columns and pages are looked up once, not once per cell.
         while self.samples.len() < self.total() {
-            let i = self.samples.len();
-            let at = [
-                self.lo[0] + (i % n[0]) as i32,
-                self.lo[1] + ((i / n[0]) % n[1]) as i32,
-                self.lo[2] + (i / (n[0] * n[1])) as i32,
-            ];
-            let in_bounds = (0..3).all(|a| (0..size[a]).contains(&at[a]));
-            if in_bounds && self.visits + cost > budget {
+            let row = self.samples.len() / n[0];
+            let y = self.lo[1] + (row % n[1]) as i32;
+            let z = self.lo[2] + (row / n[1]) as i32;
+            let inside = if (0..size[1]).contains(&y) && (0..size[2]).contains(&z) {
+                (self.lo[0].max(0)..self.hi[0].min(size[0])).len()
+            } else {
+                0
+            };
+            let spend = inside * cost;
+            if spend > 0 && self.visits > 0 && self.visits + spend > budget {
                 break;
             }
-            self.samples.push(grid.lod_sample(self.key.level, at)?);
-            if in_bounds {
-                self.visits += cost;
-            }
+            let lo = [self.lo[0], y, z];
+            let hi = [self.hi[0], y + 1, z + 1];
+            self.samples.extend(grid.lod_box(self.key.level, lo, hi));
+            self.visits += spend;
         }
         if self.samples.len() != self.total() {
             return Ok(());

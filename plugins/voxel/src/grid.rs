@@ -175,6 +175,139 @@ impl Grid {
         self.lod.samples()
     }
 
+    /// The level-`level` samples of the lattice box `lo..hi`, x fastest:
+    /// what `lod_sample` gives each, reduced from one bulk read of the cells
+    /// beneath instead of a lookup per cell (study 046).
+    pub fn lod_box(&self, level: u8, lo: [i32; 3], hi: [i32; 3]) -> Vec<crate::lod::Sample> {
+        use crate::lod::Sample;
+        let scale = 1 << level;
+        let n = [0, 1, 2].map(|a| (hi[a] - lo[a]).max(0));
+        let base_lo = lo.map(|c| c * scale);
+        let base_n = n.map(|c| c * scale);
+        let world_lo = [0, 1, 2].map(|a| base_lo[a] + self.min[a]);
+        let blocks = self.gather(world_lo, base_n);
+        let width = base_n.map(|c| c as usize);
+        let at = |i: usize| {
+            [
+                (i % width[0]) as i32,
+                ((i / width[0]) % width[1]) as i32,
+                (i / (width[0] * width[1])) as i32,
+            ]
+        };
+        // Shapes by block model, then each cell's own shape over it.
+        let mut shapes: Vec<Shape> = blocks
+            .iter()
+            .map(|b| {
+                if *b == 0 || self.block_shapes.is_empty() {
+                    Shape::Cube
+                } else {
+                    self.block_shapes.get(b).copied().unwrap_or_default()
+                }
+            })
+            .collect();
+        let index = |c: [i32; 3]| {
+            let l = [0, 1, 2].map(|a| (c[a] - world_lo[a]) as usize);
+            (l[2] * width[1] + l[1]) * width[0] + l[0]
+        };
+        let world_hi = [0, 1, 2].map(|a| world_lo[a] + base_n[a]);
+        let inside = |c: &[i32; 3]| (0..3).all(|a| (world_lo[a]..world_hi[a]).contains(&c[a]));
+        for x in world_lo[0]..world_hi[0] {
+            for (cell, shape) in self
+                .shapes
+                .range([x, world_lo[1], i32::MIN]..[x, world_hi[1], i32::MIN])
+            {
+                if inside(cell) {
+                    shapes[index(*cell)] = *shape;
+                }
+            }
+        }
+        let mut samples: Vec<Sample> = blocks
+            .iter()
+            .zip(&shapes)
+            .enumerate()
+            .map(|(i, (&material, &shape))| {
+                let c = at(i);
+                let lattice = [0, 1, 2].map(|a| base_lo[a] + c[a]);
+                if (0..3).any(|a| lattice[a] < 0 || lattice[a] >= self.size[a]) {
+                    return Sample::AIR;
+                }
+                let opacity = if material == 0 {
+                    0
+                } else {
+                    match shape {
+                        Shape::Cube => 255,
+                        Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 128,
+                        Shape::Post => 64,
+                        Shape::Stair(_) => 192,
+                    }
+                };
+                let density = if shape != Shape::Cube || material == 0 {
+                    256
+                } else {
+                    -256
+                };
+                Sample {
+                    material,
+                    opacity,
+                    density,
+                    density_material: if density < 0 { material } else { 0 },
+                    children: 0,
+                }
+            })
+            .collect();
+        for x in world_lo[0]..world_hi[0] {
+            for (cell, density) in self
+                .densities
+                .range([x, world_lo[1], i32::MIN]..[x, world_hi[1], i32::MIN])
+            {
+                if !inside(cell) || !self.contains(*cell) {
+                    continue;
+                }
+                let i = index(*cell);
+                if shapes[i] == Shape::Cube {
+                    samples[i].density = *density;
+                    samples[i].density_material = if *density < 0 { blocks[i] } else { 0 };
+                }
+            }
+        }
+        // Halve the box a level at a time, as `lod_sample` reduces.
+        let mut dims = base_n;
+        for l in 1..=level {
+            let next = dims.map(|d| d / 2);
+            let step = 1 << (level - l);
+            let mut reduced = Vec::with_capacity(next.iter().map(|d| *d as usize).product());
+            for z in 0..next[2] {
+                for y in 0..next[1] {
+                    for x in 0..next[0] {
+                        let lattice = [lo[0] * step + x, lo[1] * step + y, lo[2] * step + z];
+                        let s = 1 << l;
+                        if (0..3)
+                            .any(|a| lattice[a] < 0 || lattice[a] >= (self.size[a] + s - 1) / s)
+                        {
+                            reduced.push(Sample {
+                                density: 256 >> l,
+                                ..Sample::AIR
+                            });
+                            continue;
+                        }
+                        let children = std::array::from_fn(|i| {
+                            let c = [
+                                x * 2 + (i & 1) as i32,
+                                y * 2 + ((i >> 1) & 1) as i32,
+                                z * 2 + ((i >> 2) & 1) as i32,
+                            ];
+                            samples[((c[2] * dims[1] + c[1]) * dims[0] + c[0]) as usize]
+                        });
+                        reduced.push(Sample::reduce(children));
+                    }
+                }
+            }
+            samples = reduced;
+            dims = next;
+        }
+        samples
+    }
+
     /// Build only requested samples; full-detail section residency is independent.
     /// LOD cells count from the world's lowest corner, so they start at zero.
     pub fn lod_sample(&mut self, level: u8, cell: [i32; 3]) -> Result<crate::lod::Sample, String> {
@@ -266,8 +399,6 @@ impl Grid {
     /// The blocks of the box from `lo` spanning `size` cells, x fastest:
     /// what `get` gives each cell, read one section at a time rather than
     /// with a map lookup per cell.
-    /// Tests hold `halo_cubes` to it.
-    #[cfg(test)]
     pub fn gather(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
         self.gather_with(lo, size, false)
     }
@@ -317,14 +448,41 @@ impl Grid {
                     {
                         continue;
                     }
+                    if let Some(cells) = cells {
+                        for z in a[2]..b[2] {
+                            for y in a[1]..b[1] {
+                                let row = index([a[0], y, z]);
+                                for x in a[0]..b[0] {
+                                    out[row + (x - a[0]) as usize] = cells.get(local([x, y, z]));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let infinite = self
+                        .generator
+                        .as_ref()
+                        .is_some_and(|(preset, _)| preset == "infinite");
+                    let page = self
+                        .generator
+                        .as_ref()
+                        .is_some_and(|(preset, _)| preset == "graph")
+                        .then(|| self.graph_page(chunk))
+                        .flatten();
                     for z in a[2]..b[2] {
-                        for y in a[1]..b[1] {
-                            let row = index([a[0], y, z]);
-                            for x in a[0]..b[0] {
+                        for x in a[0]..b[0] {
+                            // One column lookup serves every height.
+                            let column = infinite.then(|| self.infinite_column(x, z)).flatten();
+                            for y in a[1]..b[1] {
                                 let cell = [x, y, z];
-                                out[row + (x - a[0]) as usize] = match cells {
-                                    Some(cells) => cells.get(local(cell)),
-                                    None => self.base(cell),
+                                out[index(cell)] = if let Some(column) = &column {
+                                    column.sample(y)
+                                } else if let Some(page) = &page {
+                                    page.get(local(cell)).copied().unwrap_or(0)
+                                } else if infinite {
+                                    0
+                                } else {
+                                    self.base(cell)
                                 };
                             }
                         }
@@ -631,6 +789,37 @@ impl Grid {
         Some(page)
     }
 
+    /// An infinite world's generated column at x and z, from the cache when
+    /// it holds one.
+    fn infinite_column(&self, x: i32, z: i32) -> Option<crate::worldgen::Column> {
+        let (_, seed) = self.generator.as_ref()?;
+        let wg = self.worldgen.as_ref()?;
+        let address = [x, z];
+        if let Some(column) = self.columns.lock().unwrap().get(&address) {
+            return Some(*column);
+        }
+        let seed = crate::worldgen::seed32(*seed);
+        let column = crate::worldgen::column(
+            wg,
+            seed,
+            x,
+            z,
+            &|name| {
+                self.block_ids
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| crate::worldgen::builtin_id(name))
+            },
+            &|x, z| wg.column_height(seed, x, z),
+        );
+        let mut columns = self.columns.lock().unwrap();
+        if columns.len() >= crate::worldgen::COLUMN_CACHE {
+            columns.pop_first();
+        }
+        columns.insert(address, column);
+        Some(column)
+    }
+
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
             if preset == "graph" {
@@ -640,33 +829,9 @@ impl Grid {
                     .unwrap_or(0);
             }
             if preset == "infinite" {
-                if let Some(wg) = &self.worldgen {
-                    let address = [cell[0], cell[2]];
-                    if let Some(column) = self.columns.lock().unwrap().get(&address) {
-                        return column.sample(cell[1]);
-                    }
-                    let seed = crate::worldgen::seed32(*seed);
-                    let column = crate::worldgen::column(
-                        wg,
-                        seed,
-                        cell[0],
-                        cell[2],
-                        &|name| {
-                            self.block_ids
-                                .get(name)
-                                .copied()
-                                .unwrap_or_else(|| crate::worldgen::builtin_id(name))
-                        },
-                        &|x, z| wg.column_height(seed, x, z),
-                    );
-                    let mut columns = self.columns.lock().unwrap();
-                    if columns.len() >= crate::worldgen::COLUMN_CACHE {
-                        columns.pop_first();
-                    }
-                    columns.insert(address, column);
-                    return column.sample(cell[1]);
-                }
-                return 0;
+                return self
+                    .infinite_column(cell[0], cell[2])
+                    .map_or(0, |column| column.sample(cell[1]));
             }
             crate::terrain::sample(self.size, preset, *seed, cell)
         })
@@ -1481,6 +1646,46 @@ mod tests {
             for z in 1..17 {
                 let side = (z * w + y) * w;
                 assert_eq!(halo[side], full[side]);
+            }
+        }
+    }
+
+    #[test]
+    fn lod_box_reduces_exactly_as_lod_sample() {
+        let mut streamed = Grid::with_bounds([-32, 0, -32], [100, 70, 90]);
+        streamed.stream("infinite", 7);
+        streamed.set_worldgen(crate::worldgen::Worldgen::default());
+        streamed.load_page([0, 0, 0]);
+        let mut small = Grid::new([37, 20, 29]);
+        for x in 0..37 {
+            for z in 0..29 {
+                for y in 0..(x + z) % 9 {
+                    small.set([x, y, z], 1 + (x % 3) as Block);
+                }
+            }
+        }
+        for grid in [&mut streamed, &mut small] {
+            let block = grid.get([3, 2, 3]).max(1);
+            grid.set([3, 40, 3], block);
+            grid.set([5, 1, 6], 0);
+            grid.set_shaped([6, 7, 5], block, Shape::Slab);
+            grid.set_shaped([2, 3, 2], block, Shape::Post);
+            grid.set_density([4, 2, 4], -100, block);
+            grid.set_density([12, 4, 2], 90, block);
+            grid.set_block_shapes(std::sync::Arc::new(BTreeMap::from([(3, Shape::Slab)])));
+            for level in 0..=crate::lod::MAX_LEVEL {
+                let (lo, hi) = ([-2, -1, -2], [7, 5, 6]);
+                let bulk = grid.lod_box(level, lo, hi);
+                let mut i = 0;
+                for z in lo[2]..hi[2] {
+                    for y in lo[1]..hi[1] {
+                        for x in lo[0]..hi[0] {
+                            let one = grid.lod_sample(level, [x, y, z]).unwrap();
+                            assert_eq!(bulk[i], one, "level {level} at {:?}", [x, y, z]);
+                            i += 1;
+                        }
+                    }
+                }
             }
         }
     }

@@ -97,10 +97,27 @@ one at a time through `Grid::get`, so an 8-cell sample reads 512 cells; and
 the per-frame budget for procedural worlds (1024 cell visits) was set when
 each read could generate a column, leaving frames at 0.3 ms.
 
+### Bulk coarse reads
+
+`Grid::lod_box` now gives a whole row of coarse samples from one bulk read
+of the cells beneath (a column lookup per x and z, a page lookup per graph
+section) and reduces them in one pass. `Tile::advance` fills its samples a
+row at a time through it. A test holds `lod_box` to `lod_sample` sample for
+sample at every level, with edits, shaped cells, block shapes, densities and
+samples out of bounds, in infinite and finite worlds. Bulk reads cost about
+40 ns a cell, so the procedural budget is now 16384 cells, near 0.7 ms a
+frame:
+
+| coarse tile | full pages first | coarse first | frames to first surface | slowest frame |
+|-------------|------------------|--------------|-------------------------|---------------|
+| level 2     | 5.1 ms           | 5.6 ms       | 6                       | 1.2 ms        |
+| level 3     | 30.0 ms          | 21.7 ms      | 60                      | 1.2 ms        |
+
+A 64-cell coarse tile now shows in one second at 60 frames a second, not
+twelve, and costs about a quarter less than the pages it covers. Level 2
+reads a wider halo than the page it stands for, so it sits about even.
+
 ## Next
 
-- Read a coarse tile's cells in bulk, as page meshing now does, and reduce
-  them in one pass; then size the frame budget by time, not cell visits.
-  The oracle is the existing per-cell reduction, sample for sample.
 - Study 047 is about Architect's renderer and asks not to copy Blockloom
   code, so it has no Blockloom work.
