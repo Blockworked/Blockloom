@@ -639,7 +639,7 @@ fn smooth_worlds_match_native_and_portable_execution() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|e| e["positions"].as_array().map_or(0, |p| p.len() / 3))
+            .map(|e| e["positions"].as_str().map_or(0, |p| p.len() * 3 / 4 / 12))
             .sum::<usize>()
     );
     let actual = portable.call_json("world.start", &start).unwrap();

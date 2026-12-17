@@ -67,10 +67,42 @@ After the queue drains the meshes match a full redraw exactly (unit test
 
 Mini-survival sample nightfall: 14 ms a frame before, 4 ms now.
 
-GPU-meshed sections still redraw whole sections, because their GPU
-buffers are kept per section.
 
-## Next
+## Packed mesh answers
 
-1. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
-2. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
+VOXEL now writes a mesh's vertex lists (positions, normals, colors,
+indices, uvs, layers) as base64 of their little-endian bytes instead of
+JSON numbers. `MeshData` reads either form (`blockloom_plugin_api::packed`),
+so other plugins may keep sending arrays. Answers stay about the same size
+(base64 of an f32 against a five-place decimal), but writing and parsing
+them is a byte copy. Same bench, median ms:
+
+| mode | cell | before | packed |
+|---|---|---|---|
+| cubes | mid-tile | 1.7 | 1.3 |
+| cubes | section edge | 8.0 | 5.1 |
+| cubes | six edits, one frame | 11.2 | 7.7 |
+| cubes, lit | mid-tile | 5.3 | 3.9 |
+| cubes, lit | section edge | 25.2 | 15.6 |
+| smooth | mid-tile | 3.7 | 1.6 |
+| smooth | section edge | 26.2 | 9.6 |
+| cubes, GPU meshing | section edge, place | 46.3 | 24.4 |
+
+Positions are no longer rounded to five places on the way out, so meshes
+arrive exactly as meshed.
+
+## GPU-meshed edits by tile
+
+GPU buffers are now kept per mesh tile, so a GPU-meshed edit frees and
+redraws only the tiles it reached, like any other edit. Unit test
+`a_gpu_meshed_edit_redraws_its_tiles_and_keeps_the_other_buffers` checks,
+for cubes and smooth, that every mesh still drawn keeps a live buffer and
+that the result matches a full redraw. Same bench, median ms:
+
+| GPU meshing, cubes | before | by tile |
+|---|---|---|
+| place mid-tile | 9.7 (16 tiles) | 1.4 (2 tiles) |
+| place section edge | 46.3 (64 tiles) | 5.8 (8 tiles) |
+| six edits, one frame | 68.8 | 8.2 |
+
+The "before" column is before packed answers too.

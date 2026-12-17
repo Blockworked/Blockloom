@@ -6,6 +6,7 @@ use blockloom_plugin_sdk::{Value, gpu};
 pub fn build(
     world: &mut World,
     chunk: [i32; 3],
+    tile: u8,
     base: [i32; 3],
     extent: [i32; 3],
     glow: Option<crate::grid::Block>,
@@ -23,7 +24,7 @@ pub fn build(
             .gpu_buffers
             .values()
             .flatten()
-            .map(|(_, w)| u64::from(*w))
+            .map(|(_, _, w)| u64::from(*w))
             .sum::<u64>();
         if allocated + u64::from(words) > 16 * 1024 * 1024 {
             return None;
@@ -32,7 +33,7 @@ pub fn build(
             .gpu_buffers
             .entry(chunk)
             .or_default()
-            .push((None, words));
+            .push((tile, None, words));
         return Some(output);
     }
     let lo = base.map(|v| {
@@ -75,7 +76,7 @@ pub fn build(
         .gpu_buffers
         .values()
         .flatten()
-        .map(|(_, w)| u64::from(*w))
+        .map(|(_, _, w)| u64::from(*w))
         .sum::<u64>()
         + u64::from(words)
         > 16 * 1024 * 1024
@@ -148,7 +149,7 @@ pub fn build(
         .gpu_buffers
         .entry(chunk)
         .or_default()
-        .push((Some(output.clone()), words));
+        .push((tile, Some(output.clone()), words));
     Some(GpuVertices {
         buffer: output,
         vertices,

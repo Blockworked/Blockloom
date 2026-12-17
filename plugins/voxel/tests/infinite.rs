@@ -209,8 +209,9 @@ fn textured_faces_reach_their_meshes_with_uvs() {
         .collect();
     assert!(!textured.is_empty(), "{answer}");
     for mesh in textured {
-        let verts = mesh["positions"].as_array().unwrap().len() / 3;
-        assert_eq!(mesh["uvs"].as_array().unwrap().len(), verts * 2);
+        let data: blockloom_plugin_api::mesh::MeshData =
+            serde_json::from_value(mesh.clone()).unwrap();
+        assert_eq!(data.uvs.len(), data.positions.len() / 3 * 2);
         assert!(["top.png", "side.png", "bottom.png"].contains(&mesh["texture"].as_str().unwrap()));
     }
 }
