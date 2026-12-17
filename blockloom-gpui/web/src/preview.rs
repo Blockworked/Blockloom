@@ -56,6 +56,8 @@ mod navigate;
 mod tweens;
 #[path = "view2d.rs"]
 mod view2d;
+#[path = "screen.rs"]
+mod screen;
 
 /// The steps a second Loom plays a world's `fixed_rate` at, with the most a
 /// browser frame keeps up with.
@@ -212,6 +214,7 @@ pub struct Preview {
     speed: f64,
     /// Drawn frames left to hold the world still after `hitstop`.
     hitstop: u32,
+    screen: screen::Screen,
     /// One fixed step: the world's fixed rate when play began, as desktop
     /// sets its clock once.
     dt: f64,
@@ -308,6 +311,7 @@ impl Preview {
             remainder: 0.,
             speed: 1.,
             hitstop: 0,
+            screen: Default::default(),
             dt: 0.,
         };
         let rate = preview.project.world.fixed_rate;
@@ -449,6 +453,15 @@ impl Preview {
     #[wasm_bindgen(js_name = takeSaves)]
     pub fn take_saves(&mut self) -> Option<String> {
         self.saves.take()
+    }
+
+    /// Letterbox bars, the fade wash and the 3D camera shake, as
+    /// `screen::Screen::snapshot` lays them out. None while nothing shows.
+    pub fn screen(&mut self) -> Option<String> {
+        let three_d = self.project.world.mode.is_3d();
+        self.screen
+            .snapshot(three_d)
+            .and_then(|s| serde_json::to_string(&s).ok())
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -715,7 +728,17 @@ impl Preview {
             Some(false) => self.vm.set_paused(false),
             None => {}
         }
-        self.view = self.view2d.frame(&self.project, seconds.clamp(0., 0.1) as f32);
+        let drawn = seconds.clamp(0., 0.1) as f32;
+        self.view = self.view2d.frame(&self.project, drawn);
+        // Desktop shakes a 2D camera on its plane only.
+        self.screen.step(drawn);
+        if let Some(view) = &mut self.view
+            && !self.project.world.mode.is_3d()
+        {
+            let (offset, _) = self.screen.shake();
+            view[0] += offset[0];
+            view[1] += offset[1];
+        }
         let frame: Vec<_> = self
             .project
             .actors
@@ -1094,6 +1117,9 @@ impl Preview {
             return;
         }
         if self.director.apply(&self.project.world, &effect) {
+            return;
+        }
+        if self.screen.apply(&effect) {
             return;
         }
         if surface::apply(&mut self.project, &effect) {

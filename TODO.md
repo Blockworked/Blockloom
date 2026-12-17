@@ -257,6 +257,14 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       parent, is clone and new actor (now tracked on the web), and the
       touch count and points. The atmosphere's scene luminance reads 0 on
       the web, which can't measure the drawn frame.
+- [x] Export `shake camera`, `set letterbox to` and `fade screen to`. The
+      web player steps the trauma, bars and wash at desktop's rates on the
+      drawn-frame clock and sends them with each frame; the published
+      player draws the bars and the black or white wash over the interface
+      and shakes the 3D camera in its own axes. A 2D shake moves the view
+      the player frames, as desktop moves the 2D camera. The export test
+      checks the kick, the full bars and wash, and the settle; the drawn
+      bars, wash and 3D shake need a browser render check.
 
 ### End-to-end checks
 

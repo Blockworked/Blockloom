@@ -267,13 +267,22 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     try {
       const step = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)));
       let frame;
-      for (let i = 0; i < 60; i++) frame = step();
+      for (let i = 0; i < 5; i++) frame = step();
+      // The kick lands at once, in the camera's axes, within desktop's reach.
+      const kick = JSON.parse(vm.screen()).slice(3);
+      assert.ok(kick.some((n) => n !== 0) && kick.every((n) => Math.abs(n) <= 0.45), String(kick));
+      for (let i = 5; i < 60; i++) frame = step();
       const timer = Number(frame[0].say);
       assert.ok(timer > 0.4 && timer < 0.6, "half time: " + timer);
       const [post, fog, , director] = JSON.parse(vm.environment());
       assert.equal(post.exposure_ev, 3);
       assert.ok(fog.height.enabled && Math.abs(fog.height.distance - 20) < 1e-3, JSON.stringify(fog.height));
       assert.equal(director[6], 12);
+      // Bars and the white wash are full after a second.
+      const [bar, wash, white] = JSON.parse(vm.screen());
+      assert.deepEqual([bar, wash, white], [1, 1, 1]);
+      for (let i = 0; i < 60; i++) step();
+      assert.ok(JSON.parse(vm.screen()).slice(3).every((n) => n === 0), "the shake settles");
       const lamp = frame.find((a) => a.name === "Lamp").components.find((c) => c.component === "Light").light;
       assert.deepEqual([lamp.shadows, lamp.intensity], [true, 1234]);
       step(["KeyH"]);

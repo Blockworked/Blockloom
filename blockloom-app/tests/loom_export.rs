@@ -885,6 +885,23 @@ fn weatherman() -> Project {
                 }),
             ],
         ),
+        // Bars come in, the screen washes white and the camera kicks.
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetLetterbox {
+                    on: Slot::number(1.),
+                }),
+                Instruction::new(InstructionKind::FadeScreen {
+                    color: Slot::text("White"),
+                }),
+                Instruction::new(InstructionKind::CameraShake {
+                    amount: Slot::number(1.),
+                }),
+            ],
+        ),
     ]);
     // A lamp that turns its shadows on and brightens.
     let mut lamp = Actor::blank("Lamp", Mode::ThreeD);
