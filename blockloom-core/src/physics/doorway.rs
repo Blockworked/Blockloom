@@ -10,13 +10,16 @@
 //! plane a point is on, the clip rule, a ray split into legs through the opening,
 //! and the contact identity that keeps a proxy and its source one pair.
 //!
-//! 2D only for now, with one gravity: B's "down" is A's mapped through the doorway.
+//! 2D only for now. The probe ran with one gravity, B's "down" being A's mapped through
+//! the doorway; in a level every room falls the world's way, so a doorway between edges
+//! that face differently turns "down" for a body as it changes owner.
 //! `blockloom-physics-probes/tests/doorway.rs` is the headless test this follows.
 
 use glam::Vec2;
 use std::collections::{BTreeMap, HashMap};
 
 use super::ColliderId;
+use crate::tilemap::{RoomBounds, RoomDoorway, RoomEdge};
 
 /// Tolerance for "on the plane", in world units.
 pub const PLANE_EPSILON: f32 = 1e-4;
@@ -176,6 +179,61 @@ impl Doorway {
     }
 }
 
+/// The opening `edge` of a room makes, `offset` along it from its middle (right or
+/// up) and `width` across, slid back inside the edge if it would hang off a corner.
+pub fn room_opening(bounds: &RoomBounds, edge: RoomEdge, offset: f32, width: f32) -> Opening {
+    let (min, max) = (
+        Vec2::new(bounds.min[0], bounds.min[1]),
+        Vec2::new(bounds.max[0], bounds.max[1]),
+    );
+    let mid = (min + max) * 0.5;
+    let half = (max - min) * 0.5;
+    let (along_half, facing) = match edge {
+        RoomEdge::Right | RoomEdge::Left => (
+            half.y,
+            if edge == RoomEdge::Right {
+                0.0
+            } else {
+                std::f32::consts::PI
+            },
+        ),
+        RoomEdge::Top | RoomEdge::Bottom => (
+            half.x,
+            if edge == RoomEdge::Top {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                -std::f32::consts::FRAC_PI_2
+            },
+        ),
+    };
+    let width = width.min(along_half * 2.0).max(0.0);
+    let room = (along_half - width * 0.5).max(0.0);
+    let offset = offset.clamp(-room, room);
+    let centre = match edge {
+        RoomEdge::Right => Vec2::new(max.x, mid.y + offset),
+        RoomEdge::Left => Vec2::new(min.x, mid.y + offset),
+        RoomEdge::Top => Vec2::new(mid.x + offset, max.y),
+        RoomEdge::Bottom => Vec2::new(mid.x + offset, min.y),
+    };
+    Opening {
+        centre,
+        facing,
+        width,
+    }
+}
+
+/// The doorway a room's link makes from room `a` (the one holding the link) into
+/// room `b`. Both openings take the link's width, trimmed to the shorter edge.
+pub fn room_doorway(a: &RoomBounds, b: &RoomBounds, link: &RoomDoorway) -> Doorway {
+    let first = room_opening(a, link.edge, link.offset, link.width);
+    let second = room_opening(b, link.to_edge, link.to_offset, link.width);
+    let width = first.width.min(second.width);
+    Doorway {
+        a: Opening { width, ..first },
+        b: Opening { width, ..second },
+    }
+}
+
 /// What a collider in a doorway's world stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
@@ -332,6 +390,51 @@ mod tests {
 
     fn close(a: Vec2, b: Vec2) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    fn room(min: [f32; 2], max: [f32; 2]) -> RoomBounds {
+        RoomBounds {
+            min: [min[0], min[1], f32::NEG_INFINITY],
+            max: [max[0], max[1], f32::INFINITY],
+        }
+    }
+
+    #[test]
+    fn a_room_link_joins_the_edges_it_names() {
+        // A hall's right wall opens into a shaft's floor, a quarter turn.
+        let hall = room([-640.0, -360.0], [640.0, 360.0]);
+        let shaft = room([2000.0, 0.0], [2400.0, 1000.0]);
+        let link = RoomDoorway {
+            to: "shaft".into(),
+            edge: RoomEdge::Right,
+            offset: -300.0,
+            to_edge: RoomEdge::Bottom,
+            to_offset: 0.0,
+            width: 128.0,
+        };
+        let door = room_doorway(&hall, &shaft, &link);
+        // The opening is slid up off the corner so all 128 fit.
+        assert!(close(door.a.centre, Vec2::new(640.0, -296.0)));
+        assert!(close(door.b.centre, Vec2::new(2200.0, 0.0)));
+        // Walking right out of the hall is walking up out of the shaft's floor.
+        let map = door.map(Side::A);
+        assert!(close(
+            map.point(Vec2::new(650.0, -296.0)),
+            Vec2::new(2200.0, 10.0)
+        ));
+        assert!(close(map.rotate(Vec2::X), Vec2::Y));
+        assert!(!door.is_plain());
+        // A width wider than the shaft's floor is trimmed on both sides.
+        let wide = room_doorway(
+            &hall,
+            &shaft,
+            &RoomDoorway {
+                width: 900.0,
+                ..link
+            },
+        );
+        assert_eq!(wide.a.width, 400.0);
+        assert_eq!(wide.b.width, 400.0);
     }
 
     /// Room A is x < 0 with its opening at the origin facing +x; room B, authored the

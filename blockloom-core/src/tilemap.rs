@@ -948,6 +948,82 @@ pub struct RoomSpec {
     /// Builds the tilemaps inside it only while it is near the camera,
     /// through the streaming cells.
     pub stream: bool,
+    /// An opening in one of its edges that leads into another room's edge,
+    /// which may face any way: a crate pushed out through the right wall can
+    /// come up through the other room's floor. 2D only.
+    #[schema(only_2d)]
+    #[serde(skip_serializing_if = "RoomDoorway::is_default")]
+    pub doorway: RoomDoorway,
+}
+
+/// Which edge of a room an opening is cut in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+pub enum RoomEdge {
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+}
+
+/// A doorway from a room into another one. The two openings are joined face to
+/// face, so leaving through one is arriving through the other, turned by however
+/// much their edges differ.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct RoomDoorway {
+    /// The room it leads into. Empty for no doorway.
+    #[schema(actor)]
+    pub to: String,
+    /// The edge of this room the opening is in.
+    pub edge: RoomEdge,
+    /// World units along the edge from its middle, towards the right or up.
+    pub offset: f32,
+    /// The edge of the other room it comes out of.
+    pub to_edge: RoomEdge,
+    /// World units along that edge from its middle, towards the right or up.
+    pub to_offset: f32,
+    /// World units across the opening.
+    #[schema(min = 1)]
+    pub width: f32,
+}
+
+impl Default for RoomDoorway {
+    fn default() -> Self {
+        Self {
+            to: String::new(),
+            edge: RoomEdge::Right,
+            offset: 0.0,
+            to_edge: RoomEdge::Left,
+            to_offset: 0.0,
+            width: 128.0,
+        }
+    }
+}
+
+impl RoomDoorway {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The room it leads into, when it leads anywhere.
+    pub fn target(&self) -> Option<&str> {
+        (!self.to.is_empty()).then_some(self.to.as_str())
+    }
+
+    fn normalize(&mut self) {
+        self.to = self.to.trim().to_string();
+        for value in [&mut self.offset, &mut self.to_offset] {
+            if !value.is_finite() {
+                *value = 0.0;
+            }
+        }
+        self.width = if self.width.is_finite() {
+            self.width.max(1.0)
+        } else {
+            128.0
+        };
+    }
 }
 
 impl Default for RoomSpec {
@@ -958,6 +1034,7 @@ impl Default for RoomSpec {
             camera: true,
             blend: 0.4,
             stream: false,
+            doorway: RoomDoorway::default(),
         }
     }
 }
@@ -977,6 +1054,7 @@ impl RoomSpec {
         } else {
             0.0
         };
+        self.doorway.normalize();
     }
 
     /// The room's world box for an actor at `center` scaled by `scale`.
