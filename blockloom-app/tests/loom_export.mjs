@@ -220,6 +220,25 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Prober") {
+    // The ray, its query reporters and the one-shot ray reporter all find
+    // the wall's near face 280 along; the torque spins the box at 3.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      let frame;
+      for (let i = 0; i < 5; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const [actor, distance, hit, reach, spin] = frame.find((a) => a.name === "Prober").say.split(" ");
+      assert.equal(actor, "Wall", frame[0].say);
+      assert.equal(hit, "Wall", frame[0].say);
+      assert.ok(Math.abs(distance - 280) < 1 && Math.abs(reach - 280) < 1, frame[0].say);
+      assert.ok(Math.abs(spin - 3) < 0.3, "the torque spins the box: " + spin);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Weatherman") {
     // The world blocks reach the page's environment, half time slows the
     // timer, and a hitstop holds it for its frames.

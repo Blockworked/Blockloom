@@ -243,6 +243,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       Still refused: set precipitation (the web draws no rain or snow, and
       blended weather shows its sky, fog and wind without them) and
       cloud drift.
+- [x] Export the physics query blocks the browser already answers: cast
+      ray, cast ball, overlap ball and find closest with their `query`
+      reporters, the one-shot `ray hit` and `ray distance`, add torque,
+      spin (`angular velocity`), and the controller move, joint statement
+      and joint reading blocks. The export test checks a ray, its readings
+      and a torque spin; controller moves and joints share the motor's
+      path, which the motor test covers.
 
 ### End-to-end checks
 

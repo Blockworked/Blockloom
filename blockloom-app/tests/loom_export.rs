@@ -231,6 +231,7 @@ fn loom_worker_and_preview() {
         web_copy(&walker(), None).unwrap(),
         web_copy(&tweener(), None).unwrap(),
         web_copy(&weatherman(), None).unwrap(),
+        web_copy(&prober(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -901,6 +902,121 @@ fn weatherman() -> Project {
         ],
     ));
     p.actors.push(lamp);
+    p
+}
+
+/// A 2D actor that casts a ray at a wall to its right and reads the hit,
+/// beside a box spun by a torque.
+fn prober() -> Project {
+    use blockloom_core::{
+        physics::{
+            ForceMode,
+            query::{RayHits, TriggerPolicy},
+        },
+        scene::BodyKind,
+    };
+    let mut p = starter();
+    let solid = |a: &mut blockloom_core::project::Actor,
+                 id: &str,
+                 name: &str,
+                 at: [f32; 3],
+                 size: [f32; 2],
+                 kind: BodyKind| {
+        a.id = id.into();
+        a.name = name.into();
+        a.strands.clear();
+        a.components.placement_mut().position = at;
+        let mut look = a.visual().cloned().unwrap();
+        if let Visual::Rect { size: s, .. } = &mut look {
+            *s = size;
+        }
+        a.components.set_visual(look);
+        let mut body = a.physics();
+        body.body = kind;
+        a.components.set_physics(body);
+    };
+    let mut wall = p.actors[1].clone();
+    solid(
+        &mut wall,
+        "00000000000000000000000000000006",
+        "Wall",
+        [300., 300., 0.],
+        [40., 400.],
+        BodyKind::Static,
+    );
+    let mut spinner = p.actors[1].clone();
+    solid(
+        &mut spinner,
+        "00000000000000000000000000000007",
+        "Spinner",
+        [-300., 300., 0.],
+        [40., 40.],
+        BodyKind::Dynamic,
+    );
+    spinner.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::AddTorque {
+                mode: ForceMode::VelocityChange,
+                x: Slot::number(0.),
+                y: Slot::number(0.),
+                z: Slot::number(3.),
+            }),
+        ],
+    ));
+    p.actors.extend([wall, spinner]);
+    let prober = &mut p.actors[0];
+    prober.name = "Prober".into();
+    prober.components.placement_mut().position = [0., 300., 0.];
+    let mut body = prober.physics();
+    body.body = BodyKind::Kinematic;
+    prober.components.set_physics(body);
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let join = |parts: Vec<Slot>| {
+        parts
+            .into_iter()
+            .reduce(|a, b| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]))
+            .unwrap()
+    };
+    let segment = || [0., 300., 0., 600., 300., 0.].map(Slot::number).to_vec();
+    prober.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![
+                    Instruction::new(InstructionKind::CastRay {
+                        hits: RayHits::Nearest,
+                        triggers: TriggerPolicy::UseGlobal,
+                        from_x: Slot::number(0.),
+                        from_y: Slot::number(300.),
+                        from_z: Slot::number(0.),
+                        to_x: Slot::number(600.),
+                        to_y: Slot::number(300.),
+                        to_z: Slot::number(0.),
+                    }),
+                    Instruction::new(InstructionKind::Say {
+                        text: join(vec![
+                            op("QueryText", vec![Slot::number(1.), Slot::text("actor")]),
+                            op(
+                                "QueryNumber",
+                                vec![Slot::number(1.), Slot::text("distance")],
+                            ),
+                            op("RayHit", segment()),
+                            op("RayDistance", segment()),
+                            op(
+                                "AngularVelocity",
+                                vec![Slot::text("Spinner"), Slot::text("Z")],
+                            ),
+                        ]),
+                    }),
+                ],
+            }),
+        ],
+    ));
     p
 }
 
