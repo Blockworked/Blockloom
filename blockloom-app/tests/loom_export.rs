@@ -289,6 +289,7 @@ fn refuses_clipless_creature_motion_it_cannot_play() {
         &|ik| ik.gait = Some(Default::default()),
         &|ik| ik.flight = Some(Default::default()),
         &|ik| ik.left_wing = vec!["Wing".into()],
+        &|ik| ik.lean = 10.0,
     ] {
         assert!(with(change).unwrap_err().contains("no clip"));
     }

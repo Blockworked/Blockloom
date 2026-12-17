@@ -294,6 +294,9 @@ pub struct GaitInput {
     pub speed: f32,
     /// How fast it turns about its up axis, radians per second.
     pub turn_rate: f32,
+    /// Speed toward the body's right (+X), metres per second: a shove or a
+    /// sidestep, so the feet step sideways under it instead of dragging.
+    pub side: f32,
 }
 
 /// Where a leg's foot goes this tick, as a clip would put it.
@@ -307,15 +310,34 @@ pub struct Step {
 
 /// A gait with no clip: each foot sweeps back under the body while it is
 /// down, at the body's own speed so it doesn't skate, and arcs forward
-/// while it is up. The output is what an animation would give the foot
-/// planter, so contacts and leg IK stay the same ones the clips use.
+/// while it is up. When the body comes to rest each foot takes one more
+/// small step, in the walk's order, back to its rest, so feet held where
+/// they last landed stand square again instead of sliding. The output is
+/// what an animation would give the foot planter, so contacts and leg IK
+/// stay the same ones the clips use.
 #[derive(Debug, Clone, Default)]
 pub struct Gait {
     legs: Vec<Leg>,
     phase: f64,
     cycles: u64,
     speed: Spring,
+    side: Spring,
     turn: Spring,
+    /// Whether the body was moving at the last tick.
+    moving: bool,
+    /// While coming to rest, how far each leg is through its squaring step.
+    settling: Option<Vec<Squaring>>,
+}
+
+/// Where a leg is in squaring up after the body stops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Squaring {
+    /// Still to take its step.
+    Waiting,
+    /// Was mid-step when the body stopped: it lands at rest, low.
+    Landing,
+    /// Standing at rest.
+    Done,
 }
 
 impl Gait {
@@ -345,10 +367,12 @@ impl Gait {
         self.phase as f32
     }
 
-    /// The step length, rotation per stance, duty and cycle rate the
-    /// smoothed speed asks for.
-    fn shape(&self, settings: &GaitSettings) -> (f32, f32, f32, f32, f32) {
+    /// How far a foot travels under the body while it is down (in the
+    /// body's frame, the way the body moves), its rotation per stance, the
+    /// duty and the cycle rate the smoothed motion asks for.
+    fn shape(&self, settings: &GaitSettings) -> (Vec3, f32, f32, f32, f32) {
         let (v, w) = (self.speed.value, self.turn.value);
+        let velocity = Vec3::new(self.side.value, 0.0, -v);
         let reach = self
             .legs
             .iter()
@@ -356,18 +380,18 @@ impl Gait {
             .sum::<f32>()
             / self.legs.len().max(1) as f32;
         // Turning in place still steps: the feet's own sweep is the pace.
-        let pace = v.abs().max(w.abs() * reach);
+        let pace = velocity.length().max(w.abs() * reach);
         let walk = settings.walk_speed.max(1e-3);
         let trot = smoothstep(walk, settings.trot_speed.max(walk + 1e-3), pace);
         let duty = settings.duty.clamp(0.2, 0.9) * (1.0 - trot) + 0.5 * trot;
         let full = settings.stride.max(1e-3);
         let length = full * (pace / walk).min(1.0).sqrt();
         if pace < 1e-3 || length < 1e-4 {
-            return (0.0, 0.0, duty, 0.0, trot);
+            return (Vec3::ZERO, 0.0, duty, 0.0, trot);
         }
         let rate = pace * duty / length;
         let stance = duty / rate;
-        (v * stance, w * stance, duty, rate, trot)
+        (velocity * stance, w * stance, duty, rate, trot)
     }
 
     /// Advances one simulation tick of `dt` seconds.
@@ -375,10 +399,52 @@ impl Gait {
         let dt = finite(dt).clamp(0.0, MAX_STEP);
         self.speed
             .step(finite(input.speed), settings.response, 1.0, dt);
+        self.side
+            .step(finite(input.side), settings.response, 1.0, dt);
         self.turn
             .step(finite(input.turn_rate), settings.response, 1.0, dt);
-        let (_, _, _, rate, _) = self.shape(settings);
+        let (_, _, duty, rate, trot) = self.shape(settings);
+        let rate = if rate > 0.0 {
+            self.moving = true;
+            self.settling = None;
+            rate
+        } else {
+            if std::mem::take(&mut self.moving) {
+                let phase = self.phase as f32;
+                let squaring = self
+                    .legs
+                    .iter()
+                    .map(|leg| {
+                        let offset = leg.walk + (leg.trot - leg.walk) * trot;
+                        if (phase - offset).rem_euclid(1.0) < duty {
+                            Squaring::Waiting
+                        } else {
+                            Squaring::Landing
+                        }
+                    })
+                    .collect();
+                self.settling = Some(squaring);
+            }
+            // Squaring steps go at a walk's cadence at full stride.
+            match self.settling {
+                Some(_) => settings.walk_speed.max(1e-3) * duty / settings.stride.max(1e-3),
+                None => 0.0,
+            }
+        };
+        let before = self.phase;
         self.phase += f64::from(rate) * f64::from(dt);
+        if let Some(squaring) = &mut self.settling {
+            // A leg has squared up once its step has come down.
+            for (leg, state) in self.legs.iter().zip(squaring.iter_mut()) {
+                let offset = f64::from(leg.walk + (leg.trot - leg.walk) * trot);
+                if (self.phase - offset).floor() > (before - offset).floor() {
+                    *state = Squaring::Done;
+                }
+            }
+            if squaring.iter().all(|state| *state == Squaring::Done) {
+                self.settling = None;
+            }
+        }
         if self.phase >= 1.0 {
             self.cycles += self.phase.floor() as u64;
             self.phase = self.phase.fract();
@@ -388,25 +454,48 @@ impl Gait {
 
     /// The feet the last tick left, advancing nothing.
     pub fn pose(&self, settings: &GaitSettings) -> Vec<Step> {
-        let (length, sweep, duty, _, trot) = self.shape(settings);
-        let forward = Vec3::NEG_Z;
+        let (travel, sweep, duty, _, trot) = self.shape(settings);
+        let length = travel.length();
         let full = settings.stride.max(1e-3);
         self.legs
             .iter()
-            .map(|leg| {
+            .enumerate()
+            .map(|(i, leg)| {
                 let offset = leg.walk + (leg.trot - leg.walk) * trot;
                 let p = (self.phase as f32 - offset).rem_euclid(1.0);
-                if length.abs() < 1e-4 && sweep.abs() < 1e-5 {
+                if length < 1e-4 && sweep.abs() < 1e-5 {
+                    // At rest: square up, one small step a leg, then stand.
+                    let state = self
+                        .settling
+                        .as_ref()
+                        .and_then(|squaring| squaring.get(i).copied());
+                    let lift = match state {
+                        Some(Squaring::Waiting) => settings.lift * 0.5,
+                        Some(Squaring::Landing) => 0.0,
+                        Some(Squaring::Done) | None => {
+                            return Step {
+                                foot: leg.rest,
+                                in_stance: true,
+                            };
+                        }
+                    };
+                    if p < duty {
+                        return Step {
+                            foot: leg.rest,
+                            in_stance: true,
+                        };
+                    }
+                    let q = (p - duty) / (1.0 - duty);
                     return Step {
-                        foot: leg.rest,
-                        in_stance: true,
+                        foot: leg.rest + Vec3::Y * (lift * (std::f32::consts::PI * q).sin()),
+                        in_stance: false,
                     };
                 }
                 let (along, up, down) = if p < duty {
                     (0.5 - p / duty, 0.0, true)
                 } else {
                     let q = (p - duty) / (1.0 - duty);
-                    let height = settings.lift * (length.abs() / full).max(sweep.abs()).min(1.0);
+                    let height = settings.lift * (length / full).max(sweep.abs()).min(1.0);
                     (
                         -0.5 + q * q * (3.0 - 2.0 * q),
                         height * (std::f32::consts::PI * q).sin(),
@@ -415,7 +504,7 @@ impl Gait {
                 };
                 let turned = Quat::from_rotation_y(sweep * along) * leg.rest;
                 Step {
-                    foot: turned + forward * (length * along) + Vec3::Y * up,
+                    foot: turned + travel * along + Vec3::Y * up,
                     in_stance: down,
                 }
             })
@@ -632,6 +721,86 @@ impl Flight {
                 raise: self.tip_raise.value,
                 sweep: self.tip_sweep.value,
             },
+        }
+    }
+}
+
+/// How a body sways when it is shoved or speeds up. Angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeanSettings {
+    /// The most the body tips from upright.
+    pub max: f32,
+    /// How far it tips for a given push: 1 tips like a hanging weight
+    /// would (the angle whose tangent is the push over gravity).
+    pub gain: f32,
+    /// How quickly it swings back, in cycles per second.
+    pub frequency: f32,
+    /// Below 1 it rocks past upright once or twice before it settles.
+    pub damping: f32,
+}
+
+impl Default for LeanSettings {
+    fn default() -> Self {
+        LeanSettings {
+            max: 0.3,
+            gain: 0.5,
+            frequency: 1.5,
+            damping: 0.45,
+        }
+    }
+}
+
+/// How far the body's top tips this tick, in radians: toward its right
+/// (+X) and toward its forward (-Z).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LeanPose {
+    pub right: f32,
+    pub forward: f32,
+}
+
+impl LeanPose {
+    /// The body's tilt in its own frame (forward -Z, up +Y).
+    pub fn rotation(self) -> Quat {
+        Quat::from_rotation_z(-self.right) * Quat::from_rotation_x(-self.forward)
+    }
+}
+
+/// A body's sway with no clip: it tips toward the way it is being pushed
+/// or sped up, then rocks back upright on a spring while the gait steps
+/// under it. The push drives the spring's target in proportion, never
+/// clamped, so a sudden shove measured over one short tick kicks it as hard
+/// as the same shove over one long one; only the tilt it shows is held to
+/// `max`. Pose only, so a shove moves no physics.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Lean {
+    right: Spring,
+    forward: Spring,
+}
+
+impl Lean {
+    pub fn reset(&mut self) {
+        *self = Lean::default();
+    }
+
+    /// Advances one simulation tick of `dt` seconds. `accel` is the body's
+    /// horizontal acceleration in its own frame (+X right, -Z forward), in
+    /// metres per second squared.
+    pub fn tick(&mut self, settings: &LeanSettings, dt: f32, accel: Vec3) -> LeanPose {
+        let gain = finite(settings.gain).clamp(0.0, 4.0);
+        // Only a teleport pushes this hard; it saturates instead of flinging.
+        let tip = |a: f32| (gain * finite(a) / 9.81).clamp(-50.0, 50.0);
+        let (f, z) = (settings.frequency, settings.damping);
+        self.right.step(tip(accel.x), f, z, dt);
+        self.forward.step(tip(-accel.z), f, z, dt);
+        self.pose(settings)
+    }
+
+    /// The tilt the last tick left, never past `max`.
+    pub fn pose(&self, settings: &LeanSettings) -> LeanPose {
+        let max = finite(settings.max).clamp(0.0, 1.2);
+        LeanPose {
+            right: self.right.value.clamp(-max, max),
+            forward: self.forward.value.clamp(-max, max),
         }
     }
 }
@@ -872,6 +1041,7 @@ mod tests {
                 &GaitInput {
                     speed,
                     turn_rate: turn,
+                    ..Default::default()
                 },
             );
             let facing = Quat::from_rotation_y(yaw);
@@ -984,6 +1154,7 @@ mod tests {
                 &GaitInput {
                     speed: 1.0,
                     turn_rate: 0.0,
+                    ..Default::default()
                 },
             );
         }
@@ -992,6 +1163,43 @@ mod tests {
             steps = gait.tick(&settings, 1.0 / 60.0, &GaitInput::default());
         }
         for (step, leg) in steps.iter().zip(gait.legs()) {
+            assert!(step.in_stance && step.foot.distance(leg.rest) < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_stopping_pet_squares_its_feet_with_one_small_step_each() {
+        let settings = GaitSettings::default();
+        let mut gait = Gait::new(dog());
+        let walking = GaitInput {
+            speed: 0.6,
+            ..Default::default()
+        };
+        for _ in 0..240 {
+            gait.tick(&settings, 1.0 / 60.0, &walking);
+        }
+        let mut last = gait.pose(&settings);
+        let mut highest = [0.0f32; 4];
+        let mut phases = Vec::new();
+        for _ in 0..240 {
+            let steps = gait.tick(&settings, 1.0 / 60.0, &GaitInput::default());
+            for (i, (step, leg)) in steps.iter().zip(gait.legs()).enumerate() {
+                // Slowing down moves a foot fast, but never 3 m/s.
+                let jump = step.foot.distance(last[i].foot);
+                assert!(jump < 3.0 / 60.0, "foot {i} jumped {jump} m");
+                highest[i] = highest[i].max(step.foot.y - leg.rest.y);
+            }
+            phases.push(gait.phase());
+            last = steps;
+        }
+        // Most feet lift for their squaring step; one mid-step when the body
+        // stopped may just land.
+        let stepped = highest.iter().filter(|h| **h > settings.lift * 0.4).count();
+        assert!(stepped >= 3, "squaring lifts {highest:?}");
+        // Then it stands, its cycle no longer turning.
+        let late = &phases[180..];
+        assert!(late.iter().all(|p| *p == late[0]), "still cycling");
+        for (step, leg) in last.iter().zip(gait.legs()) {
             assert!(step.in_stance && step.foot.distance(leg.rest) < 1e-3);
         }
     }
@@ -1042,6 +1250,7 @@ mod tests {
                 &GaitInput {
                     speed,
                     turn_rate: 0.0,
+                    ..Default::default()
                 },
             );
             let body = Vec3::new(0.0, ground(0.0, z) + 0.3, z);
@@ -1478,5 +1687,133 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Each foot's world positions per tick, with whether it was down.
+    type Feet = Vec<Vec<(Vec3, bool)>>;
+
+    /// A standing dog shoved to its right at `push` m/s for 0.4 s, then left
+    /// alone: the body's lateral position and the feet's world positions per
+    /// tick, with the lean the shove gave.
+    fn shoved(push: f32, dt: f32) -> (Vec<f32>, Feet, Vec<LeanPose>) {
+        let settings = GaitSettings::default();
+        let mut gait = Gait::new(dog());
+        let mut lean = Lean::default();
+        let (mut x, mut last) = (0.0f32, 0.0f32);
+        let (mut body, mut feet, mut leans) = (Vec::new(), vec![Vec::new(); 4], Vec::new());
+        let ticks = (4.0 / dt).round() as usize;
+        for tick in 0..ticks {
+            let t = tick as f32 * dt;
+            let side = if t < 0.4 { push } else { 0.0 };
+            let steps = gait.tick(
+                &settings,
+                dt,
+                &GaitInput {
+                    side,
+                    ..Default::default()
+                },
+            );
+            leans.push(lean.tick(&LeanSettings::default(), dt, Vec3::X * (side - last) / dt));
+            last = side;
+            for (i, step) in steps.iter().enumerate() {
+                feet[i].push((Vec3::X * x + step.foot, step.in_stance));
+            }
+            body.push(x);
+            x += side * dt;
+        }
+        (body, feet, leans)
+    }
+
+    #[test]
+    fn a_shoved_pet_steps_sideways_under_itself_and_stands_square() {
+        let rests = dog();
+        let (body, feet, _) = shoved(0.8, 1.0 / 60.0);
+        let moved = *body.last().unwrap();
+        assert!((moved - 0.32).abs() < 0.01, "shoved {moved} m");
+        // Some foot lifts and comes down further right: it stepped, not slid.
+        let stepped = feet.iter().any(|foot| {
+            foot.iter().any(|(_, down)| !down) && foot.last().unwrap().0.x - foot[0].0.x > 0.15
+        });
+        assert!(stepped, "no foot stepped toward the shove");
+        // No foot jumps between ticks.
+        for foot in &feet {
+            for pair in foot.windows(2) {
+                let jump = pair[1].0.distance(pair[0].0);
+                // A swinging foot moves fast, but never 3 m/s.
+                assert!(jump < 3.0 / 60.0, "a foot jumped {jump} m");
+            }
+        }
+        // Three seconds on it stands square under the body again.
+        for (i, foot) in feet.iter().enumerate() {
+            let (at, down) = *foot.last().unwrap();
+            let rest = Vec3::X * moved + rests[i].rest;
+            assert!(down, "foot {i} still up");
+            assert!(at.distance(rest) < 0.02, "foot {i} at {at}, rest {rest}");
+        }
+    }
+
+    #[test]
+    fn a_shove_tips_the_body_then_it_rocks_back_upright() {
+        let settings = LeanSettings::default();
+        let mut peaks = Vec::new();
+        for dt in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 144.0] {
+            let (_, _, leans) = shoved(0.8, dt);
+            let peak = leans.iter().map(|l| l.right).fold(0.0f32, f32::max);
+            // Tips the way it was shoved, never past the most it may.
+            assert!(peak > 0.05 && peak <= settings.max, "peak {peak} at {dt}");
+            assert!(leans.iter().all(|l| l.forward.abs() < 1e-6));
+            // Upright again two seconds after the shove stops.
+            let after = (2.4 / dt).round() as usize;
+            let late = leans[after..]
+                .iter()
+                .map(|l| l.right.abs())
+                .fold(0.0, f32::max);
+            assert!(late < 0.01, "still tipped {late} at {dt}");
+            peaks.push(peak);
+        }
+        // The tick rate changes the sway by less than 10%.
+        let (lo, hi) = peaks
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        assert!(hi / lo < 1.1, "peaks {peaks:?}");
+    }
+
+    #[test]
+    fn a_hard_shove_tips_no_further_and_nonsense_leaves_it_upright() {
+        let settings = LeanSettings::default();
+        let mut lean = Lean::default();
+        for _ in 0..30 {
+            let pose = lean.tick(&settings, 1.0 / 60.0, Vec3::new(500.0, 0.0, -500.0));
+            assert!(pose.right <= settings.max && pose.forward <= settings.max);
+        }
+        // Speeding up forward tips the top forward.
+        assert!(lean.pose(&settings).forward > 0.0);
+        let mut lean = Lean::default();
+        for accel in [f32::NAN, f32::INFINITY, -f32::INFINITY] {
+            let pose = lean.tick(&settings, f32::NAN, Vec3::splat(accel));
+            assert!(pose.right.is_finite() && pose.forward.is_finite());
+            let pose = lean.tick(&settings, 1.0 / 60.0, Vec3::splat(accel));
+            assert!(pose.right.abs() < 1e-6 && pose.forward.abs() < 1e-6);
+        }
+        assert!(
+            LeanPose::default()
+                .rotation()
+                .abs_diff_eq(Quat::IDENTITY, 1e-6)
+        );
+        // Tipping right moves the top toward +X; forward toward -Z.
+        let top = LeanPose {
+            right: 0.3,
+            forward: 0.0,
+        }
+        .rotation()
+            * Vec3::Y;
+        assert!(top.x > 0.25 && top.z.abs() < 1e-6, "{top}");
+        let top = LeanPose {
+            right: 0.0,
+            forward: 0.3,
+        }
+        .rotation()
+            * Vec3::Y;
+        assert!(top.z < -0.25 && top.x.abs() < 1e-6, "{top}");
     }
 }

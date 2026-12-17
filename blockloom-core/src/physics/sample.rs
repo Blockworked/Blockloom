@@ -148,6 +148,7 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         left_wing: Vec::new(),
         right_wing: Vec::new(),
         flight: None,
+        lean: 0.0,
     });
     animation.ragdoll = Some(RagdollSpec {
         bones: human::RAGDOLL.iter().map(|b| b.to_string()).collect(),

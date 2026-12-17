@@ -9,8 +9,8 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::animation::ModelIk;
 use blockloom_core::creature_motion::{
-    self as creature, Flight, FlightInput, FlightSettings, Gait, GaitInput, GaitSettings, Leg,
-    Tail, TailInput, TailSettings,
+    self as creature, Flight, FlightInput, FlightSettings, Gait, GaitInput, GaitSettings, Lean,
+    LeanSettings, Leg, Tail, TailInput, TailSettings,
 };
 use blockloom_core::foot_plant::{
     self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
@@ -99,8 +99,11 @@ pub struct IkBones {
     /// Each wing's bones, root first, left then right, and how they flap.
     wings: [Vec<Entity>; 2],
     flight: Flight,
-    /// The body's facing, position and rise speed at the last tick.
-    motion: Option<(Quat, Vec3, f32)>,
+    /// How the hips sway when the body is shoved or speeds up.
+    lean: Lean,
+    /// The body's facing, position, rise speed and level velocity at the
+    /// last tick.
+    motion: Option<(Quat, Vec3, f32, Option<Vec3>)>,
     /// Each bone's local transform before the fixes, and the one they left.
     /// A bone still where the fixes left it had no clip this frame, so it
     /// goes back to its base instead of turning further.
@@ -309,6 +312,7 @@ fn find_bones(
                 .collect(),
         ],
         flight: Flight::new(),
+        lean: Lean::default(),
         motion: None,
         rest: Vec::new(),
     };
@@ -335,6 +339,11 @@ struct Moved {
     vertical_accel: f32,
     /// Along its up axis, metres per second.
     climb: f32,
+    /// Toward its right (+X), metres per second.
+    side: f32,
+    /// Its level acceleration in its own frame (+X right, -Z forward),
+    /// metres per second squared.
+    accel: Vec3,
 }
 
 fn to_creature(v: Vec3) -> creature::Vec3 {
@@ -449,6 +458,7 @@ pub fn solve_ik(
             bones.planter.reset();
             bones.tail_motion.reset();
             bones.flight.reset();
+            bones.lean.reset();
             if let Some(gait) = &mut bones.gait {
                 gait.reset();
             }
@@ -460,8 +470,8 @@ pub fn solve_ik(
         let grounded = motor_grounded.unwrap_or(true);
         let moved = (ticks > 0).then(|| {
             let height = body.translation.dot(up);
-            let (moved, rise) = match bones.motion {
-                Some((facing, at, last_rise)) => {
+            let (moved, rise, level) = match bones.motion {
+                Some((facing, at, last_rise, last_level)) => {
                     let rise = (height - at.dot(up)) / gone;
                     let (axis, angle) = (facing.inverse() * body.rotation).to_axis_angle();
                     let about_up = if angle.is_finite() {
@@ -470,17 +480,25 @@ pub fn solve_ik(
                         0.0
                     };
                     let forward = body.rotation * Vec3::NEG_Z;
+                    let right = body.rotation * Vec3::X;
+                    let velocity = (body.translation - at) / gone;
+                    let level = velocity - up * velocity.dot(up);
+                    let accel = last_level.map_or(Vec3::ZERO, |last| {
+                        body.rotation.inverse() * ((level - last) / gone)
+                    });
                     let moved = Moved {
-                        speed: (body.translation - at).dot(forward) / gone,
+                        speed: velocity.dot(forward),
                         turn_rate: about_up / gone,
                         vertical_accel: (rise - last_rise) / gone,
                         climb: rise,
+                        side: velocity.dot(right),
+                        accel: Vec3::new(accel.x, 0.0, accel.z),
                     };
-                    (moved, rise)
+                    (moved, rise, Some(level))
                 }
-                None => (Moved::default(), 0.0),
+                None => (Moved::default(), 0.0, None),
             };
-            bones.motion = Some((body.rotation, body.translation, rise));
+            bones.motion = Some((body.rotation, body.translation, rise, level));
             moved
         });
 
@@ -509,6 +527,7 @@ pub fn solve_ik(
                 let input = GaitInput {
                     speed: moved.speed,
                     turn_rate: moved.turn_rate,
+                    side: moved.side,
                 };
                 for _ in 0..ticks.min(CATCH_UP) {
                     gait.tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
@@ -657,6 +676,26 @@ pub fn solve_ik(
                 .fold(0.0f32, f32::min);
             if drop < 0.0 {
                 shift(hips, up * drop, &mut transforms, &parents);
+            }
+            // A shove or a burst of speed tips the hips, and the legs below
+            // still reach their planted feet.
+            if bones.spec.lean > 0.0 {
+                let settings = LeanSettings {
+                    max: bones.spec.lean.to_radians(),
+                    ..Default::default()
+                };
+                if let Some(moved) = moved {
+                    for _ in 0..ticks.min(CATCH_UP) {
+                        bones.lean.tick(
+                            &settings,
+                            gone / ticks.min(CATCH_UP) as f32,
+                            to_creature(moved.accel),
+                        );
+                    }
+                }
+                let tilt = from_quat(bones.lean.pose(&settings).rotation());
+                let delta = body.rotation * tilt * body.rotation.inverse();
+                turn(hips, delta, &mut transforms, &parents);
             }
         }
         for (leg, target) in bones.legs.iter().zip(&targets) {
@@ -1070,8 +1109,9 @@ mod tests {
         assert!(tip_x(&mut app).abs() < 1e-3, "still: {}", tip_x(&mut app));
     }
 
-    #[test]
-    fn a_clipless_four_legged_pet_steps_along_with_its_body() {
+    /// A body 0.4 m up with four legs and no clip, on wide ground, its IK
+    /// set by `ik`: the app, the pet, its body bone and its feet.
+    fn clipless_quadruped(ik: &str) -> (App, Entity, Entity, Vec<Entity>) {
         use crate::engine::InsertEngine;
         use blockloom_core::animation::AnimationSpec;
         use blockloom_core::components::ActorComponent;
@@ -1086,11 +1126,7 @@ mod tests {
                 size: [1.0, 1.0, 1.0],
             },
         );
-        let spec: AnimationSpec = serde_json::from_str(
-            r#"{"ik":{"feet":["FootLF","FootRF","FootLH","FootRH"],"foot_height":0.03,
-                "foot_reach":0.3,"plant":"Locked","gait":{"stride":0.3,"lift":0.06}}}"#,
-        )
-        .unwrap();
+        let spec: AnimationSpec = serde_json::from_str(ik).unwrap();
         actor
             .components
             .insert(ActorComponent::Animation { animation: spec });
@@ -1167,6 +1203,17 @@ mod tests {
         app.world_mut().entity_mut(pet).add_child(scene);
         engine.entities.insert(id, pet);
         app.insert_engine(engine);
+        // The engine keeps listening for edits for as long as the test runs.
+        std::mem::forget(_sender);
+        (app, pet, body, feet)
+    }
+
+    #[test]
+    fn a_clipless_four_legged_pet_steps_along_with_its_body() {
+        let (mut app, pet, _, feet) = clipless_quadruped(
+            r#"{"ik":{"feet":["FootLF","FootRF","FootLH","FootRH"],"foot_height":0.03,
+                "foot_reach":0.3,"plant":"Locked","gait":{"stride":0.3,"lift":0.06}}}"#,
+        );
         // The body walks forward (-Z) at 0.6 m/s, the way its motor would.
         let walk = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
             transforms.get_mut(pet).unwrap().translation.z -= 0.6 * time.delta_secs();
@@ -1203,6 +1250,86 @@ mod tests {
         // Feet lift as they step: a share of the time, not never or always.
         let share = lifted as f32 / (240.0 * 4.0);
         assert!(share > 0.1 && share < 0.6, "feet up {share} of the time");
+    }
+
+    #[test]
+    fn a_shoved_pet_steps_sideways_and_rocks_back_upright() {
+        let (mut app, pet, body, feet) = clipless_quadruped(
+            r#"{"ik":{"feet":["FootLF","FootRF","FootLH","FootRH"],"hips":"Body",
+                "foot_height":0.03,"foot_reach":0.3,"plant":"Locked","lean":15,
+                "gait":{"stride":0.3,"lift":0.06}}}"#,
+        );
+        // Standing for a second, then shoved right at 0.8 m/s for 0.4 s.
+        let mut frame = 0u32;
+        let shove = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
+            if (60..84).contains(&frame) {
+                transforms.get_mut(pet).unwrap().translation.x += 0.8 * time.delta_secs();
+            }
+            frame += 1;
+        };
+        app.add_systems(Update, (shove, solve_ik).chain());
+        let rests: Vec<Vec3> = {
+            for _ in 0..30 {
+                app.update();
+            }
+            feet.iter()
+                .map(|foot| {
+                    app.world()
+                        .get::<GlobalTransform>(*foot)
+                        .unwrap()
+                        .translation()
+                })
+                .collect()
+        };
+        let (mut peak, mut lifted) = (0.0f32, false);
+        for frame in 30..330 {
+            app.update();
+            let up = app.world().get::<GlobalTransform>(body).unwrap().rotation() * Vec3::Y;
+            if frame < 60 {
+                assert!(
+                    up.x.abs() < 1e-3,
+                    "frame {frame}: tipped {up} before the shove"
+                );
+            }
+            peak = peak.max(up.x);
+            for foot in &feet {
+                let at = app
+                    .world()
+                    .get::<GlobalTransform>(*foot)
+                    .unwrap()
+                    .translation();
+                assert!(at.y >= 0.03 - 0.01, "frame {frame}: foot at {at}");
+                lifted |= (60..150).contains(&frame) && at.y > 0.03 + 0.02;
+            }
+        }
+        // The body tipped the way it was shoved, no further than 15 degrees.
+        assert!(
+            peak > 3f32.to_radians().sin() && peak <= 15f32.to_radians().sin() + 1e-3,
+            "peak tip {peak}"
+        );
+        assert!(lifted, "no foot stepped");
+        // Upright again, standing square under where it was pushed to.
+        let up = app.world().get::<GlobalTransform>(body).unwrap().rotation() * Vec3::Y;
+        assert!(up.x.abs() < 0.01, "still tipped {up}");
+        let moved = app
+            .world()
+            .get::<GlobalTransform>(pet)
+            .unwrap()
+            .translation()
+            .x;
+        assert!((moved - 0.32).abs() < 0.02, "pushed {moved} m");
+        for (foot, rest) in feet.iter().zip(&rests) {
+            let at = app
+                .world()
+                .get::<GlobalTransform>(*foot)
+                .unwrap()
+                .translation();
+            let under = *rest + Vec3::X * moved;
+            assert!(
+                (at - under).length() < 0.05,
+                "foot at {at}, should stand at {under}"
+            );
+        }
     }
 
     #[test]

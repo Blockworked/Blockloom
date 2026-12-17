@@ -1099,6 +1099,11 @@ pub struct ModelIk {
     /// pitch to climb.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flight: Option<FlightSpec>,
+    /// The most the hips tip when the body is shoved or speeds up, in
+    /// degrees; they rock back upright while the feet step under. 0 holds
+    /// them still.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lean: f32,
 }
 
 /// How a clipless creature flies.
@@ -1255,6 +1260,7 @@ impl ModelIk {
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
         self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
         self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
+        self.lean = clean(self.lean, 0.0, 60.0);
         if let Some(gait) = &mut self.gait {
             gait.normalize();
         }

@@ -727,6 +727,7 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.flight.flap` | number | `50.0` | How far the wings swing up and down at full effort, in degrees. |
 | `animation.ik.flight.frequency` | number | `3.0` | Flaps per second at full effort. |
 | `animation.ik.flight.perch` | number | `0.30000001192092896` | How close below the body the ground must be for it to count as perched, in metres, when no motor says whether it's grounded. |
+| `animation.ik.lean` | number | `0.0` | The most the hips tip when the body is shoved or speeds up, in degrees; they rock back upright while the feet step under. 0 holds them still. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |

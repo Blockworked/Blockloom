@@ -348,7 +348,7 @@ tick's length, so 30, 60 and 144 Hz and a 200 ms hitch all land within 10%
 of each other. Like the planter it advances once per fixed tick. `tail_wag`
 is how hard it wags until the `wag_tail` block sets `ik3d::TailWag` on the
 tick; 0 lets it hang. Loom plays clips only, so a Loom copy refuses the
-block and any `ik.tail`, `ik.gait`, `ik.flight` or wing bones rather than
+block and any `ik.tail`, `ik.gait`, `ik.flight`, `ik.lean` or wing bones rather than
 dropping them, and the web player ignores the block. Each
 frame the tail bones go back to the pose they had before the sway if nothing
 animated them, so a clipless tail swings about its bind pose instead of
@@ -368,6 +368,21 @@ under it plus its step's lift above its rest, so slopes and steps need no
 clip, and the feet then go through the same `FootPlanter` and `two_bone` as
 clip-driven ones. With a gait, `Follow` holds a foot only while its step is
 down. The rest pose is read from the bones the first time the gait runs.
+
+The gait steps the way the body actually moves, sideways too, so a shove or
+a sidestep moves the feet across under it instead of dragging them. When
+the body comes to rest each foot takes one more small step, in the walk's
+order, back to where it stands at rest, so feet left mid-stride stand square
+again rather than sliding there. `ik.lean` (degrees, 0 by default) tips the
+hips toward the way the body is being pushed or sped up, then lets them
+rock back upright on a spring while the legs still reach their planted
+feet. `creature_motion::Lean` drives the spring in proportion to the push,
+never clamped, so the same shove kicks it the same at any tick rate; only
+the tilt shown is held to the limit. A shove of 0.8 m/s over 0.4 s steps
+the pet 0.32 m to the side, tips it under 15 degrees and leaves it upright
+and square within four seconds. Push recovery stays pose only: nothing
+here pushes back on physics, and a shove too big to step out of still
+needs the ragdoll.
 
 `ik.flight` flies a model with no clip. `left_wing` and `right_wing` each
 name a wing's bones, root first; `creature_motion::Flight` swings the first

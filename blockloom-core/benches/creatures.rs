@@ -56,6 +56,7 @@ impl Walker {
             &GaitInput {
                 speed,
                 turn_rate: turn,
+                ..Default::default()
             },
         );
         let body = Vec3::new(0.0, 0.4, self.z);

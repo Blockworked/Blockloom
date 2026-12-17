@@ -516,9 +516,10 @@ fn convert_actor(
                 .iter()
                 .any(|k| ik[k].as_array().is_some_and(|bones| !bones.is_empty()))
                 || ["gait", "flight"].iter().any(|k| !ik[k].is_null())
+                || ik["lean"].as_f64().is_some_and(|lean| lean > 0.0)
             {
                 return Err(
-                    "Loom can't play a tail, walk or flight with no clip yet: remove them from the animation's IK"
+                    "Loom can't play a tail, walk, flight or lean with no clip yet: remove them from the animation's IK"
                         .into(),
                 );
             }
