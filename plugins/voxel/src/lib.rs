@@ -18,6 +18,7 @@ mod entities;
 const MAX_BLOCK_LINES: usize = 4096;
 mod fracture;
 mod gpu_mesh;
+mod graph_preview;
 mod graphgen;
 mod grid;
 mod light;
@@ -2704,6 +2705,25 @@ impl Plugin for Voxel {
                         .filter_map(|id| world.registry.get(id).map(|d| json!(d.name))),
                 );
                 Ok(json!({"blocks": names}))
+            }
+            "worldgen.preview" => {
+                // An unsaved draft from the editor, else the asset as saved.
+                let text = match args["text"].as_str().filter(|t| !t.is_empty()) {
+                    Some(text) => text.to_string(),
+                    None => {
+                        let file = match args["file"].as_str().filter(|f| !f.is_empty()) {
+                            Some(file) => file.to_string(),
+                            None => self.world()?.settings.worldgen_file.clone(),
+                        };
+                        if file.is_empty() {
+                            return Err(Error::bad_argument(
+                                "name a .blockgen file: this world has no worldgen_file",
+                            ));
+                        }
+                        read_asset(host, &file).map_err(Error::bad_argument)?
+                    }
+                };
+                graph_preview::answer(self.world()?, &text, &args).map_err(Error::bad_argument)
             }
             "blocks" => {
                 let world = self.world()?;

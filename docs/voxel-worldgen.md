@@ -233,8 +233,23 @@ undo brings the same graph back.
 
 `sample_box` and `sample_map` build preview boxes, vertical slices and
 overhead maps from the same cubic pages, so they agree with generation
-cell for cell. Nothing in the editor or the grid calls them yet, and saves
-and LAN guests do not check the generator id yet.
+cell for cell.
+
+The `preview_worldgen` command (module op `worldgen.preview`) is how the
+editor asks for a picture. It takes an unsaved draft as `text`, or a
+`.blockgen` file, or else the world's own `worldgen_file`, and answers with
+the draft's generator id, the caller's `token`, and either a `map` (the
+height and top block of every column in `x0..x1` by `z0..z1`) or a `slice`
+(the cells of `x0..x1` by `y0..y1` at `z`, rows top down), plus a color and
+name for every block it shows. It samples a fresh grid with the world's
+own bounds, so it works below zero, and never touches the live world or its
+saves. An answer holds at most 65,536 columns or cells. The test
+`plugins/voxel/tests/edit_terrain.rs` checks that a draft with taller
+meadow hills previews exactly what Play then builds, that the dunes stay
+put, that undo and a layout-only reformat give back the old generator id,
+and that a world reaching below zero previews, digs and saves its cells.
+No editor panel draws these answers yet, and saves and LAN guests do not
+check the generator id yet.
 
 ## Compared with Hytale's Worldgen V2
 
