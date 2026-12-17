@@ -114,6 +114,7 @@ enum Outcome {
     Release(loom_publish::Draft, u64, String),
     Published(Released),
     Withdrawn(Status),
+    CopySaved(PathBuf),
 }
 
 // What a withdrawal leaves public, said before the user confirms it.
@@ -166,6 +167,9 @@ pub(super) struct Form {
     copied: bool,
     error: Option<String>,
     offer_new: bool,
+    offer_copy: bool,
+    copy_saved: Option<PathBuf>,
+    location: PathBuf,
 }
 
 impl EventEmitter<Dismiss> for Form {}
@@ -239,6 +243,9 @@ impl Form {
             copied: false,
             error: None,
             offer_new: false,
+            offer_copy: false,
+            copy_saved: None,
+            location: PathBuf::from(state["default_project_location"].as_str().unwrap_or(".")),
         };
         if form.account.borrow().is_some() {
             form.request(Intent::Check, cx);
@@ -401,6 +408,52 @@ impl Form {
         );
     }
 
+    // Downloads the linked draft beside the project, never into it.
+    fn save_copy(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let name = blockloom_core::project::folder_name(&self.metadata(cx).0);
+        let picker =
+            cx.prompt_for_new_path(&self.location, Some(&format!("{name} (Loom).blockloom")));
+        cx.spawn(async move |form, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = form.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(dest))
+                        if dest
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("blockloom")) =>
+                    {
+                        let Some(session) = this.account.borrow().clone() else {
+                            return;
+                        };
+                        let root = this.path.clone();
+                        this.copy_saved = None;
+                        this.run(
+                            "Downloading the Loom copy…".into(),
+                            move || {
+                                loom_publish::save_copy(&session, &root, &dest)
+                                    .map(|()| Outcome::CopySaved(dest))
+                            },
+                            cx,
+                        );
+                    }
+                    Ok(Some(_)) => {
+                        this.error = Some("Choose a file name ending in .blockloom.".into())
+                    }
+                    Ok(None) => return,
+                    Err(e) => this.error = Some(format!("Couldn't choose where to save: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn run(
         &mut self,
         message: String,
@@ -426,6 +479,7 @@ impl Form {
                 self.checked = None;
                 self.confirm = None;
                 self.offer_new |= e.contains("new game") || e.contains("different revision");
+                self.offer_copy |= e.contains("different revision");
                 self.error = Some(e);
             }
             Ok(Outcome::SignedIn(session)) => {
@@ -440,6 +494,7 @@ impl Form {
                 self.preview = None;
                 self.checked = None;
                 self.offer_new = false;
+                self.offer_copy = false;
                 self.as_new = false;
                 self.reset_consent(cx);
             }
@@ -447,6 +502,7 @@ impl Form {
                 self.checked = Some(copy);
                 self.loom = loom;
             }
+            Ok(Outcome::CopySaved(path)) => self.copy_saved = Some(path),
             Ok(Outcome::Withdrawn(loom)) => {
                 self.confirm = None;
                 self.loom = Some(loom);
@@ -454,6 +510,7 @@ impl Form {
             Ok(Outcome::Preview(url)) => {
                 self.as_new = false;
                 self.offer_new = false;
+                self.offer_copy = false;
                 cx.open_url(&url);
                 self.preview = Some(url);
             }
@@ -461,6 +518,7 @@ impl Form {
             Ok(Outcome::Release(draft, revision, owner)) => {
                 self.as_new = false;
                 self.offer_new = false;
+                self.offer_copy = false;
                 let Some(session) = self.account.borrow().clone() else {
                     return;
                 };
@@ -528,7 +586,12 @@ impl Render for Form {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
             );
         }
-        if let Some(error) = &self.error {
+        // The conflict panel below says the same in full.
+        if let Some(error) = self
+            .error
+            .as_ref()
+            .filter(|e| !(self.offer_copy && e.contains("different revision")))
+        {
             body = body.child(div().text_color(kit.c("danger")).child(error.clone()));
         }
         if let Some(busy) = &self.busy {
@@ -686,9 +749,27 @@ impl Render for Form {
                         );
                     }
                 }
+                if self.offer_copy && !self.as_new {
+                    body = body
+                        .child(heading("Loom has a newer version"))
+                        .child("This game changed on Loom after this project last matched it. Your project wasn't uploaded and nothing was overwritten.");
+                    if let Some(dest) = &self.copy_saved {
+                        let file = dest.file_name().unwrap_or_default().to_string_lossy();
+                        body = body.child(format!(
+                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a project…"
+                        ));
+                    }
+                }
                 if self.offer_new && !self.as_new {
-                    body = body.child(div().flex().child(
-                        frame::button(kit, "Save as a new game…", false).on_click(cx.listener(
+                    let mut row = div().flex().flex_wrap().gap_2();
+                    if self.offer_copy {
+                        row = row.child(
+                            frame::button(kit, "Save Loom copy…", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_copy(cx))),
+                        );
+                    }
+                    body = body.child(row.child(
+                        frame::button(kit, "Publish as new game…", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if this.busy.is_some() {
                                     return;

@@ -335,6 +335,40 @@ fn remember(journal: &Journal, status: &Status) {
     }
 }
 
+/// Download the linked game's current Loom draft into a `.blockloom` file
+/// outside this folder, the same file Loom's own Download gives. The project
+/// and its link are left alone.
+pub fn save_copy(session: &Session, root: &Path, dest: &Path) -> Result<(), String> {
+    let saved = journal(session, root)?.read()?.saved.ok_or(CONFLICT)?;
+    if !outside(root, dest) {
+        return Err("Save the Loom copy outside this project folder.".into());
+    }
+    let bytes = loom_copy(&Client::new(session), &saved.id)?;
+    blockloom_core::files::write_atomic(dest, bytes)
+        .map_err(|e| format!("Couldn't save the Loom copy: {e}"))
+}
+
+fn outside(root: &Path, dest: &Path) -> bool {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
+    let parent = parent.map_or_else(|| fs::canonicalize("."), fs::canonicalize);
+    match (parent, fs::canonicalize(root)) {
+        (Ok(parent), Ok(root)) => !parent.starts_with(root),
+        _ => false,
+    }
+}
+
+fn loom_copy(api: &impl Api, id: &str) -> Result<Vec<u8>, String> {
+    let mut remote = api
+        .request("GET", &format!("projects/{id}"), &Value::Null)?
+        .checked()?;
+    if remote["id"] != id || !remote["project"].is_object() {
+        return Err(INVALID.into());
+    }
+    let mut project = remote["project"].take();
+    Media::join(&mut project, &remote["media"])?;
+    Ok(serde_json::to_vec(&project).unwrap())
+}
+
 /// Withdraw one release of the linked game. Other versions stay as they are.
 pub fn withdraw(session: &Session, root: &Path, release: &str) -> Result<Status, String> {
     let journal = journal(session, root)?;

@@ -484,3 +484,47 @@ fn hub_reads_the_cached_status_for_the_folder_only() {
     fs::write(&j.path, serde_json::to_vec(&link).unwrap()).unwrap();
     assert_eq!(j.read().unwrap().saved.unwrap().kind, "game");
 }
+
+#[test]
+fn loom_copy_rebuilds_the_draft_with_its_media_and_stays_outside_the_folder() {
+    let (dir, _j, api) = setup();
+    let project = json!({"name":"Pond","plugin_resources":[
+        {"type_id":"Meshes","payload":{"mesh":{"positions":["xyz"],"clips":[{"frames":[["frame"]]}]}}},
+        {"type_id":"Library","payload":{"image-z":{"pixels":["rgba1","abc"]},"audio-a":{"audio":vec!["a".repeat(8192);1024]}}}
+    ]});
+    let mut packed = project.clone();
+    let media = Media::pack(&mut packed).unwrap();
+    assert!(media.parts.len() > 1);
+    let reply = json!({"id":GAME,"kind":"game","revision":4,"project":packed,"media":media.parts});
+    api.reply(200, reply.clone());
+    let copy: Value = serde_json::from_slice(&loom_copy(&api, GAME).unwrap()).unwrap();
+    assert_eq!(copy, project);
+    assert_eq!(api.calls.borrow()[0].1, format!("projects/{GAME}"));
+    // A small draft comes back whole, with no media list.
+    api.reply(200, json!({"id":GAME,"project":{"name":"Pond"}}));
+    assert_eq!(loom_copy(&api, GAME).unwrap(), br#"{"name":"Pond"}"#);
+    // Missing or extra chunks, or another draft, never produce a file.
+    let mut short = reply.clone();
+    short["media"].as_array_mut().unwrap().pop();
+    api.reply(200, short);
+    assert!(loom_copy(&api, GAME).is_err());
+    let mut extra = reply.clone();
+    extra["media"][0]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("more"));
+    api.reply(200, extra);
+    assert!(loom_copy(&api, GAME).is_err());
+    let mut other = reply;
+    other["id"] = json!(UPLOAD);
+    api.reply(200, other);
+    assert!(loom_copy(&api, GAME).is_err());
+    api.reply(409, json!({"error":"Conflict"}));
+    assert!(loom_copy(&api, GAME).is_err());
+    let root = dir.path().join("project");
+    fs::create_dir(root.join("assets")).unwrap();
+    assert!(outside(&root, &dir.path().join("Pond.blockloom")));
+    assert!(!outside(&root, &root.join("Pond.blockloom")));
+    assert!(!outside(&root, &root.join("assets/Pond.blockloom")));
+    assert!(!outside(&root, &dir.path().join("missing/Pond.blockloom")));
+}
