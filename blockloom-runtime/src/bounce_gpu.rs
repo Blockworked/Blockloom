@@ -11,6 +11,10 @@
 use blockloom_core::radiance2d::{IndirectField, Lattice, direction, interval_start};
 use std::sync::{Arc, Mutex};
 
+/// Cells a side the card takes, where the processor takes
+/// [`blockloom_core::radiance2d::MAX_CELLS`].
+pub const MAX_CELLS: usize = 256;
+
 const WORKGROUP: u32 = 64;
 const TILE: u32 = 8;
 
@@ -384,6 +388,39 @@ mod tests {
             surfaces,
             sense,
         )
+    }
+
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn a_fine_lattice_on_the_card() {
+        let Some((device, queue)) = device() else {
+            panic!("no adapter");
+        };
+        let gpu = GpuBounce::new(&device).expect("compute");
+        let (_, surfaces, sense) = scene();
+        let lattice = Lattice::around_within([0.0, 0.0], [664.0, 514.0], 4.0, MAX_CELLS);
+        assert!(lattice.width <= MAX_CELLS && lattice.height <= MAX_CELLS);
+        let direct = |p: [f32; 2]| sense.direct_at(p);
+        let began = Instant::now();
+        let cells = pack(lattice, &surfaces, &direct);
+        let packed = began.elapsed();
+        gpu.start(&device, &queue, lattice, &cells, 1.5)
+            .wait(&device)
+            .unwrap();
+        let began = Instant::now();
+        let field = gpu
+            .start(&device, &queue, lattice, &cells, 1.5)
+            .wait(&device)
+            .unwrap();
+        eprintln!(
+            "{}x{} cells of {}, {} levels: pack {packed:?}, card {:?}",
+            lattice.width,
+            lattice.height,
+            lattice.cell,
+            lattice.levels,
+            began.elapsed()
+        );
+        assert!(field.data.iter().any(|c| c[0] > 0.0));
     }
 
     #[test]

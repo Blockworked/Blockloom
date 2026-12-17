@@ -720,7 +720,19 @@ pub fn sync_lighting(
     let mut bounce_changed = false;
     if settings.bounce > 0.0 && !walls.is_empty() && !light_sense.lights.is_empty() {
         let reach = view_half * 1.25 + Vec2::splat(64.0);
-        let lattice = Lattice::around(camera.to_array(), reach.to_array(), settings.bounce_cell);
+        let device = device.as_deref();
+        // The card affords finer cells over the same view.
+        let max_cells = if bounce_cache.card(device).is_some() && queue.is_some() {
+            crate::bounce_gpu::MAX_CELLS
+        } else {
+            blockloom_core::radiance2d::MAX_CELLS
+        };
+        let lattice = Lattice::around_within(
+            camera.to_array(),
+            reach.to_array(),
+            settings.bounce_cell,
+            max_cells,
+        );
         let print = bounce_print(
             &lattice,
             &light_sense.lights,
@@ -728,7 +740,6 @@ pub fn sync_lighting(
             &walls,
             settings.bounce,
         );
-        let device = device.as_deref();
         if let Some((done, running)) = bounce_cache.running.as_mut() {
             let landed = match running {
                 Running::Processor(task) => bevy::tasks::futures::check_ready(task).map(Some),

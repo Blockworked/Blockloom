@@ -46,9 +46,16 @@ impl Lattice {
     /// snaps to the top level's probe spacing, so panning the camera never
     /// shifts a probe.
     pub fn around(center: [f32; 2], half: [f32; 2], cell: f32) -> Self {
+        Self::around_within(center, half, cell, MAX_CELLS)
+    }
+
+    /// [`Lattice::around`] with room for `max_cells` a side, for a pass that
+    /// can afford more than the processor's.
+    pub fn around_within(center: [f32; 2], half: [f32; 2], cell: f32, max_cells: usize) -> Self {
+        let max_cells = max_cells.max(16);
         let half = [half[0].abs().max(1.0), half[1].abs().max(1.0)];
         let mut cell = if cell.is_finite() { cell.max(1.0) } else { 8.0 };
-        while 2.0 * half[0].max(half[1]) / cell > (MAX_CELLS - 8) as f32 && cell < 1.0e6 {
+        while 2.0 * half[0].max(half[1]) / cell > (max_cells - 8) as f32 && cell < 1.0e6 {
             cell *= 2.0;
         }
         let span = 2.0 * (half[0] * half[0] + half[1] * half[1]).sqrt() / cell;
@@ -1043,6 +1050,13 @@ mod tests {
         // A huge view takes bigger cells, not more of them.
         let wide = Lattice::around([0.0; 2], [5000.0, 5000.0], 8.0);
         assert!(wide.width <= MAX_CELLS && wide.cell > 8.0);
+        // Room for more cells keeps them finer over the same view.
+        let roomy = Lattice::around_within([0.0; 2], [664.0, 514.0], 8.0, 256);
+        let tight = Lattice::around([0.0; 2], [664.0, 514.0], 8.0);
+        assert!(
+            roomy.width <= 256 && roomy.cell < tight.cell,
+            "{roomy:?} {tight:?}"
+        );
     }
 
     #[test]
