@@ -1,7 +1,7 @@
 use crate::backend::Command;
 use blockloom_core::{
     android, assets, multiplayer::MultiplayerSettings, registry, scene::World,
-    settings::GameSettings, systems::GameSystem,
+    script::lang::Language, settings::GameSettings, systems::GameSystem,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -420,7 +420,7 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         Page::new(
             "systems",
             "Game systems",
-            "Systems are Rust files that run once per fixed tick with no actor, after every actor's scripts, in run order. Name a new one to make its file in assets/scripts/systems. Changes apply the next time you play.",
+            "Systems are script files, in Rust or another script language, that run once per fixed tick with no actor, after every actor's scripts, in run order. Name a new one and pick its language to make its file in assets/scripts/systems. Changes apply the next time you play.",
             system_fields(project),
         ),
         Page::new(
@@ -562,6 +562,21 @@ fn system_fields(project: &Value) -> Vec<Setting> {
         ));
     }
     fields.push(Setting::new("new", "New system", Kind::Text, &Value::Null));
+    let languages = Language::every()
+        .iter()
+        .map(|language| {
+            (
+                language.extension().to_string(),
+                language.name().to_string(),
+            )
+        })
+        .collect();
+    fields.push(Setting::new(
+        "new language",
+        "New system's language",
+        Kind::Choice(languages),
+        &json!(Language::Rust.extension()),
+    ));
     fields
 }
 
@@ -613,7 +628,14 @@ fn system_commands(
                 "New system: \"{id}\" is taken. Choose another name."
             ));
         }
-        commands.push(("create_system", json!({"id": id})));
+        let language = changes
+            .get("new language")
+            .and_then(Value::as_str)
+            .filter(|language| *language != Language::Rust.extension());
+        commands.push(match language {
+            Some(language) => ("create_system", json!({"id": id, "language": language})),
+            None => ("create_system", json!({"id": id})),
+        });
     }
     Ok(commands)
 }

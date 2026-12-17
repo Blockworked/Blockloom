@@ -82,7 +82,10 @@ pub fn is_guest(relative: &str) -> bool {
 /// Opens a prebuilt `.wasm` script: a component under wasmtime when this
 /// build has it, a core module under wasmi.
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-fn load_prebuilt(project_dir: &std::path::Path, relative: &str) -> Result<ScriptBackend, String> {
+pub(crate) fn load_prebuilt(
+    project_dir: &std::path::Path,
+    relative: &str,
+) -> Result<ScriptBackend, String> {
     let path = if is_guest(relative) {
         blockloom_core::script::lang::guest_wasm_path(project_dir, relative)
     } else {

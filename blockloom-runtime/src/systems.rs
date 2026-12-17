@@ -1,8 +1,9 @@
-//! Game systems: the project's Rust entry files that run once per fixed tick
+//! Game systems: the project's script entry files that run once per fixed tick
 //! with no actor, in the order the Systems list gives. See
 //! `blockloom_core::systems` for the list itself.
 //!
-//! Each system is a sandboxed core wasm module. It hears the gameplay events
+//! Each system is sandboxed: a core wasm module (Rust, C) under wasmi or a
+//! component (the other guest languages) under wasmtime. It hears the gameplay events
 //! of the tick before, once each, in the order they fired, and nothing while
 //! the game is paused. What one call asks for is kept apart until the call
 //! returns: a system that traps loses everything it asked for that tick,
@@ -21,8 +22,8 @@ use blockloom_protocol::RuntimeMessage;
 /// dropped and the systems are told once.
 pub const INBOX_LIMIT: usize = 1024;
 
-/// What a system's code has to answer to. The core wasm sandbox implements
-/// it today; another host (a component-model guest, say) only needs these.
+/// What a system's code has to answer to. The core wasm sandbox and the
+/// component host both implement it; another host only needs these.
 /// Every call fills the `Asked` it is handed and nothing else, so the caller
 /// can drop a trapped call's asks whole.
 pub trait SystemModule {
@@ -51,8 +52,8 @@ impl SystemModule for crate::script::LoadedScript {
     }
 }
 
-/// Opens one system's module: sandboxed under wasmi on a desktop, the page's
-/// compiled module in a browser.
+/// Opens one system's module: sandboxed under wasmi or wasmtime on a desktop
+/// (see `open_module`), the page's compiled module in a browser.
 fn load_module(engine: &Engine, path: &str) -> Result<Box<dyn SystemModule>, String> {
     crate::script::install_host();
     #[cfg(target_arch = "wasm32")]
@@ -67,8 +68,7 @@ fn load_module(engine: &Engine, path: &str) -> Result<Box<dyn SystemModule>, Str
             .project_dir
             .clone()
             .ok_or_else(|| "the game has no folder to load it from".to_string())?;
-        crate::script_wasm::WasmScript::load_file(&dir, path)
-            .map(|script| Box::new(script) as Box<dyn SystemModule>)
+        open_module(&dir, path)
     }
 }
 
@@ -85,6 +85,69 @@ impl SystemModule for crate::script_wasm::WasmScript {
     }
     fn is_stopped(&self) -> bool {
         crate::script_wasm::WasmScript::is_stopped(self)
+    }
+}
+
+#[cfg(all(
+    feature = "components",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+impl SystemModule for crate::script_component::ComponentScript {
+    fn start(&self, owner: &str, asked: &mut Asked) {
+        crate::script_component::ComponentScript::start(self, owner, asked);
+    }
+    fn tick(&self, owner: &str, asked: &mut Asked, dt: f32) {
+        crate::script_component::ComponentScript::tick(self, owner, asked, dt);
+    }
+    fn event(&self, owner: &str, asked: &mut Asked, event: &ScriptEvent) {
+        crate::script_component::ComponentScript::event(self, owner, asked, event);
+    }
+    fn is_stopped(&self) -> bool {
+        crate::script_component::ComponentScript::is_stopped(self)
+    }
+}
+
+/// Opens one system's built module: a Rust system's core wasm build, or the
+/// module a guest language's toolchain (or the user) built, as a component
+/// when it is one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_module(
+    project_dir: &std::path::Path,
+    relative: &str,
+) -> Result<Box<dyn SystemModule>, String> {
+    use blockloom_core::script::lang::Language;
+    if Language::of(relative).is_none_or(|language| language.is_rust()) {
+        return crate::script_wasm::WasmScript::load_file(project_dir, relative)
+            .map(|script| Box::new(script) as Box<dyn SystemModule>);
+    }
+    #[cfg(target_os = "android")]
+    return Err(format!(
+        "{relative} isn't Rust, and Android runs only Rust systems"
+    ));
+    #[cfg(not(target_os = "android"))]
+    match crate::engine::load_prebuilt(project_dir, relative)? {
+        crate::engine::ScriptBackend::Wasm(script) => Ok(script),
+        #[cfg(feature = "components")]
+        crate::engine::ScriptBackend::Component(script) => Ok(script),
+        crate::engine::ScriptBackend::Native(_) => Err(format!(
+            "{relative} opened as a native library, which a system never is"
+        )),
+    }
+}
+
+/// What to do when a system's module won't open.
+fn load_fix(relative: &str) -> String {
+    use blockloom_core::script::lang::Language;
+    match Language::of(relative) {
+        Some(language) if language.is_prebuilt() => {
+            "Rebuild the .wasm with its own toolchain".to_string()
+        }
+        Some(language) if !language.is_rust() => format!(
+            "Press Play to build it, with the {} toolchain installed ({})",
+            language.name(),
+            language.install_hint()
+        ),
+        _ => "Press Play to build it, with the wasm32-unknown-unknown target installed".to_string(),
     }
 }
 
@@ -140,8 +203,10 @@ pub(crate) fn open_systems(engine: &mut Engine, project: &Project) {
                 warned: false,
             }),
             Err(error) => report(format!(
-                "System \"{}\" couldn't load {}: {error}. Press Play to build it, with the wasm32-unknown-unknown target installed",
-                system.id, system.path
+                "System \"{}\" couldn't load {}: {error}. {}",
+                system.id,
+                system.path,
+                load_fix(&system.path)
             )),
         }
     }
@@ -893,5 +958,66 @@ blockloom::export_system!(tick = tick);
             "one pet, brought when wanted and sent off once"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every guest language's system template builds, opens as a system and
+    /// runs with no actor: it broadcasts "beat" every ten seconds and asks
+    /// nothing of itself. A language whose toolchain is missing is skipped,
+    /// unless `BLOCKLOOM_REQUIRE_GUESTS` names it, as in the script test.
+    #[cfg(feature = "components")]
+    #[test]
+    fn a_system_in_every_guest_language_runs_with_no_actor() {
+        use blockloom_core::script::lang::{Language, build_guest};
+        let required = std::env::var("BLOCKLOOM_REQUIRE_GUESTS").unwrap_or_default();
+        let required: Vec<&str> = required.split(',').map(str::trim).collect();
+        let languages = [
+            Language::C,
+            Language::Python,
+            Language::TypeScript,
+            Language::JavaScript,
+            Language::Go,
+            Language::CSharp,
+            Language::Kotlin,
+        ];
+        for language in languages {
+            let extension = language.extension();
+            if let Err(missing) = language.available() {
+                assert!(!required.contains(&extension), "{missing}");
+                eprintln!("skipped: {missing}");
+                continue;
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "blockloom-system-{extension}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let relative = list::unused_path(&dir, "Beat Keeper", language);
+            list::create_file(&dir, &relative, "Beat Keeper").unwrap();
+            build_guest(&dir, &relative).unwrap_or_else(|error| {
+                panic!("the {} system template builds: {error}", language.name())
+            });
+            let script = open_module(&dir, &relative)
+                .unwrap_or_else(|error| panic!("the {} system opens: {error}", language.name()));
+
+            let mut engine = engine();
+            engine.project.actors.clear();
+            engine.systems.push(RunningSystem {
+                id: "beat".to_string(),
+                owner: list::owner_id("beat"),
+                script,
+                started: false,
+                stopped: false,
+                warned: false,
+            });
+            let first = run_systems(&mut engine, 4.0, |calls| calls());
+            let second = run_systems(&mut engine, 6.0, |calls| calls());
+            let name = language.name();
+            assert!(first.messages.is_empty(), "{name}: {:?}", first.messages);
+            assert_eq!(second.messages, ["beat"], "{name}");
+            assert!(errors(&first).is_empty(), "{name}: {:?}", first.effects);
+            assert!(errors(&second).is_empty(), "{name}: {:?}", second.effects);
+            assert!(!engine.systems[0].stopped, "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

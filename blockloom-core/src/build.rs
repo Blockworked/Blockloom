@@ -1883,10 +1883,12 @@ fn copy_scripts(
     Ok(paths.len() + systems)
 }
 
-/// Copies each game system's core wasm module. Systems run in the sandbox on
+/// Copies each game system's module: a Rust system's core wasm build, or the
+/// one a guest language's toolchain built. Systems run in the sandbox on
 /// every desktop and as the page's own module in a browser, so the one
-/// module serves them all. A browser finds it where it finds actor scripts:
-/// flat in the build folder, under the name a wasm player looks for.
+/// module serves them all. A browser finds a Rust system's module where it
+/// finds actor scripts: flat in the build folder, under the name a wasm
+/// player looks for. A prebuilt `.wasm` already rides along in `assets/`.
 fn copy_system_modules(
     project: &Project,
     project_dir: &Path,
@@ -1902,6 +1904,26 @@ fn copy_system_modules(
     }
     let wasm = Some(script::WEB_TARGET);
     for relative in &paths {
+        if let Some(language) = script::lang::Language::of(relative).filter(|l| !l.is_rust()) {
+            if language.is_prebuilt() {
+                continue;
+            }
+            let module = script::lang::guest_wasm_path(project_dir, relative);
+            if !module.is_file() {
+                return Err(format!(
+                    "System script {relative} hasn't been built, so the game would ship without its rules: press Play once with the {} toolchain installed",
+                    language.name()
+                ));
+            }
+            let to = script::lang::guest_wasm_path(game, relative);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            std::fs::copy(&module, &to)
+                .map_err(|e| format!("{} -> {}: {e}", module.display(), to.display()))?;
+            continue;
+        }
         let module = script::library_path_for(project_dir, relative, wasm);
         if !module.is_file() {
             return Err(format!(
@@ -2875,6 +2897,32 @@ mod tests {
         let error =
             android_native_libs(&project, &project_dir, android, &runtime, false).unwrap_err();
         assert!(error.contains("game systems"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_guest_language_system_ships_the_module_its_toolchain_built() {
+        let root = temp("guest-systems");
+        let (mut project, project_dir, _) = a_project(&root);
+        let desktop = host().unwrap();
+        let game = root.join("game");
+        project.systems = vec![
+            crate::systems::GameSystem::new("waves", "assets/scripts/waves.py"),
+            crate::systems::GameSystem::new("ready", "assets/scripts/ready.wasm"),
+        ];
+
+        let error = copy_scripts(&project, &project_dir, &game, desktop).unwrap_err();
+        assert!(error.contains("Python toolchain"), "{error}");
+
+        let module = crate::script::lang::guest_wasm_path(&project_dir, "assets/scripts/waves.py");
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(&module, b"fake-component").unwrap();
+        assert_eq!(
+            copy_scripts(&project, &project_dir, &game, desktop).unwrap(),
+            2
+        );
+        let shipped = crate::script::lang::guest_wasm_path(&game, "assets/scripts/waves.py");
+        assert_eq!(std::fs::read(shipped).unwrap(), b"fake-component");
         let _ = std::fs::remove_dir_all(&root);
     }
 
