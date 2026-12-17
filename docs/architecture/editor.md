@@ -117,10 +117,12 @@ The material node board stays as it is for now. Material graphs are capped at
 128 nodes, and its layout of a generated 4,096-node graph takes a few
 milliseconds, so scale gives no reason to move it. What it lacks is zoom, drag
 links and undo (`scene_tools/graph.rs` tests pin today's behaviour as the
-control). Moving it means a `CanvasDocument` over `ShaderGraph` whose card ids
-stay stable while removal reindexes nodes, with byte-identical WESL; that
-adapter is the next step when material adopts the canvas, not keyboard or zoom
-fixes to the old board. The world generation board (`node_canvas.rs` on its
+control). `scene_tools/graph/document.rs` is the `CanvasDocument` over
+`ShaderGraph` for that move: card ids stay stable while removal reindexes
+nodes, positions stay out of the saved graph, edits reuse the board's own
+connect and remove checks so the graph and WESL match the board's byte for
+byte, and it keeps undo. It is not mounted yet; adopting the canvas means
+putting it in the material panel, not keyboard or zoom fixes to the old board. The world generation board (`node_canvas.rs` on its
 branch) should become a read-only adapter onto this canvas once both merge.
 
 ### Multiplayer blocks

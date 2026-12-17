@@ -1,6 +1,7 @@
 //! Node editing keeps the graph valid after every wiring change. Its output
 //! becomes a fresh project asset only when the material is applied.
 mod board;
+pub(crate) mod document;
 mod preview;
 mod surface;
 pub(super) use surface::Preview;
