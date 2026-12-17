@@ -2,14 +2,34 @@
 //! button: drag to pan, Ctrl or Cmd and scroll to zoom, a card's header to
 //! select it, and the selected card's values and wiring listed below the
 //! board, so the graph reads without a pointer too.
-use super::{Plugins, frame, view::heading};
+use super::{Plugins, Request, frame, panels::Call, picker, view::heading};
 use crate::node_canvas::{self, Board, GAP, HEADER, ROW, WIDTH};
+use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
+use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
+use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 
 /// How tall a board is beside how wide.
 const ASPECT: f32 = 0.9;
 const TALLEST: f32 = 420.;
+
+/// How a plugin's answer says a card's values are set: the command that
+/// sets one (taking `text`, `file`, `path` and `value`) and the file a
+/// draft saves to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Edit {
+    pub(super) command: String,
+    pub(super) file: String,
+}
+
+/// The selected card's values as a form, and the pointer each field sets.
+struct Values {
+    card: usize,
+    view: Entity<StitchPropertyForm>,
+    paths: Vec<(String, String)>,
+    _edits: Subscription,
+}
 
 /// A board a command answered with, and how the editor is moving it.
 pub(super) struct BoardState {
@@ -17,24 +37,110 @@ pub(super) struct BoardState {
     /// Where the board was last drawn, for pointer positions.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     grab: Option<Point<Pixels>>,
+    /// The panel and item that drew it, so its edits run as that item.
+    origin: (Value, usize),
+    pub(super) edit: Option<Edit>,
+    /// Unsaved text with the edits made so far; none is the file as saved.
+    pub(super) draft: Option<String>,
+    /// Earlier drafts, newest last, for Undo.
+    history: Vec<Option<String>>,
+    /// Values still to set, one answer at a time.
+    queue: Vec<(String, String)>,
+    values: Option<Values>,
+}
+
+/// How a value reads in a text box: a word as itself unless it would read
+/// back as something else (a number or a switch), and JSON otherwise.
+pub(super) fn spelled(value: &Value) -> String {
+    match value {
+        Value::String(s) if serde_json::from_str::<Value>(s).is_err() => s.clone(),
+        v => v.to_string(),
+    }
 }
 
 impl BoardState {
-    pub(super) fn new(mut board: Board, width: f32) -> Self {
+    pub(super) fn new(mut board: Board, width: f32, call: &Call, answer: &Value) -> Self {
         let (w, h) = size(width);
         board.fit(w, h);
+        let edit = answer["edit"]["command"]
+            .as_str()
+            .filter(|c| !c.is_empty() && !c.contains('/'))
+            .map(|command| Edit {
+                command: command.to_string(),
+                file: answer["edit"]["file"].as_str().unwrap_or("").to_string(),
+            });
         Self {
             board,
             bounds: Rc::new(Cell::new(Bounds::default())),
             grab: None,
+            origin: call.origin(),
+            edit,
+            draft: None,
+            history: Vec::new(),
+            queue: Vec::new(),
+            values: None,
         }
     }
 
-    /// Keep the view and selection of an earlier answer for the same graph.
-    pub(super) fn keep(&mut self, old: &BoardState) {
+    /// Carry the view, selection and draft of an earlier answer for the same
+    /// graph. An edit's answer carries the new draft as `text`; any other
+    /// answer is the file as saved, and the old draft stays in Undo.
+    pub(super) fn keep(&mut self, old: &mut BoardState, edited: bool, answer: &Value) {
         self.board.view = old.board.view.clone();
         let id = old.board.selected.map(|i| old.board.cards[i].id.clone());
         self.board.selected = id.and_then(|id| self.board.cards.iter().position(|c| c.id == id));
+        self.history = std::mem::take(&mut old.history);
+        self.queue = std::mem::take(&mut old.queue);
+        self.draft = old.draft.take();
+        match answer["text"].as_str() {
+            Some(text) if edited => {
+                if self.draft.as_deref() != Some(text) {
+                    self.history.push(self.draft.take());
+                    self.draft = Some(text.to_string());
+                }
+            }
+            _ if !edited && self.draft.is_some() => {
+                self.history.push(self.draft.take());
+            }
+            _ => {}
+        }
+        if self.edit.is_none() {
+            self.edit = old.edit.clone();
+        }
+    }
+
+    pub(super) fn values(&self) -> Option<&Entity<StitchPropertyForm>> {
+        self.values.as_ref().map(|v| &v.view)
+    }
+
+    /// The call that sets `path` to `value` on the current draft.
+    fn set_call(&self, path: &str, value: &str) -> Option<Call> {
+        let edit = self.edit.as_ref()?;
+        let (panel, index) = &self.origin;
+        Some(Call::edit(
+            panel,
+            *index,
+            &edit.command,
+            json!({"text": self.draft.clone().unwrap_or_default(), "file": edit.file,
+                "path": path, "value": value}),
+        ))
+    }
+
+    /// The call that outlines `text` (or the file, when none) again.
+    fn outline_call(&self, text: Option<&str>) -> Call {
+        let (panel, index) = &self.origin;
+        let own = super::text(&panel["panel"]["items"][*index]["command"]).to_string();
+        let file = self
+            .edit
+            .as_ref()
+            .map(|e| e.file.clone())
+            .unwrap_or_default();
+        Call::edit(
+            panel,
+            *index,
+            &own,
+            json!({"text": text.unwrap_or(""), "file": file}),
+        )
     }
 
     fn local(&self, at: Point<Pixels>) -> (f32, f32) {
@@ -148,12 +254,7 @@ impl Plugins {
                         )
                         .on_click(cx.listener({
                             let key = key.clone();
-                            move |this, _, _, cx| {
-                                if let Some(state) = this.panels.boards.get_mut(&key) {
-                                    state.board.selected = Some(i);
-                                    cx.notify();
-                                }
-                            }
+                            move |this, _, _, cx| this.select_card(&key, i, cx)
                         })),
                 );
             // Rows read only once they are big enough to.
@@ -206,13 +307,13 @@ impl Plugins {
                 cx.listener({
                     let key = key.clone();
                     move |this, e: &MouseDownEvent, _, cx| {
-                        if let Some(state) = this.panels.boards.get_mut(&key) {
-                            state.grab = Some(e.position);
-                            // Pressing anywhere on a card selects it.
-                            if let Some(i) = state.board.hit(state.local(e.position)) {
-                                state.board.selected = Some(i);
-                                cx.notify();
-                            }
+                        let Some(state) = this.panels.boards.get_mut(&key) else {
+                            return;
+                        };
+                        state.grab = Some(e.position);
+                        // Pressing anywhere on a card selects it.
+                        if let Some(i) = state.board.hit(state.local(e.position)) {
+                            this.select_card(&key, i, cx);
                         }
                     }
                 }),
@@ -314,28 +415,294 @@ impl Plugins {
                     entry = entry.child(frame::button(kit, "Go", false).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if let Some(state) = this.panels.boards.get_mut(&key) {
-                                state.board.selected = Some(from);
                                 state.board.reveal(from);
-                                cx.notify();
                             }
+                            this.select_card(&key, from, cx);
                         },
                     )));
                 }
                 list = list.child(entry);
             }
-            for field in &card.fields {
-                list = list.child(format!("{}: {}", field.name, field.value));
+            match state.values.as_ref().filter(|v| v.card == i) {
+                Some(values) => {
+                    let set = key.clone();
+                    list = list.child(values.view.clone()).child(div().flex().child(
+                        frame::button(kit, "Set values", true).on_click(cx.listener(
+                            move |this, _, window, cx| this.set_values(set.clone(), window, cx),
+                        )),
+                    ));
+                }
+                None => {
+                    for field in &card.fields {
+                        list = list.child(format!("{}: {}", field.name, field.value));
+                    }
+                }
             }
             column = column.child(list);
+        }
+        // An unsaved draft, and what can be done with it.
+        if state.draft.is_some() || !state.history.is_empty() {
+            let file = state
+                .edit
+                .as_ref()
+                .map(|e| e.file.clone())
+                .unwrap_or_default();
+            let action =
+                |label: &'static str,
+                 primary: bool,
+                 run: fn(&mut Plugins, &str, &mut Context<Plugins>)| {
+                    let key = key.clone();
+                    frame::button(kit, label, primary)
+                        .on_click(cx.listener(move |this, _, _, cx| run(this, &key, cx)))
+                };
+            let mut row = div().flex().flex_wrap().gap_2();
+            if state.draft.is_some() {
+                row = row
+                    .child(action("Save draft", true, Plugins::save_draft))
+                    .child(action("Discard draft", false, Plugins::discard_draft));
+            }
+            if !state.history.is_empty() {
+                row = row.child(action("Undo", false, Plugins::undo_draft));
+            }
+            let note = match &state.draft {
+                Some(_) => format!("Unsaved changes to {file}. Preview shows the draft."),
+                None => format!("{file} as saved."),
+            };
+            column = column.child(self.note(note, false)).child(row);
         }
         Some(column)
     }
 }
 
+/// Every value under `value`, flattened: lists give one box per item.
+fn boxes(name: &str, path: &str, value: &Value, out: &mut Vec<(String, String, String)>) {
+    match value {
+        Value::Array(items) => {
+            for (n, item) in items.iter().enumerate() {
+                boxes(&format!("{name}.{n}"), &format!("{path}/{n}"), item, out);
+            }
+        }
+        Value::Object(_) => {}
+        v => out.push((name.to_string(), path.to_string(), spelled(v))),
+    }
+}
+
+impl Plugins {
+    /// Store a board answer for `call`'s item, carrying the earlier view and
+    /// draft, and send the next queued value if any.
+    pub(super) fn board_answer(
+        &mut self,
+        call: &Call,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let key = call.name();
+        if !value["nodes"].is_array() {
+            self.panels.boards.remove(&key);
+            return Ok(());
+        }
+        let board = Board::from_answer(value)?;
+        let width = (self.records.width - 28.) as f32;
+        let mut state = BoardState::new(board, width, call, value);
+        if let Some(mut old) = self.panels.boards.remove(&key) {
+            state.keep(&mut old, call.is_edit(), value);
+        }
+        let next = (!state.queue.is_empty()).then(|| state.queue.remove(0));
+        let send = next.and_then(|(path, v)| state.set_call(&path, &v));
+        self.panels.boards.insert(key.clone(), state);
+        self.show_values(&key, cx);
+        if let Some(call) = send {
+            self.send(Request::Panel(call), cx);
+        }
+        Ok(())
+    }
+
+    /// A failed edit drops the values still queued after it.
+    pub(super) fn board_failed(&mut self, key: &str) {
+        if let Some(state) = self.panels.boards.get_mut(key) {
+            state.queue.clear();
+        }
+    }
+
+    pub(super) fn board_saved(&mut self, key: &str, path: &str) {
+        if let Some(state) = self.panels.boards.get_mut(key) {
+            state.draft = None;
+            state.history.clear();
+        }
+        self.message = format!("Saved {path}.");
+    }
+
+    fn select_card(&mut self, key: &str, i: usize, cx: &mut Context<Self>) {
+        let Some(state) = self.panels.boards.get_mut(key) else {
+            return;
+        };
+        if state.board.selected != Some(i) {
+            state.board.selected = Some(i);
+            self.show_values(key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Build the selected card's value boxes, when its plugin says how to
+    /// set them.
+    fn show_values(&mut self, key: &str, cx: &mut Context<Self>) {
+        let width = self.records.width - 28.;
+        let (picker, kit) = (self.picker.clone(), self.kit.clone());
+        let Some(state) = self.panels.boards.get_mut(key) else {
+            return;
+        };
+        state.values = None;
+        let Some(i) = state.board.selected.filter(|_| state.edit.is_some()) else {
+            return;
+        };
+        let mut found = Vec::new();
+        for field in &state.board.cards[i].fields {
+            if !field.path.is_empty() {
+                boxes(&field.name, &field.path, &field.value, &mut found);
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let mut fields = Vec::new();
+        let mut value = json!({});
+        let mut paths = Vec::new();
+        for (n, (label, path, text)) in found.into_iter().enumerate() {
+            let name = format!("v{n}");
+            fields.push(
+                json!({"name": name, "type": "text", "max_len": 4096, "ui": {"label": label}}),
+            );
+            value[&name] = json!(text);
+            paths.push((name, path));
+        }
+        let view = cx.new(|_| picker::form(&picker, kit, PropertyForm::new(fields, value), width));
+        let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
+            let PropertyEvent::Changed(after) = event;
+            source.update(cx, |view, cx| {
+                view.form.value = after.clone();
+                cx.notify();
+            });
+        });
+        state.values = Some(Values {
+            card: i,
+            view,
+            paths,
+            _edits: edits,
+        });
+    }
+
+    /// Queue every value that differs from the card's and send the first.
+    fn set_values(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Flush the active box before reading the values, as for panel runs.
+        self.records.focus.focus(window, cx);
+        let handle = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let _ = handle.update(cx, |this, cx| {
+                if !this.pending.is_empty() {
+                    return;
+                }
+                let Some(state) = this.panels.boards.get_mut(&key) else {
+                    return;
+                };
+                let Some(values) = &state.values else {
+                    return;
+                };
+                let now = values.view.read(cx).form.value.clone();
+                let mut before = Vec::new();
+                for field in &state.board.cards[values.card].fields {
+                    boxes(&field.name, &field.path, &field.value, &mut before);
+                }
+                let mut changes = Vec::new();
+                for ((name, path), (_, _, old)) in values.paths.iter().zip(&before) {
+                    let text = now[name].as_str().unwrap_or("").to_string();
+                    if &text != old {
+                        changes.push((path.clone(), text));
+                    }
+                }
+                this.error.clear();
+                if changes.is_empty() {
+                    this.message = "Nothing changed on this card.".into();
+                    cx.notify();
+                    return;
+                }
+                this.message.clear();
+                let (path, value) = changes.remove(0);
+                state.queue = changes;
+                if let Some(call) = state.set_call(&path, &value) {
+                    this.send(Request::Panel(call), cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn undo_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.pending.is_empty() {
+            return;
+        }
+        let Some(state) = self.panels.boards.get_mut(key) else {
+            return;
+        };
+        let Some(previous) = state.history.pop() else {
+            return;
+        };
+        state.draft = previous;
+        let call = state.outline_call(state.draft.as_deref());
+        self.message.clear();
+        self.error.clear();
+        self.send(Request::Panel(call), cx);
+        cx.notify();
+    }
+
+    fn discard_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.pending.is_empty() {
+            return;
+        }
+        let Some(state) = self.panels.boards.get_mut(key) else {
+            return;
+        };
+        if state.draft.is_none() {
+            return;
+        }
+        state.history.push(state.draft.take());
+        let call = state.outline_call(None);
+        self.message.clear();
+        self.error.clear();
+        self.send(Request::Panel(call), cx);
+        cx.notify();
+    }
+
+    fn save_draft(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.pending.is_empty() {
+            return;
+        }
+        let Some(state) = self.panels.boards.get(key) else {
+            return;
+        };
+        let (Some(text), Some(edit)) = (&state.draft, &state.edit) else {
+            return;
+        };
+        self.message.clear();
+        self.error.clear();
+        if edit.file.is_empty() {
+            self.error = "This graph has no file to save to.".into();
+        } else {
+            let request = Request::WriteText {
+                board: key.to_string(),
+                path: edit.file.clone(),
+                text: text.clone(),
+            };
+            self.send(request, cx);
+        }
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BoardState, size};
+    use super::{BoardState, Edit, boxes, size, spelled};
     use crate::node_canvas::Board;
+    use crate::plugins::panels::Call;
     use serde_json::json;
 
     #[test]
@@ -350,18 +717,75 @@ mod tests {
             }
             json!({"nodes": nodes})
         };
-        let mut old = BoardState::new(Board::from_answer(&answer(false)).unwrap(), 300.);
+        let panel =
+            json!({"plugin": "p", "panel": {"items": [{"kind": "command", "command": "graph"}]}});
+        let call = Call::new(&panel, 0, json!({}));
+        let edit = Call::edit(&panel, 0, "set", json!({}));
+        let state = |extra: bool| {
+            let a = answer(extra);
+            BoardState::new(Board::from_answer(&a).unwrap(), 300., &call, &a)
+        };
+        let mut old = state(false);
         // A fitted board starts no larger than zoom 1, inside its frame.
         let (w, h) = size(300.);
         assert!(old.board.view.zoom <= 1.);
         assert_eq!(old.board.visible(w, h), [0, 1]);
         old.board.view.drag(-40., 12.);
         old.board.selected = Some(0);
-        let mut new = BoardState::new(Board::from_answer(&answer(true)).unwrap(), 300.);
-        new.keep(&old);
-        assert_eq!(new.board.view.pan, old.board.view.pan);
+        let pan = old.board.view.pan;
+        let mut new = state(true);
+        new.keep(&mut old, false, &answer(true));
+        assert_eq!(new.board.view.pan, pan);
         // The card is found by its id, not its place in the answer.
         assert_eq!(new.board.selected, Some(1));
         assert_eq!(new.board.cards[1].id, "/a");
+
+        // Edits keep a draft; each new text goes on Undo's list.
+        let mut edited = state(true);
+        edited.keep(&mut new, true, &json!({"text": "one"}));
+        assert_eq!(edited.draft.as_deref(), Some("one"));
+        let mut again = state(true);
+        again.keep(&mut edited, true, &json!({"text": "two"}));
+        assert_eq!(again.draft.as_deref(), Some("two"));
+        assert_eq!(again.history, [None, Some("one".to_string())]);
+        // An outline that only redraws (Undo, after setting the draft) keeps it.
+        let mut redrawn = state(true);
+        redrawn.keep(&mut again, true, &json!({}));
+        assert_eq!(redrawn.draft.as_deref(), Some("two"));
+        // Running the item itself shows the file as saved; the draft is on Undo.
+        let mut fresh = state(true);
+        fresh.keep(&mut redrawn, false, &json!({}));
+        assert_eq!(fresh.draft, None);
+        assert_eq!(fresh.history.last(), Some(&Some("two".to_string())));
+        // The set call carries the draft and where it saves.
+        fresh.edit = Some(Edit {
+            command: "set".into(),
+            file: "assets/w.blockgen".into(),
+        });
+        fresh.draft = Some("three".into());
+        let (name, args) = fresh.set_call("/a/scale", "40").unwrap().command();
+        assert_eq!(name, "plugin_call");
+        assert_eq!(args["command"], "p/set");
+        assert_eq!(
+            args["args"],
+            json!({"text": "three", "file": "assets/w.blockgen", "path": "/a/scale", "value": "40"})
+        );
+        assert_eq!(fresh.outline_call(None).command().1["command"], "p/graph");
+        assert!(edit.is_edit());
+    }
+
+    #[test]
+    fn values_read_back_as_typed_and_lists_open_into_boxes() {
+        assert_eq!(spelled(&json!("sand")), "sand");
+        assert_eq!(spelled(&json!("64")), "\"64\"");
+        assert_eq!(spelled(&json!("true")), "\"true\"");
+        assert_eq!(spelled(&json!(1.5)), "1.5");
+        let mut out = Vec::new();
+        boxes("points", "/c/points", &json!([[0, 1], [10, -10]]), &mut out);
+        assert_eq!(
+            out[3],
+            ("points.1.1".into(), "/c/points/1/1".into(), "-10".into())
+        );
+        assert_eq!(out.len(), 4);
     }
 }

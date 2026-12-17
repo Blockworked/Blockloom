@@ -328,6 +328,10 @@ fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
     // The saved graph outlines as cards, with the generator Play would use.
     let outline = call(&editor, "worldgen.outline", with(json!({"token": 3})));
     assert_eq!(outline["token"], 3);
+    assert_eq!(
+        outline["edit"],
+        json!({"command": "set_worldgen_value", "file": GRAPH})
+    );
     assert_eq!(outline["problem"], Value::Null);
     let shown = map(&editor, with(json!({})));
     assert_eq!(outline["generator"], shown["generator"]);

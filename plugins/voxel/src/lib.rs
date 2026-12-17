@@ -2801,6 +2801,12 @@ impl Plugin for Voxel {
                 if op == "worldgen.set" {
                     answer["text"] = json!(text);
                 }
+                // How the editor sets a value on a card, and where it saves.
+                let file = args["file"]
+                    .as_str()
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or(&world.settings.worldgen_file);
+                answer["edit"] = json!({"command": "set_worldgen_value", "file": file});
                 answer["token"] = args["token"].clone();
                 Ok(answer)
             }

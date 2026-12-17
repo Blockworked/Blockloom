@@ -97,6 +97,8 @@ pub(super) struct Call {
     panel: Value,
     index: usize,
     args: Value,
+    /// Another command of the same plugin, run for this item's board.
+    command: Option<String>,
 }
 
 impl Call {
@@ -105,7 +107,26 @@ impl Call {
             panel: panel.clone(),
             index,
             args,
+            command: None,
         }
+    }
+
+    /// A call for item `index`'s board that runs `command` of the same
+    /// plugin, such as one that sets a card's value; its answer lands on
+    /// the item's board as the item's own would.
+    pub(super) fn edit(panel: &Value, index: usize, command: &str, args: Value) -> Self {
+        Self {
+            command: Some(command.to_string()),
+            ..Self::new(panel, index, args)
+        }
+    }
+
+    pub(super) fn is_edit(&self) -> bool {
+        self.command.is_some()
+    }
+
+    pub(super) fn origin(&self) -> (Value, usize) {
+        (self.panel.clone(), self.index)
     }
 
     pub(super) fn name(&self) -> String {
@@ -124,10 +145,11 @@ impl Call {
     }
 
     pub(super) fn command(&self) -> (&'static str, Value) {
-        (
-            "plugin_call",
-            json!({"command": self.name(), "args": self.args}),
-        )
+        let name = match &self.command {
+            Some(command) => format!("{}/{command}", text(&self.panel["plugin"])),
+            None => self.name(),
+        };
+        ("plugin_call", json!({"command": name, "args": self.args}))
     }
 }
 
@@ -151,7 +173,20 @@ pub(super) struct Panels {
 
 impl Panels {
     pub(super) fn views(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
-        self.drafts.values().map(|draft| &draft.view)
+        self.drafts
+            .values()
+            .map(|draft| &draft.view)
+            .chain(self.boards.values().filter_map(|b| b.values()))
+    }
+
+    /// An unsaved draft on a board of `plugin` other than `own`'s, which a
+    /// sibling command with an empty `text` argument runs on instead.
+    pub(super) fn draft_of(&self, plugin: &str, own: &str) -> Option<String> {
+        let prefix = format!("{plugin}/");
+        self.boards
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix) && key.as_str() != own)
+            .find_map(|(_, board)| board.draft.clone())
     }
 }
 
@@ -237,7 +272,19 @@ impl Plugins {
                     cx.notify();
                     return;
                 }
-                let call = Call::new(panel, j, form.read(cx).form.value.clone());
+                let mut args = form.read(cx).form.value.clone();
+                let own = format!(
+                    "{}/{}",
+                    text(&panel["plugin"]),
+                    text(&items(panel)[j]["command"])
+                );
+                // An empty draft box runs on the board's unsaved draft.
+                if args["text"] == ""
+                    && let Some(draft) = this.panels.draft_of(text(&panel["plugin"]), &own)
+                {
+                    args["text"] = draft.into();
+                }
+                let call = Call::new(panel, j, args);
                 this.start(Request::Panel(call), cx);
             });
         });

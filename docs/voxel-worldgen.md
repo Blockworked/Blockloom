@@ -291,6 +291,14 @@ as a node board: each card one column left of what it feeds, exports left
 of their imports, a missing export named on the import's row, and what
 stops the draft from generating above the board.
 
+Selecting a card lists its values in boxes, one per number, word or switch
+(a list opens into one box per item). Set values sends each changed box
+through `set_worldgen_value` in turn, so the board redraws from the edited
+text and keeps it as an unsaved draft. Undo steps back through the drafts,
+Discard draft returns to the saved file, and Save draft writes the draft
+over the `.blockgen` file. Preview uses the unsaved draft while there is
+one, so the map and slice show the edit before it is saved.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain
