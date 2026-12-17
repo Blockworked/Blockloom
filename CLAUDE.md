@@ -252,7 +252,9 @@ and installs only the bridge beside the editor.
   `compounds.rs` (ownership, mass), `events.rs` (the Unity pair matrix, per-step
   event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds) and
   `controller.rs` (Rapier's `KinematicCharacterController` against Unity's skin
-  width, step offset, slopes, overlap recovery and platform carry). Findings to
+  width, step offset, slopes, overlap recovery and platform carry), and
+  `doorway.rs` (study 027: one crate straddling a doorway into a turned room, as one
+  body with mapped proxy colliders and a contact clip, held to the shared-frame run). Findings to
   keep in mind before touching physics: queries are stale until
   `detect_collisions` runs, and syncing a never-stepped velocity-based kinematic
   body freezes it until `wake_up`; Rapier's `offset` is Unity's skin width but its
