@@ -269,7 +269,9 @@ and installs only the bridge beside the editor.
   `compounds.rs` (ownership, mass), `events.rs` (the Unity pair matrix, per-step
   event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds),
   `controller.rs` (Rapier's `KinematicCharacterController` against Unity's skin
-  width, step offset, slopes, overlap recovery and platform carry) and
+  width, step offset, slopes, overlap recovery and platform carry),
+  `doorway.rs` (study 027, a crate straddling a doorway into a turned room
+  with mapped scenery and clipped contacts) and
   `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). `audibility.rs`
   runs the shared audibility query (`blockloom-core/src/audibility.rs`) on
   Rapier rays. Findings to
