@@ -99,6 +99,7 @@ mod plugin_quads;
 mod plugin_services;
 mod plugins;
 mod post;
+mod predict;
 mod preview;
 mod probes;
 mod profile;

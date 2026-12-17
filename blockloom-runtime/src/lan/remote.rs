@@ -2,7 +2,7 @@
 //! client, fed by the host's effects and snapshots, and sends its seat's
 //! actions back.
 
-use crate::server::{ActorPose, ClientInput, Roster, SeatView, ServerLink, ServerTick};
+use crate::server::{ActorPose, ClientInput, Roster, SeatAck, SeatView, ServerLink, ServerTick};
 use bevy::prelude::*;
 use blockloom_net::ClientOptions;
 use blockloom_net::game::{ActionInput, InputSample, Invite, LanClient, ViewInput};
@@ -60,6 +60,7 @@ impl RemoteServer {
 impl RemoteServer {
     /// The guest tick of this world's input the host had applied in the
     /// newest snapshot, 0 before any.
+    #[cfg(test)]
     pub fn acknowledged(&self) -> u64 {
         let seat = self.client.seat().unwrap_or(0);
         self.client
@@ -69,6 +70,7 @@ impl RemoteServer {
     }
 
     /// This world's newest tick of input sent.
+    #[cfg(test)]
     pub fn input_tick(&self) -> u64 {
         self.input_tick
     }
@@ -182,11 +184,20 @@ impl ServerLink for RemoteServer {
                     .map(|a| (a.id.clone(), a.template.clone()))
                     .collect(),
             });
+            let seat = self
+                .client
+                .seat()
+                .and_then(|seat| state.seats.get(&seat))
+                .map(|own| SeatAck {
+                    input_tick: own.input_tick,
+                    motor: own.motor.clone(),
+                });
             ticks.push(ServerTick {
                 tick: state.tick,
                 effects: Vec::new(),
                 poses,
                 roster,
+                seat,
                 ..Default::default()
             });
         }
@@ -196,9 +207,13 @@ impl ServerLink for RemoteServer {
     /// The host gets this world's input tick by tick, from `sample_tick`.
     fn send(&mut self, _: ClientInput) {}
 
-    fn sample_tick(&mut self, sensors: &blockloom_core::sense::Sensors, view: &SeatView) {
+    fn sample_tick(
+        &mut self,
+        sensors: &blockloom_core::sense::Sensors,
+        view: &SeatView,
+    ) -> Option<u64> {
         if self.failed.is_some() || self.client.seat().is_none() {
-            return;
+            return None;
         }
         self.input_tick += 1;
         let sample = InputSample {
@@ -210,7 +225,9 @@ impl ServerLink for RemoteServer {
         };
         if let Err(error) = self.client.send_input(self.input_tick, sample) {
             self.failed = Some(error);
+            return None;
         }
+        Some(self.input_tick)
     }
 
     fn editor(&mut self, _: EditorMessage) {}
@@ -405,6 +422,48 @@ mod tests {
         (host, keep, JoinTarget { invite, trusted })
     }
 
+    /// A host on a thread of its own, as on another machine: core keeps
+    /// motors per thread, and a guest predicting its player must not move
+    /// the host's copy. Stops when dropped.
+    pub(super) struct HostThread {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for HostThread {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    pub(super) fn host_thread(
+        project: &blockloom_core::project::Project,
+    ) -> (HostThread, JoinTarget) {
+        let project = project.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let running = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let (mut host, _editor, target) = open_host(&project);
+            tx.send(target).unwrap();
+            while !running.load(std::sync::atomic::Ordering::Relaxed) {
+                host.update();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        let target = rx.recv().expect("the host thread opened LAN");
+        (
+            HostThread {
+                stop,
+                thread: Some(thread),
+            },
+            target,
+        )
+    }
+
     /// A world playing its own game joins a host mid-run, follows it, and
     /// comes back to its own game when the host closes LAN.
     #[test]
@@ -547,10 +606,12 @@ mod tests {
     }
 
     /// The LAN co-op template: a guest's Move drives Player 2 on the host,
-    /// who appears when the guest joins.
+    /// who appears when the guest joins. The host runs on its own thread, as
+    /// it would on its own machine: motors live in thread-local state.
     #[test]
     fn the_co_op_template_gives_a_guest_player_two() {
         use crate::engine::{ActorId, Engine};
+        use crate::server::Following;
         use blockloom_core::scene::Mode;
         use std::time::{Duration, Instant};
 
@@ -563,7 +624,8 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        let (mut host, remote) = host_with_lan(&project);
+        let (_host, target) = host_thread(&project);
+        let remote = RemoteServer::connect(&target).unwrap();
         let (_e, incoming) = std::sync::mpsc::channel();
         let mut engine = Engine::new(incoming, Mode::TwoD);
         engine.project = project;
@@ -578,8 +640,27 @@ mod tests {
                 .map(|(_, t, v)| (t.translation.x, *v != Visibility::Hidden))
                 .unwrap_or((f32::NAN, false))
         };
-        let start = pose(&mut host).0;
+        let host_x = |app: &App| {
+            app.world()
+                .resource::<Following>()
+                .poses
+                .iter()
+                .find(|p| p.id == two)
+                .map_or(f32::NAN, |p| p.transform.translation.x)
+        };
         let end = Instant::now() + Duration::from_secs(30);
+        // Where player 2 shows up once the guest has joined.
+        let start = loop {
+            blockloom_core::sense::publish(blockloom_core::sense::Sensors::default());
+            guest.update();
+            std::thread::sleep(Duration::from_millis(2));
+            let (x, shown) = pose(&mut guest);
+            if shown && host_x(&guest).is_finite() {
+                break x;
+            }
+            assert!(Instant::now() < end, "player 2 never showed");
+        };
+        let moved = |x: f32| x > start + 30.0;
         loop {
             let mut sensors = blockloom_core::sense::Sensors::default();
             sensors.actions.insert(
@@ -593,20 +674,19 @@ mod tests {
             );
             blockloom_core::sense::publish(sensors);
             guest.update();
-            host.update();
             std::thread::sleep(Duration::from_millis(2));
             let (x, shown) = pose(&mut guest);
-            if shown && x > start + 30.0 {
+            // The host's word on the player, as its snapshots bring it.
+            if shown && moved(x) && moved(host_x(&guest)) {
                 break;
             }
             assert!(
                 Instant::now() < end,
-                "player 2 never moved for the guest: {:?} from {start}",
-                pose(&mut guest)
+                "player 2 never moved: drawn {:?}, host {} from {start}",
+                pose(&mut guest),
+                host_x(&guest)
             );
         }
-        let (x, shown) = pose(&mut host);
-        assert!(shown && x > start + 30.0, "the host saw it too: {x}");
     }
 
     /// A guest's input goes tick by tick, and the host's snapshots say
@@ -803,7 +883,7 @@ mod tests {
         pub fn guest(trials: usize, rtt: Duration, loss: f64) -> Hop {
             let project = co_op();
             let id = actor_id(&project, "Player 2");
-            let (mut host, _editor, target) = super::open_host(&project);
+            let (_host, target) = super::host_thread(&project);
             let options = blockloom_net::ClientOptions {
                 impairment: blockloom_net::Impairment {
                     loss,
@@ -822,7 +902,6 @@ mod tests {
             measure(trials, true, |x| {
                 hold(x);
                 world.update();
-                host.update();
                 drawn(&mut world, &id)
             })
         }
@@ -835,6 +914,65 @@ mod tests {
         let got = hop::direct(3);
         assert_eq!(got.frames, vec![1, 1, 1]);
         assert!(got.redraws_per_second > 55.0, "{}", got.redraws_per_second);
+    }
+
+    /// A guest's own player moves on the frame of the press, and where it
+    /// stops is where the host has it.
+    #[test]
+    fn a_guest_moves_its_own_player_at_once_and_ends_where_the_host_has_it() {
+        use crate::server::Following;
+        use std::time::Duration;
+        let project = hop::co_op();
+        let id = hop::actor_id(&project, "Player 2");
+        let (_host, target) = host_thread(&project);
+        let options = blockloom_net::ClientOptions {
+            impairment: blockloom_net::Impairment {
+                delay: Duration::from_millis(50),
+                seed: 92,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let remote = RemoteServer::connect_with(&target, options).unwrap();
+        let (_e, incoming) = std::sync::mpsc::channel();
+        let mut engine = crate::engine::Engine::new(incoming, blockloom_core::scene::Mode::TwoD);
+        engine.project = project;
+        let mut world =
+            crate::simulation::headless(engine, blockloom_core::scene::Mode::TwoD, true);
+        crate::server::follow(&mut world, remote);
+        let got = hop::measure(3, true, |x| {
+            hop::hold(x);
+            world.update();
+            hop::drawn(&mut world, &id)
+        });
+        assert!(got.median() <= 2, "{:?}", got.frames);
+        // Let go and let the host catch up: the drawn place is the host's.
+        let host_x = |world: &App| {
+            world
+                .world()
+                .resource::<Following>()
+                .poses
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.transform.translation.x)
+        };
+        let mut settled = 0;
+        for _ in 0..600 {
+            hop::hold(0.0);
+            world.update();
+            std::thread::sleep(Duration::from_millis(16));
+            let (x, _) = hop::drawn(&mut world, &id).unwrap();
+            let host = host_x(&world).unwrap();
+            settled = if (x - host).abs() < 1e-3 {
+                settled + 1
+            } else {
+                0
+            };
+            if settled > 30 {
+                break;
+            }
+        }
+        assert!(settled > 30, "the guest never agreed with the host");
     }
 
     /// The table step 0 of study 092 asks for. Real time and loopback, so

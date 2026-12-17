@@ -275,7 +275,17 @@ a guest's world follows the host through `lan/remote.rs`, the other
 `ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`).
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
 `ServerLink::sample_tick`), numbered, so the host applies it tick by tick and
-each snapshot says which tick it had reached.
+each snapshot says which tick it had reached and where that left the seat's
+motor (`SeatState`, `motor::save_state`). The host runs a seated guest's
+motor once for each guest tick that came (`motor::SeatSteps`), none while the
+next hasn't, so its motor sees exactly the ticks the guest did. The guest
+predicts its own player motor (`predict.rs`, in `SimStep::Common`): it runs
+the same motor through its own copy of the level each tick, and on a snapshot
+puts the player back where the host has it, restores the host's motor state,
+replays the ticks the host hasn't applied and draws any difference as an
+offset that fades (`predict::show_offset`). `pose_from_server` leaves that
+player's place alone. A guest's physics never steps, so `predict::refresh`
+updates the broad phase after each tick for the sweeps to see the level.
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing
