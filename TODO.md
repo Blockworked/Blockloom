@@ -275,8 +275,11 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       order and Y-sort. Loom draws the flips on images and sorts by order
       (0.01 a step) and Y-sort (lower on screen in front, within 0.004)
       as desktop does. Nine-slice, stacks, palettes, outlines, glow and
-      shadow casting, and the palette, outline, pop and floating number
-      dials, are refused by name until Loom has the sprite effect shader.
+      shadow casting, and the palette and outline dials, are refused by
+      name until Loom has the sprite effect shader. The pop and floating
+      number dials run too: the pop squashes and stretches the drawn size
+      for 0.4 seconds, and the number rises 56 pixels from the sprite's top
+      and fades, red below zero and green above.
 
 ### End-to-end checks
 

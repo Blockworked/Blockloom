@@ -1560,8 +1560,9 @@ const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmospher
 /// The `set [look] to` dials the web player follows: the 2D camera's.
 const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight BoundsBottom BoundsTop LockX LockY PixelSnap";
 
-/// The `set sprite [dial] to` dials the web player follows.
-const SPRITE_DIALS: &str = "FlipX FlipY Order YSort";
+/// The `set sprite [dial] to` dials the web player follows: all but the
+/// effect shader's palette and outline.
+const SPRITE_DIALS: &str = "FlipX FlipY Order YSort Pop FloatNumber";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {
@@ -1579,7 +1580,8 @@ fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
                     v["kind"]["verb"].as_str().unwrap_or(kind)
                 ));
             }
-            // Loom draws a sprite's flips, order and Y-sort, not its effects.
+            // Loom draws a sprite's flips, order, Y-sort, pop and floating
+            // numbers, not its palette or outline.
             if v["kind"]["type"] == "SetSpriteDial" {
                 let dial = v["kind"]["dial"].as_str().unwrap_or_default();
                 if !SPRITE_DIALS.split_whitespace().any(|d| d == dial) {

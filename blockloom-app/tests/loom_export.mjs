@@ -242,12 +242,25 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     continue;
   }
   if (project.actors[0].name === "Flipper") {
-    // The sprite keeps its Y-sort, flips and takes order 3.
+    // The sprite keeps its Y-sort, flips and takes order 3 (rounded).
     const vm = new Preview(JSON.stringify(pack.manifest));
     try {
       const frame = JSON.parse(vm.step(1 / 60, "[]"));
       const { sprite } = frame[0].components.find((c) => c.component === "Sprite");
       assert.deepEqual([sprite.flip_x, sprite.flip_y, sprite.order, sprite.y_sort], [true, false, 3, true]);
+      // The pop squashes one way and stretches the other; the -5 floats up
+      // red from the top of the sprite.
+      const [px, py] = frame[0].pop;
+      assert.ok(px < 1 && py > 1 && Math.abs(px * py - 1) < 1e-4, String(frame[0].pop));
+      const [[x, y, rise, alpha, label, tone]] = JSON.parse(vm.floaters());
+      const place = frame[0].components.find((c) => c.component === "Place").placement;
+      assert.deepEqual([x, label, tone], [place.position[0], "-5", -1]);
+      assert.ok(y > place.position[1] && rise > 0 && alpha > 0.9, String([y, rise, alpha]));
+      let last;
+      for (let i = 0; i < 60; i++) last = JSON.parse(vm.step(1 / 60, "[]"));
+      assert.equal(last[0].pop, undefined);
+      assert.equal(vm.floaters(), "[]");
+      assert.equal(vm.floaters(), undefined);
     } finally {
       vm.free();
     }

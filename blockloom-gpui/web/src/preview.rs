@@ -58,6 +58,8 @@ mod tweens;
 mod view2d;
 #[path = "screen.rs"]
 mod screen;
+#[path = "sprite_fx.rs"]
+mod sprite_fx;
 
 /// The steps a second Loom plays a world's `fixed_rate` at, with the most a
 /// browser frame keeps up with.
@@ -152,6 +154,9 @@ struct FrameActor<'a> {
     tile_time: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     particles: Option<particles::Draw>,
+    /// A running `pop`: the x and y scale it multiplies into the drawn size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pop: Option<[f32; 2]>,
 }
 
 #[wasm_bindgen]
@@ -215,6 +220,7 @@ pub struct Preview {
     /// Drawn frames left to hold the world still after `hitstop`.
     hitstop: u32,
     screen: screen::Screen,
+    sprite_fx: sprite_fx::SpriteFx,
     /// `bind` and `clear bindings` remaps for the run, by lowercased action.
     bindings: HashMap<String, Vec<InputBinding>>,
     /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
@@ -316,6 +322,7 @@ impl Preview {
             speed: 1.,
             hitstop: 0,
             screen: Default::default(),
+            sprite_fx: Default::default(),
             bindings: HashMap::new(),
             rumble: None,
             dt: 0.,
@@ -477,6 +484,12 @@ impl Preview {
         self.rumble
             .take()
             .and_then(|r| serde_json::to_string(&r).ok())
+    }
+
+    /// Floating numbers in the world, as `sprite_fx::SpriteFx::floaters`
+    /// lays them out.
+    pub fn floaters(&mut self) -> Option<String> {
+        self.sprite_fx.floaters()
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -747,6 +760,7 @@ impl Preview {
         self.view = self.view2d.frame(&self.project, drawn);
         // Desktop shakes a 2D camera on its plane only.
         self.screen.step(drawn);
+        self.sprite_fx.step(drawn);
         if let Some(view) = &mut self.view
             && !self.project.world.mode.is_3d()
         {
@@ -813,6 +827,7 @@ impl Preview {
                         _ => None,
                     },
                     particles: self.emitters.draw(&self.project, &a.id),
+                    pop: self.sprite_fx.pop_of(&a.id),
                 }
             })
             .collect();
@@ -1180,6 +1195,15 @@ impl Preview {
                 let Some(a) = self.project.actors.iter_mut().find(|a| &a.id == actor) else {
                     return true;
                 };
+                // A pop and a floating number are timed effects, not dials.
+                if *dial == D::Pop {
+                    self.sprite_fx.pop(actor, *value);
+                    return true;
+                }
+                if *dial == D::FloatNumber {
+                    self.sprite_fx.float(a, *value);
+                    return true;
+                }
                 // An actor with no Sprite takes the default one, as desktop.
                 if a.components.get_mut("Sprite").is_none() {
                     a.components.insert(ActorComponent::Sprite {
@@ -1202,7 +1226,7 @@ impl Preview {
                         };
                         sprite.normalize();
                     }
-                    // The exporter refuses the effect dials.
+                    // The exporter refuses the effect shader's dials.
                     D::Palette | D::OutlineWidth | D::Pop | D::FloatNumber => {}
                 }
             }

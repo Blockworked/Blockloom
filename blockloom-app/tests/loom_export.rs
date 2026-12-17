@@ -155,11 +155,15 @@ fn refuses_unsupported_and_private_content() {
         0,
         0,
         vec![Instruction::new(InstructionKind::SetSpriteDial {
-            dial: blockloom_core::blocks::SpriteDial::Pop,
-            value: Slot::number(0.3),
+            dial: blockloom_core::blocks::SpriteDial::Palette,
+            value: Slot::number(2.),
         })],
     ));
-    assert!(web_copy(&p, None).unwrap_err().contains("Pop sprite dial"));
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("Palette sprite dial")
+    );
 
     let mut p = starter();
     p.systems = vec![blockloom_core::systems::GameSystem::new(
@@ -1556,7 +1560,8 @@ fn gazer() -> Project {
     p
 }
 
-/// A Y-sorted sprite that flips and moves up three orders when it starts.
+/// A Y-sorted sprite that flips, moves up three orders, pops and floats a
+/// -5 when it starts.
 fn flipper() -> Project {
     use blockloom_core::{blocks::SpriteDial, sprite2d::SpriteSpec};
     let mut p = starter();
@@ -1580,6 +1585,14 @@ fn flipper() -> Project {
             Instruction::new(InstructionKind::SetSpriteDial {
                 dial: SpriteDial::Order,
                 value: Slot::number(3.4),
+            }),
+            Instruction::new(InstructionKind::SetSpriteDial {
+                dial: SpriteDial::Pop,
+                value: Slot::number(0.3),
+            }),
+            Instruction::new(InstructionKind::SetSpriteDial {
+                dial: SpriteDial::FloatNumber,
+                value: Slot::number(-5.),
             }),
         ],
     ));

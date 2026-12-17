@@ -100,6 +100,7 @@ impl Preview {
 
     /// Takes an actor out, leaving an empty slot in its place.
     fn remove(&mut self, id: &str) {
+        self.sprite_fx.forget(id);
         let Some(index) = self.project.actors.iter().position(|a| a.id == id) else {
             return;
         };
