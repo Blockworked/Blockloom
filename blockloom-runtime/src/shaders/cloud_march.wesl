@@ -1,5 +1,5 @@
 import blockloom::blue_noise::blue_noise;
-import blockloom::clouds::{CloudUniforms,styled_density};
+import blockloom::clouds::{CloudUniforms,styled_density,step_amount,step_cell};
 import blockloom::sky::{SKY_UNIT,cube_lookup};
 import blockloom::scattering::{dual_lobe_phase,beer,powder};
 @group(0) @binding(0) var<uniform> c: CloudUniforms;
@@ -53,7 +53,12 @@ fn incident(p:vec3<f32>,ray:vec3<f32>,light:vec4<f32>,color:vec3<f32>,jitter:f32
     let spread=length(normalize(world(uv+vec2<f32>(2.0/c.screen.x,0.0),0.00001)-c.camera.xyz)-ray);
     let span=min(end,200000.0)-start;
     let base=max(8u,u32(f32(c.steps.x)*mix(0.5,1.0,clamp(c.shape.x*c.shape.y,0.0,1.0))));
-    let count=clamp(u32(ceil(span/max(start*spread*4.0,300.0))),base,base*2u);
+    var count=clamp(u32(ceil(span/max(start*spread*4.0,300.0))),base,base*2u);
+    // Stepped cells are near binary, so a step longer than a cell turns
+    // their edges to grain. Walk about one sample a cell, within a budget.
+    if step_amount(c,start*spread)>0.25 {
+        count=clamp(u32(ceil(span/step_cell(c,start*spread))),count,base*4u);
+    }
     let step=span/f32(count);
     let jitter=blue_noise(vec2<u32>(full),u32(c.camera.w));
     var trans=1.0; var rgb=vec3<f32>(0.0); var weighted=0.0; var weight=0.0;

@@ -179,7 +179,7 @@ fn soft_stepped_bank_drafts_only_the_dials_it_changes() {
             .draft
             .clone()
     };
-    assert_eq!(draft("clouds.blockiness"), "0.6");
+    assert_eq!(draft("clouds.blockiness"), "0.8");
     assert_eq!(draft("clouds.enabled"), "true");
     assert_eq!(draft("clouds.underside_tint"), "#8498B4");
     assert_eq!(draft("clouds.shape_volume"), "assets/clouds/shape.vol");

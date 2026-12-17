@@ -3495,8 +3495,8 @@ mod tests {
         total as f32 / (a.len() * 3) as f32
     }
 
-    /// Share of neighbouring sky pixels, across and down, whose luma is
-    /// within one level: stepped clouds draw flat plateaus.
+    /// Share of neighbouring pixels, across and down, whose luma is within
+    /// one level. Smooth clouds score high; steps add hard edges.
     fn flatness(frame: &[[u8; 3]], size: UVec2) -> f32 {
         let luma = |x: usize, y: usize| {
             let [r, g, b] = frame[y * size.x as usize + x];
@@ -3518,7 +3518,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs a GPU"]
-    fn stepped_clouds_draw_plateaus_and_default_style_matches_smooth() {
+    fn stepped_clouds_draw_hard_edges() {
         use blockloom_core::clouds::Clouds;
         let size = UVec2::new(512, 288);
         let shot = |clouds: Clouds, name: &str| {
@@ -3570,9 +3570,10 @@ mod tests {
             mean_difference(&smooth, &hard) > 1.0,
             "blockiness changed nothing"
         );
-        // Plateaus don't read yet: the march steps are longer than the
-        // lattice, so silhouettes average over cells. Printed, not held.
-        let _ = (f_smooth, f_stepped, f_hard);
+        assert!(
+            f_hard < f_smooth - 0.05 && f_stepped < f_smooth,
+            "steps add no hard edges"
+        );
     }
 
     #[test]

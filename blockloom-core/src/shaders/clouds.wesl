@@ -62,13 +62,23 @@ fn snap(p: vec3<f32>, c: CloudUniforms, size: f32) -> vec3<f32> {
     let t = smoothstep(vec3<f32>(0.5 - w), vec3<f32>(0.5 + w), q - cell);
     return (cell + t) * size + c.drift.xyz;
 }
-// Steps keep about two pixels wide: past that the lattice doubles, up to 4x,
-// cross-fading between octaves so nothing jumps; further out it fades back
-// to smooth rather than aliasing.
+// Steps stay at least about six pixels wide so they read: past that the
+// lattice doubles, up to 16x, cross-fading between octaves so nothing
+// jumps. Further out it fades back to smooth rather than aliasing.
+fn step_amount(c: CloudUniforms, cone: f32) -> f32 {
+    return c.style.x * (1.0 - lost(cone, c.style.y * 8.0));
+}
+fn step_level(c: CloudUniforms, cone: f32) -> f32 {
+    return clamp(log2(max(cone * 6.0 / c.style.y, 1.0)), 0.0, 4.0);
+}
+// The lattice cell a pixel of this cone lands in, in metres.
+fn step_cell(c: CloudUniforms, cone: f32) -> f32 {
+    return c.style.y * exp2(floor(step_level(c, cone)));
+}
 fn stepped(p: vec3<f32>, c: CloudUniforms, cone: f32) -> vec3<f32> {
-    let amount = c.style.x * (1.0 - lost(cone, c.style.y * 8.0));
+    let amount = step_amount(c, cone);
     if amount <= 0.0 { return p; }
-    let level = clamp(log2(max(cone * 2.0 / c.style.y, 1.0)), 0.0, 2.0);
+    let level = step_level(c, cone);
     let near = c.style.y * exp2(floor(level));
     let snapped = mix(snap(p, c, near), snap(p, c, near * 2.0), fract(level));
     return mix(p, snapped, amount);
@@ -101,5 +111,13 @@ fn styled_density(at: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, r
         e = mix(e,textureSampleLevel(noise_tex,repeat,atlas_uv(dq+curl*0.15,c.noise_detail,dims),0.0).xyz,kept);
     }
     let erosion = dot(e,vec3<f32>(0.625,0.25,0.125))*c.detail.y*mix(0.5,1.0,c.shape.z);
-    return max(base*height-erosion*(1.0-base*0.5),0.0)*c.shape.y*0.004;
+    var shaped = max(base*height-erosion*(1.0-base*0.5),0.0);
+    // Stepped cells are mostly full or empty, or the thin cells at a bank's
+    // edge stack through the slab and blur the steps away.
+    let blocky = step_amount(c, cone);
+    if blocky > 0.0 {
+        let w = 0.01 + c.style.z * 0.15;
+        shaped = mix(shaped, smoothstep(0.12 - w, 0.12 + w, shaped) * mix(0.6, 1.0, shaped), blocky);
+    }
+    return shaped*c.shape.y*0.004;
 }

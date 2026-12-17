@@ -581,11 +581,14 @@ toward a lattice of `step_size` metres that rides the cloud drift
 swimming over them. `edge_softness` is the share of each cell spent ramping
 to the next. The lattice fades by what one pixel covers (`cone`, passed
 apart from the march step through `styled_density`), so it looks the same at
-every quality. Where a step would shrink under two pixels the lattice doubles,
-up to 4x, cross-fading between octaves; past that it fades back to smooth
-instead of aliasing. The ground shadow map takes the full snap. The march
-does not walk lattice cells yet, so where its step is longer than a cell the
-silhouette averages over several and the steps barely read.
+every quality. Where a step would shrink under about six pixels the lattice
+doubles, up to 16x, cross-fading between octaves; past that it fades back to
+smooth instead of aliasing. Stepped cells are pushed towards full or empty
+(the end of `styled_density`), since thin cells at a bank's edge otherwise
+stack through the slab and blur the steps. The march takes about one sample
+per cell where the lattice is strong at the slab entry (`step_cell`), up to
+4x its usual budget, so near-binary cells don't turn to grain. The ground
+shadow map takes the full snap.
 `top_tint` and `underside_tint` replace
 the fixed sky-light gradient from the slab's top to its base (the defaults
 are the old constants) and `sun_light` scales direct sun on the clouds only.
