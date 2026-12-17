@@ -1324,4 +1324,159 @@ mod tests {
             assert!(v.is_finite(), "{pose:?}");
         }
     }
+
+    /// Linear blend skinning the way a GPU skin does it: each joint's world
+    /// matrix times its inverse bind matrix, blended by weight.
+    fn skin(
+        worlds: &[glam::Affine3A],
+        binds: &[glam::Affine3A],
+        rest: Vec3,
+        weights: &[(usize, f32)],
+    ) -> Vec3 {
+        weights.iter().fold(Vec3::ZERO, |sum, &(joint, weight)| {
+            sum + (worlds[joint] * binds[joint]).transform_point3(rest) * weight
+        })
+    }
+
+    /// A chain's joints as a skin sees them: local transforms (the bend
+    /// each joint adds on top of its parent's, along a rest segment)
+    /// multiplied down from the root, the way a scene graph propagates.
+    fn chain_worlds(root: Vec3, segment: Vec3, turns: &[Quat]) -> Vec<glam::Affine3A> {
+        let mut worlds: Vec<glam::Affine3A> = Vec::with_capacity(turns.len());
+        let mut above = Quat::IDENTITY;
+        for (i, turn) in turns.iter().enumerate() {
+            // The host turns each joint in the body's frame on top of the
+            // joints before it, so its own share is that turn seen from its
+            // parent.
+            let world = *turn * above;
+            let local = glam::Affine3A::from_rotation_translation(
+                above.inverse() * world,
+                if i == 0 { root } else { segment },
+            );
+            let parent = worlds.last().copied().unwrap_or(glam::Affine3A::IDENTITY);
+            worlds.push(parent * local);
+            above = world;
+        }
+        worlds
+    }
+
+    #[test]
+    fn a_skinned_tail_and_wing_bend_their_vertices_where_their_bones_go() {
+        let segment = Vec3::new(0.0, 0.0, 0.1);
+        let root = Vec3::new(0.0, 0.5, 0.3);
+        let joints = 8;
+        let rest_worlds = chain_worlds(root, segment, &vec![Quat::IDENTITY; joints]);
+        let binds: Vec<glam::Affine3A> = rest_worlds.iter().map(|w| w.inverse()).collect();
+        let radius = 0.03;
+        let tail_settings = TailSettings::default();
+        let mut tail = Tail::new(joints);
+        let mut last: Option<Vec<Vec3>> = None;
+        let mut worst = 0.0f32;
+        for tick in 0..3_600 {
+            let bends = tail.tick(
+                &tail_settings,
+                1.0 / 60.0,
+                &TailInput {
+                    turn_rate: (tick as f32 * 0.01).sin() * 2.0,
+                    vertical_accel: (tick as f32 * 0.013).cos() * 9.0,
+                    wag: 1.0,
+                },
+            );
+            let turns: Vec<Quat> = bends
+                .iter()
+                .map(|bend| bend.rotation(Vec3::Y, Vec3::Z))
+                .collect();
+            let worlds = chain_worlds(root, segment, &turns);
+            // The independent answer: each joint where the segments before
+            // it put it, each turned by every turn up to its own.
+            let mut at = root;
+            let mut turned = Quat::IDENTITY;
+            let mut fk = Vec::with_capacity(joints);
+            for turn in &turns {
+                turned = *turn * turned;
+                fk.push((at, turned));
+                at += turned * segment;
+            }
+            let mut skinned = Vec::new();
+            for j in 0..joints {
+                // A ring of rigid vertices halfway along each segment.
+                for k in 0..4 {
+                    let angle = k as f32 * std::f32::consts::FRAC_PI_2;
+                    let offset = Vec3::new(angle.cos() * radius, angle.sin() * radius, 0.05);
+                    let rest = rest_worlds[j].transform_point3(offset);
+                    let got = skin(&worlds, &binds, rest, &[(j, 1.0)]);
+                    let want = fk[j].0 + fk[j].1 * offset;
+                    assert!(
+                        got.distance(want) < 1e-3,
+                        "tick {tick} joint {j}: skin {got}, bones {want}"
+                    );
+                    skinned.push(got);
+                }
+                // A ring blended half and half across the joint into this
+                // one: it stays round the joint, pinched by no more than
+                // half the bend between the two.
+                if j > 0 {
+                    for k in 0..4 {
+                        let angle = k as f32 * std::f32::consts::FRAC_PI_2;
+                        let offset = Vec3::new(angle.cos() * radius, angle.sin() * radius, 0.0);
+                        let rest = rest_worlds[j].transform_point3(offset);
+                        let got = skin(&worlds, &binds, rest, &[(j - 1, 0.5), (j, 0.5)]);
+                        let from_joint = got.distance(fk[j].0);
+                        let bend = fk[j - 1].1.angle_between(fk[j].1);
+                        assert!(
+                            from_joint <= radius + 1e-4
+                                && from_joint >= radius * (bend / 2.0).cos() - 1e-3,
+                            "tick {tick} joint {j}: {from_joint} from the joint at {bend} rad"
+                        );
+                        skinned.push(got);
+                    }
+                }
+            }
+            if let Some(last) = &last {
+                for (a, b) in last.iter().zip(&skinned) {
+                    worst = worst.max(a.distance(*b));
+                }
+            }
+            last = Some(skinned);
+        }
+        // No skinned vertex jumps between ticks.
+        assert!(worst < 0.02, "a vertex moved {worst} m in one tick");
+
+        // A wing of two 0.12 m bones out to the left, the same way.
+        let (up, forward, out) = (Vec3::Y, Vec3::NEG_Z, Vec3::NEG_X);
+        let segment = out * 0.12;
+        let shoulder = Vec3::new(-0.05, 0.0, 0.0);
+        let rest_worlds = chain_worlds(shoulder, segment, &[Quat::IDENTITY; 2]);
+        let binds: Vec<glam::Affine3A> = rest_worlds.iter().map(|w| w.inverse()).collect();
+        let settings = FlightSettings::default();
+        let mut flight = Flight::new();
+        let flying = FlightInput {
+            speed: 4.0,
+            turn_rate: 0.5,
+            climb: 0.5,
+            effort: 1.0,
+            airborne: true,
+        };
+        for tick in 0..600 {
+            let pose = flight.tick(&settings, 1.0 / 60.0, &flying);
+            let turns = [
+                pose.shoulder.rotation(up, forward, out),
+                pose.tip.rotation(up, forward, out),
+            ];
+            let worlds = chain_worlds(shoulder, segment, &turns);
+            let first = turns[0];
+            let both = turns[1] * turns[0];
+            let elbow = shoulder + first * segment;
+            for (j, (at, turned)) in [(shoulder, first), (elbow, both)].into_iter().enumerate() {
+                let offset = Vec3::new(-0.06, 0.0, 0.02);
+                let rest = rest_worlds[j].transform_point3(offset);
+                let got = skin(&worlds, &binds, rest, &[(j, 1.0)]);
+                let want = at + turned * offset;
+                assert!(
+                    got.distance(want) < 1e-3,
+                    "tick {tick} bone {j}: {got} {want}"
+                );
+            }
+        }
+    }
 }
