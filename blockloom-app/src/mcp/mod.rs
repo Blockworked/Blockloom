@@ -3,7 +3,8 @@
 //! The editor is the authority: an opt-in host exposes one curated tool set
 //! for creators, tracks connected clients and enforces an access level. AI
 //! clients launch the small `blockloom-mcp` stdio bridge, which discovers
-//! running editors over local sockets and routes every call by `studio_id`.
+//! running editors over local sockets (a token-guarded loopback port on
+//! Windows) and routes every call by `studio_id`.
 //! Tools are explicit and local. Publishing, account changes, builds, plugin
 //! installs and destructive project commands are not on the surface.
 
@@ -12,6 +13,7 @@ mod host;
 mod quick;
 mod skills;
 mod tools;
+pub mod transport;
 
 pub use host::Host;
 pub use quick::{
@@ -22,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
-/// Where the stdio bridge drops its per-editor sockets.
+/// Where editors publish their endpoints: sockets or `.port` files.
 pub fn socket_dir() -> PathBuf {
     blockloom_core::project::data_dir().join("mcp")
 }
@@ -397,7 +399,7 @@ pub fn tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "run_commands",
-            description: "Run one or more Blockloom authoring commands, using blockloom-shell line syntax (for example: add-actor shape=Circle name=Coin). Only project authoring commands are allowed; destructive, project-management, build, plugin and account commands are refused. Commands run in order and stop at the first error. Optional expected_revision refuses stale edits.",
+            description: "Run one or more Blockloom authoring commands, using blockloom-shell line syntax (for example: add-actor shape=Circle name=Coin). Only project authoring commands are allowed; destructive, project-management, build, plugin and account commands are refused. Commands run in order and the whole batch is one undo step. By default it is atomic: if any command fails, every earlier one is rolled back. Optional expected_revision refuses stale edits.",
             access: Access::Edit,
             schema: with_studio(
                 props(vec![
@@ -413,6 +415,10 @@ pub fn tools() -> Vec<ToolSpec> {
                     (
                         "expected_revision",
                         json!({"type": "integer", "minimum": 0, "description": "Refuse the batch when the project is at another revision."}),
+                    ),
+                    (
+                        "atomic",
+                        json!({"type": "boolean", "description": "Roll back the whole batch when a command fails (default true). False keeps the commands that ran, still as one undo step."}),
                     ),
                 ]),
                 &["commands"],
@@ -477,6 +483,36 @@ pub fn tools() -> Vec<ToolSpec> {
                     }),
                 )]),
                 &["input"],
+            ),
+        },
+        ToolSpec {
+            name: "capture_screenshot",
+            description: "Capture the running game's view as a JPEG image, scaled to at most max_width pixels across (1024 by default). Needs Play running and the Game view showing in Blockloom. Use it to check what a playtest looks like after start_stop_play or preview_input.",
+            access: Access::Read,
+            schema: with_studio(
+                props(vec![(
+                    "max_width",
+                    json!({"type": "integer", "minimum": 64, "maximum": 2048, "description": "Widest the image may be, in pixels; 1024 by default."}),
+                )]),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "get_play_state",
+            description: "Return the latest live state of the running game: time, fps, each actor's position, rotation and visibility, global variable values and the environment volumes at the camera. Optional actor_ids narrows the actors.",
+            access: Access::Read,
+            schema: with_studio(
+                props(vec![
+                    (
+                        "actor_ids",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Only return these actors."}),
+                    ),
+                    (
+                        "limit",
+                        json!({"type": "integer", "minimum": 1, "maximum": 2000, "description": "Most actors to return; 200 by default."}),
+                    ),
+                ]),
+                &[],
             ),
         },
     ];

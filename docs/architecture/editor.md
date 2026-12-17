@@ -312,16 +312,30 @@ state and studio info.
 
 Settings persist in `<data dir>/mcp-server.json`, disabled by default with
 edit access. While enabled the host listens on
-`<data dir>/mcp/<studio_id>.sock`; the bridge speaks newline JSON
-`hello`/`info`/`call`/`ping`, discovers all such sockets, sends each editor the
-client name and version and routes every tool call by `studio_id`.
+`<data dir>/mcp/<studio_id>.sock` on Linux and macOS. On Windows
+(`mcp/transport.rs`) it listens on an ephemeral 127.0.0.1 port instead and
+publishes `<data dir>/mcp/<studio_id>.port`, JSON with the port and a random
+per-listen token; a TCP connection's first line must be
+`{"op":"auth","token"}` or it is refused and closed.
+`BLOCKLOOM_MCP_TRANSPORT=tcp` selects the TCP path elsewhere, which is how
+`tests/mcp_tcp.rs` covers it from Linux. The bridge speaks newline JSON
+`hello`/`info`/`call`/`ping`, discovers every endpoint file, sends each editor
+the client name and version and routes every tool call by `studio_id`.
 `list_studios` runs in the bridge; `call_tool` checks the access level and runs
 every other tool in `blockloom-app/src/mcp/tools.rs` against the live
-`Backend`. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
+`Backend`. `run_commands` wraps its batch in `commands::begin_batch` /
+`end_batch`, which open a `Tracker` group so every edit in it joins one undo
+step; on a failure the group is rolled back (`atomic`, the default) and the
+redo stack it cleared is put back. An undo, redo or reload mid-batch breaks
+the group, and the reply says so instead of merging steps. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
 Code, Codex CLI, Cursor, Claude Desktop or VS Code configs and only removes
 its own entry. Tools cover project inspection, script/text reads and exact
 multi-edits, an allowlisted blockloom-shell authoring batch (`run_commands`),
-Play controls, input, tests, console and the built-in skills under `mcp/skills`.
+Play controls, input, live play state (`get_play_state`, from the last
+`RuntimeMessage::Status`), game-view screenshots (`capture_screenshot`, one
+`GET /frame.jpg` from the preview sidecar, scaled and returned under
+`tools::IMAGE_KEY`, which the bridge sends as an MCP image block), tests,
+console and the built-in skills under `mcp/skills`.
 Publishing, account changes, builds, Android tools, plugins, crash reports and
 destructive project commands stay outside the tool catalog.
 

@@ -3,12 +3,13 @@
 
 use super::{Settings, skills, studio_id_for};
 use crate::Backend;
+use crate::commands::BatchEnd;
 use crate::shell;
 use crate::state::{AppState, OpenProject};
 use blockloom_core::project::{Actor, Project, Scene};
 use blockloom_core::scene::Mode;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
@@ -254,6 +255,8 @@ pub(super) fn call(
         "step_play" => step_play(backend),
         "run_tests" => run_tests(backend, args),
         "preview_input" => preview_input(backend, args),
+        "capture_screenshot" => capture_screenshot(backend, args),
+        "get_play_state" => get_play_state(backend, args),
         _ => Err(format!(
             "Unknown tool \"{tool}\": call tools/list for the available tools."
         )),
@@ -920,22 +923,47 @@ fn run_commands(backend: &Backend, args: &Value) -> Result<Value, String> {
             "'commands' had no runnable command lines: pass at least one authoring command.".into(),
         );
     }
+    let atomic = opt_bool(args, "atomic")?.unwrap_or(true);
     check_revision(backend, args)?;
     let total = parsed.len();
+    crate::commands::begin_batch(&backend.state)?;
     let mut results = Vec::with_capacity(total);
     for (index, (line, cmd, command_args)) in parsed.into_iter().enumerate() {
         match backend.dispatch(cmd, command_args) {
             Ok(result) => results.push(json!({"command": line, "result": result})),
             Err(error) => {
-                return Err(format!(
-                    "Command {} of {total} failed: {error} {} earlier command(s) were applied; inspect the project or call undo.",
-                    index + 1,
-                    index
-                ));
+                let end = crate::commands::end_batch(&backend.state, &backend.app, !atomic)?;
+                let number = index + 1;
+                return Err(match end {
+                    BatchEnd::RolledBack { .. } => format!(
+                        "Command {number} of {total} failed: {error} Nothing was applied: the batch was rolled back, so fix that command and send the whole batch again."
+                    ),
+                    BatchEnd::Kept { recorded: true } => format!(
+                        "Command {number} of {total} failed: {error} The {index} earlier command(s) stay applied as one undo step: call undo once to take them all back."
+                    ),
+                    BatchEnd::Kept { recorded: false } => format!(
+                        "Command {number} of {total} failed: {error} Nothing changed the project."
+                    ),
+                    BatchEnd::Broken => format!(
+                        "Command {number} of {total} failed: {error} An undo, redo or reload ran during the batch, so it couldn't be rolled back as one step: call get_studio_state and inspect before retrying."
+                    ),
+                });
             }
         }
     }
-    Ok(json!({"applied": total, "results": results}))
+    let end = crate::commands::end_batch(&backend.state, &backend.app, true)?;
+    let undo_steps = match end {
+        BatchEnd::Kept { recorded: true } => json!(1),
+        BatchEnd::Kept { recorded: false } | BatchEnd::RolledBack { .. } => json!(0),
+        BatchEnd::Broken => Value::Null,
+    };
+    let mut reply = json!({"applied": total, "results": results, "undo_steps": undo_steps});
+    if end == BatchEnd::Broken {
+        reply["note"] = json!(
+            "An undo, redo or reload ran during the batch, so its edits may be more than one undo step."
+        );
+    }
+    Ok(reply)
 }
 
 fn start_stop_play(backend: &Backend, args: &Value) -> Result<Value, String> {
@@ -1013,4 +1041,263 @@ fn preview_input(backend: &Backend, args: &Value) -> Result<Value, String> {
     }
     backend.dispatch("preview_input", json!({"input": input}))?;
     Ok(json!({"sent": true}))
+}
+
+/// The key a tool result uses to carry one image. The bridge lifts it out
+/// into an MCP image content block.
+pub(crate) const IMAGE_KEY: &str = "mcp_image";
+
+/// How long to wait for the preview sidecar to have a frame.
+const FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// One JPEG frame of the running game, from the preview sidecar's
+/// `GET /frame.jpg`, scaled to at most `max_width` pixels across.
+fn capture_screenshot(backend: &Backend, args: &Value) -> Result<Value, String> {
+    let max_width = opt_u64(args, "max_width")?.unwrap_or(1024).clamp(64, 2048) as u32;
+    let (port, paused, time) = {
+        let s = lock(backend)?;
+        if !s.running {
+            return Err(
+                "The game isn't running: call start_stop_play with action \"start\" first.".into(),
+            );
+        }
+        let Some(port) = s.preview_port else {
+            return Err("The game view isn't streaming frames, so there is nothing to capture: ask the user to show the Game view in Blockloom, then try again.".into());
+        };
+        let time = s.status.as_ref().map(|status| status.time);
+        (port, s.paused, time)
+    };
+    let jpeg = fetch_frame(port, FRAME_WAIT)?;
+    let (jpeg, width, height) = scale_jpeg(jpeg, max_width)?;
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    Ok(json!({
+        IMAGE_KEY: {"mimeType": "image/jpeg", "data": data},
+        "width": width,
+        "height": height,
+        "paused": paused,
+        "time": time,
+    }))
+}
+
+/// Reads one frame from the sidecar, retrying while it has none yet.
+fn fetch_frame(port: u16, wait: std::time::Duration) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    let deadline = std::time::Instant::now() + wait;
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    loop {
+        let mut stream = std::net::TcpStream::connect_timeout(&address, wait).map_err(|e| {
+            format!("Couldn't reach the game view ({e}): try again, or stop and restart Play.")
+        })?;
+        let _ = stream.set_read_timeout(Some(wait));
+        stream
+            .write_all(b"GET /frame.jpg HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .map_err(|e| format!("Couldn't ask the game view for a frame ({e})."))?;
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .map_err(|e| format!("The game view didn't send a frame ({e})."))?;
+        match parse_frame_response(&response) {
+            Ok(Some(jpeg)) => return Ok(jpeg),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(None) => {
+                return Err(
+                    "The game view hasn't drawn a frame yet: wait a moment and try again.".into(),
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The JPEG body of a `/frame.jpg` reply, or `None` while it has no frame.
+fn parse_frame_response(response: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or("The game view sent a reply with no body.")?;
+    let head = String::from_utf8_lossy(&response[..split]);
+    let status = head.split_whitespace().nth(1).unwrap_or_default();
+    match status {
+        "200" => Ok(Some(response[split + 4..].to_vec())),
+        "503" => Ok(None),
+        other => Err(format!(
+            "The game view answered {other} instead of a frame."
+        )),
+    }
+}
+
+/// Scales a JPEG down to `max_width`, keeping its aspect. A frame already
+/// narrow enough is returned as it came.
+fn scale_jpeg(jpeg: Vec<u8>, max_width: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    let image = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("The game view sent a frame that isn't a JPEG ({e})."))?;
+    if image.width() <= max_width {
+        return Ok((jpeg, image.width(), image.height()));
+    }
+    let height = ((image.height() as u64 * max_width as u64) / image.width() as u64).max(1) as u32;
+    let scaled = image
+        .resize_exact(max_width, height, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+        .encode_image(&scaled)
+        .map_err(|e| format!("Couldn't scale the frame ({e})."))?;
+    Ok((out, max_width, height))
+}
+
+/// The latest live status from Play: each actor's transform and visibility,
+/// global variables and the environment volumes at the camera.
+fn get_play_state(backend: &Backend, args: &Value) -> Result<Value, String> {
+    let filter: Option<Vec<String>> = match args.get("actor_ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_string).ok_or_else(|| {
+                        "invalid argument 'actor_ids': expected a list of actor id strings."
+                            .to_string()
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        Some(_) => {
+            return Err(
+                "invalid argument 'actor_ids': expected a list of actor id strings.".into(),
+            );
+        }
+    };
+    let limit = opt_u64(args, "limit")?.unwrap_or(200).clamp(1, 2000) as usize;
+    let s = lock(backend)?;
+    if !s.running {
+        return Err(
+            "The game isn't running: call start_stop_play with action \"start\" first.".into(),
+        );
+    }
+    let Some(status) = s.status.as_ref() else {
+        return Err("Play hasn't reported its state yet: wait a moment and try again.".into());
+    };
+    let names: HashMap<&str, &str> = s
+        .project()
+        .map(|project| {
+            project
+                .scenes
+                .iter()
+                .flat_map(|scene| &scene.actors)
+                .map(|actor| (actor.id.as_str(), actor.name.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let matching: Vec<_> = status
+        .actors
+        .iter()
+        .filter(|actor| filter.as_ref().is_none_or(|ids| ids.contains(&actor.id)))
+        .collect();
+    let actors: Vec<Value> = matching
+        .iter()
+        .take(limit)
+        .map(|actor| {
+            json!({
+                "id": actor.id,
+                "name": names.get(actor.id.as_str()),
+                "position": actor.position,
+                "rotation": actor.rotation,
+                "visible": actor.visible,
+            })
+        })
+        .collect();
+    let globals: Map<String, Value> = status
+        .globals
+        .iter()
+        .map(|global| {
+            (
+                global.name.clone(),
+                serde_json::to_value(&global.value).unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    Ok(json!({
+        "paused": status.paused,
+        "time": status.time,
+        "fps": status.fps,
+        "actor_total": matching.len(),
+        "truncated": matching.len() > actors.len(),
+        "actors": actors,
+        "globals": globals,
+        "volumes": serde_json::to_value(&status.volumes).unwrap_or(Value::Null),
+    }))
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(width, height, image::Rgb([200, 40, 40]));
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .encode_image(&image)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn frame_replies_parse_by_status() {
+        let mut ok = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n\r\n".to_vec();
+        ok.extend_from_slice(b"JPEG");
+        assert_eq!(parse_frame_response(&ok), Ok(Some(b"JPEG".to_vec())));
+        let none = b"HTTP/1.1 503 No frame yet\r\nContent-Length: 0\r\n\r\n";
+        assert_eq!(parse_frame_response(none), Ok(None));
+        assert!(parse_frame_response(b"HTTP/1.1 404 Nope\r\n\r\n").is_err());
+        assert!(parse_frame_response(b"garbage").is_err());
+    }
+
+    #[test]
+    fn wide_frames_scale_down_and_keep_their_aspect() {
+        let (same, w, h) = scale_jpeg(jpeg(320, 180), 1024).unwrap();
+        assert_eq!((w, h), (320, 180));
+        assert_eq!(same, jpeg(320, 180));
+        let (scaled, w, h) = scale_jpeg(jpeg(1920, 1080), 960).unwrap();
+        assert_eq!((w, h), (960, 540));
+        let decoded = image::load_from_memory(&scaled).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (960, 540));
+        assert!(scale_jpeg(b"not a jpeg".to_vec(), 64).is_err());
+    }
+
+    #[test]
+    fn a_frame_comes_from_the_sidecar_after_it_has_one() {
+        // A stand-in sidecar: no frame on the first request, then a frame.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let frame = jpeg(64, 32);
+        let served = frame.clone();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for (index, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.unwrap();
+                let mut head = [0u8; 1024];
+                let n = stream.read(&mut head).unwrap();
+                assert!(head[..n].starts_with(b"GET /frame.jpg"));
+                if index == 0 {
+                    stream
+                        .write_all(b"HTTP/1.1 503 No frame yet\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                } else {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        served.len()
+                    )
+                    .unwrap();
+                    stream.write_all(&served).unwrap();
+                }
+            }
+        });
+        let got = fetch_frame(port, std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(got, frame);
+        server.join().unwrap();
+    }
 }

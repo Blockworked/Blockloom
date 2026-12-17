@@ -6846,6 +6846,67 @@ fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), 
     Ok(())
 }
 
+// ─── Batches ──────────────────────────────────────────────────────────────
+
+/// Starts a batch: every undoable edit until [`end_batch`] undoes as one
+/// step. Edits made before are filed first, as their own steps.
+pub(crate) fn begin_batch(state: &SharedState) -> Result<(), String> {
+    let mut s = lock(state)?;
+    if s.open.is_none() {
+        return Err("No project is open: open or create one on the Dashboard".into());
+    }
+    commit(&mut s);
+    if let Some(open) = &mut s.open {
+        open.tracker.begin_group();
+    }
+    Ok(())
+}
+
+/// How a batch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchEnd {
+    /// Its edits are one undo step, or there were none.
+    Kept { recorded: bool },
+    /// Its edits were taken back.
+    RolledBack { recorded: bool },
+    /// An undo, redo or reload ran mid-batch, so it is no longer one step.
+    Broken,
+}
+
+/// Closes the batch [`begin_batch`] opened. `keep` false takes its edits
+/// back, leaving nothing to redo.
+pub(crate) fn end_batch(
+    state: &SharedState,
+    app: &AppHandle,
+    keep: bool,
+) -> Result<BatchEnd, String> {
+    let mut s = lock(state)?;
+    if s.open.is_none() {
+        return Ok(BatchEnd::Broken);
+    }
+    commit(&mut s);
+    let open = s.open.as_mut().expect("checked above");
+    let end = if keep {
+        match open.tracker.end_group() {
+            Some(recorded) => BatchEnd::Kept { recorded },
+            None => BatchEnd::Broken,
+        }
+    } else {
+        match open.tracker.rollback_group(&mut open.project) {
+            Some(recorded) => BatchEnd::RolledBack { recorded },
+            None => BatchEnd::Broken,
+        }
+    };
+    if end == (BatchEnd::RolledBack { recorded: true }) {
+        blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
+        s.invalid_field_buffers.clear();
+        auto_save(&mut s);
+        sync_runtime(&mut s);
+    }
+    emit(app, &mut s);
+    Ok(end)
+}
+
 /// The palette entry a value kind names, so the frontend can ask whether a
 /// kind exists before dropping it. Used by the sidebar's own validation.
 pub(crate) fn value_kind_exists(kind: String) -> Result<bool, String> {
