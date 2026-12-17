@@ -1,0 +1,593 @@
+//! Irradiance probes marked `dynamic`, 3D only: relit while the game runs
+//! from a voxel copy of the meshes and lights around them, on a worker
+//! thread (`blockloom_core::bounce`, study 031).
+//!
+//! About ten times a second each such probe copies what is near its box
+//! (opaque meshes by their triangles, base color only, and the Bevy point,
+//! spot and directional lights), traces a share of its bricks against that
+//! copy and writes the result into the same image `light_probes` draws, so
+//! a door opening or a lamp moving shows up in the bounce within a second.
+//! Rays that leave the copy see black: the sky's own light isn't counted.
+
+use crate::batching::{InstanceSlot, InstanceTable, InstancedMaterial, MergedBatch};
+use crate::beams::Additive;
+use crate::engine::{ActorId, Engine};
+use crate::fx::{Ghost, Particle};
+use crate::light_probes::{LoadedProbes, ProbeOwner, grid_image, probe_actors};
+use crate::materials::BoxMaterial;
+use crate::ray_tracing::{TracedEmitter, TracedHood, TracedProxy};
+use crate::streaming::Placeholder;
+use crate::terrain::material::TerrainMaterial;
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
+use bevy::math::Affine3A;
+use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
+use blockloom_core::bounce::{
+    self as solver, BounceLight, BounceSettings, BounceVolume, Surface, VoxelScene, scene_key,
+};
+use blockloom_core::probe::{ProbeKind, ProbeSpec};
+use std::collections::HashMap;
+use std::f32::consts::PI;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// The solver keeps its own copy of glam.
+fn v(v: Vec3) -> solver::Vec3 {
+    solver::Vec3::from_array(v.to_array())
+}
+
+fn q(q: Quat) -> solver::Quat {
+    solver::Quat::from_array(q.to_array())
+}
+
+fn affine(a: Affine3A) -> solver::Affine3A {
+    solver::Affine3A::from_cols_array(&a.to_cols_array())
+}
+
+pub fn register(app: &mut App) {
+    app.init_resource::<DynamicBounce>();
+}
+
+/// Seconds between a probe's updates.
+const PASS_SECONDS: f32 = 0.1;
+/// Rays one update may trace, which caps how many bricks it reaches.
+const RAYS_PER_PASS: u32 = 32_768;
+
+/// Every dynamic probe's live state, and the triangles of the meshes they
+/// have read.
+#[derive(Resource, Default)]
+pub struct DynamicBounce {
+    probes: HashMap<String, Live>,
+    shapes: HashMap<AssetId<Mesh>, Option<Arc<Vec<[solver::Vec3; 3]>>>>,
+}
+
+struct Live {
+    /// Away on a worker while `task` runs.
+    state: Option<State>,
+    task: Option<Task<State>>,
+    image: Option<Handle<Image>>,
+    since: f32,
+}
+
+/// What an update carries to the worker and back.
+struct State {
+    volume: BounceVolume,
+    scene: Option<VoxelScene>,
+    /// What the scene was built from, so a still world isn't rebuilt.
+    built: u64,
+}
+
+/// One mesh in world space, as the worker draws it into the grid.
+struct Shape {
+    form: Form,
+    transform: Affine3A,
+    surface: Surface,
+}
+
+enum Form {
+    Triangles(Arc<Vec<[solver::Vec3; 3]>>),
+    /// A mesh whose data the main world no longer holds: its box.
+    Box {
+        half: Vec3,
+    },
+}
+
+struct Job {
+    state: State,
+    shapes: Vec<Shape>,
+    lights: Vec<BounceLight>,
+    bounds: (Vec3, Vec3),
+    cell: f32,
+    built: u64,
+    settings: BounceSettings,
+    budget: usize,
+}
+
+/// The surface a mesh shows the probes, or `None` for one they shouldn't
+/// see: see-through, unlit, or an effect.
+fn standard_surface(material: &StandardMaterial, tint: Vec4) -> Option<Surface> {
+    if material.unlit || !matches!(material.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
+        return None;
+    }
+    let base = material.base_color.to_linear().to_vec4() * tint;
+    let glow = material.emissive;
+    Some(Surface {
+        albedo: [base.x, base.y, base.z].map(|c| c.clamp(0.0, 1.0)),
+        emission: [glow.red, glow.green, glow.blue].map(|c| c.max(0.0)),
+    })
+}
+
+/// A terrain's albedo: its layers' tints averaged, since the weights live
+/// on the GPU.
+fn terrain_surface(material: &TerrainMaterial) -> Option<Surface> {
+    let mut surface = standard_surface(&material.base, Vec4::ONE)?;
+    let uniforms = &material.extension.terrain;
+    let layers = (uniforms.maps.x as usize).clamp(1, 4);
+    let mean = uniforms.colors[..layers]
+        .iter()
+        .fold(Vec4::ZERO, |sum, c| sum + *c)
+        / layers as f32;
+    for (c, tint) in surface.albedo.iter_mut().zip([mean.x, mean.y, mean.z]) {
+        *c = (*c * tint).clamp(0.0, 1.0);
+    }
+    Some(surface)
+}
+
+fn triangles(mesh: &Mesh) -> Option<Arc<Vec<[solver::Vec3; 3]>>> {
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+        return None;
+    }
+    let VertexAttributeValues::Float32x3(positions) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?
+    else {
+        return None;
+    };
+    let at = |i: usize| positions.get(i).map(|p| solver::Vec3::from_array(*p));
+    let indices: Vec<usize> = match mesh.indices() {
+        Some(indices) => indices.iter().collect(),
+        None => (0..positions.len()).collect(),
+    };
+    let list = indices
+        .chunks_exact(3)
+        .filter_map(|t| Some([at(t[0])?, at(t[1])?, at(t[2])?]))
+        .collect::<Vec<_>>();
+    (!list.is_empty()).then(|| Arc::new(list))
+}
+
+/// A box's world bounds.
+fn world_bounds(transform: &Affine3A, center: Vec3, half: Vec3) -> (Vec3, Vec3) {
+    let centre = transform.transform_point3(center);
+    let reach = transform.matrix3.x_axis.abs() * half.x
+        + transform.matrix3.y_axis.abs() * half.y
+        + transform.matrix3.z_axis.abs() * half.z;
+    let reach = Vec3::from(reach);
+    (centre - reach, centre + reach)
+}
+
+fn hash_floats(hasher: &mut impl Hasher, values: &[f32]) {
+    for v in values {
+        v.to_bits().hash(hasher);
+    }
+}
+
+fn run(job: Job) -> State {
+    let Job {
+        mut state,
+        shapes,
+        lights,
+        bounds,
+        cell,
+        built,
+        settings,
+        budget,
+    } = job;
+    let rebuild = state.built != built || state.scene.is_none();
+    if rebuild {
+        let mut scene = VoxelScene::new(v(bounds.0), v(bounds.1), cell);
+        for shape in &shapes {
+            match &shape.form {
+                Form::Triangles(list) => {
+                    scene.fill_mesh(list, affine(shape.transform), shape.surface)
+                }
+                Form::Box { half } => {
+                    let (scale, rotation, translation) =
+                        shape.transform.to_scale_rotation_translation();
+                    let half = v(*half * scale.abs());
+                    scene.fill_box(v(translation), q(rotation), half, shape.surface);
+                }
+            }
+        }
+        state.scene = Some(scene);
+        state.built = built;
+    }
+    let scene = state.scene.as_ref().expect("built above");
+    state.volume.notice(scene_key(scene, &lights, settings.sky));
+    state.volume.update(scene, &lights, &settings, budget);
+    state
+}
+
+/// Relights every dynamic irradiance probe: lands finished updates in its
+/// image, and starts the next once `PASS_SECONDS` have gone by.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn relight(
+    engine: NonSend<Engine>,
+    time: Res<Time>,
+    mut bounce: ResMut<DynamicBounce>,
+    mut loaded: ResMut<LoadedProbes>,
+    mut images: ResMut<Assets<Image>>,
+    meshes: Res<Assets<Mesh>>,
+    (standard, instanced, boxed, terrain, table): (
+        Res<Assets<StandardMaterial>>,
+        Res<Assets<InstancedMaterial>>,
+        Res<Assets<BoxMaterial>>,
+        Res<Assets<TerrainMaterial>>,
+        Res<InstanceTable>,
+    ),
+    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
+    actors: Query<(&ActorId, &GlobalTransform)>,
+    sources: Query<
+        (
+            &Mesh3d,
+            &GlobalTransform,
+            &InheritedVisibility,
+            &Aabb,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<(&MeshMaterial3d<InstancedMaterial>, &InstanceSlot)>,
+            Option<&MeshMaterial3d<BoxMaterial>>,
+            Option<&MeshMaterial3d<TerrainMaterial>>,
+        ),
+        (
+            Without<MergedBatch>,
+            Without<Placeholder>,
+            Without<Particle>,
+            Without<Ghost>,
+            Without<Additive>,
+            Without<ProbeOwner>,
+            Without<TracedProxy>,
+            Without<TracedEmitter>,
+            Without<TracedHood>,
+        ),
+    >,
+    points: Query<(&PointLight, &GlobalTransform, &InheritedVisibility)>,
+    spots: Query<(&SpotLight, &GlobalTransform, &InheritedVisibility)>,
+    suns: Query<(&DirectionalLight, &GlobalTransform, &InheritedVisibility)>,
+) {
+    let bounce = &mut *bounce;
+    for event in mesh_events.read() {
+        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
+            bounce.shapes.remove(id);
+        }
+    }
+    let wanted: Vec<(String, ProbeSpec)> = probe_actors(&engine)
+        .into_iter()
+        .filter(|(_, _, spec)| spec.is_dynamic())
+        .map(|(id, _, spec)| (id, spec))
+        .collect();
+    // Probes that went away, or stopped being dynamic, hand their light
+    // back to the bake.
+    bounce.probes.retain(|actor, live| {
+        let keep = wanted.iter().any(|(id, _)| id == actor);
+        if !keep && let Some(image) = &live.image {
+            loaded.forget_live(actor, image.id());
+        }
+        keep
+    });
+    if wanted.is_empty() {
+        return;
+    }
+    let places: HashMap<&str, &GlobalTransform> =
+        actors.iter().map(|(id, at)| (id.0.as_str(), at)).collect();
+
+    let mut lights = Vec::new();
+    for (light, at, visible) in &points {
+        let color = light.color.to_linear();
+        let candela = light.intensity / (4.0 * PI);
+        if visible.get() && candela > 0.0 {
+            lights.push(BounceLight::Point {
+                position: v(at.translation()),
+                intensity: [color.red, color.green, color.blue].map(|c| c * candela),
+                range: light.range,
+            });
+        }
+    }
+    for (light, at, visible) in &spots {
+        let color = light.color.to_linear();
+        let candela = light.intensity / (4.0 * PI);
+        if visible.get() && candela > 0.0 {
+            lights.push(BounceLight::Spot {
+                position: v(at.translation()),
+                direction: v(at.forward().as_vec3()),
+                intensity: [color.red, color.green, color.blue].map(|c| c * candela),
+                range: light.range,
+                inner: light.inner_angle,
+                outer: light.outer_angle,
+            });
+        }
+    }
+    for (light, at, visible) in &suns {
+        let color = light.color.to_linear();
+        if visible.get() && light.illuminance > 0.0 {
+            lights.push(BounceLight::Directional {
+                direction: v(at.forward().as_vec3()),
+                illuminance: [color.red, color.green, color.blue].map(|c| c * light.illuminance),
+            });
+        }
+    }
+
+    for (actor, spec) in wanted {
+        let Some(place) = places.get(actor.as_str()) else {
+            continue;
+        };
+        let live = bounce.probes.entry(actor.clone()).or_insert_with(|| Live {
+            state: None,
+            task: None,
+            image: None,
+            since: PASS_SECONDS,
+        });
+        live.since += time.delta_secs();
+
+        if let Some(task) = &mut live.task
+            && let Some(state) = bevy::tasks::futures::check_ready(task)
+        {
+            live.task = None;
+            if state.volume.primed() {
+                let mut image = grid_image(&state.volume.grid());
+                image.asset_usage = RenderAssetUsages::default();
+                // Written in place, so the Bevy probe keeps its image.
+                let handle = match live.image.clone() {
+                    Some(handle) if images.contains(&handle) => {
+                        images.insert(&handle, image).ok();
+                        handle
+                    }
+                    _ => images.add(image),
+                };
+                loaded.set_live(&actor, ProbeKind::Irradiance, handle.clone());
+                live.image = Some(handle);
+            }
+            live.state = Some(state);
+        }
+        if live.task.is_some() || live.since < PASS_SECONDS {
+            continue;
+        }
+        live.since = 0.0;
+
+        let (_, rotation, center) = place.to_scale_rotation_translation();
+        let half = Vec3::from_array(spec.half_extents());
+        let bricks = spec.bricks();
+        let mut state = live.state.take().unwrap_or_else(|| State {
+            volume: BounceVolume::new(v(center), q(rotation), v(half), bricks),
+            scene: None,
+            built: 0,
+        });
+        state.volume.place(v(center), q(rotation), v(half), bricks);
+
+        // The box, plus room for what bounces light into it.
+        let (lo, hi) = world_bounds(
+            &Affine3A::from_rotation_translation(rotation, center),
+            Vec3::ZERO,
+            half,
+        );
+        let margin = Vec3::splat((half.max_element() * 0.5).max(1.0));
+        let bounds = (lo - margin, hi + margin);
+        let cell = spec.quality.cell();
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        hash_floats(
+            &mut hasher,
+            &[
+                bounds.0.x, bounds.0.y, bounds.0.z, bounds.1.x, bounds.1.y, bounds.1.z, cell,
+            ],
+        );
+        let mut shapes = Vec::new();
+        for (mesh, at, visible, aabb, plain, instance, boxy, ground) in &sources {
+            if !visible.get() {
+                continue;
+            }
+            let transform = at.affine();
+            let (min, max) = world_bounds(&transform, aabb.center.into(), aabb.half_extents.into());
+            if min.cmpgt(bounds.1).any() || max.cmplt(bounds.0).any() {
+                continue;
+            }
+            let surface = if let Some((material, slot)) = instance {
+                let tint = table.record(slot.0).map(|r| r.tint).unwrap_or(Vec4::ONE);
+                instanced
+                    .get(&material.0)
+                    .and_then(|m| standard_surface(&m.base, tint))
+            } else if let Some(material) = boxy {
+                boxed
+                    .get(&material.0)
+                    .and_then(|m| standard_surface(&m.base, Vec4::ONE))
+            } else if let Some(material) = ground {
+                terrain.get(&material.0).and_then(terrain_surface)
+            } else if let Some(material) = plain {
+                standard
+                    .get(&material.0)
+                    .and_then(|m| standard_surface(m, Vec4::ONE))
+            } else {
+                None
+            };
+            let Some(surface) = surface else {
+                continue;
+            };
+            let form = bounce
+                .shapes
+                .entry(mesh.id())
+                .or_insert_with(|| meshes.get(&mesh.0).and_then(triangles))
+                .clone()
+                .map(Form::Triangles)
+                .unwrap_or(Form::Box {
+                    half: aabb.half_extents.into(),
+                });
+            let transform = match &form {
+                // The box fill works from the box's own centre.
+                Form::Box { .. } => transform * Affine3A::from_translation(aabb.center.into()),
+                Form::Triangles(_) => transform,
+            };
+            mesh.id().hash(&mut hasher);
+            hash_floats(&mut hasher, &transform.to_cols_array());
+            hash_floats(&mut hasher, &surface.albedo);
+            hash_floats(&mut hasher, &surface.emission);
+            shapes.push(Shape {
+                form,
+                transform,
+                surface,
+            });
+        }
+        let job = Job {
+            state,
+            shapes,
+            lights: lights.clone(),
+            bounds,
+            cell,
+            built: hasher.finish() | 1,
+            settings: BounceSettings {
+                rays: spec.quality.rays(),
+                ..BounceSettings::default()
+            },
+            budget: (RAYS_PER_PASS / spec.quality.rays()).max(1) as usize,
+        };
+        live.task = Some(AsyncComputeTaskPool::get().spawn(async move { run(job) }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::InsertEngine;
+    use bevy::light::IrradianceVolume;
+    use bevy::tasks::TaskPool;
+    use blockloom_core::components::ActorComponent;
+    use blockloom_core::probe::BounceQuality;
+    use blockloom_core::scene::Mode;
+    use std::time::Duration;
+
+    /// A red floor under a white lamp, in a dynamic irradiance probe's box.
+    fn app() -> (App, Entity) {
+        AsyncComputeTaskPool::get_or_init(TaskPool::default);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.rebuild = false;
+        let actor = &mut engine.project.actors[0];
+        actor.components.insert(ActorComponent::Probe {
+            probe: ProbeSpec {
+                kind: ProbeKind::Irradiance,
+                grid: [2, 2, 2],
+                size: [4.0, 2.0, 4.0],
+                dynamic: true,
+                quality: BounceQuality::Low,
+                ..ProbeSpec::default()
+            },
+        });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .entry(id.clone())
+            .or_default()
+            .insert("Probe".to_string());
+        let mut app = App::new();
+        app.insert_engine(engine)
+            .init_resource::<Time>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<InstancedMaterial>>()
+            .init_resource::<Assets<BoxMaterial>>()
+            .init_resource::<Assets<TerrainMaterial>>()
+            .init_resource::<InstanceTable>()
+            .init_resource::<crate::environment::Environment>()
+            .add_message::<AssetEvent<Mesh>>();
+        crate::light_probes::register(&mut app);
+        register(&mut app);
+        app.add_systems(Update, (relight, crate::light_probes::sync_probes).chain());
+        app.world_mut().spawn((
+            ActorId(id),
+            GlobalTransform::from(Transform::from_xyz(0.0, 1.0, 0.0)),
+        ));
+        let floor = Plane3d::new(Vec3::Y, Vec2::splat(3.0)).mesh().build();
+        let aabb = Aabb::from_min_max(Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 0.0, 3.0));
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(floor);
+        let red = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::from(Color::srgb(0.9, 0.1, 0.1)));
+        app.world_mut().spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(red),
+            aabb,
+            GlobalTransform::IDENTITY,
+            InheritedVisibility::VISIBLE,
+        ));
+        let lamp = app
+            .world_mut()
+            .spawn((
+                PointLight {
+                    intensity: 100_000.0,
+                    range: 20.0,
+                    ..default()
+                },
+                GlobalTransform::from(Transform::from_xyz(0.0, 1.8, 0.0)),
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        (app, lamp)
+    }
+
+    /// Runs updates until the probe's work is back, a pass at a time.
+    fn settle(app: &mut App, passes: usize) {
+        for _ in 0..passes {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(PASS_SECONDS));
+            app.update();
+            for _ in 0..200 {
+                let idle = app
+                    .world()
+                    .resource::<DynamicBounce>()
+                    .probes
+                    .values()
+                    .all(|live| live.task.as_ref().is_none_or(|t| t.is_finished()));
+                if idle {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            app.update();
+        }
+    }
+
+    /// Light coming up off the floor into the lowest bricks, red over green.
+    fn floor_bounce(app: &mut App) -> (f32, f32) {
+        let volume = app
+            .world_mut()
+            .query::<&IrradianceVolume>()
+            .single(app.world())
+            .unwrap()
+            .voxels
+            .clone();
+        let images = app.world().resource::<Assets<Image>>();
+        let data = images.get(&volume).unwrap().data.clone().unwrap();
+        let texel = |at: usize, channel: usize| {
+            let at = (at * 4 + channel) * 2;
+            half::f16::from_le_bytes([data[at], data[at + 1]]).to_f32()
+        };
+        // Atlas (2, 4, 6): the -Y slab of brick (0, 0, 0) sits at y = 2,
+        // depth 2.
+        let at = 2 * 2 + 2 * 4 * 2;
+        (texel(at, 0), texel(at, 1))
+    }
+
+    #[test]
+    fn a_dynamic_probe_relights_as_its_lamp_goes_out() {
+        let (mut app, lamp) = app();
+        settle(&mut app, 3);
+        let (red, green) = floor_bounce(&mut app);
+        assert!(red > 0.0 && red > green * 3.0, "red {red}, green {green}");
+        app.world_mut()
+            .entity_mut(lamp)
+            .insert(InheritedVisibility::HIDDEN);
+        settle(&mut app, 6);
+        let (dark, _) = floor_bounce(&mut app);
+        assert!(dark < red * 0.05, "lit {red}, after {dark}");
+    }
+}

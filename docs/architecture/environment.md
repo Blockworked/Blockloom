@@ -481,6 +481,21 @@ light shadows, cookie, both probe kinds, a bake leaving out its own actor).
 Those tests start their worlds one at a time: concurrent Vulkan instance
 creation crashes in the loader.
 
+An irradiance probe marked `dynamic` never bakes: `dynamic_bounce.rs` relights
+it while the world runs (study 031). About ten times a second it copies the
+opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
+their triangles, base color only, a terrain by its layer tints), gathers the
+Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
+task traces a share of the bricks (`BounceVolume::update`, capped by
+`RAYS_PER_PASS`). Rays that leave the copy see black, so the sky's own light
+isn't in it. A brick's hit point reads the last pass's volume, which is the
+multi-bounce. `BounceVolume::notice` takes a new scene or light key as a
+reset: three passes without history, then a running mean up to 0.95. The
+grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.
+`quality` picks the cell size and rays per brick. The doorway test in
+`blockloom-core/tests/bounce_doorway.rs` holds the solver to a path-traced
+reference on error, leak, ghosting, response and flicker.
+
 ## Ray-traced lighting
 
 `blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default

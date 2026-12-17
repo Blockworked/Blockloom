@@ -17,7 +17,7 @@
 //! probes to.
 
 use crate::probe::{AmbientCube, CUBE_AXES, IrradianceGrid, MAX_GRID};
-use glam::{Quat, Vec3};
+pub use glam::{Affine3A, Quat, Vec3};
 use std::f32::consts::PI;
 
 /// Most cells along one axis of the scene grid; a bigger box gets bigger
@@ -164,6 +164,44 @@ impl VoxelScene {
         }
     }
 
+    /// Fills every cell a mesh's triangles pass through, so a hollow room
+    /// stays hollow. `transform` takes the triangles into the world.
+    pub fn fill_mesh(&mut self, triangles: &[[Vec3; 3]], transform: Affine3A, surface: Surface) {
+        let id = self.surface_id(surface);
+        let (lo, hi) = (self.origin, self.max());
+        for triangle in triangles {
+            let world = triangle.map(|p| transform.transform_point3(p));
+            let min = world[0].min(world[1]).min(world[2]);
+            let max = world[0].max(world[1]).max(world[2]);
+            if min.cmpgt(hi).any() || max.cmplt(lo).any() {
+                continue;
+            }
+            self.fill_triangle(world, id);
+        }
+    }
+
+    fn fill_triangle(&mut self, triangle: [Vec3; 3], id: u8) {
+        let min = triangle[0].min(triangle[1]).min(triangle[2]);
+        let max = triangle[0].max(triangle[1]).max(triangle[2]);
+        let top = self.dims.map(|n| n as i32 - 1);
+        let lo = self.cell_of(min);
+        let hi = self.cell_of(max);
+        let half = self.cell * 0.5;
+        for z in lo[2].max(0)..=hi[2].min(top[2]) {
+            for y in lo[1].max(0)..=hi[1].min(top[1]) {
+                for x in lo[0].max(0)..=hi[0].min(top[0]) {
+                    let centre =
+                        self.origin + (Vec3::new(x as f32, y as f32, z as f32) + 0.5) * self.cell;
+                    if triangle_meets_cube(triangle, centre, half)
+                        && let Some(at) = self.index([x, y, z])
+                    {
+                        self.cells[at] = id;
+                    }
+                }
+            }
+        }
+    }
+
     /// A cheap fingerprint of which cells are what, to notice the scene
     /// changing.
     pub fn fingerprint(&self) -> u64 {
@@ -287,6 +325,31 @@ impl VoxelScene {
         }
         self.trace(from, span / length, length).is_none()
     }
+}
+
+/// Whether a triangle touches a cube, by separating axes (Akenine-Moller):
+/// the cube's faces, the triangle's plane and the nine edge crossings.
+fn triangle_meets_cube(triangle: [Vec3; 3], centre: Vec3, half: f32) -> bool {
+    let v = triangle.map(|p| p - centre);
+    let h = Vec3::splat(half * (1.0 + 1e-4));
+    let outside = |axis: Vec3| {
+        let p = [axis.dot(v[0]), axis.dot(v[1]), axis.dot(v[2])];
+        let r = h.dot(axis.abs());
+        p[0].min(p[1]).min(p[2]) > r || p[0].max(p[1]).max(p[2]) < -r
+    };
+    let edges = [v[1] - v[0], v[2] - v[1], v[0] - v[2]];
+    if [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(outside) {
+        return false;
+    }
+    if outside(edges[0].cross(edges[1])) {
+        return false;
+    }
+    !edges.iter().any(|edge| {
+        [Vec3::X, Vec3::Y, Vec3::Z].into_iter().any(|axis| {
+            let cross = axis.cross(*edge);
+            cross.length_squared() > 1e-12 && outside(cross)
+        })
+    })
 }
 
 /// A light the probes see, in Bevy's units.
@@ -933,6 +996,45 @@ mod tests {
         albedo: [0.6; 3],
         emission: [0.0; 3],
     };
+
+    #[test]
+    fn a_mesh_fills_only_the_cells_its_triangles_cross() {
+        let mut scene = VoxelScene::new(Vec3::splat(-2.0), Vec3::splat(2.0), 0.25);
+        // A 2 m square floor at y = 0.5 and one tilted triangle above it.
+        let quad = [
+            [
+                Vec3::new(-1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, 1.0),
+            ],
+            [
+                Vec3::new(-1.0, 0.0, -1.0),
+                Vec3::new(1.0, 0.0, 1.0),
+                Vec3::new(-1.0, 0.0, 1.0),
+            ],
+        ];
+        let lift = Affine3A::from_translation(Vec3::new(0.0, 0.5, 0.0));
+        scene.fill_mesh(&quad, lift, GREY);
+        let hit = scene
+            .trace(Vec3::new(0.3, 1.8, 0.2), Vec3::NEG_Y, 4.0)
+            .unwrap();
+        assert!((hit.point.y - 0.75).abs() < 1e-3 && hit.normal == Vec3::Y);
+        // Hollow beside it: a ray along the floor's side passes.
+        assert!(scene.clear_between(Vec3::new(1.4, 0.6, -1.5), Vec3::new(1.4, 0.6, 1.5)));
+        let tilted = [[
+            Vec3::new(-1.5, 1.0, 0.0),
+            Vec3::new(1.5, 1.6, 0.0),
+            Vec3::new(0.0, 1.6, 1.5),
+        ]];
+        scene.fill_mesh(&tilted, Affine3A::IDENTITY, GREY);
+        assert!(!scene.clear_between(Vec3::new(0.0, 1.9, 0.5), Vec3::new(0.0, 1.0, 0.5)));
+        // Triangles wholly outside the grid leave it alone.
+        let mut empty = VoxelScene::new(Vec3::ZERO, Vec3::ONE, 0.25);
+        empty.fill_mesh(&quad, Affine3A::from_translation(Vec3::splat(5.0)), GREY);
+        let mut centres =
+            (0..64).map(|i| Vec3::new((i % 4) as f32, (i / 4 % 4) as f32, (i / 16) as f32));
+        assert!(centres.all(|c| empty.surface_at((c + 0.5) * 0.25).is_none()));
+    }
 
     #[test]
     fn a_ray_stops_at_the_first_solid_cell_with_its_face_normal() {

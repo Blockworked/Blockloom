@@ -49,6 +49,7 @@ mod dim2;
 mod dim3;
 mod director;
 mod display;
+mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod embed;
@@ -633,6 +634,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         culling::register(app);
         probes::register(app);
         light_probes::register(app);
+        dynamic_bounce::register(app);
         pbr_patch::register(app);
         sky::register(app);
         space::register(app);
@@ -781,6 +783,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                         shadows::apply_shadows,
                         ray_tracing::apply_ray_tracing,
                         light_probes::load_baked,
+                        dynamic_bounce::relight,
                         light_probes::sync_probes,
                     )
                         .chain()

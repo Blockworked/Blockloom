@@ -56,6 +56,27 @@ struct Loaded {
 #[derive(Resource, Default)]
 pub struct LoadedProbes(HashMap<String, Loaded>);
 
+impl LoadedProbes {
+    /// Lights `actor` from an image kept up to date at run time rather
+    /// than from a bake.
+    pub fn set_live(&mut self, actor: &str, kind: ProbeKind, image: Handle<Image>) {
+        let live = Loaded {
+            kind,
+            stamp: None,
+            image,
+        };
+        self.0.insert(actor.to_string(), live);
+    }
+
+    /// Drops `actor`'s light if it is still the live `image`, leaving a bake
+    /// loaded since alone.
+    pub fn forget_live(&mut self, actor: &str, image: AssetId<Image>) {
+        if self.0.get(actor).is_some_and(|l| l.image.id() == image) {
+            self.0.remove(actor);
+        }
+    }
+}
+
 /// Bakes asked for and bakes under way.
 #[derive(Resource, Default)]
 pub struct ProbeBaker {
@@ -111,7 +132,7 @@ pub struct ProbeOf {
     image: AssetId<Image>,
 }
 
-fn probe_actors(engine: &Engine) -> Vec<(String, String, ProbeSpec)> {
+pub(crate) fn probe_actors(engine: &Engine) -> Vec<(String, String, ProbeSpec)> {
     engine
         .project
         .actors
@@ -158,7 +179,8 @@ pub fn load_baked(
     };
     let editing = crate::bridge::attached() && !engine.running && !engine.starting;
     let mut stale = Vec::new();
-    for (actor, name, spec) in &probes {
+    // A dynamic probe lights itself (`dynamic_bounce`) and never bakes.
+    for (actor, name, spec) in probes.iter().filter(|(.., spec)| !spec.is_dynamic()) {
         let info = probe::read_info(&dir, actor).filter(|info| info.kind == spec.kind);
         let current = loaded
             .0
@@ -397,7 +419,7 @@ pub fn start_bakes(
     let baker = &mut *baker;
     for (actors, persist) in std::mem::take(&mut baker.requested) {
         for (actor, name, spec) in probe_actors(&engine) {
-            if !actors.is_empty() && !actors.contains(&actor) {
+            if (!actors.is_empty() && !actors.contains(&actor)) || spec.is_dynamic() {
                 continue;
             }
             // A newer request for the same probe replaces an older one.
@@ -681,7 +703,7 @@ fn cube_image(size: u32, data: Vec<u8>, format: TextureFormat) -> Image {
 }
 
 /// The grid as the 3D texture Bevy's irradiance volumes sample.
-fn grid_image(grid: &IrradianceGrid) -> Image {
+pub(crate) fn grid_image(grid: &IrradianceGrid) -> Image {
     let (size, texels) = grid.atlas();
     let mut data = Vec::with_capacity(texels.len() * 8);
     for texel in texels {
