@@ -64,6 +64,36 @@ bodies on scenery. The sample’s collision triggers a baked fall and recovery.
 Full skeletal ragdoll simulation and arbitrary desktop models remain desktop
 features. Test the web copy privately before publishing.
 
+A model with several base color textures exports them as layers of one
+texture, up to 8 plus a white layer for untextured parts, with a layer index
+per vertex. The layers share a 256 by 256 pixel budget.
+
+`blockloom-app/src/loom_export.rs` keeps a 3D world's camera, sun, Director
+and the settings in its `WEB_ENVIRONMENT` table, which mirrors Loom's
+`environmentFields`. Keep the two lists together. Any other world setting
+that differs from the starter is named by its path in the preflight error.
+It also keeps 3D `Material` and point or spot `Light` components with the
+dials Loom's `validateSurface` accepts, up to 8 lights and one camera per
+scene, and names any other setting that differs from the native default.
+`Parent` links within a scene export too. The browser player's
+`blockloom-gpui/web/src/parents.rs` carries each child with its parent every
+tick, and a block's move to the child becomes its new offset.
+Project settings keep custom input actions (known key, button and axis
+names only) and sound volumes, while quality and display reset to the
+browser's own. A physics material library and layer matrix export as they
+are, and a collider's library material must be one made for its world.
+A `PlayerCamera` exports with any values its own checks allow, given a
+`Camera` on the same actor. The browser player starts the view behind the
+body, turns the body in first person when asked, and Loom's renderer trails
+the eye by the camera's smoothing.
+A 3D `Emitter` exports when its dials are already in the inspector's
+ranges and it uses no ribbon, mesh-surface spawn, flipbook image, lit or
+soft particles. `blockloom-gpui/web/src/particles.rs` steps each emitter on
+the native CPU pool within the world's particle budget, colliding through
+Rapier, and sends every live particle's position, size, color and turn in
+the frame. Loom's `src/particles3d.js` builds one quad per particle on the
+CPU with the native soft dot.
+
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to
 named axes. The worker checks the project, scene, selected actor and

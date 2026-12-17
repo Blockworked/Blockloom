@@ -29,6 +29,53 @@ pub(crate) struct Simulation {
 }
 
 impl Simulation {
+    /// The first solid a particle meets from `from` to `to`, and its
+    /// normal, past the emitting actor's own shapes and every trigger. The
+    /// 2D host shares this file and has no emitters yet.
+    #[allow(dead_code)]
+    pub(crate) fn segment(
+        &self,
+        project: &Project,
+        skip: &str,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let origin = vector(from);
+        let delta = vector(to) - origin;
+        let length = delta.length();
+        if length <= 1e-6 {
+            return None;
+        }
+        let allow = |_, c: &Collider| {
+            c.is_enabled()
+                && !c.is_sensor()
+                && project
+                    .actors
+                    .get(c.user_data as usize)
+                    .is_some_and(|a| a.id != skip)
+        };
+        let ray = Ray::new(origin, delta / length);
+        let (_, hit) = self
+            .world
+            .query_pipeline_with_filter(QueryFilter::default().predicate(&allow))
+            .cast_ray_and_get_normal(&ray, length, true)?;
+        Some((xyz(ray.point_at(hit.time_of_impact)), xyz(hit.normal)))
+    }
+
+    /// The live height of the controller at `index`, after any crouch.
+    pub(crate) fn controller_height(&self, index: usize) -> Option<f32> {
+        self.controllers.spec(index).map(|spec| spec.height)
+    }
+
+    /// The actor at `index` was swapped mid-run, by a clone or a delete:
+    /// its body, contacts, joints and controller start over from `actor`.
+    pub(crate) fn replace(&mut self, index: usize, actor: &Actor) {
+        self.invalidate(index);
+        self.contacts.retain(|&(i, j, _)| i != index && j != index);
+        self.joints.forget(index);
+        self.controllers.replace(index, actor);
+    }
+
     pub(crate) fn invalidate(&mut self, index: usize) {
         if let Some((handle, ..)) = self.bodies.remove(&index) {
             self.world.remove_body(handle);
@@ -84,6 +131,7 @@ impl Simulation {
                 let half = super::super::half_size(a);
                 factor = maps.region(a.components.placement_mut(), half, state, dt);
             }
+            state.tweens.step(a, dt);
             let p = a.components.placement_mut();
             if let Some(g) = &mut state.glide {
                 g.elapsed += dt;
@@ -260,9 +308,17 @@ impl Simulation {
             }
         };
         let mut touch = |i: usize, j: usize, kind, grounded, impulse, speed| {
-            let state = motion.get_mut(&project.actors[i].id).unwrap();
-            state.touching.insert(project.actors[j].id.clone());
+            // Plugin terrain owns no actor: it grounds what stands on it
+            // and raises no hats, as on desktop.
+            let Some(me) = project.actors.get(i) else {
+                return;
+            };
+            let state = motion.get_mut(&me.id).unwrap();
             state.grounded |= grounded;
+            let Some(other) = project.actors.get(j) else {
+                return;
+            };
+            state.touching.insert(other.id.clone());
             if !self.contacts.insert((i, j, kind)) {
                 return;
             }

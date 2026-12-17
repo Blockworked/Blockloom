@@ -1,7 +1,13 @@
 //! A disposable Loom document with bounded, embedded assets.
+mod clouds;
 mod models;
+mod plugins;
+mod scripts;
+mod sounds;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use blockloom_core::{assets, project::Project, scene::Mode};
+use blockloom_core::{
+    assets, components::LightSpec, material::SurfaceMaterial, project::Project, scene::Mode,
+};
 use image::{ImageFormat, ImageReader};
 use serde_json::{Value, json};
 use std::{
@@ -36,47 +42,55 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     let mut errors = Vec::new();
     // Only accept the known preset in addition to plain projects. Never export
     // arbitrary desktop input maps, plugin settings or external asset paths.
-    let preset = if project.scenes.iter().any(|s| s.world.mode.is_3d()) {
-        snapshot(&blockloom_core::physics::sample::build(
-            "third-person",
-            "Defaults",
-            Mode::ThreeD,
-        )?)?
-    } else {
-        Value::Null
+    // The player preset's own body and collider for each dimension in use.
+    let preset = |sample: &str, mode: Mode| -> Result<Value, String> {
+        if project.scenes.iter().any(|s| s.world.mode == mode) {
+            snapshot(&blockloom_core::physics::sample::build(
+                sample, "Defaults", mode,
+            )?)
+        } else {
+            Ok(Value::Null)
+        }
     };
-    for key in [
-        "android",
-        "icon",
-        "settings",
-        "physics",
-        "localization",
-        "multiplayer",
-        "plugin_resources",
-    ] {
-        if copy[key] != defaults[key]
-            && !(matches!(key, "settings" | "physics")
-                && !preset.is_null()
-                && copy[key] == preset[key])
-        {
+    let presets = [
+        preset("physics-playground", Mode::TwoD)?,
+        preset("third-person", Mode::ThreeD)?,
+    ];
+    for key in ["android", "icon", "localization", "multiplayer"] {
+        if copy[key] != defaults[key] {
             errors.push(format!(
-                "Unsupported {key}: use the starter or third-person preset for Loom"
+                "Unsupported {key}: reset it to the starter value for Loom"
             ));
         }
     }
-    // Hosted Loom has no system host, so a game whose rules live in systems
-    // would publish without them.
-    if let Err(reason) = blockloom_core::systems::check_target(project, "Loom", false) {
+    if let Err(reason) = web_settings(&mut copy["settings"], &defaults["settings"]) {
         errors.push(reason);
     }
-    copy.as_object_mut().unwrap().remove("systems");
-    // Bake the legacy material into each shape instead of transmitting a desktop library.
+    // The preset's legacy material is baked into each shape, so the preset
+    // needs no library. Any other library travels with the game.
     let material = copy["physics"]["materials"]["materials"][0].clone();
-    copy.as_object_mut().unwrap().remove("physics");
+    let library = copy["physics"].clone();
+    // Loom takes no material overrides in 2D, so a 2D game keeps its library.
+    if library.is_null() || (!presets[1].is_null() && library == presets[1]["physics"]) {
+        copy.as_object_mut().unwrap().remove("physics");
+    } else if let Err(reason) = web_library(&library) {
+        errors.push(reason);
+    }
+    let library = copy.get("physics").cloned().unwrap_or_default();
     for field in ["globals", "global_lists", "global_dicts"] {
         audit_blocks(&copy[field], field, &mut errors);
     }
     let mut images = Images::default();
+    // Game systems run in Loom's player like scripts, so each travels as its
+    // web build.
+    match scripts::systems(project, root, &mut images) {
+        Ok(systems) if systems.is_empty() => {
+            copy.as_object_mut().unwrap().remove("systems");
+        }
+        Ok(systems) => copy["systems"] = Value::Array(systems),
+        Err(reason) => errors.push(reason),
+    }
+    let mut sound_names = HashMap::new();
     let mut scene_ids = HashSet::new();
     let mut names = HashSet::new();
     let mut actors = HashSet::new();
@@ -104,15 +118,54 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         }
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
-        for key in ["mode", "background", "gravity"] {
+        for key in [
+            "mode",
+            "background",
+            "gravity",
+            "fixed_rate",
+            "speech_bubble",
+            "navigation",
+        ] {
             expected[key] = doc["world"][key].clone();
         }
-        for (key, value) in doc["world"].as_object().unwrap() {
-            if expected.get(key) != Some(value) {
-                errors.push(format!(
-                    "{name}, world {key}: use the starter world without custom screens or effects"
-                ));
+        if let Err(reason) = web_navigation(&scene.world.navigation) {
+            errors.push(format!("{name}: {reason}"));
+        }
+        if let Err(reason) = web_speech_bubble(&scene.world.speech_bubble) {
+            errors.push(format!("{name}: {reason}"));
+        }
+        if !(10.0..=240.0).contains(&scene.world.fixed_rate) {
+            errors.push(format!(
+                "{name}: Loom plays 10 to 240 fixed steps a second: set the world's fixed rate inside that"
+            ));
+        }
+        if three {
+            match web_world(&doc["world"], &mut expected, root, &mut images) {
+                // Cloud layers name Library images now, as Loom reads them.
+                Ok(()) => doc["world"]["cloud_layers"] = expected["cloud_layers"].clone(),
+                Err(reason) => errors.push(format!("{name}: {reason}")),
             }
+        } else {
+            match web_camera_2d(&doc["world"], &mut expected) {
+                Ok(()) => doc["world"]["camera2d"] = expected["camera2d"].clone(),
+                Err(reason) => errors.push(format!("{name}: {reason}")),
+            }
+            if let Err(reason) = web_lightning(&doc["world"], &mut expected) {
+                errors.push(format!("{name}: {reason}"));
+            }
+        }
+        let mut off = Vec::new();
+        differences(&doc["world"], &expected, "", &mut off);
+        if !off.is_empty() {
+            let more = off.len().saturating_sub(12);
+            off.truncate(12);
+            if more > 0 {
+                off.push(format!("{more} more"));
+            }
+            errors.push(format!(
+                "{name}: Loom cannot play world {} yet: reset them to the starter values for the web",
+                off.join(", ")
+            ));
         }
         if !color(&scene.world.background)
             || scene.world.gravity.iter().any(|v| !(v.abs() <= 100_000.))
@@ -129,6 +182,19 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
         let mut cells = 0;
+        let count = |kind: &str| {
+            scene
+                .actors
+                .iter()
+                .flat_map(|a| a.components.iter())
+                .filter(|c| c.name() == kind)
+                .count()
+        };
+        if count("Light") > 8 || count("Camera") > 1 || count("Emitter") > 32 {
+            errors.push(format!(
+                "{name}: use up to 8 lights, 32 emitters and one camera per scene for the web"
+            ));
+        }
         for (actor, data) in scene
             .actors
             .iter()
@@ -140,8 +206,20 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                     "{at}: use a unique actor ID and a nonempty name up to 150 characters"
                 ));
             }
-            if let Err(reason) = web_physics(data, &material, three, &preset) {
+            if let Err(reason) =
+                web_physics(data, &material, &library, three, &presets[three as usize])
+            {
                 errors.push(format!("{at}: {reason}"));
+            }
+            if let Err(reason) = web_parent(scene, actor) {
+                errors.push(format!("{at}: {reason}"));
+            }
+            for part in data["components"].as_array().unwrap() {
+                if part["component"] == "Plugin"
+                    && let Err(reason) = plugins::component(part)
+                {
+                    errors.push(format!("{at}: {reason}"));
+                }
             }
             let unsupported: Vec<_> = data["components"]
                 .as_array()
@@ -149,8 +227,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 .iter()
                 .filter_map(|part| part["component"].as_str())
                 .filter(|kind| {
-                    !(three
-                        && matches!(
+                    !(three && matches!(*kind, "Material" | "Light" | "Emitter" | "Plugin"))
+                        && !(!three && matches!(*kind, "Sprite" | "Parallax" | "Trail"))
+                        && !matches!(
                             *kind,
                             "Camera"
                                 | "PlayerCamera"
@@ -158,10 +237,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "Collider"
                                 | "CharacterController"
                                 | "CharacterMotor"
-                        ))
-                        && !matches!(
-                            *kind,
-                            "Place"
+                                | "Joint"
+                                | "Constraint"
+                                | "Place"
                                 | "Look"
                                 | "Render"
                                 | "Body"
@@ -169,6 +247,8 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "Conveyor"
                                 | "Hazard"
                                 | "Animation"
+                                | "Parent"
+                                | "Script"
                         )
                 })
                 .collect();
@@ -181,10 +261,44 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 errors.push(format!("{at}: {reason}"));
             }
             audit_blocks(data, &at, &mut errors);
+            // Loom's 3D renderer draws no smoke yet.
+            if three && uses_block(data, "PuffSmoke") {
+                errors.push(format!(
+                    "{at}: Loom draws smoke puffs in 2D games only for now"
+                ));
+            }
+            if three
+                && (uses_block(data, "StrikeLightning") || uses_block(data, "SetLightningRate"))
+            {
+                errors.push(format!(
+                    "{at}: Loom plays lightning in 2D games only for now"
+                ));
+            }
+            let mut played = Vec::new();
+            let embedded = sounds::rename(data, &mut sound_names, &mut played).and_then(|()| {
+                played
+                    .iter()
+                    .try_for_each(|path| images.embed_sound(path, root))
+            });
+            if let Err(reason) = embedded {
+                errors.push(format!("{at}: {reason}"));
+            }
         }
         if cells > 4096 {
             errors.push(format!("{name}: reduce the tilemaps to 4096 cells total"));
         }
+    }
+    match plugins::records(
+        &copy["plugin_resources"],
+        !presets[1].is_null(),
+        root,
+        &mut images,
+    ) {
+        Ok(records) if records.is_empty() => {
+            copy.as_object_mut().unwrap().remove("plugin_resources");
+        }
+        Ok(records) => copy["plugin_resources"] = Value::Array(records),
+        Err(reason) => errors.push(reason),
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
@@ -198,20 +312,21 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     copy["world"] = copy["scenes"][active]["world"].clone();
     let mut nodes = 100_000;
     inspect(&copy, "game", 0, &mut nodes)?;
+    // Loom finds the Meshes record first, then the Library; the plugin
+    // records it hands its player come after both.
+    let mut records = Vec::new();
+    if !images.meshes.is_empty() {
+        records.push(json!({"plugin":"com.blockworked.loom","type_id":"Meshes","schema_version":1,"payload":images.meshes}));
+    }
     if !images.items.is_empty() {
         images.nodes += 6;
-        copy["plugin_resources"] = json!([{"plugin":"com.blockworked.loom","type_id":"Library","schema_version":1,"payload":{}}]);
-        copy["plugin_resources"][0]["payload"] = Value::Object(images.items);
+        records.push(json!({"plugin":"com.blockworked.loom","type_id":"Library","schema_version":1,"payload":images.items}));
     }
-    if !images.meshes.is_empty() {
-        let record = json!({"plugin":"com.blockworked.loom","type_id":"Meshes","schema_version":1,"payload":images.meshes});
-        copy.as_object_mut()
-            .unwrap()
-            .entry("plugin_resources")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .unwrap()
-            .insert(0, record);
+    if let Some(Value::Array(plugins)) = copy.as_object_mut().unwrap().remove("plugin_resources") {
+        records.extend(plugins);
+    }
+    if !records.is_empty() {
+        copy["plugin_resources"] = Value::Array(records);
     }
     let mut size = ByteCount(0);
     serde_json::to_writer(&mut size, &copy).map_err(|e| e.to_string())?;
@@ -243,8 +358,314 @@ fn valid_id(id: &str) -> bool {
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.encode_utf16().count() <= 150 && !s.chars().any(char::is_control)
 }
+/// Loom walks `navigate to` over the same navmesh areas and links.
+fn web_navigation(settings: &blockloom_core::nav::NavSettings) -> Result<(), String> {
+    let near = |v: &[f32]| v.iter().all(|n| n.abs() <= 1e6);
+    let cost = |c: f32| (0.0..=1000.).contains(&c);
+    if settings.areas.len() > 256
+        || settings.links.len() > 256
+        || !settings.areas.iter().all(|a| {
+            near(&a.center) && near(&a.size) && a.size.iter().all(|s| *s >= 0.) && cost(a.cost)
+        })
+        || !settings
+            .links
+            .iter()
+            .all(|l| near(&l.from) && near(&l.to) && cost(l.cost))
+    {
+        return Err(
+            "use up to 256 navigation areas and links, within ±1000000, with costs of 0 to 1000"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Loom draws Say bubbles as the desktop does, within the same limits it
+/// clamps to, and has no way to load a custom bubble font yet.
+fn web_speech_bubble(style: &blockloom_core::scene::SpeechBubbleStyle) -> Result<(), String> {
+    if style
+        .font_asset
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+    {
+        return Err("Loom cannot use a custom speech bubble font yet".into());
+    }
+    let within = |v: f32, low: f32, high: f32| (low..=high).contains(&v);
+    if ![&style.background, &style.border, &style.text]
+        .into_iter()
+        .all(|c| color(c))
+        || !within(style.font_size, 1., 200.)
+        || !within(style.max_width, 40., 2000.)
+        || !style.padding.iter().all(|&v| within(v, 0., 200.))
+        || !style.offset.iter().all(|&v| within(v, -2000., 2000.))
+    {
+        return Err("use #RRGGBB speech bubble colors, a text size of 1 to 200, a width of 40 to 2000, padding up to 200 and an offset within 2000".into());
+    }
+    Ok(())
+}
+
 fn color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+enum Setting {
+    Choice(&'static [&'static str]),
+    Flag,
+    Color,
+    Range(f64, f64),
+    Count(f64, f64),
+}
+
+// Loom's environmentFields (public/environment.js): what the web renderer applies.
+const WEB_ENVIRONMENT: &[(&str, Setting)] = &[
+    ("sky.kind", Setting::Choice(&["Flat", "Gradient"])),
+    ("sky.gradient.top", Setting::Color),
+    ("sky.gradient.middle", Setting::Color),
+    ("sky.gradient.bottom", Setting::Color),
+    ("sky.gradient.warm_color", Setting::Color),
+    ("sky.gradient.horizon_offset", Setting::Range(-1., 1.)),
+    ("sky.gradient.softness", Setting::Range(0.001, 1.)),
+    ("sky.gradient.warmth", Setting::Range(0., 1.)),
+    ("sky.gradient.brightness", Setting::Range(0., 1e6)),
+    ("sky.exposure", Setting::Range(-16., 16.)),
+    ("sky.ambient_dimmer", Setting::Range(0., 10.)),
+    ("sky.gradient.dither", Setting::Flag),
+    ("sky.background", Setting::Flag),
+    ("sky.lighting", Setting::Flag),
+    ("sky.reflections", Setting::Flag),
+    ("lighting.ray_tracing.enabled", Setting::Flag),
+    ("lighting.ray_tracing.bounces", Setting::Count(1., 8.)),
+    ("lighting.ray_tracing.samples", Setting::Count(1., 32.)),
+    (
+        "lighting.ray_tracing.denoiser",
+        Setting::Choice(&["Auto", "Filter", "None"]),
+    ),
+    (
+        "lighting.ray_tracing.gi_distance",
+        Setting::Range(1., 10000.),
+    ),
+    ("wind.speed", Setting::Range(0., 100.)),
+    ("wind.direction", Setting::Range(0., 360.)),
+    ("post.exposure_ev", Setting::Range(-10., 30.)),
+    (
+        "post.tonemapping",
+        Setting::Choice(&[
+            "TonyMcMapface",
+            "None",
+            "Reinhard",
+            "ReinhardLuminance",
+            "AcesFitted",
+            "Filmic",
+            "AgX",
+            "Neutral",
+        ]),
+    ),
+    ("post.grading.saturation", Setting::Range(0., 4.)),
+    ("post.grading.contrast", Setting::Range(0., 4.)),
+    ("post.grading.temperature", Setting::Range(-1., 1.)),
+    ("post.grading.tint", Setting::Range(-1., 1.)),
+    ("post.grading.lift.0", Setting::Range(-1., 1.)),
+    ("post.grading.lift.1", Setting::Range(-1., 1.)),
+    ("post.grading.lift.2", Setting::Range(-1., 1.)),
+    ("post.grading.gamma.0", Setting::Range(0.1, 10.)),
+    ("post.grading.gamma.1", Setting::Range(0.1, 10.)),
+    ("post.grading.gamma.2", Setting::Range(0.1, 10.)),
+    ("post.grading.gain.0", Setting::Range(0., 10.)),
+    ("post.grading.gain.1", Setting::Range(0., 10.)),
+    ("post.grading.gain.2", Setting::Range(0., 10.)),
+    ("post.tone.toe", Setting::Range(-1., 1.)),
+    ("post.tone.shoulder", Setting::Range(0., 1.)),
+    ("post.vignette_strength", Setting::Range(0., 1.)),
+    ("post.bloom_enabled", Setting::Flag),
+    ("post.bloom_intensity", Setting::Range(0., 10.)),
+    ("post.bloom_threshold", Setting::Range(0., 100.)),
+    ("post.bloom_knee", Setting::Range(0., 1.)),
+    ("post.bloom_scatter", Setting::Range(0., 1.)),
+    ("fog.height.enabled", Setting::Flag),
+    ("fog.height.day_color", Setting::Color),
+    ("fog.height.base_height", Setting::Range(-1e6, 1e6)),
+    ("fog.height.falloff", Setting::Range(0., 10.)),
+    ("fog.height.distance", Setting::Range(0.1, 1e7)),
+    ("fog.height.start", Setting::Range(0., 1e7)),
+];
+
+fn pointer(path: &str) -> String {
+    format!("/{}", path.replace('.', "/"))
+}
+
+// The 2D view's zoom and rules, which Loom's player frames as desktop does.
+fn web_camera_2d(world: &Value, expected: &mut Value) -> Result<(), String> {
+    let zoom = &world["camera"]["zoom"];
+    if !within(zoom, 0.01, 100.) {
+        return Err("Invalid world camera: use a zoom of 0.01 to 100".into());
+    }
+    expected["camera"]["zoom"] = zoom.clone();
+    let rules = &world["camera2d"];
+    let Ok(mut settings) =
+        serde_json::from_value::<blockloom_core::camera2d::Camera2dSettings>(rules.clone())
+    else {
+        return Err("Invalid 2D camera: save the project again".into());
+    };
+    settings.normalize();
+    if settings.rotation != 0. {
+        return Err("Loom cannot turn the 2D view yet: set the 2D camera rotation to 0".into());
+    }
+    if settings.bounds.as_ref().is_some_and(|b| {
+        b.min.iter().chain(&b.max).any(|v| !(v.abs() <= 1e6))
+            || b.min[0] > b.max[0]
+            || b.min[1] > b.max[1]
+    }) {
+        return Err("Invalid 2D camera bounds: keep min below max within 1000000".into());
+    }
+    if settings.soft_edge > 1e6 || settings.zoom_height > 1e6 {
+        return Err("Invalid 2D camera: keep the soft edge and view height within 1000000".into());
+    }
+    expected["camera2d"] = serde_json::to_value(&settings).unwrap();
+    Ok(())
+}
+
+// A 2D world's lightning: the flash washes the background and the built-in
+// thunder rolls in Loom, as on desktop.
+fn web_lightning(world: &Value, expected: &mut Value) -> Result<(), String> {
+    let Ok(lightning) =
+        serde_json::from_value::<blockloom_core::lightning::Lightning>(world["lightning"].clone())
+    else {
+        return Err("Invalid lightning: save the project again".into());
+    };
+    // Copied as written, so numbers keep the digits the project saved.
+    let mut normal = lightning.clone();
+    normal.normalize();
+    if normal != lightning {
+        return Err("Invalid lightning: save the project again".into());
+    }
+    if !lightning.thunder_sound.is_empty() {
+        return Err(
+            "Loom plays the built-in thunder only for now: clear the lightning's thunder sound"
+                .into(),
+        );
+    }
+    if !color(&lightning.color) {
+        return Err("Invalid lightning color: use #RRGGBB".into());
+    }
+    expected["lightning"] = world["lightning"].clone();
+    Ok(())
+}
+
+// Copy the 3D world settings Loom validates and renders onto the expected world.
+fn web_world(
+    world: &Value,
+    expected: &mut Value,
+    root: Option<&Path>,
+    images: &mut Images,
+) -> Result<(), String> {
+    let camera = &world["camera"];
+    let point = |v: &Value, max: f64| {
+        v.as_array()
+            .is_some_and(|p| p.len() == 3 && p.iter().all(|n| within(n, -max, max)))
+    };
+    let gap = camera["position"]
+        .as_array()
+        .zip(camera["look_at"].as_array())
+        .map(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a.as_f64().unwrap_or(0.) - b.as_f64().unwrap_or(0.)).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        });
+    if camera.as_object().is_none_or(|c| c.len() != 3)
+        || !point(&camera["position"], 1e6)
+        || !point(&camera["look_at"], 1e6)
+        || gap.is_none_or(|d| d < 0.01)
+        || !within(&camera["zoom"], 0.01, 100.)
+    {
+        return Err(
+            "Invalid world camera: keep it apart from its target with a zoom of 0.01 to 100".into(),
+        );
+    }
+    expected["camera"] = camera.clone();
+    let light = &world["lighting"];
+    let direction = &light["light_direction"];
+    if !point(direction, 1e6)
+        || direction
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n.as_f64() == Some(0.))
+        || !color(light["light_color"].as_str().unwrap_or_default())
+        || !color(light["ambient_color"].as_str().unwrap_or_default())
+        || !within(&light["illuminance"], 0., 100000.)
+        || !within(&light["ambient_brightness"], 0., 1000.)
+    {
+        return Err("Invalid sun: use a nonzero direction, #RRGGBB colors, illuminance up to 100000 and ambient brightness up to 1000".into());
+    }
+    for key in [
+        "light_direction",
+        "light_color",
+        "ambient_color",
+        "illuminance",
+        "ambient_brightness",
+    ] {
+        expected["lighting"][key] = light[key].clone();
+    }
+    for (path, setting) in WEB_ENVIRONMENT {
+        let at = pointer(path);
+        let value = world
+            .pointer(&at)
+            .ok_or(format!("Missing world {path}: save the project again"))?;
+        let ok = match setting {
+            Setting::Choice(options) => value.as_str().is_some_and(|v| options.contains(&v)),
+            Setting::Flag => value.is_boolean(),
+            Setting::Color => color(value.as_str().unwrap_or_default()),
+            Setting::Range(min, max) => within(value, *min, *max),
+            Setting::Count(min, max) => value.is_u64() && within(value, *min, *max),
+        };
+        if !ok {
+            return Err(format!("Invalid world {path}: use a value Loom supports"));
+        }
+        *expected.pointer_mut(&at).unwrap() = value.clone();
+    }
+    let vfx = &world["vfx"];
+    if vfx.as_object().is_none_or(|v| v.len() != 2)
+        || !vfx["budget"].is_u64()
+        || !within(&vfx["budget"], 1., 4e6)
+        || !vfx["cpu_only"].is_boolean()
+    {
+        return Err("Invalid particle budget: use 1 to 4000000 live particles".into());
+    }
+    expected["vfx"] = vfx.clone();
+    // Loom validates the Director's keys, tracks and weather presets itself.
+    expected["director"] = world["director"].clone();
+    clouds::weather(&world["clouds"])?;
+    expected["clouds"] = world["clouds"].clone();
+    let mut layers = world["cloud_layers"].clone();
+    clouds::layers(&mut layers, root, images)?;
+    expected["cloud_layers"] = layers;
+    Ok(())
+}
+
+// Name each world setting that differs from what Loom accepts.
+fn differences(actual: &Value, expected: &Value, at: &str, out: &mut Vec<String>) {
+    let join = |key: &str| {
+        if at.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{at}.{key}")
+        }
+    };
+    match (actual, expected) {
+        (Value::Object(a), Value::Object(e)) => {
+            for (key, value) in a {
+                match e.get(key) {
+                    Some(other) => differences(value, other, &join(key), out),
+                    None => out.push(join(key)),
+                }
+            }
+            out.extend(e.keys().filter(|k| !a.contains_key(*k)).map(|k| join(k)));
+        }
+        _ if actual != expected => out.push(at.to_owned()),
+        _ => {}
+    }
 }
 
 const HUMAN: &str = "mesh-2f931d7c703e485885e1116dcc333ce0";
@@ -252,16 +673,15 @@ const HUMAN: &str = "mesh-2f931d7c703e485885e1116dcc333ce0";
 fn web_physics(
     data: &mut Value,
     material: &Value,
+    library: &Value,
     three: bool,
     preset: &Value,
 ) -> Result<(), String> {
-    if !three {
-        return Ok(());
-    }
     let parts = data["components"].as_array_mut().unwrap();
     let controller = parts
         .iter()
         .any(|p| p["component"] == "CharacterController");
+    let camera = parts.iter().any(|p| p["component"] == "Camera");
     // Only collapse the unmodified legacy pair. Never discard the user's
     // extra triggers, body constraints or edited collision filters.
     if controller {
@@ -288,8 +708,25 @@ fn web_physics(
         match p["component"].as_str() {
             Some("Collider") => {
                 let c = &mut p["collider"];
-                if c["material"]["kind"] == "Asset" {
-                    if material.is_null()
+                if c["material"]["kind"] == "Asset" && !library.is_null() {
+                    let id = &c["material"]["id"];
+                    if !library["materials"]["materials"]
+                        .as_array()
+                        .is_some_and(|list| {
+                            list.iter().any(|m| {
+                                m["id"] == *id
+                                    && m["dimension"] == if three { "Three" } else { "Two" }
+                            })
+                        })
+                    {
+                        return Err(format!(
+                            "Missing physics material {id}: pick one from the project library made for this world"
+                        ));
+                    }
+                } else if c["material"]["kind"] == "Asset" {
+                    // Loom only takes material overrides in 3D.
+                    if !three
+                        || material.is_null()
                         || c["material"]["id"] != material["id"]
                         || c.get("material_overrides").is_some()
                     {
@@ -300,14 +737,7 @@ fn web_physics(
                     c["material_overrides"] = json!({"static_friction":m["static_friction"],"dynamic_friction":m["dynamic_friction"],"bounciness":m["bounciness"]});
                 }
             }
-            Some("PlayerCamera") => {
-                if !preset["actors"][0]["components"]
-                    .as_array()
-                    .is_some_and(|parts| parts.contains(p))
-                {
-                    return Err("Use the third-person player camera preset for Loom".into());
-                }
-            }
+            Some("PlayerCamera") => web_player_camera(&p["player_camera"], camera)?,
             _ => {}
         }
     }
@@ -327,12 +757,20 @@ fn convert_actor(
     three: bool,
 ) -> Result<(), String> {
     let parts = actor["components"].as_array_mut().unwrap();
+    // A Body set to None is no physics at all, which is how Loom reads an
+    // actor without one.
+    parts.retain(|p| !(p["component"] == "Body" && p["physics"]["body"] == "None"));
     let mut seen = HashSet::new();
     let mut sprite = None;
     let mut model = false;
     for part in parts.iter_mut() {
         let kind = part["component"].as_str().unwrap_or_default().to_owned();
-        if !seen.insert(kind.clone()) && kind != "Collider" {
+        if !seen.insert(kind.clone())
+            && !matches!(
+                kind.as_str(),
+                "Collider" | "Constraint" | "Plugin" | "Script"
+            )
+        {
             return Err(format!("Duplicate {kind}: keep one per actor"));
         }
         match kind.as_str() {
@@ -389,18 +827,27 @@ fn convert_actor(
                     );
                 }
             }
-            "Camera"
-            | "PlayerCamera"
-            | "Rigidbody"
+            "Material" if three => web_material(part, root, images)?,
+            "Light" if three => web_light(part)?,
+            "Emitter" if three => web_emitter(part)?,
+            "Plugin" if three => {}
+            "Sprite" => web_sprite(part)?,
+            // Loom checks the scroll, wrap and dim, and the trail's timing
+            // and color, itself.
+            "Parallax" | "Trail" => {}
+            "Camera" | "PlayerCamera" => {}
+            // Loom checks the shapes, bodies, controllers and joint targets itself.
+            "Rigidbody"
             | "Collider"
             | "CharacterController"
             | "CharacterMotor"
-                if three => {}
-            "Render" | "Animation" | "Conveyor" => {}
+            | "Joint"
+            | "Constraint" => {}
+            "Render" | "Animation" | "Conveyor" | "Parent" => {}
+            "Script" => scripts::embed(part, root, images)?,
             "Body" => {
                 let p = &part["physics"];
-                if p["body"] == "None"
-                    || p["character_controller"] != false
+                if p["character_controller"] != false
                     || (p["one_way"] == true && p["body"] != "Static")
                     || !within(&p["collision_layer"], 1., 8.)
                     || !within(&p["density"], 0.001, 10000.)
@@ -579,6 +1026,396 @@ fn convert_actor(
     Ok(())
 }
 
+/// Keeps the settings the browser player applies: input actions and sound buses.
+fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
+    // The browser picks its own render quality and output signal.
+    for key in ["quality", "display"] {
+        settings[key] = defaults[key].clone();
+    }
+    for key in ["style", "screens"] {
+        if settings.get(key).is_some() {
+            return Err(format!(
+                "Unsupported settings.{key}: Loom cannot show interface themes or screens yet"
+            ));
+        }
+    }
+    let sound = &settings["sound"];
+    if ["master_volume", "music_volume", "sfx_volume"]
+        .iter()
+        .any(|k| !within(&sound[*k], 0., 2.))
+    {
+        return Err("Invalid sound settings: keep each volume within 0 to 2".into());
+    }
+    let actions = settings["input"]["actions"].as_array().unwrap();
+    let mut names = HashSet::new();
+    if actions.len() > 64 {
+        return Err("Too many input actions: use up to 64 for Loom".into());
+    }
+    for a in actions {
+        let name = a["name"].as_str().unwrap_or_default();
+        let bindings = |v: &Value| {
+            v.as_array()
+                .is_some_and(|list| list.len() <= 16 && list.iter().all(web_binding))
+        };
+        let composite = &a["composite"];
+        let processors = a["processors"].as_array().map_or(&[][..], Vec::as_slice);
+        if !short(name)
+            || !names.insert(name.to_lowercase())
+            || !bindings(&a["bindings"])
+            || !(composite.is_null()
+                || ["left", "right", "up", "down"]
+                    .iter()
+                    .all(|k| bindings(&composite[*k])))
+            || processors.len() > 8
+            || !processors.iter().all(|p| match p["processor"].as_str() {
+                Some("DeadZone") => within(&p["min"], 0., 1.) && within(&p["max"], 0., 1.),
+                Some("Scale") => within(&p["x"], -100., 100.) && within(&p["y"], -100., 100.),
+                Some("Invert" | "Normalize") => true,
+                _ => false,
+            })
+            || !(a["map"].is_null() || short(a["map"].as_str().unwrap_or_default()))
+            || !(a["player"].is_null() || within(&a["player"], 0., 8.))
+        {
+            return Err(format!(
+                "Invalid input action {name}: use a unique name up to 64 characters, known keys and buttons, up to 16 bindings per list and up to 8 processors"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn short(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= 64 && !text.chars().any(char::is_control)
+}
+
+/// A binding to a key, button or axis the player knows by name.
+fn web_binding(b: &Value) -> bool {
+    use blockloom_core::input::{GAMEPAD_AXES, GAMEPAD_BUTTONS};
+    let named = |k: &str, names: &[&str]| b[k].as_str().is_some_and(|n| names.contains(&n));
+    match b["binding"].as_str() {
+        // A single printable character works as itself.
+        Some("Key") => b["key"].as_str().is_some_and(|k| {
+            blockloom_core::sense::KEY_NAMES.contains(&k) || {
+                let mut chars = k.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace() && !c.is_control())
+                    && chars.next().is_none()
+            }
+        }),
+        Some("Mouse") => matches!(b["button"].as_str(), Some("Left" | "Right" | "Middle")),
+        Some("GamepadButton") => named("button", GAMEPAD_BUTTONS),
+        Some("GamepadAxis") => named("axis", GAMEPAD_AXES) && within(&b["direction"], -1., 1.),
+        Some("MouseDelta") => named("axis", &["x", "y"]) && within(&b["direction"], -1., 1.),
+        _ => false,
+    }
+}
+
+/// Checks a physics material library and layer matrix the browser player can use.
+fn web_library(physics: &Value) -> Result<(), String> {
+    let layers = &physics["layers"];
+    let pairs = |k: &str| {
+        layers[k].as_array().is_none_or(|list| {
+            list.len() <= 528
+                && list.iter().all(|pair| {
+                    within(&pair[0], 1., 32.)
+                        && within(&pair[1], 1., 32.)
+                        && pair[0].as_f64() <= pair[1].as_f64()
+                })
+        })
+    };
+    if physics.get("cooking").is_some()
+        || !within(&physics["schema_version"], 0., 1.)
+        || !pairs("disabled_3d")
+        || !pairs("disabled_2d")
+        || !layers["names"].as_array().is_none_or(|names| {
+            names.len() <= 32
+                && names
+                    .iter()
+                    .all(|n| n.as_str().is_some_and(|n| n.chars().count() <= 64))
+        })
+    {
+        return Err(
+            "Unsupported physics settings: reset collision cooking and keep 32 layers for Loom"
+                .into(),
+        );
+    }
+    let materials = physics["materials"]["materials"].as_array().unwrap();
+    if materials.len() > 64 {
+        return Err("Too many physics materials: use up to 64 for Loom".into());
+    }
+    for m in materials {
+        let body = &m["material"];
+        let fine = within(&body["bounciness"], 0., 1.)
+            && if m["dimension"] == "Three" {
+                within(&body["static_friction"], 0., 1000.)
+                    && within(&body["dynamic_friction"], 0., 1000.)
+            } else {
+                within(&body["friction"], 0., 1000.)
+            };
+        if !fine
+            || !valid_id(m["id"].as_str().unwrap_or_default())
+            || !short(m["name"].as_str().unwrap_or_default())
+        {
+            return Err(format!(
+                "Invalid physics material {}: check its name, friction and bounciness",
+                m["name"]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks a player camera the browser can turn, zoom and pull in from walls.
+fn web_player_camera(rig: &Value, camera: bool) -> Result<(), String> {
+    let flags = [
+        "enabled",
+        "look",
+        "invert_y",
+        "turn_body",
+        "collision",
+        "zoom",
+        "eye_follows_stance",
+    ];
+    let ranges = [
+        ("player", 0., 7.),
+        ("sensitivity", 0., 100.),
+        ("stick_speed", 0., 10_000.),
+        ("min_pitch", -89., 89.),
+        ("max_pitch", -89., 89.),
+        ("smoothing", 0., 10.),
+        ("collision_radius", 0., 100.),
+        ("min_distance", 0., 1000.),
+        ("zoom_min", 0.1, 1000.),
+        ("zoom_max", 0.1, 1000.),
+        ("zoom_speed", 0., 1000.),
+        ("look_ahead", 0., 1000.),
+        ("look_ahead_smoothing", 0., 10.),
+    ];
+    let fine = camera
+        && flags.iter().all(|k| rig[*k].is_boolean())
+        && ranges
+            .iter()
+            .all(|(k, low, high)| within(&rig[*k], *low, *high))
+        && rig["player"].is_u64()
+        && rig["min_pitch"].as_f64() <= rig["max_pitch"].as_f64()
+        && (rig["zoom"] == false || rig["zoom_min"].as_f64() <= rig["zoom_max"].as_f64())
+        && rig["dead_zone"]
+            .as_array()
+            .is_some_and(|d| d.len() == 2 && d.iter().all(|n| within(n, 0., 1000.)));
+    if !fine {
+        return Err("Invalid player camera: give the actor a Camera and keep pitch within -89 to 89 and zoom within 0.1 to 1000".into());
+    }
+    Ok(())
+}
+
+/// Checks a `Parent` the browser player can follow: another actor in this scene, with no loop.
+fn web_parent(
+    scene: &blockloom_core::project::Scene,
+    actor: &blockloom_core::project::Actor,
+) -> Result<(), String> {
+    let Some(mut up) = actor.parent() else {
+        return Ok(());
+    };
+    if actor
+        .parent_offset()
+        .is_some_and(|o| o.iter().any(|n| !(n.abs() <= 1e6)))
+    {
+        return Err("Invalid parent offset: keep it within ±1000000".into());
+    }
+    for _ in 0..=scene.actors.len() {
+        if up == actor.id {
+            return Err("Parent loop: hang the actor off one that isn't under it".into());
+        }
+        let Some(parent) = scene.actors.iter().find(|a| a.id == up) else {
+            return Err(format!(
+                "Missing parent {up}: choose an actor in this scene"
+            ));
+        };
+        match parent.parent() {
+            Some(next) => up = next,
+            None => return Ok(()),
+        }
+    }
+    Err("Parent loop: hang the actor off one that isn't under it".into())
+}
+
+/// Keeps a Material that Loom's `validateSurface` plays: its dials, normal map and built-in effect.
+fn web_material(part: &mut Value, root: Option<&Path>, images: &mut Images) -> Result<(), String> {
+    // An instance already holds its file's values, and Loom cannot follow the link.
+    part.as_object_mut().unwrap().remove("source");
+    let m = &mut part["material"];
+    if !within(&m["metallic"], 0., 1.)
+        || !within(&m["roughness"], 0., 1.)
+        || !within(&m["emissive_energy"], 0., 100.)
+        || !color(m["emissive"].as_str().unwrap_or_default())
+    {
+        return Err("Invalid material: keep metallic and roughness within 0 to 1, emission within 0 to 100 and its color #RRGGBB".into());
+    }
+    let normal = m["normal_texture"].as_str().unwrap_or_default().to_owned();
+    if !normal.is_empty() {
+        m["normal_texture"] = json!(images.embed(&normal, root)?.id);
+    }
+    let effect = &m["shader"];
+    if !effect.is_null() {
+        if !within(&effect["speed"], 0., 100.)
+            || !within(&effect["strength"], 0., 1.)
+            || !color(effect["color"].as_str().unwrap_or_default())
+        {
+            return Err("Invalid material effect: keep the speed within 0 to 100, the amount within 0 to 1 and the color #RRGGBB".into());
+        }
+        if effect["source"] != "" {
+            return Err(format!(
+                "Unsupported shader {}: clear the effect's shader file for the web",
+                effect["source"]
+            ));
+        }
+    }
+    let mut expected = native(&SurfaceMaterial::default());
+    for key in [
+        "metallic",
+        "roughness",
+        "emissive",
+        "emissive_energy",
+        "double_sided",
+        "normal_texture",
+        "shader",
+    ] {
+        expected[key] = m[key].clone();
+    }
+    unplayable("material", m, &expected)
+}
+
+/// Keeps a point or spot Light with the dials Loom's `validateSurface` plays.
+/// A 2D Sprite: Loom draws its flips, order and Y-sort. The settings that
+/// need the desktop's sprite effect shader or extra quads are named.
+fn web_sprite(part: &Value) -> Result<(), String> {
+    let s = &part["sprite"];
+    let mut set = Vec::new();
+    if !s["slice"].is_null() {
+        set.push("nine-slice");
+    }
+    if !s["stack"].is_null() {
+        set.push("stack");
+    }
+    if s["palette"].as_str().is_some_and(|p| !p.is_empty()) {
+        set.push("palette");
+    }
+    if s["outline_width"].as_f64().is_some_and(|w| w != 0.) {
+        set.push("outline");
+    }
+    if s["glow"].as_f64().is_some_and(|g| g != 0.) {
+        set.push("glow");
+    }
+    if s["casts_shadow"] == true {
+        set.push("shadow casting");
+    }
+    if set.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Loom does not support the sprite's {} yet",
+            set.join(", ")
+        ))
+    }
+}
+
+fn web_light(part: &Value) -> Result<(), String> {
+    let l = &part["light"];
+    if !matches!(l["kind"].as_str(), Some("Point" | "Spot")) {
+        return Err(format!(
+            "Unsupported light kind {}: use a point or spot light for the web",
+            l["kind"]
+        ));
+    }
+    if !within(&l["intensity"], 0., 1e6)
+        || !within(&l["range"], 0.01, 1e4)
+        || !within(&l["inner_angle"], 0., 89.)
+        || !within(&l["outer_angle"], 1., 89.)
+        || l["inner_angle"].as_f64() > l["outer_angle"].as_f64()
+        || !color(l["color"].as_str().unwrap_or_default())
+    {
+        return Err("Invalid light: keep the power within 1000000, the range within 0.01 to 10000, the cone within 89 degrees and the color #RRGGBB".into());
+    }
+    let mut expected = native(&LightSpec::default());
+    for key in [
+        "kind",
+        "intensity",
+        "color",
+        "range",
+        "inner_angle",
+        "outer_angle",
+        "shadows",
+    ] {
+        expected[key] = l[key].clone();
+    }
+    unplayable("light", l, &expected)
+}
+
+/// The browser runs an emitter on the native CPU pool, up to 4096 live
+/// particles each, and draws soft round sprites.
+fn web_emitter(part: &mut Value) -> Result<(), String> {
+    use blockloom_core::{
+        material::ParticleSpec,
+        vfx::{Flipbook, RibbonSpec, SpawnShape, UpdateModule},
+    };
+    let spec: ParticleSpec = serde_json::from_value(part["emitter"].clone())
+        .map_err(|_| "Invalid emitter: save the project again")?;
+    let render = &spec.render;
+    let unsupported = if spec.ribbon.enabled {
+        Some("ribbons: turn the ribbon off")
+    } else if spec.shape == SpawnShape::MeshSurface {
+        Some("mesh-surface spawn shape: use a point, sphere, box or cone")
+    } else if !render.flipbook.image.is_empty() {
+        Some("particle images: clear the flipbook image")
+    } else if render.lit {
+        Some("lit particles: turn Lit off")
+    } else if render.soft > 0. {
+        Some("soft particles: set Soft to 0")
+    } else {
+        None
+    };
+    if let Some(what) = unsupported {
+        return Err(format!("Unsupported emitter {what} for the Loom version"));
+    }
+    let mut normal = spec.clone();
+    normal.normalize();
+    let colors = [&spec.color_start, &spec.color_end]
+        .into_iter()
+        .chain(render.color.keys.iter().map(|k| &k.color))
+        .all(|c| color(c));
+    let targets = spec.modules.iter().all(|m| match m {
+        UpdateModule::Attractor { target, .. } => valid_name(target) || target.is_empty(),
+        _ => true,
+    });
+    if normal != spec || !(spec.speed <= 1e5) || !colors || !targets {
+        return Err("Invalid emitter: keep its dials in the inspector's ranges, its colors #RRGGBB and each attractor target a short actor name".into());
+    }
+    // Unused here, so reset to defaults Loom checks exactly.
+    let e = &mut part["emitter"];
+    e["ribbon"] = native(&RibbonSpec::default());
+    e["render"]["flipbook"] = native(&Flipbook::default());
+    e["render"]["translucency"] = json!(0.0);
+    Ok(())
+}
+
+/// JSON as the project file writes it, so `f32` dials compare as their shortest text.
+fn native(value: &impl serde::Serialize) -> Value {
+    serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap()
+}
+
+fn unplayable(what: &str, actual: &Value, expected: &Value) -> Result<(), String> {
+    let mut off = Vec::new();
+    differences(actual, expected, "", &mut off);
+    if off.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Loom cannot play {what} {} yet: reset them for the web",
+        off.join(", ")
+    ))
+}
+
 fn integer(v: &Value, key: &str) -> u64 {
     v[key].as_u64().unwrap_or_default()
 }
@@ -595,6 +1432,7 @@ struct Images {
     area: u64,
     extra: usize,
     nodes: usize,
+    sounds: usize,
 }
 #[derive(Clone)]
 struct Sprite {
@@ -616,11 +1454,11 @@ impl Images {
         if let Some(sprite) = self.paths.get(path) {
             return Ok(sprite.clone());
         }
-        if self.items.len() >= 64 {
+        if self.paths.len() >= 64 {
             return Err("Too many images: use up to 64 distinct images".into());
         }
         let root = root.ok_or("Missing project folder: save the project with its images first")?;
-        let bytes = read_image(root, path)?;
+        let bytes = read_asset(root, path, "image")?;
         let invalid = |e| format!("Invalid image {path} ({e}): reimport a still PNG, JPEG or WebP");
         let format = image::guess_format(&bytes).map_err(invalid)?;
         if !matches!(
@@ -700,10 +1538,10 @@ impl Images {
     }
 }
 
-fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+fn read_asset(root: &Path, path: &str, what: &str) -> Result<Vec<u8>, String> {
     let bad = || {
         format!(
-            "Unsafe image path {path}: use an ordinary file under assets/ without hidden folders, links or traversal"
+            "Unsafe {what} path {path}: use an ordinary file under assets/ without hidden folders, links or traversal"
         )
     };
     if !path.starts_with("assets/")
@@ -719,7 +1557,7 @@ fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     for part in path.split('/') {
         file.push(part);
         let meta = file.symlink_metadata().map_err(|_| {
-            format!("Missing image {path}: restore it in the original project folder")
+            format!("Missing {what} {path}: restore it in the original project folder")
         })?;
         if meta.is_symlink() {
             return Err(bad());
@@ -731,10 +1569,10 @@ fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     fs::File::open(file)
         .and_then(|f| f.take((64 * MIB + 1) as u64).read_to_end(&mut bytes))
-        .map_err(|_| format!("Unreadable image {path}: check file permissions"))?;
+        .map_err(|_| format!("Unreadable {what} {path}: check file permissions"))?;
     if bytes.len() > 64 * MIB {
         return Err(format!(
-            "Large image {path}: reduce the source file to 64 MiB or less"
+            "Large {what} {path}: reduce the source file to 64 MiB or less"
         ));
     }
     Ok(bytes)
@@ -762,8 +1600,26 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
-const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or Random RoomContaining Round SceneNames Sub Tab TileAt Timer Touching True Velocity";
+const BLOCKS: &str = "WhenStarted SetPrecipitation StrikeLightning SetLightningRate PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmosphere ActorLocalPosition MyLocalPosition MyParent IsClone NewActor TouchCount TouchX TouchY LightLevel QueryNumber QueryText RayHit RayDistance AngularVelocity JointNumber ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
+
+/// The `set [look] to` dials the web player follows: the 2D camera's.
+const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight BoundsBottom BoundsTop LockX LockY PixelSnap";
+
+/// The `set sprite [dial] to` dials the web player follows: all but the
+/// effect shader's palette and outline.
+const SPRITE_DIALS: &str = "FlipX FlipY Order YSort Pop FloatNumber";
+
+/// Whether a script anywhere under `v` uses the `kind` block.
+fn uses_block(v: &Value, kind: &str) -> bool {
+    match v {
+        Value::Object(map) => {
+            v["kind"]["type"] == kind || map.values().any(|child| uses_block(child, kind))
+        }
+        Value::Array(items) => items.iter().any(|child| uses_block(child, kind)),
+        _ => false,
+    }
+}
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {
@@ -781,12 +1637,61 @@ fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
                     v["kind"]["verb"].as_str().unwrap_or(kind)
                 ));
             }
+            // Loom draws a sprite's flips, order, Y-sort, pop and floating
+            // numbers, not its palette or outline.
+            if v["kind"]["type"] == "SetSpriteDial" {
+                let dial = v["kind"]["dial"].as_str().unwrap_or_default();
+                if !SPRITE_DIALS.split_whitespace().any(|d| d == dial) {
+                    errors.push(format!(
+                        "{at}: Loom does not support the {dial} sprite dial yet"
+                    ));
+                }
+            }
+            // Loom draws the 2D camera's pose, zoom and shake, but not its
+            // roll or the screen effects on top.
+            if v["kind"]["type"] == "SetLook2d" {
+                let dial = v["kind"]["dial"].as_str().unwrap_or_default();
+                if dial == "Rotation" {
+                    errors.push(format!("{at}: Loom cannot turn the 2D view yet"));
+                } else if !LOOK_DIALS.split_whitespace().any(|d| d == dial) {
+                    errors.push(format!(
+                        "{at}: Loom does not support the {dial} 2D look dial yet"
+                    ));
+                }
+            }
             if v["kind"] == "Structured" {
                 errors.push(format!(
                     "{at}: replace structured data with a number, text or boolean"
                 ));
             }
-            if v["kind"] == "Op" && !REPORTERS.split_whitespace().any(|k| v["op"] == k) {
+            if let Some(kind @ ("PluginBlock" | "WhenPlugin")) = v["kind"]["type"].as_str() {
+                let shape = if kind == "PluginBlock" {
+                    "statement"
+                } else {
+                    "hat"
+                };
+                let plugin = v["kind"]["plugin"].as_str().unwrap_or_default();
+                let block = v["kind"]["block"].as_str().unwrap_or_default();
+                if let Err(reason) = plugins::block(plugin, block, shape) {
+                    errors.push(format!("{at}: {reason}"));
+                }
+            }
+            if v["kind"] == "Op" && v["op"] == "PluginRead" {
+                let text = |i: usize| match &v["args"][i] {
+                    arg if arg["kind"] == "Text" => arg["value"].as_str(),
+                    _ => None,
+                };
+                match (text(0), text(1)) {
+                    (Some(plugin), Some(block)) => {
+                        if let Err(reason) = plugins::block(plugin, block, "reporter") {
+                            errors.push(format!("{at}: {reason}"));
+                        }
+                    }
+                    _ => errors.push(format!(
+                        "{at}: name the plugin and its reporter as text for Loom"
+                    )),
+                }
+            } else if v["kind"] == "Op" && !REPORTERS.split_whitespace().any(|k| v["op"] == k) {
                 errors.push(format!("{at}: replace unsupported reporter {}", v["op"]));
             }
             for child in map.values() {

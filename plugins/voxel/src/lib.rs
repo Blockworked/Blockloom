@@ -2867,6 +2867,10 @@ impl Plugin for Voxel {
 #[cfg(not(all(target_arch = "wasm32", feature = "embedded")))]
 blockloom_plugin_sdk::export_plugin!(Voxel);
 
+// The web player links the plugin and hosts it through this entry.
+#[cfg(all(target_arch = "wasm32", feature = "embedded"))]
+blockloom_plugin_sdk::linked_plugin!(Voxel, linked_entry);
+
 #[cfg(feature = "embedded")]
 pub mod embedded;
 

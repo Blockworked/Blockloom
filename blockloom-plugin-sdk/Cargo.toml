@@ -8,6 +8,9 @@ description = "Write a Blockloom plugin once; build it as a native library or a 
 [features]
 # `Harness`: runs a plugin in-process through the host's real native loader.
 testing = ["dep:blockloom-plugin-host"]
+# On wasm32, the C entry of a plugin linked into its host's own binary
+# (`linked_plugin!`) instead of a portable module's exports.
+linked = []
 
 [dependencies]
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }

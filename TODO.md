@@ -59,12 +59,41 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 
 ### Project and world
 
-- [ ] Carry custom project `settings` and `physics` through export and apply
+- [x] Carry custom project `settings` and `physics` through export and apply
       them at startup beyond the starter and third-person presets.
+      Custom input actions, sound volumes and the physics material library
+      and layer matrix now export, and Loom checks the same limits. Quality
+      and display reset to the browser's own; themes and screens wait on the
+      UI item below.
 - [ ] Preserve each world's `lighting`, `post`, `sky`, `fog` and `wind` in
       Arena, Title and Scene 1, plus `clouds` in Scene 1.
+      Exporter keeps what Loom's `environmentFields` plays and names other
+      paths. Cloud weather and up to 4 cloud layers now export, with layer
+      images packed as Library images; Loom draws the weather as one
+      procedural layer and refuses custom noise volumes by name. The full
+      color grade now exports too (white balance, lift, gamma, gain, and
+      the tone shape's toe and shoulder), and Loom grades in the desktop's
+      order with contrast in log space around middle grey. A world's fixed
+      step rate plays in the browser from 10 to 240 steps a second, and Say
+      bubbles take the world's speech bubble colors, size, width, padding
+      and offset with the desktop's border and tail (a custom bubble font
+      is refused by name). Still to do:
+      the settings Loom lacks, and checking the three worlds.
 - [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
       custom camera. Check the view when switching scenes.
+      Exporter keeps the world camera and any valid Player camera. The
+      browser turns, zooms, smooths, turns the body and pulls in from walls.
+      The right stick turns the view, and a first-person eye that follows
+      the stance drops with a crouch. In 2D the browser follows the Camera
+      actor with its offset and PlayerCamera easing, and applies the world
+      zoom and 2D camera rules (view height, zoom, axis locks, bounds and
+      pixel snap). The 2D look blocks' camera dials (zoom, view height,
+      bounds, locks, pixel snap, shake and hitstop) and the camera zoom,
+      at bounds and shaking reporters run there too; shake moves the view
+      without rolling it. Loom refuses a turned 2D view and the other look
+      dials (post effects, flash and cover) by name, though a script can
+      still set them and they do nothing. Room guests keep the fitted view.
+      Still to do: checking Arena's camera and the scene switch.
 
 ### Models and components
 
@@ -72,21 +101,46 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       and material assignments across desktop export and web import. Check
       all 17 Arena pieces (four FortTowers, FortWall E/W/N 1-3 and S 1-2,
       and FortGateS1/S2).
+      Exporter and web import keep up to 8 base color textures per model as
+      layers picked per vertex, with a white layer for untextured parts and
+      repeating UVs intact. Still to do: check the Arena pieces.
 - [ ] Diagnose Title / BowserTitle in `loom_export/models.rs` and Loom's
       `model-import.js`. The generic error covers self-contained triangle
       GLB/OBJ requirements and limits of 8 MiB, 16,000 vertices and 24,000
       triangles. Identify the failing check, support the asset or convert it
       during export, and report the specific reason for invalid inputs.
+      Both importers now name the failing check with the model's path and
+      counts, convert spec-gloss materials and drop shading-only required
+      extensions. Still to do: run BowserTitle through it and fix what it names.
 - [ ] Render `Material` on ArenaFloor and Title's FloorTitle, BackWall,
       BackWallBase, BackWallTrim and Crenel1-9.
+      Exporter keeps 3D materials Loom's `validateSurface` takes and names
+      other settings. Still to do: check these actors' materials fit.
 - [ ] Reproduce `Emitter` and `Light` pairs on all four Arena braziers,
       both Title torches and the Title fire pit.
+      3D emitters export with up to 32 per scene and the world's particle
+      budget. The browser player steps the native CPU pool (bursts, dials,
+      play and stop, wind, Rapier collisions and particle events), and
+      Loom draws soft round billboards in the native blend and facing.
+      Ribbons, mesh-surface spawns, flipbook images, lit and soft particles
+      are refused by name. Still to do: check the Arena and Title pairs.
 - [ ] Resolve `Parent` transforms so the Scene 1 Player Lantern's `Light`
       follows the player with its authored offset.
+      Exporter, Loom and the browser player follow `Parent` links. Still to
+      do: check the Scene 1 lantern.
 - [ ] Run `Script` components in a browser sandbox for GameDirector,
       TitleDirector and both RoyalUI actors. Verify scripts and emitters
       together on Arena's Player, Grunt, Mage, Brute, Boss, FartBomb,
       Chili and EnemyGlob.
+      Export builds each script for the web, checks it loads and packs it
+      as a Library file; the browser player runs it in the shared script
+      host's sandbox with start, events, tick, frame and ui, and the page
+      hands the packed files to the player (plugin files too). Scripts,
+      systems and blocks make clones and new actors and delete them, up
+      to 128 live actors; room guests see only the published actors.
+      Script screens wait on the UI core. Enabled game systems export and run the same way,
+      first in each step, with desktop Play's trap and self-target rules.
+      Still to do: check those actors.
 
 ### Screens, pause and preferences
 
@@ -98,24 +152,173 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 - [ ] Implement `PauseGame`, `ResumeGame` and `GamePaused`. Keep menus
       interactive while simulation is paused. Handle `SetMouseLocked`
       on entry, release, denied pointer lock and resume.
-- [ ] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
+      Progress: Loom exports and plays `PauseGame`, `ResumeGame`,
+      `GamePaused`, `SetMouseLocked` and `MouseLocked`. A look camera asks
+      for the pointer once per run, the page takes it on the next click,
+      locked mouse moves turn the view, and Escape reaches the game as the
+      pause key. Menus that stay live while paused wait for the shared UI
+      core (study 091).
+- [x] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
       live. Persist `SaveVariable` per game and verify settings after reload.
+      Progress: exports now embed each sound a block plays, decoded to
+      Loom's mono 22.05 kHz clips of up to 10 seconds and named by file, so
+      play, stop, volume, pitch and bus volume blocks run. The render
+      setting and shadow distance blocks now reach Loom: the quality preset
+      caps the pixel ratio and sizes the sun's shadow map, resolution scale
+      multiplies the pixel ratio, and shadow distance can pull the sun's
+      single shadow map in (up to 7 m on Low, 14 m on Medium and High and
+      28 m on Ultra, since the browser has no cascades). Saved variables
+      and save slots now work too: the page keeps every slot of a game in
+      its browser storage under the game's Loom address, hands them to the
+      VM when play starts and stores them again after each save, clear or
+      delete, so a settings menu's choices come back after a reload. Play
+      in a room and agent previews keep saves for the run only. One game
+      may keep 16 slots and 256 KB.
 
 ### Player, movement and plugins
 
-- [ ] Feed `MouseDeltaX`, `MouseDeltaY` and `GamepadAxis` into camera
+- [x] Feed `MouseDeltaX`, `MouseDeltaY` and `GamepadAxis` into camera
       controls. Apply `SetCameraFov` and `SetCameraPitch` and expose the
       active view through `CameraDirection` and `CameraPosition` to Player
       and World.
-- [ ] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
+      Progress: Loom's player now samples the first standard gamepad each
+      frame in the desktop's names, and the right stick turns a look
+      camera as on desktop. Mouse delta reads the pointer's motion while it
+      is held or dragged (a browser reports no motion for a plain hover
+      over the game). The camera view, fov and pitch blocks export, and
+      camera position and direction read the view the page draws, before
+      its smoothing and wall clearance.
+- [x] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
       `ActionValue`. Test a single press, a held action and analog input.
-- [ ] Support `MotorAct` and `MotorNumber` for the player controller.
+      Progress: actions answer keys, mouse buttons, gamepad buttons and
+      axes and mouse motion in Loom. The action hat now matches the
+      lowercased name and stays quiet while paused, as on desktop (it
+      never fired on the web before). `mouse down` and `mouse button down`
+      read real buttons, and the right button no longer opens the page's
+      menu over a game.
+- [x] Support `MotorAct` and `MotorNumber` for the player controller.
       Match desktop `CircleHit` results for the nearest overlapping body
-      and for an empty query.
-- [ ] Package `plugin_resources` and the Player's `Plugin` component.
+      and for an empty query. Exports now take the motor and controller
+      blocks (`MotorAct`, `SetMotor`, `WhenMotor`, `SetController`) and
+      their readings; the web already ran them through the shared motor
+      and query code, and the export test checks jumps, motor events and
+      ball queries against a wall and empty air.
+- [x] Package `plugin_resources` and the Player's `Plugin` component.
       Provide browser implementations for the `PluginBlock` calls and
       `PluginRead` queries used across Player, World and MainMenu. Identify
       missing plugins or operations by name during preflight.
+      Progress: Loom's player links the voxel plugin into itself and hosts
+      it as desktop Play does: its hooks run in their stages, its blocks
+      and reporters run, its chunks draw as meshes and stand as colliders
+      the player walks on. A game carries only the voxel records, blocks
+      and the files its world settings read (world file, block set and its
+      block definitions, worldgen file), never plugin code. Preflight names
+      any other plugin, block or setting Loom can't run, and GPU meshing.
+      Still desktop only: plugin saves last for the run, plugin meshes
+      draw untextured and only in 3D, and GPU, LOD, instanced and body
+      meshes are reported in the console as not shown yet. The Title,
+      Arena, Main Menu and Scene 1 projects aren't in the repo, so the
+      end-to-end checks below confirm their plugin use.
+- [x] Export bodies, colliders, character controllers and constraints in
+      2D and 3D, so the physics playground sample plays in Loom both ways.
+      A Body set to None is dropped as no physics. The player preset's
+      body and collider collapse into the web controller's capsule in
+      both dimensions, and a 2D game keeps its material library, since
+      Loom takes material overrides only in 3D.
+- [x] Run `navigate to` in the browser. The player bakes the same polyanya
+      navmesh from static solids (rebaking when one moves), follows the
+      world's navigation areas and links, and walks a dynamic body under
+      physics or moves anything else, as the desktop does. Brains, and
+      the crowd separation they bring, are still desktop only.
+- [x] Run the scale, rotation and color tween blocks in the browser,
+      eased as on the desktop, with a color tween easing out of the color
+      showing. `is tweening` and `stop tweens` cover them too.
+- [x] Export the world setting blocks the browser already runs: exposure,
+      fog density, wind, light intensity, glow, time of day, advance time,
+      blend weather and its hat, clouds, cloud layers, ray tracing and its
+      bounces and samples, light shadows (the page casts them from two
+      lights at most), set parent, time scale and hitstop. The web
+      now clamps time scale to 0 to 2 as desktop does, holds the world for
+      a hitstop's frames, and lets a 2D world's wind blow its particles.
+      Still refused: cloud drift. Set precipitation and 2D rain and snow
+      export since, below.
+- [x] Export the physics query blocks the browser already answers: cast
+      ray, cast ball, overlap ball and find closest with their `query`
+      reporters, the one-shot `ray hit` and `ray distance`, add torque,
+      spin (`angular velocity`), and the controller move, joint statement
+      and joint reading blocks. The export test checks a ray, its readings
+      and a torque spin; controller moves and joints share the motor's
+      path, which the motor test covers.
+- [x] Run the day clock and weather in 2D worlds too, as desktop does, and
+      export the reporters the browser answers: time of day, weather, sun
+      elevation, the atmosphere readings, is night and light level (both
+      read as unlit, since 2D lighting doesn't export), local position and
+      parent, is clone and new actor (now tracked on the web), and the
+      touch count and points. The atmosphere's scene luminance reads 0 on
+      the web, which can't measure the drawn frame.
+- [x] Export `shake camera`, `set letterbox to` and `fade screen to`. The
+      web player steps the trauma, bars and wash at desktop's rates on the
+      drawn-frame clock and sends them with each frame; the published
+      player draws the bars and the black or white wash over the interface
+      and shakes the 3D camera in its own axes. A 2D shake moves the view
+      the player frames, as desktop moves the 2D camera. The export test
+      checks the kick, the full bars and wash, and the settle; the drawn
+      bars, wash and 3D shake need a browser render check.
+- [x] Export `bind`, `clear bindings` and `rumble gamepad`. The web player
+      keeps the run's remaps over the document's bindings as desktop does,
+      and the published player rumbles every connected pad through the
+      browser's gamepad vibration, which plays at most five seconds of one
+      effect. The export test moves an action to a new key and checks the
+      rumble request; a real pad's rumble needs a hardware check.
+- [x] Export 2D `Sprite` components and `set sprite [dial] to` for flips,
+      order and Y-sort. Loom draws the flips on images and sorts by order
+      (0.01 a step) and Y-sort (lower on screen in front, within 0.004)
+      as desktop does. Nine-slice, stacks, palettes, outlines, glow and
+      shadow casting, and the palette and outline dials, are refused by
+      name until Loom has the sprite effect shader. The pop and floating
+      number dials run too: the pop squashes and stretches the drawn size
+      for 0.4 seconds, and the number rises 56 pixels from the sprite's top
+      and fades, red below zero and green above.
+- [x] Export 2D `Parallax` components and `set parallax of`. The web
+      player keeps each layer's live scroll in its component, and the
+      published player draws the layer where desktop's scroll formula puts
+      it against the view, with a copy on each side of a wrapped axis, and
+      fades a distant layer towards the background. The studio editor
+      shows layers where they stand, as desktop's does. The export test
+      checks the live scroll and the missing-layer report, and a Loom test
+      checks the offsets, wrap copies and fade; the drawn layers need a
+      browser render check. 3D parallax layers stay refused.
+- [x] Export 2D `Trail` components and `set trail`. The web player stamps
+      a ghost of each trailed actor on its interval where it stands, with
+      its sprite frame, and fades it from half alpha over its life on the
+      game clock, as desktop does; the published player draws the ghosts
+      just behind the actor in the trail's color and keeps a deleted
+      actor's ghosts fading. The export test checks the stamp, the color,
+      the fade and the stop, and Loom tests check the drawn ghost; the
+      drawn ghosts need a browser render check. 3D trails stay refused.
+- [x] Export `puff smoke at` in 2D. The web player runs desktop's smoke
+      grid for each puff, drifting it in the wind and keeping at most 16,
+      and the published player draws each one as desktop's grey sprite
+      four radii across, sorted by its depth among the actors. The export
+      test checks the puff, its rise and fade and the page's last update;
+      the drawn smoke needs a browser render check. 3D smoke stays refused.
+- [x] Export lightning in 2D: the world's storm settings, `strike
+      lightning at` and `set lightning storm to`. The web player steps
+      desktop's seeded storm on the fixed tick and plays each strike's
+      flash on the drawn frames; the published player washes the
+      background towards the flash color and plays the built-in thunder
+      once the sound arrives from the strike, quieter with distance. The
+      export test checks the flash, its end, the thunder's delay and gain
+      and the storm's own strikes; the flash and thunder need a browser
+      check. A custom thunder sound and 3D lightning stay refused.
+- [x] Draw 2D rain, snow and leaves in Loom and export `set
+      precipitation to`. The web player lays out core's motes from the
+      weather blend and the wind on the drawn frames, as desktop's UI
+      nodes do, and the published player draws them on a canvas under the
+      interface. As on desktop, `set precipitation` changes what the game
+      senses and not the motes. The export test checks a storm's drops
+      and splashes, an overcast wind's leaves and a clear sky's stop; the
+      drawn motes need a browser check, and wind zones don't slant them yet.
 
 ### End-to-end checks
 
