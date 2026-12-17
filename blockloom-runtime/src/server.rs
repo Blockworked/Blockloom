@@ -120,6 +120,9 @@ pub trait ServerLink: Send {
     /// Every tick that finished since the last call, oldest first.
     fn ticks(&mut self) -> Vec<ServerTick>;
     fn send(&mut self, input: ClientInput);
+    /// This world's input for one of its fixed ticks, for a host that
+    /// applies a guest's input tick by tick. Its own server takes `send`.
+    fn sample_tick(&mut self, _sensors: &Sensors, _view: &SeatView) {}
     /// What the editor told this world. A remote host ignores it.
     fn editor(&mut self, message: EditorMessage);
     fn is_running(&self) -> bool;
@@ -608,7 +611,47 @@ pub fn register_client(app: &mut App) {
                 .run_if(resource_exists::<Following>),
         )
         .add_systems(Update, switch_link.before(crate::world::pump_editor))
+        .add_systems(
+            FixedUpdate,
+            sample_tick
+                .after(SimStep::Sample)
+                .before(SimStep::PluginInput)
+                .run_if(resource_exists::<Following>),
+        )
         .add_systems(Last, send_input.run_if(resource_exists::<Following>));
+}
+
+/// Where this world's camera, and the body it turns, look.
+fn seat_view(
+    cameras: &Query<&GlobalTransform, With<crate::world::WorldCamera>>,
+    facing: &crate::player_camera::BodyFacing,
+) -> SeatView {
+    SeatView {
+        yaw: cameras.iter().next().map(|camera| {
+            let forward = camera.forward();
+            (-forward.x).atan2(-forward.z)
+        }),
+        facing: facing
+            .0
+            .iter()
+            .next()
+            .map(|(actor, yaw)| (Some(actor.clone()), *yaw)),
+    }
+}
+
+/// Hands the link this fixed tick's input.
+fn sample_tick(
+    following: Res<Following>,
+    engine: NonSend<Engine>,
+    cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
+    facing: Res<crate::player_camera::BodyFacing>,
+) {
+    if !engine.running {
+        return;
+    }
+    let view = seat_view(&cameras, &facing);
+    let mut link = following.server.lock().expect("server link");
+    blockloom_core::sense::read(|sensors| link.sample_tick(sensors, &view));
 }
 
 /// `join LAN game`, once the blocks' world has made its target an invite.
@@ -856,17 +899,7 @@ fn send_input(
             sensors,
             events,
             switches: std::mem::take(&mut engine.client_scene_switches),
-            view: SeatView {
-                yaw: cameras.iter().next().map(|camera| {
-                    let forward = camera.forward();
-                    (-forward.x).atan2(-forward.z)
-                }),
-                facing: facing
-                    .0
-                    .iter()
-                    .next()
-                    .map(|(actor, yaw)| (Some(actor.clone()), *yaw)),
-            },
+            view: seat_view(&cameras, &facing),
         });
 }
 

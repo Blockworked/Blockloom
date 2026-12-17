@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 /// Seats guests can take; seat 0 is the host's own player.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -46,6 +46,18 @@ pub struct Region {
     pub data: Arc<[u8]>,
 }
 
+/// What a snapshot tells a seat's guest about its own player: the guest
+/// tick of input the host had applied when it was taken, and the state of
+/// that player's motor, opaque here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatState {
+    pub input_tick: u64,
+    pub motor: Vec<u8>,
+}
+
+/// Bytes a seat's motor state may take.
+pub const MAX_SEAT_MOTOR: usize = 4096;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub epoch: u64,
@@ -56,6 +68,8 @@ pub struct Snapshot {
     pub scene: String,
     pub actors: BTreeMap<String, ActorState>,
     pub regions: BTreeMap<String, Region>,
+    /// Each seated guest's, sent whole in every frame.
+    pub seats: BTreeMap<u8, SeatState>,
 }
 
 /// One action as a guest's own devices read it, by its base name (`Jump`).
@@ -81,22 +95,30 @@ pub enum SeatChange {
     Left(u8),
 }
 
-fn input_frame(
-    seq: u64,
-    input: &BTreeMap<String, ActionInput>,
-    view: ViewInput,
-) -> Result<Vec<u8>, String> {
-    if input.len() > MAX_INPUTS {
+/// One fixed tick of a guest's own actions and view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputSample {
+    pub actions: BTreeMap<String, ActionInput>,
+    pub view: ViewInput,
+}
+
+/// Ticks of input each frame repeats, so a lost datagram costs nothing.
+pub const INPUT_HISTORY: usize = 8;
+/// Ticks a host holds ahead of the one it applies; more and it catches up.
+const INPUT_JITTER: usize = 4;
+/// Ticks past the applied one a host accepts at all.
+const INPUT_WINDOW: u64 = 120;
+
+fn write_sample(out: &mut Vec<u8>, sample: &InputSample) -> Result<(), String> {
+    if sample.actions.len() > MAX_INPUTS {
         return Err("Too many input actions".into());
     }
-    let mut out = vec![5];
-    out.extend(seq.to_le_bytes());
-    out.extend((input.len() as u16).to_le_bytes());
-    for (name, a) in input {
+    out.extend((sample.actions.len() as u16).to_le_bytes());
+    for (name, a) in &sample.actions {
         if name.is_empty() || name.len() > MAX_INPUT_NAME {
             return Err("Invalid input action name".into());
         }
-        string(&mut out, name)?;
+        string(out, name)?;
         out.push(u8::from(a.held));
         for v in [a.value, a.vector[0], a.vector[1]] {
             if !v.is_finite() || v.abs() > MAX_INPUT_VALUE {
@@ -105,7 +127,7 @@ fn input_frame(
             out.extend(v.to_le_bytes());
         }
     }
-    for v in [view.yaw, view.facing] {
+    for v in [sample.view.yaw, sample.view.facing] {
         match v {
             Some(v) if v.is_finite() => {
                 out.push(1);
@@ -115,7 +137,27 @@ fn input_frame(
             None => out.push(0),
         }
     }
-    framed(out)
+    Ok(())
+}
+
+/// A guest's newest tick and the ticks before it, newest first, with runs
+/// of the same sample sent once: frame 5, unframed for a datagram.
+fn input_body(tick: u64, history: &[(u64, InputSample)]) -> Result<Vec<u8>, String> {
+    let mut out = vec![5];
+    out.extend(tick.to_le_bytes());
+    let mut runs: Vec<(u8, &InputSample)> = Vec::new();
+    for (_, sample) in history.iter().rev().take(INPUT_HISTORY) {
+        match runs.last_mut() {
+            Some((n, last)) if *last == sample => *n += 1,
+            _ => runs.push((1, sample)),
+        }
+    }
+    out.push(runs.len() as u8);
+    for (n, sample) in runs {
+        out.push(n);
+        write_sample(&mut out, sample)?;
+    }
+    Ok(out)
 }
 
 fn read_angle(r: &mut Reader) -> Result<Option<f32>, String> {
@@ -129,15 +171,12 @@ fn read_angle(r: &mut Reader) -> Result<Option<f32>, String> {
     Ok(Some(v.rem_euclid(std::f32::consts::TAU)))
 }
 
-type ReadInput = (u64, BTreeMap<String, ActionInput>, ViewInput);
-
-fn read_input(r: &mut Reader) -> Result<ReadInput, String> {
-    let seq = r.u64()?;
+fn read_sample(r: &mut Reader) -> Result<InputSample, String> {
     let n = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap()) as usize;
     if n > MAX_INPUTS {
         return Err("Too many input actions".into());
     }
-    let mut input = BTreeMap::new();
+    let mut actions = BTreeMap::new();
     for _ in 0..n {
         let name = r.text()?;
         if name.is_empty() || name.len() > MAX_INPUT_NAME {
@@ -156,7 +195,7 @@ fn read_input(r: &mut Reader) -> Result<ReadInput, String> {
             value: v[0],
             vector: [v[1], v[2]],
         };
-        if input.insert(name, action).is_some() {
+        if actions.insert(name, action).is_some() {
             return Err("Duplicate input action".into());
         }
     }
@@ -164,8 +203,29 @@ fn read_input(r: &mut Reader) -> Result<ReadInput, String> {
         yaw: read_angle(r)?,
         facing: read_angle(r)?,
     };
+    Ok(InputSample { actions, view })
+}
+
+/// The ticks an input frame covers, newest first.
+fn read_input(r: &mut Reader) -> Result<Vec<(u64, InputSample)>, String> {
+    let tick = r.u64()?;
+    let runs = r.byte()? as usize;
+    if runs == 0 || runs > INPUT_HISTORY {
+        return Err("Invalid input history".into());
+    }
+    let mut out = Vec::new();
+    for _ in 0..runs {
+        let n = r.byte()? as usize;
+        let sample = read_sample(r)?;
+        if n == 0 || out.len() + n > INPUT_HISTORY || (out.len() + n) as u64 > tick {
+            return Err("Invalid input history".into());
+        }
+        for _ in 0..n {
+            out.push((tick - out.len() as u64, sample.clone()));
+        }
+    }
     r.done()?;
-    Ok((seq, input, view))
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -393,6 +453,19 @@ fn state_frame(
     for key in removed {
         string(&mut out, key)?;
     }
+    if next.seats.len() > usize::from(MAX_SEAT) {
+        return Err("Too many seats".into());
+    }
+    out.push(next.seats.len() as u8);
+    for (seat, state) in &next.seats {
+        if !(1..=MAX_SEAT).contains(seat) || state.motor.len() > MAX_SEAT_MOTOR {
+            return Err("Invalid seat state".into());
+        }
+        out.push(*seat);
+        out.extend(state.input_tick.to_le_bytes());
+        out.extend((state.motor.len() as u16).to_le_bytes());
+        out.extend(&state.motor);
+    }
     framed(out)
 }
 
@@ -526,6 +599,26 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
             return Err("Invalid region removal".into());
         }
     }
+    let mut seats = BTreeMap::new();
+    let n = r.byte()?;
+    if n > MAX_SEAT {
+        return Err("Too many seats".into());
+    }
+    for _ in 0..n {
+        let seat = r.byte()?;
+        let input_tick = r.u64()?;
+        let len = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap()) as usize;
+        if !(1..=MAX_SEAT).contains(&seat) || len > MAX_SEAT_MOTOR {
+            return Err("Invalid seat state".into());
+        }
+        let motor = r.bytes(len)?.to_vec();
+        if seats
+            .insert(seat, SeatState { input_tick, motor })
+            .is_some()
+        {
+            return Err("Duplicate seat".into());
+        }
+    }
     r.done()?;
     if regions.len() > MAX_REGIONS {
         return Err("Too many plugin regions".into());
@@ -544,6 +637,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
             scene,
             actors,
             regions,
+            seats,
         },
     ))
 }
@@ -557,10 +651,11 @@ struct Guest {
     flight: Option<(u64, Arc<Snapshot>)>,
     deadline: Instant,
     seat: Option<u8>,
-    /// The newest input frame's sequence and actions.
-    input_seq: u64,
-    input: BTreeMap<String, ActionInput>,
-    view: ViewInput,
+    /// Ticks of input that came ahead of the one applied.
+    pending: BTreeMap<u64, InputSample>,
+    /// The guest tick last applied, 0 before any.
+    applied: u64,
+    input: InputSample,
 }
 
 /// Attaches to a running authority; publishing state never mutates the world.
@@ -659,19 +754,53 @@ impl LanHost {
             .filter_map(|(id, g)| Some((id.0, g.seat?)))
             .collect()
     }
-    /// The latest actions the guest in `seat` sent, empty until it sends any.
+    fn seated(&mut self, seat: u8) -> Option<&mut Guest> {
+        self.guests.values_mut().find(|g| g.seat == Some(seat))
+    }
+    /// The actions the guest in `seat` held on the tick last applied, empty
+    /// until it sends any.
     pub fn input(&self, seat: u8) -> Option<&BTreeMap<String, ActionInput>> {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map(|g| &g.input)
+            .map(|g| &g.input.actions)
     }
-    /// Where a seat's guest last said its camera looks.
+    /// Where a seat's guest said its camera looked on the tick last applied.
     pub fn view(&self, seat: u8) -> Option<ViewInput> {
         self.guests
             .values()
             .find(|g| g.seat == Some(seat))
-            .map(|g| g.view)
+            .map(|g| g.input.view)
+    }
+    /// The guest tick `seat` last applied, which a snapshot reports back so
+    /// the guest can replay what came after.
+    pub fn input_tick(&self, seat: u8) -> u64 {
+        self.guests
+            .values()
+            .find(|g| g.seat == Some(seat))
+            .map_or(0, |g| g.applied)
+    }
+    /// Takes `seat`'s input for one host tick, oldest first: usually one
+    /// guest tick, none when the next hasn't come (the last one holds), and
+    /// one more while the guest is too far ahead.
+    pub fn step_input(&mut self, seat: u8) -> Vec<InputSample> {
+        let Some(g) = self.seated(seat) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut take = |g: &mut Guest| {
+            // A gap the history couldn't fill is skipped, not waited on.
+            if let Some((tick, sample)) = g.pending.pop_first() {
+                g.applied = tick;
+                g.input = sample.clone();
+                out.push(sample);
+            }
+        };
+        take(g);
+        if g.pending.len() > INPUT_JITTER {
+            take(g);
+        }
+        out
     }
     /// Sends every seated guest one tick's effects, opaque to this layer, in
     /// order on the reliable stream. A guest that can't keep up is dropped.
@@ -751,9 +880,9 @@ impl LanHost {
                             flight: None,
                             deadline: Instant::now() + TIMEOUT,
                             seat: None,
-                            input_seq: 0,
-                            input: BTreeMap::new(),
-                            view: ViewInput::default(),
+                            pending: BTreeMap::new(),
+                            applied: 0,
+                            input: InputSample::default(),
                         },
                     );
                     Ok(())
@@ -767,6 +896,7 @@ impl LanHost {
                     data,
                     fin: false,
                 } if !self.closing => self.receive(id, &data),
+                Event::Datagram(data) if !self.closing => self.receive_datagram(id, &data),
                 _ => Err("Unexpected guest traffic".into()),
             };
             if let Err(e) = result {
@@ -809,6 +939,15 @@ impl LanHost {
             self.drop_guest(id);
         }
     }
+    fn receive_datagram(&mut self, id: PeerId, data: &[u8]) -> Result<(), String> {
+        let g = self.guests.get_mut(&id).ok_or("Unknown guest")?;
+        let mut r = Reader(data);
+        if !g.admitted || r.byte()? != 5 {
+            return Err("Unexpected guest datagram".into());
+        }
+        take_input(g, read_input(&mut r)?);
+        Ok(())
+    }
     fn receive(&mut self, id: PeerId, data: &[u8]) -> Result<(), String> {
         let taken: Vec<u8> = self.guests.values().filter_map(|g| g.seat).collect();
         let g = self.guests.get_mut(&id).ok_or("Unknown guest")?;
@@ -847,16 +986,7 @@ impl LanHost {
                 4 if g.admitted => {
                     r.done()?;
                 }
-                5 if g.admitted => {
-                    let (seq, input, view) = read_input(&mut r)?;
-                    // Reordering can't happen on one stream; an old one is a replay.
-                    if seq <= g.input_seq {
-                        return Err("Stale input".into());
-                    }
-                    g.input_seq = seq;
-                    g.input = input;
-                    g.view = view;
-                }
+                5 if g.admitted => take_input(g, read_input(&mut r)?),
                 _ => return Err("Unexpected guest message".into()),
             }
             if g.flight.is_none() {
@@ -864,6 +994,22 @@ impl LanHost {
             }
         }
         Ok(())
+    }
+}
+
+/// Holds the ticks of an input frame a guest hasn't applied. Copies and
+/// old ticks are normal on datagrams and change nothing.
+fn take_input(g: &mut Guest, ticks: Vec<(u64, InputSample)>) {
+    if g.applied == 0
+        && let Some((newest, _)) = ticks.first()
+    {
+        // Start at the newest tick: older history is from before the seat.
+        g.applied = newest - 1;
+    }
+    for (tick, sample) in ticks {
+        if tick > g.applied && tick <= g.applied + INPUT_WINDOW {
+            g.pending.entry(tick).or_insert(sample);
+        }
     }
 }
 
@@ -876,8 +1022,8 @@ pub struct LanClient {
     seq: u64,
     heartbeat: Instant,
     seat: Option<u8>,
-    input_seq: u64,
-    sent_input: Option<(BTreeMap<String, ActionInput>, ViewInput, Instant)>,
+    /// The ticks of input sent last, oldest first.
+    history: std::collections::VecDeque<(u64, InputSample)>,
     effects: Vec<(u64, Vec<u8>)>,
 }
 impl LanClient {
@@ -899,8 +1045,7 @@ impl LanClient {
             seq: 0,
             heartbeat: Instant::now(),
             seat: None,
-            input_seq: 0,
-            sent_input: None,
+            history: std::collections::VecDeque::new(),
             effects: Vec::new(),
         })
     }
@@ -912,30 +1057,37 @@ impl LanClient {
     pub fn seat(&self) -> Option<u8> {
         self.seat
     }
-    /// Sends this guest's actions when they change, and at least every
-    /// quarter second so a lost-focus window can't leave a key held.
-    pub fn send_input(
-        &mut self,
-        input: &BTreeMap<String, ActionInput>,
-        view: ViewInput,
-    ) -> Result<(), String> {
+    /// Sends this guest's input for its fixed tick `tick`, with the ticks
+    /// before it, as a datagram (the stream when too large). Ticks rise by
+    /// one; a jump starts the history over.
+    pub fn send_input(&mut self, tick: u64, sample: InputSample) -> Result<(), String> {
         if self.seat.is_none() || !self.client.is_established() {
             return Ok(());
         }
-        if let Some((last, last_view, at)) = &self.sent_input
-            && last == input
-            && *last_view == view
-            && at.elapsed() < Duration::from_millis(250)
-        {
-            return Ok(());
+        if tick == 0 {
+            return Err("Input ticks start at 1".into());
         }
-        self.input_seq += 1;
-        let bytes = input_frame(self.input_seq, input, view)?;
-        self.client
-            .send_stream(STREAM, &bytes, false)
-            .map_err(|e| e.to_string())?;
-        self.sent_input = Some((input.clone(), view, Instant::now()));
-        Ok(())
+        write_sample(&mut Vec::new(), &sample)?;
+        if self
+            .history
+            .back()
+            .is_some_and(|(last, _)| *last + 1 != tick)
+        {
+            self.history.clear();
+        }
+        self.history.push_back((tick, sample));
+        while self.history.len() > INPUT_HISTORY {
+            self.history.pop_front();
+        }
+        let body = input_body(tick, self.history.make_contiguous())?;
+        match self.client.send_datagram(&body) {
+            Ok(_) => Ok(()),
+            Err(crate::NetError::DatagramTooLarge { .. }) => self
+                .client
+                .send_stream(STREAM, &framed(body)?, false)
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        }
     }
     pub fn state(&self) -> Option<&Snapshot> {
         (self.seq != 0).then_some(&self.state)
@@ -1046,6 +1198,56 @@ mod tests {
         assert_eq!(next, b);
         assert!(apply_state(&bytes[4..], 0, &baseline).is_err());
         assert_eq!(baseline, a);
+    }
+    #[test]
+    fn seat_states_ride_every_frame_and_bad_ones_are_refused() {
+        let mut a = sample();
+        a.seats.insert(
+            1,
+            SeatState {
+                input_tick: 41,
+                motor: vec![7; 12],
+            },
+        );
+        let bytes = state_frame(1, None, &a).unwrap();
+        let (_, got) = apply_state(&bytes[4..], 0, &Snapshot::default()).unwrap();
+        assert_eq!(got, a);
+        // A delta with no actor change still carries the seat's new tick.
+        let mut b = a.clone();
+        b.tick = 2;
+        b.seats.get_mut(&1).unwrap().input_tick = 42;
+        let delta = state_frame(2, Some((1, &a)), &b).unwrap();
+        let (_, next) = apply_state(&delta[4..], 1, &got).unwrap();
+        assert_eq!(next.seats[&1].input_tick, 42);
+        let mut bad = a.clone();
+        bad.seats.insert(0, SeatState::default());
+        assert!(state_frame(1, None, &bad).is_err());
+        let mut big = a.clone();
+        big.seats.get_mut(&1).unwrap().motor = vec![0; MAX_SEAT_MOTOR + 1];
+        assert!(state_frame(1, None, &big).is_err());
+    }
+    #[test]
+    fn input_history_round_trips_in_runs_and_refuses_bad_ones() {
+        let held = |h: bool| InputSample {
+            actions: BTreeMap::from([(
+                "Jump".to_string(),
+                ActionInput {
+                    held: h,
+                    ..Default::default()
+                },
+            )]),
+            view: ViewInput::default(),
+        };
+        let history: Vec<_> = (1..=10).map(|t| (t, held(t >= 8))).collect();
+        let body = input_body(10, &history).unwrap();
+        // Two runs: three held ticks, then five released.
+        assert_eq!(body[9], 2);
+        let got = read_input(&mut Reader(&body[1..])).unwrap();
+        let want: Vec<_> = (3..=10).rev().map(|t| (t, held(t >= 8))).collect();
+        assert_eq!(got, want);
+        // History reaching before tick 1 is refused.
+        let body = input_body(2, &history[..8]).unwrap();
+        assert!(read_input(&mut Reader(&body[1..])).is_err());
     }
     #[test]
     fn malformed_and_oversized_state_is_refused() {

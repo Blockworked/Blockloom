@@ -128,22 +128,38 @@ That stronger compatibility gate is required before executable guest gameplay.
 Discovery, packaged host menus, controllable guests,
 dedicated-server shipping and full gameplay replication remain planned.
 
-## Seats and input (schema 4)
+## Seats and input (schema 5)
 
 An admitted guest gets the lowest free player seat (1 to 16; seat 0 is the
 host's own player) in a seat frame before its first state. It then sends its
 own actions by base name (`Jump`, `Move`) and its view (camera yaw, and the
-body yaw a first-person camera turns, each optional) whenever they change and
-at least every 250 ms: at most 64 actions, names up to 64 bytes, finite values
-within 10000, and a rising sequence; anything else drops the guest. The host
-feeds a seat's actions in as that player's action copies (`Jump P2` for seat
-1), in place of the local pad, so a character motor or player camera set to
-that player follows the guest. A motor set to that player moves relative to
-the guest's camera and turns with the guest's first-person view
-(`server::SeatViews`), not the host's. An action the guest hasn't sent reads
-as released. `when player joins`/`when player leaves` fire on the host with
-the player number (2 and up), and `player count`/`player connected?` read the
-seats. Scripts don't see these events yet.
+body yaw a first-person camera turns, each optional) once a fixed tick,
+numbered by its own tick counter from 1 (`server::sample_tick`,
+`LanClient::send_input`). Each input frame repeats the 8 ticks before it,
+with runs of the same sample sent once, and goes as a datagram (on the
+stream when it doesn't fit one), so a lost packet costs nothing: at most 64
+actions, names up to 64 bytes, finite values within 10000, and no history
+before tick 1; anything else drops the guest. Copies and old ticks are
+ignored.
+
+The host keeps each seat's ticks that came ahead and applies one guest tick
+per host tick (`LanHost::step_input`): none when the next hasn't come (the
+last one holds), and one more while more than 4 wait, so a guest whose clock
+runs fast doesn't fall further behind. A gap the history couldn't fill is
+skipped. When two guest ticks land on one host tick their edges both count,
+so a one-tick tap still presses and lets go. Every snapshot names, for each
+seat, the guest tick last applied (`SeatState::input_tick`) and room for that
+player's motor state, which is what a guest needs to replay the ticks the
+host hasn't seen yet.
+
+The host feeds a seat's actions in as that player's action copies (`Jump P2`
+for seat 1), in place of the local pad, so a character motor or player
+camera set to that player follows the guest. A motor set to that player
+moves relative to the guest's camera and turns with the guest's first-person
+view (`server::SeatViews`), not the host's. An action the guest hasn't sent
+reads as released. `when player joins`/`when player leaves` fire on the host
+with the player number (2 and up), and `player count`/`player connected?`
+read the seats. Scripts don't see these events yet.
 
 ## Playing as a guest
 
@@ -168,7 +184,7 @@ effects already taken, or from another scene, is skipped. Not yet: actors made
 by `create actor` before the guest joined aren't rebuilt, and there is no
 prediction, so a guest feels the round trip.
 
-## Hosting and joining from a game (schema 4)
+## Hosting and joining from a game (schema 5)
 
 Blocks in the Players section (verbs, `blockloom-core/src/verbs.rs`) run a
 LAN game without the editor. `open game to LAN` binds this machine's LAN

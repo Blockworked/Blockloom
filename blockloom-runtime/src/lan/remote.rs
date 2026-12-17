@@ -2,10 +2,10 @@
 //! client, fed by the host's effects and snapshots, and sends its seat's
 //! actions back.
 
-use crate::server::{ActorPose, ClientInput, Roster, ServerLink, ServerTick};
+use crate::server::{ActorPose, ClientInput, Roster, SeatView, ServerLink, ServerTick};
 use bevy::prelude::*;
 use blockloom_net::ClientOptions;
-use blockloom_net::game::{ActionInput, Invite, LanClient, ViewInput};
+use blockloom_net::game::{ActionInput, InputSample, Invite, LanClient, ViewInput};
 use blockloom_protocol::EditorMessage;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -33,6 +33,8 @@ pub struct RemoteServer {
     seen: u64,
     /// The newest tick whose effects arrived.
     effects_tick: u64,
+    /// This world's fixed ticks of input sent, numbered from 1.
+    input_tick: u64,
 }
 
 impl RemoteServer {
@@ -50,7 +52,25 @@ impl RemoteServer {
             failed: None,
             seen: 0,
             effects_tick: 0,
+            input_tick: 0,
         })
+    }
+}
+
+impl RemoteServer {
+    /// The guest tick of this world's input the host had applied in the
+    /// newest snapshot, 0 before any.
+    pub fn acknowledged(&self) -> u64 {
+        let seat = self.client.seat().unwrap_or(0);
+        self.client
+            .state()
+            .and_then(|state| state.seats.get(&seat))
+            .map_or(0, |s| s.input_tick)
+    }
+
+    /// This world's newest tick of input sent.
+    pub fn input_tick(&self) -> u64 {
+        self.input_tick
     }
 }
 
@@ -173,16 +193,22 @@ impl ServerLink for RemoteServer {
         ticks
     }
 
-    fn send(&mut self, input: ClientInput) {
-        if self.failed.is_none()
-            && let Err(error) = self.client.send_input(
-                &own_actions(&input.sensors),
-                ViewInput {
-                    yaw: input.view.yaw,
-                    facing: input.view.facing.map(|(_, yaw)| yaw),
-                },
-            )
-        {
+    /// The host gets this world's input tick by tick, from `sample_tick`.
+    fn send(&mut self, _: ClientInput) {}
+
+    fn sample_tick(&mut self, sensors: &blockloom_core::sense::Sensors, view: &SeatView) {
+        if self.failed.is_some() || self.client.seat().is_none() {
+            return;
+        }
+        self.input_tick += 1;
+        let sample = InputSample {
+            actions: own_actions(sensors),
+            view: ViewInput {
+                yaw: view.yaw,
+                facing: view.facing.as_ref().map(|(_, yaw)| *yaw),
+            },
+        };
+        if let Err(error) = self.client.send_input(self.input_tick, sample) {
             self.failed = Some(error);
         }
     }
@@ -581,6 +607,29 @@ mod tests {
         }
         let (x, shown) = pose(&mut host);
         assert!(shown && x > start + 30.0, "the host saw it too: {x}");
+    }
+
+    /// A guest's input goes tick by tick, and the host's snapshots say
+    /// which of those ticks it had applied, a few behind the newest sent.
+    #[test]
+    fn the_host_reports_the_guest_tick_it_applied() {
+        use blockloom_core::scene::Mode;
+        use std::time::{Duration, Instant};
+
+        let project =
+            blockloom_core::physics::sample::build("lan-co-op", "Co-op", Mode::TwoD).unwrap();
+        let (mut host, mut remote) = host_with_lan(&project);
+        let end = Instant::now() + Duration::from_secs(30);
+        let sensors = blockloom_core::sense::Sensors::default();
+        while remote.acknowledged() < 30 {
+            remote.sample_tick(&sensors, &SeatView::default());
+            remote.ticks();
+            host.update();
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(Instant::now() < end, "no tick came back");
+        }
+        let behind = remote.input_tick() - remote.acknowledged();
+        assert!(behind < 20, "{behind} ticks behind");
     }
 
     /// Step 0 of study 092: frames from a key press to the first drawn
