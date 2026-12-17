@@ -296,9 +296,15 @@ state and studio info.
 
 Settings persist in `<data dir>/mcp-server.json`, disabled by default with
 edit access. While enabled the host listens on
-`<data dir>/mcp/<studio_id>.sock`; the bridge speaks newline JSON
-`hello`/`info`/`call`/`ping`, discovers all such sockets, sends each editor the
-client name and version and routes every tool call by `studio_id`.
+`<data dir>/mcp/<studio_id>.sock` on Linux and macOS. On Windows
+(`mcp/transport.rs`) it listens on an ephemeral 127.0.0.1 port instead and
+publishes `<data dir>/mcp/<studio_id>.port`, JSON with the port and a random
+per-listen token; a TCP connection's first line must be
+`{"op":"auth","token"}` or it is refused and closed.
+`BLOCKLOOM_MCP_TRANSPORT=tcp` selects the TCP path elsewhere, which is how
+`tests/mcp_tcp.rs` covers it from Linux. The bridge speaks newline JSON
+`hello`/`info`/`call`/`ping`, discovers every endpoint file, sends each editor
+the client name and version and routes every tool call by `studio_id`.
 `list_studios` runs in the bridge; `call_tool` checks the access level and runs
 every other tool in `blockloom-app/src/mcp/tools.rs` against the live
 `Backend`. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude

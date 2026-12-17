@@ -12,23 +12,15 @@ const PROTOCOL_DEFAULT: &str = "2025-06-18";
 
 /// Runs the MCP stdio loop until stdin closes.
 pub fn run() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        unix::run()
-    }
-    #[cfg(not(unix))]
-    {
-        Err("The Blockloom MCP bridge needs a local socket, which isn't available on this platform yet: run Blockloom on Linux or macOS.".into())
-    }
+    link::run()
 }
 
-#[cfg(unix)]
-mod unix {
+mod link {
     use super::{PROTOCOL_DEFAULT, Value, json};
+    use crate::mcp::transport::{self, Conn};
     use crate::mcp::{socket_dir, tools_json};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -37,15 +29,15 @@ mod unix {
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
     struct StudioLink {
-        reader: BufReader<UnixStream>,
-        writer: UnixStream,
+        reader: BufReader<Conn>,
+        writer: Conn,
         studio_id: String,
         info: Value,
     }
 
     impl StudioLink {
         fn connect(path: &Path, client_name: &str, client_version: &str) -> Result<Self, String> {
-            let writer = UnixStream::connect(path).map_err(|e| e.to_string())?;
+            let writer = transport::connect(path, INFO_TIMEOUT)?;
             let reader = BufReader::new(writer.try_clone().map_err(|e| e.to_string())?);
             let mut link = StudioLink {
                 reader,
@@ -140,17 +132,7 @@ mod unix {
         }
 
         fn socket_paths() -> Vec<PathBuf> {
-            let dir = socket_dir();
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return Vec::new();
-            };
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
-                .collect();
-            paths.sort();
-            paths
+            transport::discover(&socket_dir())
         }
 
         fn refresh_links(&mut self) {

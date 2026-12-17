@@ -3,7 +3,8 @@
 //! The editor is the authority: an opt-in host exposes one curated tool set
 //! for creators, tracks connected clients and enforces an access level. AI
 //! clients launch the small `blockloom-mcp` stdio bridge, which discovers
-//! running editors over local sockets and routes every call by `studio_id`.
+//! running editors over local sockets (a token-guarded loopback port on
+//! Windows) and routes every call by `studio_id`.
 //! Tools are explicit and local. Publishing, account changes, builds, plugin
 //! installs and destructive project commands are not on the surface.
 
@@ -12,6 +13,7 @@ mod host;
 mod quick;
 mod skills;
 mod tools;
+pub mod transport;
 
 pub use host::Host;
 pub use quick::{
@@ -22,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
-/// Where the stdio bridge drops its per-editor sockets.
+/// Where editors publish their endpoints: sockets or `.port` files.
 pub fn socket_dir() -> PathBuf {
     blockloom_core::project::data_dir().join("mcp")
 }

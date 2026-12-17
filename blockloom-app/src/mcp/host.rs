@@ -1,9 +1,11 @@
-//! The editor side of the built-in MCP server: one opt-in local socket per
-//! editor process, connected-client tracking and the settings/status actions
-//! the AI dialog drives.
+//! The editor side of the built-in MCP server: one opt-in local endpoint per
+//! editor process (a Unix socket, or a token-guarded loopback port),
+//! connected-client tracking and the settings/status actions the AI dialog
+//! drives.
 
 use super::quick;
 use super::tools;
+use super::transport::{self, Conn, Kind};
 use super::{Access, Settings, call_tool, settings_path, socket_dir};
 use crate::Backend;
 use serde_json::{Value, json};
@@ -27,7 +29,11 @@ struct Inner {
     clients: Mutex<BTreeMap<u64, ClientEntry>>,
     next_client: AtomicU64,
     studio_id: String,
-    socket: PathBuf,
+    /// The discovery file: the socket itself, or the `.port` file.
+    endpoint: PathBuf,
+    kind: Kind,
+    /// The TCP token while listening over TCP.
+    token: Mutex<Option<String>>,
 }
 
 impl Inner {
@@ -53,31 +59,37 @@ pub struct Host {
     listener: Option<Listener>,
 }
 
-#[cfg(unix)]
 struct Listener {
     stop: Arc<std::sync::atomic::AtomicBool>,
     handle: std::thread::JoinHandle<()>,
+    /// Connecting here unblocks the accept loop so it sees `stop`.
+    wake: Wake,
 }
 
-#[cfg(unix)]
-fn cleanup_stale(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("sock") {
-            continue;
-        }
-        if std::os::unix::net::UnixStream::connect(&path).is_err() {
-            let _ = std::fs::remove_file(&path);
+enum Wake {
+    #[cfg(unix)]
+    Unix(PathBuf),
+    Tcp(u16),
+}
+
+impl Wake {
+    fn poke(&self) {
+        match self {
+            #[cfg(unix)]
+            Wake::Unix(path) => {
+                let _ = std::os::unix::net::UnixStream::connect(path);
+            }
+            Wake::Tcp(port) => {
+                let _ = std::net::TcpStream::connect_timeout(
+                    &(std::net::Ipv4Addr::LOCALHOST, *port).into(),
+                    std::time::Duration::from_secs(1),
+                );
+            }
         }
     }
 }
 
-#[cfg(unix)]
-fn spawn_listener(inner: Arc<Inner>) -> Result<Listener, String> {
-    use std::os::unix::net::UnixListener;
+fn prepare_dir() -> Result<PathBuf, String> {
     let dir = socket_dir();
     std::fs::create_dir_all(&dir).map_err(|error| {
         format!(
@@ -85,62 +97,160 @@ fn spawn_listener(inner: Arc<Inner>) -> Result<Listener, String> {
             dir.display()
         )
     })?;
-    cleanup_stale(&dir);
-    let path = inner.socket.clone();
-    let _ = std::fs::remove_file(&path);
+    transport::cleanup_stale(&dir);
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    let listener = UnixListener::bind(&path).map_err(|error| {
-        format!(
-            "Couldn't listen for MCP clients on {}: {error}",
-            path.display()
-        )
-    })?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    Ok(dir)
+}
+
+/// Runs `accept` until `stop` is set, handing each connection its own thread.
+fn accept_loop(
+    inner: Arc<Inner>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    mut accept: impl FnMut() -> std::io::Result<Conn>,
+) {
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match accept() {
+            Ok(conn) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let inner = inner.clone();
+                let id = inner.next_client.fetch_add(1, Ordering::SeqCst);
+                let _ = std::thread::Builder::new()
+                    .name("blockloom-mcp-client".into())
+                    .spawn(move || serve_conn(inner, conn, id));
+            }
+            Err(_) if stop.load(Ordering::SeqCst) => break,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
     }
+}
+
+fn spawn_listener(inner: Arc<Inner>) -> Result<Listener, String> {
+    prepare_dir()?;
+    let path = inner.endpoint.clone();
+    let _ = std::fs::remove_file(&path);
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread_stop = stop.clone();
     let thread_path = path.clone();
+    let (wake, run): (Wake, Box<dyn FnOnce() + Send>) = match inner.kind {
+        #[cfg(unix)]
+        Kind::Unix => {
+            let listener = std::os::unix::net::UnixListener::bind(&path).map_err(|error| {
+                format!(
+                    "Couldn't listen for MCP clients on {}: {error}",
+                    path.display()
+                )
+            })?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            let inner = inner.clone();
+            (
+                Wake::Unix(path.clone()),
+                Box::new(move || {
+                    accept_loop(inner, thread_stop, || {
+                        listener.accept().map(|(stream, _)| Conn::Unix(stream))
+                    });
+                    drop(listener);
+                    let _ = std::fs::remove_file(&thread_path);
+                }),
+            )
+        }
+        Kind::Tcp => {
+            let listener = transport::bind_loopback()?;
+            let port = listener
+                .local_addr()
+                .map_err(|error| format!("Couldn't read the MCP port: {error}"))?
+                .port();
+            let token = transport::new_token();
+            transport::PortFile {
+                port,
+                token: token.clone(),
+            }
+            .write(&path, &inner.studio_id)?;
+            if let Ok(mut slot) = inner.token.lock() {
+                *slot = Some(token);
+            }
+            let inner = inner.clone();
+            (
+                Wake::Tcp(port),
+                Box::new(move || {
+                    accept_loop(inner, thread_stop, || {
+                        listener.accept().map(|(stream, _)| {
+                            let _ = stream.set_nodelay(true);
+                            Conn::Tcp(stream)
+                        })
+                    });
+                    drop(listener);
+                    let _ = std::fs::remove_file(&thread_path);
+                }),
+            )
+        }
+    };
     let handle = std::thread::Builder::new()
         .name("blockloom-mcp-server".into())
-        .spawn(move || {
-            loop {
-                if thread_stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        if thread_stop.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let inner = inner.clone();
-                        let id = inner.next_client.fetch_add(1, Ordering::SeqCst);
-                        let _ = std::thread::Builder::new()
-                            .name("blockloom-mcp-client".into())
-                            .spawn(move || serve_conn(inner, stream, id));
-                    }
-                    Err(_) if thread_stop.load(Ordering::SeqCst) => break,
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                }
-            }
-            drop(listener);
-            let _ = std::fs::remove_file(&thread_path);
-        })
-        .map_err(|error| format!("Couldn't start the MCP server thread: {error}"))?;
-    Ok(Listener { stop, handle })
+        .spawn(run)
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&path);
+            format!("Couldn't start the MCP server thread: {error}")
+        })?;
+    Ok(Listener { stop, handle, wake })
 }
 
-#[cfg(unix)]
-fn serve_conn(inner: Arc<Inner>, stream: std::os::unix::net::UnixStream, conn_id: u64) {
+/// A TCP connection's first frame must carry this editor's token; anything
+/// else is answered once and closed.
+fn authenticate(inner: &Inner, reader: &mut impl BufRead, writer: &mut impl Write) -> bool {
+    let expected = inner.token.lock().ok().and_then(|token| token.clone());
+    let frame = match read_frame(reader) {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    let given = serde_json::from_str::<Value>(&frame)
+        .ok()
+        .and_then(|request| {
+            (request.get("op").and_then(Value::as_str) == Some("auth"))
+                .then(|| {
+                    request
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .flatten()
+        });
+    let ok = matches!((&expected, &given), (Some(expected), Some(given)) if transport::token_matches(expected, given));
+    let reply = if ok {
+        json!({"ok": true})
+    } else {
+        json!({"ok": false, "error": "MCP token refused: restart blockloom-mcp so it reads the editor's current port file."})
+    };
+    let _ = write_line(writer, &reply);
+    ok
+}
+
+fn serve_conn(inner: Arc<Inner>, stream: Conn, conn_id: u64) {
     let Ok(reader_stream) = stream.try_clone() else {
         return;
     };
+    let tcp = matches!(stream, Conn::Tcp(_));
     let mut reader = BufReader::new(reader_stream);
     let mut writer = stream;
+    if tcp {
+        // A peer that never speaks must not hold a thread forever.
+        let _ = writer.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+        if !authenticate(&inner, &mut reader, &mut writer) {
+            return;
+        }
+        let _ = writer.set_read_timeout(None);
+    }
     let mut registered = false;
     loop {
         let frame = match read_frame(&mut reader) {
@@ -293,14 +403,6 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Option<String>, String> {
         .map_err(|_| "MCP request isn't UTF-8 text.".to_string())
 }
 
-#[cfg(not(unix))]
-struct Listener;
-
-#[cfg(not(unix))]
-fn spawn_listener(_inner: Arc<Inner>) -> Result<Listener, String> {
-    Err("The MCP server needs a local socket, which isn't available on this platform yet: run Blockloom on Linux or macOS.".into())
-}
-
 impl Host {
     /// Starts the editor's MCP host with its saved settings. Disabled settings
     /// leave no socket behind.
@@ -311,14 +413,17 @@ impl Host {
             .lock()
             .map(|state| super::studio_id_for(&state))
             .unwrap_or_else(|_| format!("bloom-{:08x}", std::process::id()));
-        let socket = socket_dir().join(format!("{studio_id}.sock"));
+        let kind = transport::kind();
+        let endpoint = transport::endpoint_path(&socket_dir(), &studio_id, kind);
         let inner = Arc::new(Inner {
             backend,
             settings: Mutex::new(settings.clone()),
             clients: Mutex::new(BTreeMap::new()),
             next_client: AtomicU64::new(1),
             studio_id,
-            socket,
+            endpoint,
+            kind,
+            token: Mutex::new(None),
         });
         let mut host = Host {
             inner,
@@ -349,16 +454,14 @@ impl Host {
     }
 
     fn stop_listener(&mut self) {
-        #[cfg(unix)]
         if let Some(listener) = self.listener.take() {
             listener.stop.store(true, Ordering::SeqCst);
-            let _ = std::os::unix::net::UnixStream::connect(&self.inner.socket);
+            listener.wake.poke();
             let _ = listener.handle.join();
-            let _ = std::fs::remove_file(&self.inner.socket);
-        }
-        #[cfg(not(unix))]
-        {
-            self.listener = None;
+            let _ = std::fs::remove_file(&self.inner.endpoint);
+            if let Ok(mut token) = self.inner.token.lock() {
+                *token = None;
+            }
         }
     }
 
@@ -397,7 +500,12 @@ impl Host {
             "access_label": settings.access.label(),
             "studio": studio,
             "studio_id": self.inner.studio_id,
-            "socket": self.inner.socket.to_string_lossy(),
+            "socket": self.inner.endpoint.to_string_lossy(),
+            "transport": match self.inner.kind {
+                #[cfg(unix)]
+                Kind::Unix => "unix",
+                Kind::Tcp => "tcp",
+            },
             "clients": clients,
             "bridge": bridge.to_string_lossy(),
             "bridge_found": bridge.is_file(),
