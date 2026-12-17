@@ -41,6 +41,9 @@ that differs from the starter is named by its path in the preflight error.
 It also keeps 3D `Material` and point or spot `Light` components with the
 dials Loom's `validateSurface` accepts, up to 8 lights and one camera per
 scene, and names any other setting that differs from the native default.
+`Parent` links within a scene export too. The browser player's
+`blockloom-gpui/web/src/parents.rs` carries each child with its parent every
+tick, and a block's move to the child becomes its new offset.
 
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to

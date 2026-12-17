@@ -174,6 +174,7 @@ fn loom_worker_and_preview() {
         web_copy(&snapshot, None).unwrap(),
         web_copy(&starter(), None).unwrap(),
         web_copy(&lit(), None).unwrap(),
+        web_copy(&lantern(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
@@ -476,4 +477,47 @@ fn names_material_and_light_settings_loom_cannot_play() {
             .unwrap_err()
             .contains("unsupported components Light")
     );
+}
+
+fn lantern() -> Project {
+    use blockloom_core::components::LightSpec;
+    use blockloom_core::project::Actor;
+    let mut p = Project::starter("Lantern", Mode::ThreeD);
+    let player = p.actors[0].id.clone();
+    let mut lamp = Actor::blank("Lantern", Mode::ThreeD);
+    lamp.components.insert(ActorComponent::Light {
+        light: LightSpec::default(),
+    });
+    lamp.components.insert(ActorComponent::Parent {
+        parent: player,
+        offset: Some([0., 1., 0.]),
+    });
+    p.actors.push(lamp);
+    p
+}
+
+#[test]
+fn keeps_parents_and_refuses_loops() {
+    let p = lantern();
+    let out = web_copy(&p, None).unwrap();
+    let parent = out["actors"][2]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "Parent")
+        .unwrap();
+    assert_eq!(parent["parent"], p.actors[0].id.as_str());
+    assert_eq!(parent["offset"], serde_json::json!([0.0, 1.0, 0.0]));
+
+    let mut lost = lantern();
+    lost.actors[2].components.set_parent("nobody");
+    assert!(
+        web_copy(&lost, None)
+            .unwrap_err()
+            .contains("Missing parent nobody")
+    );
+    let mut circle = lantern();
+    let lamp = circle.actors[2].id.clone();
+    circle.actors[0].components.set_parent(&lamp);
+    assert!(web_copy(&circle, None).unwrap_err().contains("Parent loop"));
 }

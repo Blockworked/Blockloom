@@ -161,6 +161,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             if let Err(reason) = web_physics(data, &material, three, &preset) {
                 errors.push(format!("{at}: {reason}"));
             }
+            if let Err(reason) = web_parent(scene, actor) {
+                errors.push(format!("{at}: {reason}"));
+            }
             let unsupported: Vec<_> = data["components"]
                 .as_array()
                 .unwrap()
@@ -189,6 +192,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "Conveyor"
                                 | "Hazard"
                                 | "Animation"
+                                | "Parent"
                         )
                 })
                 .collect();
@@ -588,7 +592,7 @@ fn convert_actor(
             | "CharacterController"
             | "CharacterMotor"
                 if three => {}
-            "Render" | "Animation" | "Conveyor" => {}
+            "Render" | "Animation" | "Conveyor" | "Parent" => {}
             "Body" => {
                 let p = &part["physics"];
                 if p["body"] == "None"
@@ -769,6 +773,37 @@ fn convert_actor(
         }
     }
     Ok(())
+}
+
+/// Checks a `Parent` the browser player can follow: another actor in this scene, with no loop.
+fn web_parent(
+    scene: &blockloom_core::project::Scene,
+    actor: &blockloom_core::project::Actor,
+) -> Result<(), String> {
+    let Some(mut up) = actor.parent() else {
+        return Ok(());
+    };
+    if actor
+        .parent_offset()
+        .is_some_and(|o| o.iter().any(|n| !(n.abs() <= 1e6)))
+    {
+        return Err("Invalid parent offset: keep it within ±1000000".into());
+    }
+    for _ in 0..=scene.actors.len() {
+        if up == actor.id {
+            return Err("Parent loop: hang the actor off one that isn't under it".into());
+        }
+        let Some(parent) = scene.actors.iter().find(|a| a.id == up) else {
+            return Err(format!(
+                "Missing parent {up}: choose an actor in this scene"
+            ));
+        };
+        match parent.parent() {
+            Some(next) => up = next,
+            None => return Ok(()),
+        }
+    }
+    Err("Parent loop: hang the actor off one that isn't under it".into())
 }
 
 /// Keeps a Material that Loom's `validateSurface` plays: its dials, normal map and built-in effect.

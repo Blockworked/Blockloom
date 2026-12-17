@@ -89,6 +89,8 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       both Title torches and the Title fire pit.
 - [ ] Resolve `Parent` transforms so the Scene 1 Player Lantern's `Light`
       follows the player with its authored offset.
+      Exporter, Loom and the browser player follow `Parent` links. Still to
+      do: check the Scene 1 lantern.
 - [ ] Run `Script` components in a browser sandbox for GameDirector,
       TitleDirector and both RoyalUI actors. Verify scripts and emitters
       together on Arena's Player, Grunt, Mage, Brute, Boss, FartBomb,

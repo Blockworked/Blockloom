@@ -23,6 +23,16 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       const step = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)));
       const position = (a) => a.components.find(c => c.component === "Place").placement.position;
       let frame = step();
+      const lamp = frame.find(a => a.name === "Lantern");
+      if (lamp) {
+        const start = position(lamp)[1];
+        for (let i = 0; i < 60; i++) frame = step();
+        const [x, y, z] = position(frame[0]);
+        const [a, b, c] = position(frame.find(a => a.name === "Lantern"));
+        assert.ok(b < start, "the lantern falls with its parent");
+        assert.ok(Math.abs(Math.hypot(a - x, b - y, c - z) - 1) < 1e-3, "the lantern keeps its offset");
+        continue;
+      }
       if (!frame.some(a => a.name === "Boulder")) continue;
       assert.equal(frame[0].lookTarget, frame[2].id);
       for (let i = 0; i < 120; i++) frame = step();

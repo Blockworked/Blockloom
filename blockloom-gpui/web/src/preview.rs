@@ -24,6 +24,8 @@ mod director;
 mod flat;
 #[path = "native.rs"]
 mod native;
+#[path = "parents.rs"]
+mod parents;
 #[path = "physics.rs"]
 mod physics;
 #[path = "ragdoll.rs"]
@@ -131,6 +133,7 @@ pub struct Preview {
     controllers: blockloom_core::physics::controller::ControllerState,
     rigs: skeleton::Rigs,
     motion: HashMap<String, Motion>,
+    parents: parents::Links,
     input: LiveInput,
     touches: Vec<TouchSense>,
     touch_started: bool,
@@ -148,7 +151,7 @@ impl Preview {
         if project.len() > crate::backend::DOCUMENT_BYTES {
             return Err(TOO_BUSY.into());
         }
-        let project: Project = serde_json::from_str(project)
+        let mut project: Project = serde_json::from_str(project)
             .map_err(|_| JsValue::from_str("Invalid preview project: reopen the draft"))?;
         if !(1..=16).contains(&project.scenes.len())
             || project.scenes.iter().any(|s| {
@@ -179,6 +182,7 @@ impl Preview {
         vm.fire(Event::Started);
         vm.fire(Event::SceneStarted);
         let rigs = skeleton::load(&project)?;
+        let parents = parents::Links::new(&mut project);
         let motion = Motion::for_scene(&project, &rigs);
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
@@ -196,6 +200,7 @@ impl Preview {
             project,
             vm,
             motion,
+            parents,
             rigs,
             input: LiveInput::default(),
             touches: Vec::new(),
@@ -583,7 +588,8 @@ impl Preview {
                 ActorSense {
                     name: a.name.clone(),
                     position: p.position,
-                    local_position: p.position,
+                    local_position: self.parents.local(&a.id).unwrap_or(p.position),
+                    parent: a.parent().unwrap_or_default().to_owned(),
                     rotation: p.rotation,
                     scale: p.scale,
                     velocity: state.velocity,
@@ -649,6 +655,7 @@ impl Preview {
         if dt > 0. && !self.vm.is_paused() {
             self.advance(dt as f32);
         }
+        self.parents.follow(&mut self.project);
         Ok(())
     }
 
@@ -672,6 +679,7 @@ impl Preview {
         self.director = director::Clock::new(&self.project.world);
         self.vm.load_scene(&self.project);
         self.audio.reset(&self.project);
+        self.parents = parents::Links::new(&mut self.project);
         self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
@@ -814,6 +822,10 @@ impl Preview {
             }
             SetTimeScale { scale } => {
                 self.speed = f64::from(scale.clamp(0., 4.));
+                return;
+            }
+            SetParent { actor, parent } => {
+                self.parents.set(&mut self.project, actor, parent);
                 return;
             }
             _ => return,
