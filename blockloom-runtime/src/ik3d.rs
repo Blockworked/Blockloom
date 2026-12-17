@@ -77,6 +77,8 @@ pub struct IkBones {
     look_weight: f32,
     /// Where each foot is held, when `spec.plant` isn't Follow.
     planter: FootPlanter,
+    /// The fixed clock when the planter last ticked.
+    ticked_at: Option<std::time::Duration>,
 }
 
 /// How long a fix takes to ease in or out, in seconds.
@@ -85,6 +87,9 @@ const EASE: f32 = 0.15;
 /// How far above its sole height an animated ankle may be and still count
 /// as down, in metres.
 const STANCE_LIFT: f32 = 0.05;
+
+/// The most simulation ticks a planter catches up in one frame.
+const CATCH_UP: u32 = 8;
 
 /// The world deltas that bend a two-bone chain `a`-`b`-`c` (hip, knee,
 /// ankle) to put `c` on `target`, keeping the knee bending the way it does:
@@ -258,6 +263,7 @@ fn find_bones(
         head: named(&spec.head),
         look_weight: 0.0,
         planter: FootPlanter::new(spec.feet.len()),
+        ticked_at: None,
     }
 }
 
@@ -266,6 +272,7 @@ fn find_bones(
 pub fn solve_ik(
     mut commands: Commands,
     time: Res<Time>,
+    fixed: Option<Res<Time<Fixed>>>,
     engine: NonSend<Engine>,
     actors: Query<
         (
@@ -354,6 +361,7 @@ pub fn solve_ik(
             // Getting up from a ragdoll: nothing held from before it fell,
             // and nothing planted until the animation has the body again.
             bones.planter.reset();
+            bones.ticked_at = None;
             bones.leg_weights.fill(0.0);
             ankles.clone()
         } else if bones.spec.plant == PlantMode::Follow {
@@ -402,15 +410,47 @@ pub fn solve_ik(
             let grounded = !motor::has_reading(&id.0, "grounded")
                 || motor::read_number(&id.0, "grounded") > 0.5;
             let supports = |support: u64| Entity::try_from_bits(support).and_then(frame);
-            let out = bones.planter.tick(
-                &settings,
-                dt,
-                to_plant(body.translation),
-                to_plant(up),
-                grounded,
-                &inputs,
-                &supports,
-            );
+            // Contacts advance once per simulation tick, so how often the
+            // frame is drawn changes nothing; between ticks a held foot
+            // still follows its support as it is now.
+            let (ticks, step) = match fixed.as_deref() {
+                Some(fixed) => {
+                    let now = fixed.elapsed();
+                    let step = fixed.timestep();
+                    let ticks = match bones.ticked_at.replace(now) {
+                        Some(last) => match now.checked_sub(last) {
+                            Some(gone) => {
+                                (gone.as_secs_f64() / step.as_secs_f64().max(1e-9)).round() as u32
+                            }
+                            None => {
+                                // The clock went back: a new run.
+                                bones.planter.reset();
+                                1
+                            }
+                        },
+                        None => 1,
+                    };
+                    (ticks, step.as_secs_f32())
+                }
+                None => (1, dt),
+            };
+            let out = if ticks == 0 {
+                bones.planter.pose(&inputs, &supports)
+            } else {
+                let mut out = Vec::new();
+                for _ in 0..ticks.min(CATCH_UP) {
+                    out = bones.planter.tick(
+                        &settings,
+                        step,
+                        to_plant(body.translation),
+                        to_plant(up),
+                        grounded,
+                        &inputs,
+                        &supports,
+                    );
+                }
+                out
+            };
             for (weight, foot) in bones.leg_weights.iter_mut().zip(&out) {
                 *weight = foot.weight;
             }
@@ -699,6 +739,14 @@ mod tests {
     fn locked_leg(
         drive: impl Fn(u32, [Entity; 3], &mut Query<&mut Transform>) + Send + Sync + 'static,
     ) -> (App, Vec<Entity>, Entity, Entity) {
+        locked_leg_at(0.05, drive)
+    }
+
+    /// `locked_leg`, drawn every `step` seconds.
+    fn locked_leg_at(
+        step: f32,
+        drive: impl Fn(u32, [Entity; 3], &mut Query<&mut Transform>) + Send + Sync + 'static,
+    ) -> (App, Vec<Entity>, Entity, Entity) {
         use crate::engine::InsertEngine;
         use blockloom_core::animation::AnimationSpec;
         use blockloom_core::components::ActorComponent;
@@ -735,7 +783,7 @@ mod tests {
         app.init_asset::<Mesh>();
         app.add_plugins(rp::RapierPhysicsPlugin::<()>::default());
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_secs_f32(0.05),
+            std::time::Duration::from_secs_f32(step),
         ));
         // A platform whose top is at y = 0.
         let platform = app
@@ -910,5 +958,66 @@ mod tests {
             (fresh.x - animated(10)).abs() < 0.01,
             "where it stands: {fresh}"
         );
+    }
+
+    #[test]
+    fn contacts_hold_and_let_go_the_same_at_30_60_and_120_fps() {
+        // The platform carries the hero at 0.4 m/s and the clip slides the
+        // foot a further 0.1 m/s, whatever the frame rate. Returns how far
+        // the held foot drifted over the platform and when it let go.
+        let run = |fps: f32| {
+            let step = 1.0 / fps;
+            let (mut app, bones, _, platform) = locked_leg_at(
+                step,
+                move |frame, [platform, hero, foot], t: &mut Query<&mut Transform>| {
+                    let time = frame as f32 * step;
+                    t.get_mut(platform).unwrap().translation.x = 0.4 * time;
+                    t.get_mut(hero).unwrap().translation.x = 0.4 * time;
+                    t.get_mut(foot).unwrap().translation.x += 0.1 * time;
+                },
+            );
+            let on_platform = |app: &mut App| {
+                let ankle = world_of(app, bones[3]).translation;
+                ankle.x
+                    - app
+                        .world()
+                        .get::<Transform>(platform)
+                        .unwrap()
+                        .translation
+                        .x
+            };
+            let frames = |seconds: f32| (seconds * fps).round() as u32;
+            for _ in 0..frames(0.2) {
+                app.update();
+            }
+            let held = on_platform(&mut app);
+            let mut drift: f32 = 0.0;
+            let mut let_go = None;
+            for frame in frames(0.2)..frames(2.0) {
+                app.update();
+                let off = (on_platform(&mut app) - held).abs();
+                if off > 0.005 {
+                    let_go.get_or_insert(frame as f32 / fps);
+                } else if let_go.is_none() {
+                    drift = drift.max(off);
+                }
+            }
+            (
+                drift,
+                let_go.expect("let go once it slipped past the limit"),
+            )
+        };
+        let rates: Vec<_> = [30.0, 60.0, 120.0].into_iter().map(run).collect();
+        for (fps, (drift, _)) in [30, 60, 120].iter().zip(&rates) {
+            assert!(*drift < 0.002, "drifted {drift} m at {fps} fps");
+        }
+        // It lets go after the same slip, within a frame at the slowest rate.
+        let (_, first) = rates[0];
+        for (fps, (_, let_go)) in [30, 60, 120].iter().zip(&rates) {
+            assert!(
+                (let_go - first).abs() <= 1.5 / 30.0,
+                "let go at {let_go} s at {fps} fps, {first} s at 30 fps"
+            );
+        }
     }
 }

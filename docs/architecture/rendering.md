@@ -326,8 +326,12 @@ more than a metre in a frame, or the animated foot strays past `max_slip`
 While the actor is getting up from a ragdoll the planter is cleared and the
 feet follow the animation, so nothing held from before the fall pulls a leg,
 and they plant afresh once it is up. The planter does its own easing. The sample's third person character
-uses `Locked`. The planter still advances once per render frame here, not on
-the fixed tick. The
+uses `Locked`. The planter advances once per fixed simulation tick: each frame
+counts the ticks run since it last advanced, catching up at most eight. A frame
+drawn between ticks only poses the feet with `FootPlanter::pose`, so a held foot
+still follows its support as it moves but nothing it remembers changes, and the
+contacts come out the same at 30, 60 and 120 fps. Without a fixed clock it
+advances once a frame. The
 `look_at`, `look_at_point` and `stop_looking` verbs set
 `ik3d::LookTarget` on the tick. The head then turns from the body's facing
 (-Z) toward the target, at most `look_limit`, without needing to know the

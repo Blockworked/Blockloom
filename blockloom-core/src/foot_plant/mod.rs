@@ -254,6 +254,41 @@ impl FootPlanter {
     }
 }
 
+impl FootPlanter {
+    /// Where each foot goes between ticks, advancing nothing: a held foot
+    /// follows its support as it is now, and the rest keep the weight and
+    /// goal the last tick left them. Drawing the same tick twice leaves the
+    /// next tick unchanged.
+    pub fn pose(
+        &self,
+        inputs: &[FootInput],
+        supports: &dyn Fn(u64) -> Option<Affine3A>,
+    ) -> Vec<FootOutput> {
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(i, input)| {
+                let Some(foot) = self.feet.get(i) else {
+                    return FootOutput {
+                        target: input.animated,
+                        weight: 0.0,
+                        planted: false,
+                    };
+                };
+                let held = foot.plant.and_then(|plant| {
+                    supports(plant.support).map(|t| t.transform_point3(plant.local))
+                });
+                let goal = held.or(foot.goal);
+                FootOutput {
+                    target: goal.map_or(input.animated, |g| input.animated.lerp(g, foot.weight)),
+                    weight: if goal.is_some() { foot.weight } else { 0.0 },
+                    planted: held.is_some(),
+                }
+            })
+            .collect()
+    }
+}
+
 /// The share of blended clips that have a foot down, given each clip's
 /// weight and stance band at the shared phase.
 pub fn stance_vote(phase: f32, clips: &[(f32, StanceBand)]) -> f32 {
@@ -323,6 +358,78 @@ mod tests {
             }
         }
         assert_eq!(planter.take_releases(), vec![(0, Release::Lifted)]);
+    }
+
+    #[test]
+    fn drawing_between_ticks_follows_the_support_and_changes_nothing() {
+        let settings = PlantSettings::default();
+        let mut planter = FootPlanter::new(1);
+        let lift = std::cell::Cell::new(0.0f32);
+        let supports =
+            |id: u64| (id == 7).then(|| Affine3A::from_translation(Vec3::X * lift.get()));
+        let input = FootInput {
+            animated: Vec3::new(0.0, 0.05, 0.0),
+            in_stance: true,
+            ground: Some(GroundHit {
+                point: Vec3::ZERO,
+                normal: Vec3::Y,
+                support: Support {
+                    id: 7,
+                    transform: Affine3A::IDENTITY,
+                },
+            }),
+        };
+        let mut twin = planter.clone();
+        let first = planter.tick(
+            &settings,
+            0.016,
+            Vec3::ZERO,
+            Vec3::Y,
+            true,
+            &[input],
+            &supports,
+        );
+        twin.tick(
+            &settings,
+            0.016,
+            Vec3::ZERO,
+            Vec3::Y,
+            true,
+            &[input],
+            &supports,
+        );
+        // The support moves between ticks; drawn frames see it at once.
+        lift.set(0.03);
+        for _ in 0..3 {
+            let drawn = planter.pose(&[input], &supports);
+            assert!(drawn[0].planted);
+            assert!((drawn[0].target - (first[0].target + Vec3::X * 0.03)).length() < 1e-6);
+        }
+        // However many frames were drawn, the next tick matches a planter
+        // that drew none.
+        let next = planter.tick(
+            &settings,
+            0.016,
+            Vec3::ZERO,
+            Vec3::Y,
+            true,
+            &[input],
+            &supports,
+        );
+        let other = twin.tick(
+            &settings,
+            0.016,
+            Vec3::ZERO,
+            Vec3::Y,
+            true,
+            &[input],
+            &supports,
+        );
+        assert_eq!(next, other);
+        // A planter with no feet yet draws the animation.
+        let fresh = FootPlanter::default().pose(&[input], &supports);
+        assert_eq!(fresh[0].target, input.animated);
+        assert_eq!(fresh[0].weight, 0.0);
     }
 
     #[test]
