@@ -223,7 +223,8 @@ and installs only the bridge beside the editor.
   screens out with the same Taffy and Parley the player uses, so the
   designer, the player and Loom can share one layout. `src/tree.rs` is the
   running screen model (the pure half of `UiManager`), `src/paint.rs` the
-  theme palette, `src/bind.rs` the dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
+  theme palette, `src/input.rs` the hit test, pointer, D-pad and
+  activation rules, `src/bind.rs` the dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
   the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No

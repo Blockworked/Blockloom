@@ -246,4 +246,10 @@ lays out, then settles again with the laid-out heights until nothing moves.
 core from the document alone, and
 `ui_parity::the_core_screen_model_holds_what_the_player_holds` wants every
 widget, paint, value and visibility equal to the player's after its systems
-run. `tests/gates.rs` holds the Phase 5 gate screens against the core.
+run. `tests/gates.rs` holds the Phase 5 gate screens against the core. `input.rs`
+is the input rules: `Screen::hit` (the `UiManager::hit` walk), `pointer`
+(hover, press, release, drag, slider drags, the tooltip), `navigate` (the
+D-pad's spatial score from `ui_systems::navigation`), `activate` and
+`focus_order`, each answering a `Fired` list the engine turns into events.
+`ui_parity::the_core_hits_what_the_player_hits` probes a 48x36 grid on every
+fixture with the player's own boxes.

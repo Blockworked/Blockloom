@@ -575,3 +575,47 @@ fn the_core_palette_matches_the_players() {
         }
     }
 }
+
+#[test]
+fn the_core_hits_what_the_player_hits() {
+    let mut checked = 0;
+    for (name, document) in fixtures() {
+        let setup = setups()[0];
+        let (manager, seen) = player(&document, setup);
+        let mut screen = screen_model(&document, setup);
+        screen.lay_out(
+            blockloom_ui::Viewport {
+                physical: setup.physical(),
+                scale_factor: setup.scale_factor,
+            },
+            [0.; 4],
+        );
+        // The same boxes for both, so only the rules are compared.
+        let rects: std::collections::HashMap<String, [f32; 4]> = seen
+            .iter()
+            .filter(|s| s.rect[2] > 0. && s.rect[3] > 0.)
+            .map(|s| (s.id.clone(), s.rect))
+            .collect();
+        let boxes = blockloom_ui::Boxes::from_rects(rects.clone(), [0.; 2], 1.);
+        let rect_of = |n: &crate::ui::UiNode| {
+            rects
+                .get(&n.spec.id)
+                .map(|[x, y, w, h]| Rect::new(*x, *y, x + w, y + h))
+        };
+        let [w, h] = setup.logical;
+        for gx in 0..48 {
+            for gy in 0..36 {
+                let point = [
+                    (gx as f32 + 0.5) * w as f32 / 48.,
+                    (gy as f32 + 0.5) * h as f32 / 36.,
+                ];
+                let theirs = manager
+                    .hit(Vec2::from_array(point), rect_of)
+                    .map(|n| n.spec.id.as_str());
+                assert_eq!(screen.hit(point, &boxes), theirs, "{name} at {point:?}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000);
+}

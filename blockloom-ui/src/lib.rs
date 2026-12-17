@@ -3,6 +3,7 @@
 //! web, with no renderer attached.
 
 pub mod bind;
+pub mod input;
 pub mod layout;
 pub mod paint;
 pub mod style;
@@ -11,6 +12,7 @@ pub mod tree;
 pub mod widget;
 
 pub use bind::{Bindings, Bound};
+pub use input::{Boxes, Button, Fired, Pointer};
 pub use layout::{Frame, Interface, Placed, Viewport, aabb};
 pub use text::{Block, Fonts, Run};
 pub use tree::{Node, Screen};
