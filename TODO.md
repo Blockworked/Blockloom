@@ -204,6 +204,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       meshes are reported in the console as not shown yet. The Title,
       Arena, Main Menu and Scene 1 projects aren't in the repo, so the
       end-to-end checks below confirm their plugin use.
+- [x] Export bodies, colliders, character controllers and constraints in
+      2D and 3D, so the physics playground sample plays in Loom both ways.
+      A Body set to None is dropped as no physics. The player preset's
+      body and collider collapse into the web controller's capsule in
+      both dimensions, and a 2D game keeps its material library, since
+      Loom takes material overrides only in 3D.
 
 ### End-to-end checks
 

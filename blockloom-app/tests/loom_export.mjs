@@ -168,6 +168,23 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.name === "Playground") {
+    // Rigidbodies, colliders and constraints run: something dynamic falls.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const height = (frame) => frame.map((a) => a.components.find((c) => c.component === "Place").placement.position[1]);
+      const before = height(JSON.parse(vm.step(1 / 60, "[]")));
+      let frame;
+      for (let i = 0; i < 60; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const after = height(frame);
+      assert.ok(after.some((y, i) => y < before[i] - 1e-3), "something fell: " + vm.takeLog());
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Cloner") {
     // Clones and made actors join the frame with their own ids, a clone
     // names its template in "of", and a deleted one leaves the frame.

@@ -42,15 +42,20 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     let mut errors = Vec::new();
     // Only accept the known preset in addition to plain projects. Never export
     // arbitrary desktop input maps, plugin settings or external asset paths.
-    let preset = if project.scenes.iter().any(|s| s.world.mode.is_3d()) {
-        snapshot(&blockloom_core::physics::sample::build(
-            "third-person",
-            "Defaults",
-            Mode::ThreeD,
-        )?)?
-    } else {
-        Value::Null
+    // The player preset's own body and collider for each dimension in use.
+    let preset = |sample: &str, mode: Mode| -> Result<Value, String> {
+        if project.scenes.iter().any(|s| s.world.mode == mode) {
+            snapshot(&blockloom_core::physics::sample::build(
+                sample, "Defaults", mode,
+            )?)
+        } else {
+            Ok(Value::Null)
+        }
     };
+    let presets = [
+        preset("physics-playground", Mode::TwoD)?,
+        preset("third-person", Mode::ThreeD)?,
+    ];
     for key in ["android", "icon", "localization", "multiplayer"] {
         if copy[key] != defaults[key] {
             errors.push(format!(
@@ -65,7 +70,8 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     // needs no library. Any other library travels with the game.
     let material = copy["physics"]["materials"]["materials"][0].clone();
     let library = copy["physics"].clone();
-    if library.is_null() || (!preset.is_null() && library == preset["physics"]) {
+    // Loom takes no material overrides in 2D, so a 2D game keeps its library.
+    if library.is_null() || (!presets[1].is_null() && library == presets[1]["physics"]) {
         copy.as_object_mut().unwrap().remove("physics");
     } else if let Err(reason) = web_library(&library) {
         errors.push(reason);
@@ -174,7 +180,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                     "{at}: use a unique actor ID and a nonempty name up to 150 characters"
                 ));
             }
-            if let Err(reason) = web_physics(data, &material, &library, three, &preset) {
+            if let Err(reason) =
+                web_physics(data, &material, &library, three, &presets[three as usize])
+            {
                 errors.push(format!("{at}: {reason}"));
             }
             if let Err(reason) = web_parent(scene, actor) {
@@ -196,20 +204,17 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                     !(three
                         && matches!(
                             *kind,
-                            "Camera"
-                                | "PlayerCamera"
-                                | "Material"
-                                | "Light"
-                                | "Emitter"
-                                | "Rigidbody"
-                                | "Collider"
-                                | "CharacterController"
-                                | "CharacterMotor"
-                                | "Plugin"
+                            "Camera" | "PlayerCamera" | "Material" | "Light" | "Emitter" | "Plugin"
                         ))
                         && !matches!(
                             *kind,
-                            "Place"
+                            "Rigidbody"
+                                | "Collider"
+                                | "CharacterController"
+                                | "CharacterMotor"
+                                | "Joint"
+                                | "Constraint"
+                                | "Place"
                                 | "Look"
                                 | "Render"
                                 | "Body"
@@ -247,7 +252,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     }
     match plugins::records(
         &copy["plugin_resources"],
-        !preset.is_null(),
+        !presets[1].is_null(),
         root,
         &mut images,
     ) {
@@ -517,9 +522,6 @@ fn web_physics(
     three: bool,
     preset: &Value,
 ) -> Result<(), String> {
-    if !three {
-        return Ok(());
-    }
     let parts = data["components"].as_array_mut().unwrap();
     let controller = parts
         .iter()
@@ -567,7 +569,9 @@ fn web_physics(
                         ));
                     }
                 } else if c["material"]["kind"] == "Asset" {
-                    if material.is_null()
+                    // Loom only takes material overrides in 3D.
+                    if !three
+                        || material.is_null()
                         || c["material"]["id"] != material["id"]
                         || c.get("material_overrides").is_some()
                     {
@@ -598,12 +602,19 @@ fn convert_actor(
     three: bool,
 ) -> Result<(), String> {
     let parts = actor["components"].as_array_mut().unwrap();
+    // A Body set to None is no physics at all, which is how Loom reads an
+    // actor without one.
+    parts.retain(|p| !(p["component"] == "Body" && p["physics"]["body"] == "None"));
     let mut seen = HashSet::new();
     let mut sprite = None;
     let mut model = false;
     for part in parts.iter_mut() {
         let kind = part["component"].as_str().unwrap_or_default().to_owned();
-        if !seen.insert(kind.clone()) && !matches!(kind.as_str(), "Collider" | "Plugin" | "Script")
+        if !seen.insert(kind.clone())
+            && !matches!(
+                kind.as_str(),
+                "Collider" | "Constraint" | "Plugin" | "Script"
+            )
         {
             return Err(format!("Duplicate {kind}: keep one per actor"));
         }
@@ -664,20 +675,19 @@ fn convert_actor(
             "Material" if three => web_material(part, root, images)?,
             "Light" if three => web_light(part)?,
             "Emitter" if three => web_emitter(part)?,
-            "Camera"
-            | "PlayerCamera"
-            | "Rigidbody"
+            "Camera" | "PlayerCamera" | "Plugin" if three => {}
+            // Loom checks the shapes, bodies, controllers and joint targets itself.
+            "Rigidbody"
             | "Collider"
             | "CharacterController"
             | "CharacterMotor"
-            | "Plugin"
-                if three => {}
+            | "Joint"
+            | "Constraint" => {}
             "Render" | "Animation" | "Conveyor" | "Parent" => {}
             "Script" => scripts::embed(part, root, images)?,
             "Body" => {
                 let p = &part["physics"];
-                if p["body"] == "None"
-                    || p["character_controller"] != false
+                if p["character_controller"] != false
                     || (p["one_way"] == true && p["body"] != "Static")
                     || !within(&p["collision_layer"], 1., 8.)
                     || !within(&p["density"], 0.001, 10000.)

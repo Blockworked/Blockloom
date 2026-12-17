@@ -202,6 +202,8 @@ fn loom_worker_and_preview() {
         web_copy(&runner(), None).unwrap(),
         web_copy(&digger(), None).unwrap(),
         web_copy(&cloner(), None).unwrap(),
+        web_copy(&playground(Mode::ThreeD), None).unwrap(),
+        web_copy(&playground(Mode::TwoD), None).unwrap(),
         web_copy(&cloudy(dir.path()), Some(dir.path())).unwrap(),
     ];
     let mut cases = cases.to_vec();
@@ -585,6 +587,20 @@ fn keeps_web_world_settings() {
     assert_eq!(out["world"]["fog"]["height"]["enabled"], true);
 }
 
+/// The physics playground sample: rigidbodies, colliders, joints and
+/// constraints. Its 2D follow camera stays desktop only for now.
+fn playground(mode: Mode) -> Project {
+    let mut p =
+        blockloom_core::physics::sample::build("physics-playground", "Playground", mode).unwrap();
+    if mode == Mode::TwoD {
+        for actor in &mut p.actors {
+            actor.components.remove("Camera");
+            actor.components.remove("PlayerCamera");
+        }
+    }
+    p
+}
+
 /// Authored cloud weather and two cloud layers, one painted from an image.
 fn cloudy(root: &Path) -> Project {
     use blockloom_core::{cloud_layers::CloudLayer, clouds::CloudQuality};
@@ -643,6 +659,17 @@ fn keeps_cloud_weather_and_layers() {
     many.active_scene_mut().world.cloud_layers = vec![layer; 5];
     let error = web_copy(&many, Some(dir.path())).unwrap_err();
     assert!(error.contains("up to 4 cloud layers"), "{error}");
+}
+
+#[test]
+fn drops_bodies_set_to_none() {
+    let mut p = starter();
+    let mut physics = p.actors[0].components.physics();
+    physics.body = blockloom_core::scene::BodyKind::None;
+    p.actors[0].components.set_physics(physics);
+    let out = web_copy(&p, None).unwrap();
+    let parts = out["actors"][0]["components"].as_array().unwrap();
+    assert!(!parts.iter().any(|c| c["component"] == "Body"));
 }
 
 #[test]
