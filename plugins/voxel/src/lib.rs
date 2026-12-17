@@ -1520,6 +1520,7 @@ impl World {
         }
         let rules = Some(light::LightRules::new(&self.registry, &self.palette));
         let family = self.registry.families();
+        let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
         // Past the array's size, faces keep one mesh per texture.
         let array = self
@@ -1544,6 +1545,7 @@ impl World {
                 rules: rules.as_ref(),
                 array: array.as_deref(),
                 family: Some(&family),
+                looks: looks.as_ref(),
             };
             let sliced = cfg!(target_arch = "wasm32")
                 && self.settings.preset == "infinite"

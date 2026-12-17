@@ -46,6 +46,8 @@ pub(crate) struct Shading<'a> {
     pub array: Option<&'a [String]>,
     /// See-through states mapped to their type, so water levels share faces.
     pub family: Option<&'a BTreeMap<crate::grid::Block, crate::grid::Block>>,
+    /// Blocks whose face textures follow their neighbours.
+    pub looks: Option<&'a crate::registry::Looks>,
 }
 
 impl Shading<'_> {
@@ -77,6 +79,40 @@ impl Shading<'_> {
         color.map(|c| c * crate::light::brightness(level))
     }
 
+    /// The appearance mask of block `m`'s face at `cell`: bit 1 +u, 2 -u,
+    /// 4 +v, 8 -v, set where that in-plane neighbour meets the look's rule.
+    fn join(
+        &self,
+        m: crate::grid::Block,
+        cell: [i32; 3],
+        axis: usize,
+        sign: i32,
+        at: &impl Fn([i32; 3]) -> crate::grid::Block,
+    ) -> u8 {
+        use crate::registry::Connect;
+        let Some(looks) = self.looks else {
+            return 0;
+        };
+        let Some((connect, kind)) = looks.rule(m, face_name(axis, sign)) else {
+            return 0;
+        };
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut mask = 0;
+        for (bit, (a, d)) in [(u, 1), (u, -1), (v, 1), (v, -1)].into_iter().enumerate() {
+            let mut n = cell;
+            n[a] += d;
+            let other = at(n);
+            let joins = match connect {
+                Connect::Same => looks.kind(other) == Some(kind),
+                Connect::Open => !self.hides(m, other),
+            };
+            if joins {
+                mask |= 1 << bit;
+            }
+        }
+        mask
+    }
+
     /// Whether neighbour `n` hides the face of block `m` it touches.
     fn hides(&self, m: crate::grid::Block, n: crate::grid::Block) -> bool {
         let kin = || {
@@ -95,6 +131,8 @@ pub(crate) struct Quad {
     pub(crate) at: [i32; 2],
     pub(crate) size: [i32; 2],
     pub(crate) color: [f32; 3],
+    /// The appearance mask its faces share; 0 for blocks without a look.
+    pub(crate) look: u8,
 }
 
 impl Group {
@@ -371,7 +409,14 @@ pub(crate) fn mesh_cubes_with(
         material_at,
         |quad, material| {
             let def = registry.and_then(|reg| reg.get(material));
-            let texture = def.and_then(|def| def.texture_face(face_name(quad.axis, quad.sign)));
+            let face = face_name(quad.axis, quad.sign);
+            let texture = def.and_then(|def| {
+                def.appearance
+                    .as_ref()
+                    .filter(|_| shading.looks.is_some())
+                    .and_then(|a| a.tile(face, quad.look))
+                    .or_else(|| def.texture_face(face))
+            });
             let layer = texture.and_then(|t| {
                 let index = shading
                     .array?
@@ -436,8 +481,8 @@ pub(crate) fn cube_quads(
         for sign in [1, -1] {
             let n = extent[u] as usize;
             let rows = extent[v] as usize;
-            // Material in the low 16 bits, the face's light above, so faces
-            // merge only where both match.
+            // Material in the low 16 bits, the face's light above, then its
+            // appearance mask, so faces merge only where all three match.
             let mut mask = vec![0u32; n * rows];
             for slice in 0..extent[axis] {
                 mask.fill(0);
@@ -456,7 +501,10 @@ pub(crate) fn cube_quads(
                         next[axis] += sign;
                         if !shading.hides(material, material_at(next)) {
                             let level = u32::from(shading.level(next));
-                            mask[j as usize * n + i as usize] = u32::from(material) | level << 16;
+                            let look =
+                                u32::from(shading.join(material, cell, axis, sign, &material_at));
+                            mask[j as usize * n + i as usize] =
+                                u32::from(material) | level << 16 | look << 20;
                         }
                     }
                 }
@@ -469,7 +517,8 @@ pub(crate) fn cube_quads(
                             continue;
                         }
                         let material = (key & 0xffff) as crate::grid::Block;
-                        let level = (key >> 16) as u8;
+                        let level = (key >> 16 & 0xf) as u8;
+                        let joined = (key >> 20) as u8;
                         let mut w = 1;
                         while i + w < n && mask[j * n + i + w] == key {
                             w += 1;
@@ -490,6 +539,7 @@ pub(crate) fn cube_quads(
                                     at: [i as i32, j as i32],
                                     size: [w as i32, h as i32],
                                     color: look.color.map(|c| c * crate::light::brightness(level)),
+                                    look: joined,
                                 },
                                 material,
                             );
@@ -954,6 +1004,7 @@ mod tests {
             rules: Some(&rules),
             array: None,
             family: None,
+            looks: None,
         };
         let groups = mesh_region_with(
             &grid,
@@ -1104,5 +1155,135 @@ mod tests {
             &group.uvs[group.uvs.len() - 6..],
             &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
         );
+    }
+
+    fn panes(connect: &str, faces: &str) -> crate::registry::Registry {
+        let tiles: Vec<String> = (0..16).map(|i| format!("\"p{i}.png\"")).collect();
+        crate::registry::Registry::parse(&[format!(
+            r##"{{"name":"pane","id":9,"color":"#ffffff","appearance":{{"connect":"{connect}","faces":{faces},"tiles":[{}]}}}}"##,
+            tiles.join(",")
+        )])
+        .unwrap()
+    }
+
+    /// The tile each +z face of block 9 drew, by its world cell's x and y.
+    fn front_tiles(
+        groups: &BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
+        layers: &[String],
+        base: [i32; 3],
+    ) -> BTreeMap<(i32, i32), u8> {
+        let mut tiles = BTreeMap::new();
+        for ((_, texture), group) in groups {
+            if texture.as_deref() != Some(ARRAY) {
+                continue;
+            }
+            for quad in 0..group.positions.len() / 12 {
+                let p = &group.positions[quad * 12..quad * 12 + 12];
+                if group.normals[quad * 12 + 2] <= 0.0 {
+                    continue;
+                }
+                let x = (0..4).map(|k| p[k * 3]).fold(f32::MAX, f32::min) as i32;
+                let y = (0..4).map(|k| p[k * 3 + 1]).fold(f32::MAX, f32::min) as i32;
+                let name = &layers[group.layers[quad * 4] as usize];
+                let mask = name[1..name.len() - 4].parse().unwrap();
+                tiles.insert((x + base[0], y + base[1]), mask);
+            }
+        }
+        tiles
+    }
+
+    fn window(
+        reg: &crate::registry::Registry,
+        grid: &Grid,
+        base: [i32; 3],
+        extent: [i32; 3],
+    ) -> BTreeMap<(i32, i32), u8> {
+        let layers = reg.texture_layers();
+        let looks = reg.looks();
+        let shading = Shading {
+            array: Some(&layers),
+            looks: Some(&looks),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(
+            grid,
+            &textured_palette(),
+            Some(reg),
+            shading,
+            base,
+            extent,
+            1.0,
+        );
+        front_tiles(&groups, &layers, base)
+    }
+
+    #[test]
+    fn a_window_picks_each_pane_tile_from_its_neighbours() {
+        let reg = panes("same", "null");
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 4..7 {
+            for y in 4..7 {
+                grid.set([x, y, 4], 9);
+            }
+        }
+        grid.set([7, 5, 4], STONE);
+        let tiles = window(&reg, &grid, [0; 3], [16; 3]);
+        // Reference: bit 1 +x, 2 -x, 4 +y, 8 -y where a pane sits beside.
+        let mut expected = BTreeMap::new();
+        for x in 4..7 {
+            for y in 4..7 {
+                let pane =
+                    |dx: i32, dy: i32| (4..7).contains(&(x + dx)) && (4..7).contains(&(y + dy));
+                let mask = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| pane(d.0, d.1))
+                    .fold(0, |m, (bit, _)| m | 1 << bit);
+                expected.insert((x, y), mask);
+            }
+        }
+        assert_eq!(tiles, expected);
+        // Split across two regions, the faces read the same tiles.
+        let mut split = window(&reg, &grid, [0; 3], [5, 16, 16]);
+        split.extend(window(&reg, &grid, [5, 0, 0], [11, 16, 16]));
+        assert_eq!(split, expected);
+    }
+
+    #[test]
+    fn open_looks_mark_exposed_edges_and_skip_faces_they_do_not_cover() {
+        let reg = panes("open", r#"["side"]"#);
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 4..7 {
+            for y in 4..7 {
+                grid.set([x, y, 4], 9);
+            }
+        }
+        let tiles = window(&reg, &grid, [0; 3], [16; 3]);
+        assert_eq!(tiles[&(5, 5)], 0);
+        assert_eq!(tiles[&(4, 6)], 2 | 4);
+        assert_eq!(tiles[&(6, 4)], 1 | 8);
+        // Tops are not covered, so they draw the plain look.
+        let layers = reg.texture_layers();
+        let looks = reg.looks();
+        let shading = Shading {
+            array: Some(&layers),
+            looks: Some(&looks),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(
+            &grid,
+            &textured_palette(),
+            Some(&reg),
+            shading,
+            [0; 3],
+            [16; 3],
+            1.0,
+        );
+        let array = groups
+            .iter()
+            .find(|((_, t), _)| t.as_deref() == Some(ARRAY))
+            .unwrap()
+            .1;
+        assert!(array.normals.chunks(3).all(|n| n[1] == 0.0));
     }
 }

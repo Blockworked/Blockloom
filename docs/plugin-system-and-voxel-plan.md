@@ -278,6 +278,8 @@ Mobs on voxel ground (built): in 3D, `navigate to` asks VOXEL's `walk_step` op b
 
 Cave culling (built, off by default): VOXEL sends each 16-cell tile's face pairs (which of its six faces air joins) as a `cull_cells` effect, and tags tile meshes with their tile. The runtime walks the masks outward from the eye, never turning back toward it, and drops world camera meshes in tiles no line of sight reaches. Tiles it has no mask for count as open, and an eye off the mapped area culls nothing. A ray test over random worm caves finds no visible tile it misses while it hides about half the tiles. `OcclusionPolicy::caves` stays off until it is measured on an integrated GPU and the web player. Code: `plugins/voxel/src/visibility.rs`, `blockloom_plugin_api::cull`, `crate::culling::CaveCulling`.
 
+Block appearances (built): a block definition can carry `"appearance": {"connect": "same" | "open", "faces": ["top", "bottom", "side"], "tiles": [16 paths]}`. Each cube face takes the tile for a 4-bit mask of its in-plane neighbours (1 is +u, 2 is -u, 4 is +v, 8 is -v in the face's uv frame): `same` sets a bit where the neighbour is a state of the same type, so panes join, and `open` sets one where the neighbour leaves that edge exposed, for moss or wear. One block id covers every look, so saves and the editor see no extra states. Masks join the greedy merge key, so only faces with equal masks merge, and the tiles join the texture array. Edits already remesh one cell past the edited one, which covers the neighbour faces. Distant LOD tiles stay color only. Code: `Appearance` and `Looks` in `plugins/voxel/src/registry.rs`, `Shading::join` in `mesher.rs`.
+
 ## Part III: budgets, validation and delivery
 
 ### 15. Performance model and proposed acceptance budgets

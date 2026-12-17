@@ -259,3 +259,41 @@ fn persistent_infinite_restart_keeps_unloaded_terrain() {
     );
     assert_eq!(second.call_json("get", &cell).unwrap(), before);
 }
+
+#[test]
+fn a_pane_edit_redraws_its_neighbour_across_a_section_border() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let m = module(store);
+    let tiles: Vec<String> = (0..16).map(|i| format!("p{i}.png")).collect();
+    let pane = json!({"name": "pane", "id": 9, "appearance": {"tiles": tiles}}).to_string();
+    start(
+        &m,
+        json!({"preset": "flat", "seed": 1, "size": [64, 16, 64], "origin": [0, 0, 0], "blocks": [pane]}),
+    );
+    let set = |x: i32, material: &str| {
+        m.call_json(
+            "set",
+            &json!({"x": x, "y": 10, "z": 4, "material": material}),
+        )
+        .unwrap()
+    };
+    let textures = |answer: &Value| -> BTreeSet<String> {
+        answer["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["effect"] == "mesh")
+            .filter_map(|e| e["texture"].as_str().map(str::to_string))
+            .collect()
+    };
+    set(31, "pane");
+    // Joined across x 32, the front faces read +x and -x tiles.
+    let joined = textures(&set(32, "pane"));
+    assert!(
+        joined.contains("p1.png") && joined.contains("p2.png"),
+        "{joined:?}"
+    );
+    // Clearing one redraws the other, in the next section, alone again.
+    let alone = textures(&set(32, "air"));
+    assert!(alone.contains("p0.png"), "{alone:?}");
+}
