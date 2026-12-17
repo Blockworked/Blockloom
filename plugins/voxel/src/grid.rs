@@ -570,6 +570,24 @@ impl Grid {
         self.shapes.insert(cell, Shape::Carved);
     }
 
+    /// Lifts a carved cell's contents out without dropping its parts, for
+    /// a cell that leaves whole, into a fragment.
+    pub fn take_contents(&mut self, cell: [i32; 3]) -> Option<Contents> {
+        self.contents.remove(&cell)
+    }
+
+    /// Sets carved contents taken from another grid into a solid `cell`,
+    /// keeping the parts' ids; later parts here get ids past them.
+    pub fn put_contents(&mut self, cell: [i32; 3], contents: Contents) {
+        if self.get(cell) == 0 {
+            return;
+        }
+        if let Some(last) = contents.parts.iter().map(|part| part.id).max() {
+            self.next_part = self.next_part.max(last + 1);
+        }
+        self.store_contents(cell, contents);
+    }
+
     fn contents_for(&self, cell: [i32; 3]) -> Result<Contents, String> {
         Ok(match self.contents.get(&cell) {
             Some(contents) => contents.clone(),

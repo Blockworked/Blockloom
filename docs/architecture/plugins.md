@@ -449,6 +449,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   reload a page without losing them. `world.restore` and `load` carry the
   grid's revision on past the one they replace, so a pick made before an
   undo is refused rather than landing on the restored cell by chance.
+  A carved cell that breaks off in a fracture keeps its carving and parts
+  in the fragment, under the same ids, and nothing drops; editing it away
+  in the fragment drops each part once as a `fragment_part_dropped` event
+  (block, fragment id, world position, part id).
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees

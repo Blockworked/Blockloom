@@ -204,6 +204,10 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         for &cell in &region {
             let local = [0, 1, 2].map(|i| cell[i] - offset[i]);
             grid.set_shaped(local, world.grid.get(cell), world.grid.shape_at(cell));
+            // A carved cell goes whole, with whatever is set into it.
+            if let Some(contents) = world.grid.contents(cell) {
+                grid.put_contents(local, contents.clone());
+            }
             if world.grid.shape_at(cell) == Shape::Cube {
                 grid.set_density(local, world.grid.density(cell), world.grid.get(cell));
             }
@@ -247,6 +251,8 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
                     }
                 }
             }
+            // Its parts left with the fragment, so none drop here.
+            world.grid.take_contents(cell);
             world.grid.set(cell, 0);
         }
         world.next_fragment = fragment.id + 1;
@@ -306,6 +312,20 @@ pub fn edit(
         return Err(Error::bad_argument("fragment cell budget exceeded"));
     }
     let mut effects = Vec::new();
+    // Parts whose host was edited away fall out where that cell is now.
+    for (cell, part) in local.grid.take_dropped() {
+        let centre = rotate(
+            fragment.rotation,
+            cell.map(|c| (c as f32 + 0.5) * world.voxel),
+        );
+        let at: [f32; 3] = [0, 1, 2].map(|i| fragment.origin[i] + centre[i]);
+        let block = world.registry.get(part.block).map_or_else(
+            || part.block.to_string(),
+            |d| crate::registry::state_name(&d.type_name, &d.state),
+        );
+        effects.push(json!({"effect":"event","name":"fragment_part_dropped",
+            "args":[block, id, at[0], at[1], at[2], part.id]}));
+    }
     if changed > 0 {
         if local.grid.solid_count() == 0 {
             world.fragments.remove(&id);

@@ -254,3 +254,56 @@ fn undoing_to_a_checkpoint_puts_the_lamp_back_and_drops_old_picks() {
     let again = call(&m, "embed", hole(json!({"material":"lamp[lit=false]"})));
     assert!(again["part"].as_u64() > lamp.as_u64());
 }
+
+#[test]
+fn a_carved_block_that_breaks_off_keeps_its_hole_and_lamp() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    // Floating, so a fracture lets it fall as a fragment.
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    call(&m, "carve", hole(json!({})));
+    let lamp = call(&m, "embed", hole(json!({"material":"lamp[lit=true]"})))["part"].clone();
+    let fractured = call(
+        &m,
+        "fracture",
+        json!({"x1":0,"y1":0,"z1":0,"x2":15,"y2":15,"z2":15}),
+    );
+    assert_eq!(fractured["detached_cells"], 1);
+    // The lamp went with the block rather than dropping.
+    assert!(
+        fractured["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] != "part_dropped"),
+        "{fractured}"
+    );
+    assert_eq!(
+        call(&m, "contents", json!({"x":4,"y":4,"z":4}))["block"],
+        "air"
+    );
+    let state = call(&m, "world.save", json!({}))["state"].clone();
+    let fragment = &state["fragments"][0]["grid"];
+    let carved = fragment["carved"].as_array().unwrap();
+    assert_eq!(carved.len(), 1, "{fragment}");
+    assert_eq!(carved[0]["parts"][0][0], lamp);
+    assert!(fragment["next_part"].as_u64() > lamp.as_u64());
+
+    // Breaking the fallen block drops the lamp from where it now is.
+    let id = state["fragments"][0]["id"].clone();
+    let broken = call(
+        &m,
+        "fragment_set",
+        json!({"id":id,"x":0,"y":0,"z":0,"material":"air"}),
+    );
+    let drops: Vec<_> = broken["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "fragment_part_dropped")
+        .collect();
+    assert_eq!(drops.len(), 1, "{broken}");
+    assert_eq!(drops[0]["args"][0], "lamp[lit=true]");
+    assert_eq!(drops[0]["args"][1], id);
+    assert_eq!(drops[0]["args"][5], lamp);
+}
