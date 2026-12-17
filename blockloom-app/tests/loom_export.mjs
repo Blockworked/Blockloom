@@ -34,6 +34,16 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
         assert.ok(Math.abs(turned - yaw) < 1e-3, "the body turns with the view");
         continue;
       }
+      if (frame.some(a => a.name === "Brazier")) {
+        // A start burst spawns 20 sparks the browser draws, and the spawn wakes WhenParticles.
+        for (let i = 0; i < 3; i++) frame = step();
+        const brazier = frame.find(a => a.name === "Brazier");
+        assert.equal(brazier.particles?.stride, 9);
+        assert.equal(brazier.particles.data.length, 20 * 9);
+        assert.ok(brazier.particles.data.every(Number.isFinite));
+        assert.equal(brazier.say, "lit");
+        continue;
+      }
       const lamp = frame.find(a => a.name === "Lantern");
       if (lamp) {
         const start = position(lamp)[1];

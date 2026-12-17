@@ -29,6 +29,39 @@ pub(crate) struct Simulation {
 }
 
 impl Simulation {
+    /// The first solid a particle meets from `from` to `to`, and its
+    /// normal, past the emitting actor's own shapes and every trigger. The
+    /// 2D host shares this file and has no emitters yet.
+    #[allow(dead_code)]
+    pub(crate) fn segment(
+        &self,
+        project: &Project,
+        skip: &str,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let origin = vector(from);
+        let delta = vector(to) - origin;
+        let length = delta.length();
+        if length <= 1e-6 {
+            return None;
+        }
+        let allow = |_, c: &Collider| {
+            c.is_enabled()
+                && !c.is_sensor()
+                && project
+                    .actors
+                    .get(c.user_data as usize)
+                    .is_some_and(|a| a.id != skip)
+        };
+        let ray = Ray::new(origin, delta / length);
+        let (_, hit) = self
+            .world
+            .query_pipeline_with_filter(QueryFilter::default().predicate(&allow))
+            .cast_ray_and_get_normal(&ray, length, true)?;
+        Some((xyz(ray.point_at(hit.time_of_impact)), xyz(hit.normal)))
+    }
+
     pub(crate) fn invalidate(&mut self, index: usize) {
         if let Some((handle, ..)) = self.bodies.remove(&index) {
             self.world.remove_body(handle);

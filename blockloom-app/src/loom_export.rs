@@ -146,9 +146,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 .filter(|c| c.name() == kind)
                 .count()
         };
-        if count("Light") > 8 || count("Camera") > 1 {
+        if count("Light") > 8 || count("Camera") > 1 || count("Emitter") > 32 {
             errors.push(format!(
-                "{name}: use up to 8 lights and one camera per scene for the web"
+                "{name}: use up to 8 lights, 32 emitters and one camera per scene for the web"
             ));
         }
         for (actor, data) in scene
@@ -181,6 +181,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "PlayerCamera"
                                 | "Material"
                                 | "Light"
+                                | "Emitter"
                                 | "Rigidbody"
                                 | "Collider"
                                 | "CharacterController"
@@ -416,6 +417,15 @@ fn web_world(world: &Value, expected: &mut Value) -> Result<(), String> {
         }
         *expected.pointer_mut(&at).unwrap() = value.clone();
     }
+    let vfx = &world["vfx"];
+    if vfx.as_object().is_none_or(|v| v.len() != 2)
+        || !vfx["budget"].is_u64()
+        || !within(&vfx["budget"], 1., 4e6)
+        || !vfx["cpu_only"].is_boolean()
+    {
+        return Err("Invalid particle budget: use 1 to 4000000 live particles".into());
+    }
+    expected["vfx"] = vfx.clone();
     // Loom validates the Director's keys, tracks and weather presets itself.
     expected["director"] = world["director"].clone();
     Ok(())
@@ -599,6 +609,7 @@ fn convert_actor(
             }
             "Material" if three => web_material(part, root, images)?,
             "Light" if three => web_light(part)?,
+            "Emitter" if three => web_emitter(part)?,
             "Camera"
             | "PlayerCamera"
             | "Rigidbody"
@@ -1082,6 +1093,53 @@ fn web_light(part: &Value) -> Result<(), String> {
     unplayable("light", l, &expected)
 }
 
+/// The browser runs an emitter on the native CPU pool, up to 4096 live
+/// particles each, and draws soft round sprites.
+fn web_emitter(part: &mut Value) -> Result<(), String> {
+    use blockloom_core::{
+        material::ParticleSpec,
+        vfx::{Flipbook, RibbonSpec, SpawnShape, UpdateModule},
+    };
+    let spec: ParticleSpec = serde_json::from_value(part["emitter"].clone())
+        .map_err(|_| "Invalid emitter: save the project again")?;
+    let render = &spec.render;
+    let unsupported = if spec.ribbon.enabled {
+        Some("ribbons: turn the ribbon off")
+    } else if spec.shape == SpawnShape::MeshSurface {
+        Some("mesh-surface spawn shape: use a point, sphere, box or cone")
+    } else if !render.flipbook.image.is_empty() {
+        Some("particle images: clear the flipbook image")
+    } else if render.lit {
+        Some("lit particles: turn Lit off")
+    } else if render.soft > 0. {
+        Some("soft particles: set Soft to 0")
+    } else {
+        None
+    };
+    if let Some(what) = unsupported {
+        return Err(format!("Unsupported emitter {what} for the Loom version"));
+    }
+    let mut normal = spec.clone();
+    normal.normalize();
+    let colors = [&spec.color_start, &spec.color_end]
+        .into_iter()
+        .chain(render.color.keys.iter().map(|k| &k.color))
+        .all(|c| color(c));
+    let targets = spec.modules.iter().all(|m| match m {
+        UpdateModule::Attractor { target, .. } => valid_name(target) || target.is_empty(),
+        _ => true,
+    });
+    if normal != spec || !(spec.speed <= 1e5) || !colors || !targets {
+        return Err("Invalid emitter: keep its dials in the inspector's ranges, its colors #RRGGBB and each attractor target a short actor name".into());
+    }
+    // Unused here, so reset to defaults Loom checks exactly.
+    let e = &mut part["emitter"];
+    e["ribbon"] = native(&RibbonSpec::default());
+    e["render"]["flipbook"] = native(&Flipbook::default());
+    e["render"]["translucency"] = json!(0.0);
+    Ok(())
+}
+
 /// JSON as the project file writes it, so `f32` dials compare as their shortest text.
 fn native(value: &impl serde::Serialize) -> Value {
     serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap()
@@ -1282,8 +1340,8 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
-const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or Random RoomContaining Round SceneNames Sub Tab TileAt Timer Touching True Velocity";
+const BLOCKS: &str = "WhenStarted WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SceneNames Sub Tab TileAt Timer Touching True Velocity";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {

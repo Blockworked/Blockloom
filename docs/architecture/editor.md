@@ -52,6 +52,13 @@ A `PlayerCamera` exports with any values its own checks allow, given a
 `Camera` on the same actor. The browser player starts the view behind the
 body, turns the body in first person when asked, and Loom's renderer trails
 the eye by the camera's smoothing.
+A 3D `Emitter` exports when its dials are already in the inspector's
+ranges and it uses no ribbon, mesh-surface spawn, flipbook image, lit or
+soft particles. `blockloom-gpui/web/src/particles.rs` steps each emitter on
+the native CPU pool within the world's particle budget, colliding through
+Rapier, and sends every live particle's position, size, color and turn in
+the frame. Loom's `src/particles3d.js` builds one quad per particle on the
+CPU with the native soft dot.
 
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to

@@ -177,6 +177,7 @@ fn loom_worker_and_preview() {
         web_copy(&lantern(), None).unwrap(),
         web_copy(&tuned(), None).unwrap(),
         web_copy(&looker(), None).unwrap(),
+        web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
@@ -604,6 +605,90 @@ fn keeps_custom_player_cameras() {
     for p in [tilted, no_camera] {
         assert!(web_copy(&p, None).unwrap_err().contains("player camera"));
     }
+}
+
+/// A brazier that bursts on start and says so when its first spark is born.
+fn brazier() -> Project {
+    use blockloom_core::{
+        material::ParticleSpec,
+        vfx::{ParticleEvent, UpdateModule},
+    };
+    let mut p = Project::starter("Brazier", Mode::ThreeD);
+    let mut fire = blockloom_core::project::Actor::blank("Brazier", Mode::ThreeD);
+    fire.components.insert(ActorComponent::Emitter {
+        emitter: ParticleSpec {
+            rate: 0.,
+            lifetime: 2.,
+            speed: 1.,
+            size_start: 0.3,
+            size_end: 0.1,
+            color_end: "#FF5A1F".into(),
+            modules: vec![UpdateModule::Drag { amount: 0.5 }],
+            ..ParticleSpec::default()
+        },
+    });
+    fire.strands.push(Strand::with_instructions(
+        10,
+        20,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::BurstParticles {
+                count: Slot::number(20.),
+            }),
+        ],
+    ));
+    fire.strands.push(Strand::with_instructions(
+        10,
+        200,
+        vec![
+            Instruction::new(InstructionKind::WhenParticles {
+                event: ParticleEvent::Spawn,
+            }),
+            Instruction::new(InstructionKind::Say {
+                text: Slot::text("lit"),
+            }),
+        ],
+    ));
+    p.actors.push(fire);
+    p
+}
+
+#[test]
+fn keeps_web_emitters() {
+    use blockloom_core::{material::ParticleSpec, vfx::SpawnShape};
+    let out = web_copy(&brazier(), None).unwrap();
+    let emitter = out["actors"][2]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "Emitter")
+        .unwrap();
+    assert_eq!(emitter["emitter"]["color_end"], "#FF5A1F");
+    let edit = |f: fn(&mut ParticleSpec)| {
+        let mut p = brazier();
+        for c in p.actors[2].components.0.iter_mut() {
+            if let ActorComponent::Emitter { emitter } = c {
+                f(emitter);
+            }
+        }
+        web_copy(&p, None).unwrap_err()
+    };
+    assert!(edit(|e| e.ribbon.enabled = true).contains("ribbons"));
+    assert!(edit(|e| e.shape = SpawnShape::MeshSurface).contains("mesh-surface"));
+    assert!(edit(|e| e.render.flipbook.image = "spark.png".into()).contains("images"));
+    assert!(edit(|e| e.render.lit = true).contains("lit"));
+    assert!(edit(|e| e.lifetime = 0.).contains("Invalid emitter"));
+    assert!(edit(|e| e.color_start = "red".into()).contains("Invalid emitter"));
+    let mut flat = brazier();
+    flat.world.mode = Mode::TwoD;
+    assert!(web_copy(&flat, None).unwrap_err().contains("Emitter"));
+    let mut costly = brazier();
+    costly.world.vfx.budget = 0;
+    assert!(
+        web_copy(&costly, None)
+            .unwrap_err()
+            .contains("particle budget")
+    );
 }
 
 #[test]

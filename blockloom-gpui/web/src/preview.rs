@@ -26,6 +26,8 @@ mod flat;
 mod native;
 #[path = "parents.rs"]
 mod parents;
+#[path = "particles.rs"]
+mod particles;
 #[path = "physics.rs"]
 mod physics;
 #[path = "ragdoll.rs"]
@@ -113,6 +115,8 @@ struct FrameActor<'a> {
     doll: Option<&'a ragdoll::Doll>,
     #[serde(rename = "tileTime", skip_serializing_if = "Option::is_none")]
     tile_time: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    particles: Option<particles::Draw>,
 }
 
 #[wasm_bindgen]
@@ -134,6 +138,7 @@ pub struct Preview {
     rigs: skeleton::Rigs,
     motion: HashMap<String, Motion>,
     parents: parents::Links,
+    emitters: particles::Emitters,
     input: LiveInput,
     touches: Vec<TouchSense>,
     touch_started: bool,
@@ -184,6 +189,7 @@ impl Preview {
         let rigs = skeleton::load(&project)?;
         let parents = parents::Links::new(&mut project);
         let motion = Motion::for_scene(&project, &rigs);
+        let emitters = particles::Emitters::new(&project);
         Ok(Self {
             physics: project.world.mode.is_3d().then(Default::default),
             flat: (!project.world.mode.is_3d()).then(Default::default),
@@ -201,6 +207,7 @@ impl Preview {
             vm,
             motion,
             parents,
+            emitters,
             rigs,
             input: LiveInput::default(),
             touches: Vec::new(),
@@ -472,6 +479,7 @@ impl Preview {
                         }
                         _ => None,
                     },
+                    particles: self.emitters.draw(&self.project, &a.id),
                 }
             })
             .collect();
@@ -612,6 +620,7 @@ impl Preview {
                     anim_frame: state.player.index.map_or(0, |_| state.player.frame + 1),
                     anim_playing: state.player.playing,
                     has_body: props.body != BodyKind::None,
+                    particles: self.emitters.sense(&a.id),
                     ..Default::default()
                 },
             );
@@ -655,6 +664,9 @@ impl Preview {
         }
         if dt > 0. && !self.vm.is_paused() {
             self.advance(dt as f32);
+            if self.physics.is_some() {
+                self.emit(dt as f32);
+            }
         }
         self.parents.follow(&mut self.project);
         Ok(())
@@ -682,6 +694,7 @@ impl Preview {
         self.audio.reset(&self.project);
         self.parents = parents::Links::new(&mut self.project);
         self.motion = Motion::for_scene(&self.project, &self.rigs);
+        self.emitters = particles::Emitters::new(&self.project);
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
@@ -829,6 +842,18 @@ impl Preview {
                 self.parents.set(&mut self.project, actor, parent);
                 return;
             }
+            BurstParticles { actor, count } => {
+                self.emitters.burst(actor, *count);
+                return;
+            }
+            SetEmitterDial { actor, dial, value } => {
+                self.emitters.dial(&self.project, actor, *dial, *value);
+                return;
+            }
+            SetEmitterPlaying { actor, playing } => {
+                self.emitters.set_playing(actor, *playing);
+                return;
+            }
             _ => return,
         };
         let target = if let PointTowards { target, .. } = &effect {
@@ -965,6 +990,34 @@ impl Preview {
             StopTweens { .. } => state.glide = None,
             _ => {}
         }
+    }
+
+    /// Steps every emitter after the bodies move, as the native frame does.
+    fn emit(&mut self, dt: f32) {
+        use blockloom_core::vfx::{Hit, Vec3};
+        let world = &self.project.world;
+        let dials = world.wind.dials(&Default::default());
+        let time = self.time as f32;
+        let wind =
+            |at: Vec3| Vec3::from_array(world.wind.sample(&dials, time, at.to_array(), false, &[]));
+        let physics = self.physics.as_ref();
+        let project = &self.project;
+        let collide = |skip: &str, from: Vec3, to: Vec3| {
+            let (point, normal) =
+                physics?.segment(project, skip, from.to_array(), to.to_array())?;
+            Some(Hit {
+                point: Vec3::from_array(point),
+                normal: Vec3::from_array(normal),
+            })
+        };
+        let step = particles::World {
+            dt,
+            time,
+            gravity: world.gravity,
+            wind: &wind,
+            collide: &collide,
+        };
+        self.emitters.step(&self.project, &step, &mut self.vm);
     }
 
     fn advance(&mut self, dt: f32) {

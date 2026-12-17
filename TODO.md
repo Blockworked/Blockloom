@@ -93,6 +93,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       other settings. Still to do: check these actors' materials fit.
 - [ ] Reproduce `Emitter` and `Light` pairs on all four Arena braziers,
       both Title torches and the Title fire pit.
+      3D emitters export with up to 32 per scene and the world's particle
+      budget. The browser player steps the native CPU pool (bursts, dials,
+      play and stop, wind, Rapier collisions and particle events), and
+      Loom draws soft round billboards in the native blend and facing.
+      Ribbons, mesh-surface spawns, flipbook images, lit and soft particles
+      are refused by name. Still to do: check the Arena and Title pairs.
 - [ ] Resolve `Parent` transforms so the Scene 1 Player Lantern's `Light`
       follows the player with its authored offset.
       Exporter, Loom and the browser player follow `Parent` links. Still to
