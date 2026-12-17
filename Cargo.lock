@@ -2871,6 +2871,8 @@ dependencies = [
  "tracing",
  "ureq",
  "uuid",
+ "wasm-encoder 0.260.0",
+ "wasmparser 0.260.0",
  "wesl",
  "wgsl-parse",
  "windows-sys 0.61.2",
@@ -12677,8 +12679,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c94519d78304dc4a4bb5925eda6ff153bf06167467cff9233dc9593bae28fdd"
 dependencies = [
  "bitflags 2.13.2",
+ "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "semver",
+ "serde",
 ]
 
 [[package]]

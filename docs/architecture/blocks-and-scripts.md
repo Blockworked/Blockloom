@@ -127,7 +127,13 @@ Besides the native `cdylib`, a script can run as a core wasm module under
 wasmi (`blockloom-script-host/src/sandbox.rs`, the shape web builds already
 ship): only the three `blockloom.read_number/read_text/act` imports (WASI and
 anything else is refused at load), a 64 MiB ceiling, fuel per call, and a trap
-or empty tank stops that script with an error effect, not the run. Play builds
+or empty tank stops that script with an error effect, not the run. A browser
+runs web builds as its own WebAssembly, which nothing outside can interrupt,
+so `compile_for` meters every wasm32 build (`blockloom-core/src/script/meter.rs`):
+an exported `blockloom_fuel` global loses each function's and loop pass's
+instruction count and the module traps below zero. The web player fills it
+with the same budget the sandbox uses (10 ms of work for `tick`/`frame`/`ui`,
+50 ms otherwise) and reports a spent budget like the sandbox does. Play builds
 the wasm beside the native library when the machine has the target's std;
 `ScriptBackend` (`engine.rs`) loads native first and falls back to wasm
 (`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it); wasm32 and Android only have the

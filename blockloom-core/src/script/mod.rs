@@ -21,6 +21,8 @@ pub mod complete;
 pub mod data;
 pub mod ide;
 pub mod lang;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meter;
 pub mod symbols;
 pub mod timing;
 pub mod typed;
@@ -435,6 +437,7 @@ pub fn compile_for_with_linker(
     // so it must rebuild every script even when no source changed.
     wanted.push_str(&symbols::project_symbols_for_dir(project_dir).1);
     wanted.push('\n');
+    wanted.push_str("metered 1\n");
     // A moved SDK row moves the linker: without it in the stamp a stale
     // library would survive the move.
     if let Some(linker) = linker {
@@ -503,6 +506,14 @@ pub fn compile_for_with_linker(
         .map(|text| module_files(&text, &source_path))
         .unwrap_or_default();
     wanted.push_str(&modules_stamp(&modules));
+    // A browser runs the module as its own WebAssembly, where only the
+    // module can stop itself: give it a work budget the player fills.
+    #[cfg(not(target_arch = "wasm32"))]
+    if target.is_some_and(|triple| triple.starts_with("wasm32")) {
+        let bytes = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+        let metered = meter::instrument(&bytes).map_err(|e| format!("{relative}: {e}"))?;
+        std::fs::write(&library, metered).map_err(|e| format!("{}: {e}", library.display()))?;
+    }
     std::fs::write(&stamp, wanted).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(library)
 }
@@ -848,6 +859,9 @@ mod tests {
         assert!(has(abi::WASM_READ_NUMBER.as_bytes()));
         assert!(has(abi::SYM_TICK));
         assert!(has(abi::SYM_EVENT));
+        // And it carries a work budget the player fills before each call.
+        assert!(has(abi::WASM_FUEL.as_bytes()));
+        wasmparser::Validator::new().validate_all(&bytes).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

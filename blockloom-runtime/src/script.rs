@@ -295,6 +295,8 @@ mod browser {
     use super::*;
     use blockloom_core::sense;
     use blockloom_core::vm::Effect;
+    use blockloom_plugin_api::wasm::FUEL_PER_MS;
+    use blockloom_script_host::sandbox::{CALL_BUDGET_MS, TICK_BUDGET_MS};
     use js_sys::{Function, Object, Reflect, Uint8Array, WebAssembly};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -313,6 +315,10 @@ mod browser {
         stop: Option<Function>,
         destroy: Option<Function>,
         event: Function,
+        /// The work budget the build gave the module: filled before each
+        /// call and below zero once the module stopped itself for running
+        /// out, since nothing outside can stop the browser's own wasm.
+        fuel: WebAssembly::Global,
         /// Set once the script traps: a wasm trap leaves its stack and heap
         /// wherever they were, so calling back in isn't safe.
         stopped: Cell<bool>,
@@ -463,6 +469,12 @@ mod browser {
             .and_then(|value| value.dyn_into::<WebAssembly::Memory>().ok())
             .ok_or_else(|| format!("{relative} exports no memory"))?;
         memory.replace(Some(own_memory));
+        let fuel = Reflect::get(&exports, &JsValue::from_str(abi::WASM_FUEL))
+            .ok()
+            .and_then(|value| value.dyn_into::<WebAssembly::Global>().ok())
+            .ok_or_else(|| {
+                format!("{relative} was built without a work budget. Build the game again.")
+            })?;
         Ok(Instance {
             relative: relative.to_string(),
             start,
@@ -472,6 +484,7 @@ mod browser {
             stop,
             destroy,
             event,
+            fuel,
             stopped: Cell::new(false),
             last_log,
             _imports: imports,
@@ -537,6 +550,17 @@ mod browser {
         Event(&'a super::ScriptEvent),
     }
 
+    impl Entry<'_> {
+        /// The work this call may do, the same budget the desktop sandbox
+        /// gives: hot entry points get a frame's share, rare ones more.
+        fn budget_ms(&self) -> u32 {
+            match self {
+                Entry::Tick(_) | Entry::Frame(_) | Entry::Ui(_) => TICK_BUDGET_MS,
+                _ => CALL_BUDGET_MS,
+            }
+        }
+    }
+
     impl Instance {
         /// Runs `start`, `tick` or `event`, inside the actor's sensing
         /// scope as natively. A trap stops the script for the rest of the
@@ -553,6 +577,9 @@ mod browser {
             let pointer = JsValue::from((&raw mut ctx) as usize as u32);
             // The script sees a null `HostApi` and uses its imports instead.
             let host = JsValue::from(0u32);
+            let budget_ms = entry.budget_ms();
+            let fuel = i64::from(budget_ms).saturating_mul(FUEL_PER_MS as i64);
+            self.fuel.set_value(&js_sys::BigInt::from(fuel).into());
             let result = sense::with_actor(actor, || match entry {
                 Entry::Start => self.start.call2(&JsValue::NULL, &pointer, &host),
                 Entry::Tick(dt) => {
@@ -586,7 +613,12 @@ mod browser {
             if let Err(error) = result {
                 self.stopped.set(true);
                 let logged = self.last_log.borrow();
-                let why = if logged.starts_with("the script panicked") {
+                let left = i64::try_from(self.fuel.value().unchecked_into::<js_sys::BigInt>());
+                let why = if left.is_ok_and(|left| left < 0) {
+                    format!(
+                        "used more than its {budget_ms} ms of work for one call and was stopped"
+                    )
+                } else if logged.starts_with("the script panicked") {
                     logged.clone()
                 } else {
                     format!("the script trapped: {}", js_error(error))

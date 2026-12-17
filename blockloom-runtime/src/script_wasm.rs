@@ -278,6 +278,79 @@ pub(crate) mod tests {
         assert!(asked.effects.is_empty());
     }
 
+    /// The browser runs a web build as its own WebAssembly, so the build's
+    /// own work budget is what stops a runaway there. Run the metered module
+    /// as a bare engine with no fuel of its own, the way a browser does.
+    #[test]
+    fn a_metered_web_build_stops_itself_once_its_budget_is_spent() {
+        use wasmi::{Engine, Linker, Module, Store, Val};
+        let spin = wat::parse_str(format!(
+            r#"(module
+  (import "blockloom" "read_number" (func $rn (param i32 i32 i32) (result i32)))
+  (import "blockloom" "read_text" (func $rt (param i32 i32 i32) (result i32)))
+  (import "blockloom" "act" (func $act (param i32 i32 i32) (result i32)))
+  (global $sp (mut i32) (i32.const 0))
+  (memory (export "memory") 1)
+  (func (export "blockloom_script_abi") (result i32) i32.const {})
+  (func (export "blockloom_script_start") (param i32 i32))
+  (func (export "blockloom_script_tick") (param i32 i32 f32) (loop $s (br $s)))
+  (func (export "blockloom_script_event") (param i32 i32 i32 f64 f64 f64 f64))
+)"#,
+            abi::ABI_VERSION
+        ))
+        .unwrap();
+        let metered = blockloom_core::script::meter::instrument(&spin).unwrap();
+
+        let engine = Engine::default();
+        let module = Module::new(&engine, &metered).unwrap();
+        let mut store = Store::new(&engine, ());
+        let mut linker = Linker::<()>::new(&engine);
+        for name in [abi::WASM_READ_NUMBER, abi::WASM_READ_TEXT, abi::WASM_ACT] {
+            linker
+                .func_wrap(abi::WASM_MODULE, name, |_: i32, _: i32, _: i32| -> i32 {
+                    0
+                })
+                .unwrap();
+        }
+        let instance = linker.instantiate_and_start(&mut store, &module).unwrap();
+        let fuel = instance.get_global(&store, abi::WASM_FUEL).unwrap();
+        assert_eq!(
+            fuel.get(&store).i64(),
+            Some(i64::MAX),
+            "unlimited until filled"
+        );
+        let start = instance
+            .get_typed_func::<(i32, i32), ()>(&store, "blockloom_script_start")
+            .unwrap();
+        let tick = instance
+            .get_typed_func::<(i32, i32, f32), ()>(&store, "blockloom_script_tick")
+            .unwrap();
+
+        fuel.set(&mut store, Val::from(1_000_i64)).unwrap();
+        start.call(&mut store, (0, 0)).unwrap();
+        let left = fuel.get(&store).i64().unwrap();
+        assert!((0..1_000).contains(&left), "start ran and paid: {left}");
+
+        fuel.set(&mut store, Val::from(1_000_000_i64)).unwrap();
+        assert!(
+            tick.call(&mut store, (0, 0, 0.016)).is_err(),
+            "the loop trapped"
+        );
+        assert!(fuel.get(&store).i64().unwrap() < 0, "and it was the budget");
+
+        // The desktop sandbox never fills it and runs the metered build as
+        // before, stopping it with its own fuel.
+        publish_one("a1");
+        let script = WasmScript::load_bytes(&metered, "spin.wasm").expect("loads");
+        let mut asked = Asked::default();
+        script.tick("a1", &mut asked, 1.0 / 60.0);
+        assert!(script.is_stopped());
+        assert!(asked.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Error { message, .. } if message.contains("10 ms of work")
+        )));
+    }
+
     /// What every `minimal` guest (Rust, C) must produce: hello and the
     /// slot/language switches on `start`, a +1 step on `tick`, an answer to
     /// an `event`, and a script that is still running afterwards.

@@ -35,6 +35,9 @@ zip = { version = "7.2", default-features = false, features = ["deflate"] }
 # wasm32-unknown-unknown (see `just web-check`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+# Metering web script modules with a work budget, at build time only.
+wasm-encoder = { version = "0.260", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = "0.260"
 
 # Web builds (`wasm32-unknown-unknown`) need the JS-backed RNG: getrandom
 # refuses the wasm target by default, and everything id generation and Bevy
