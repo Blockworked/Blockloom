@@ -422,6 +422,20 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (ten blocks now), `shape X Y Z name` a saved edit line (`stair west`, `ramp north`). Writing a cube or air
   takes a shape away; cube-world rays treat a shaped cell as the whole cell,
   while smooth-world rays intersect its actual faces.
+  A solid cell can also be carved (`Shape::Carved`): its block keeps an
+  8x8x8 mask of subcells (`subcell.rs`) and up to 8 parts, each a block with
+  its own mask and an id the world never reuses (`grid::Contents`). `carve`
+  and `uncarve` cut subcells out or give them back, `embed` sets a block into
+  free room where that block's `embed` rule (`into` and `except`, block
+  types or tags, `*` for any, a deny winning) lets it sit in the host,
+  `remove_part` and `set_part` take one out or change its state (a lamp
+  switched on), and `contents` answers the masks and parts with the cell's
+  revision, which an edit passes back to be refused when the cell changed
+  since it was picked. A carved cell that ends with no parts and a shape's
+  exact mask goes back to that shape. Writing over the cell drops its parts,
+  each once, as a `part_dropped` event. The host and each part mesh from
+  their subcell faces, hiding faces against each other where the materials
+  hide each other. Checkpoints save the masks, parts and next part id.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees

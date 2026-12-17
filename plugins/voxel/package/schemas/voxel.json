@@ -1407,6 +1407,334 @@
       }
     },
     {
+      "name": "carve_voxel",
+      "summary": "Cut a box of subcells (eighths of a cell, upper bounds left out) out of a solid cell, keeping its block. Pass the revision from voxel_contents to refuse a cell that changed since; 0 skips the check.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "carve"
+      }
+    },
+    {
+      "name": "uncarve_voxel",
+      "summary": "Give a box of carved subcells back to the cell's block.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "uncarve"
+      }
+    },
+    {
+      "name": "embed_voxel",
+      "summary": "Set a block into carved room in a cell, where the block's embed rule lets it sit in that cell's block. Answers the new part's id.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "lamp"
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "embed"
+      }
+    },
+    {
+      "name": "remove_voxel_part",
+      "summary": "Take one part out of a carved cell, leaving the rest. Answers its block.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "part",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "remove_part"
+      }
+    },
+    {
+      "name": "set_voxel_part",
+      "summary": "Change a part's block or state in place, such as switching a lamp on.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "part",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "lamp"
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "set_part"
+      }
+    },
+    {
+      "name": "voxel_contents",
+      "summary": "Answer what a cell holds: its block, whether it is carved, which subcells the block keeps, each part with its id and block, and the cell's revision.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "contents"
+      }
+    },
+    {
       "name": "voxel_stats",
       "summary": "Answer how many cells are solid and how many chunks are drawn.",
       "action": {

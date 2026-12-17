@@ -36,6 +36,7 @@ impl Fragment {
                 Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
                 Shape::Post => 0.25,
                 Shape::Stair(_) => 0.75,
+                Shape::Carved => grid.filled_fraction(cell),
             };
             let density = world
                 .settings

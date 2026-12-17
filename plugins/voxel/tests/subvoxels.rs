@@ -1,0 +1,167 @@
+//! Carving a wall and fitting a lamp into it, through the plugin's ops.
+use blockloom_plugin_api::manifest::Capability;
+use blockloom_plugin_host::{
+    native::NativeModule,
+    services::HostServices,
+    storage::{BlobStore, MemoryStore},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc};
+
+const ID: &str = "com.blockworked.voxel";
+
+fn module(store: Arc<dyn BlobStore>) -> NativeModule {
+    unsafe {
+        NativeModule::from_entry(
+            blockloom_voxel::blockloom_plugin_entry_v1,
+            BTreeSet::from([Capability::ProjectStorage]),
+            HostServices::new("0.0.1")
+                .with_save_store(store)
+                .for_plugin(ID),
+        )
+    }
+    .unwrap()
+}
+
+fn settings() -> Value {
+    json!({
+        "preset": "empty",
+        "size": [16, 16, 16],
+        "persistent": true,
+        "blocks": [
+            r##"{"name":"lamp","id":20,"color":"#ffd27a","tags":["fixture"],
+                "properties":{"lit":["false","true"]},"embed":{"into":["*"],"except":["glass"]}}"##,
+            r##"{"name":"glass","id":30,"layer":"translucent"}"##,
+        ],
+    })
+}
+
+fn start(m: &NativeModule) -> Value {
+    m.call_json(
+        "world.start",
+        &json!({"resources":[{"type_id":"world","payload":settings()}]}),
+    )
+    .unwrap()
+}
+
+fn call(m: &NativeModule, op: &str, args: Value) -> Value {
+    m.call_json(op, &args)
+        .unwrap_or_else(|e| panic!("{op}: {e:?}"))
+}
+
+/// The native host passes back only that an op was refused; the grid's
+/// and registry's own tests check the reasons.
+fn refused(m: &NativeModule, op: &str, args: Value) -> bool {
+    m.call_json(op, &args).is_err()
+}
+
+/// The 2x2x2 hole in the middle of a cell's top, in eighths.
+fn hole(extra: Value) -> Value {
+    let mut args = json!({"x":4,"y":4,"z":4,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5});
+    for (k, v) in extra.as_object().unwrap() {
+        args[k] = v.clone();
+    }
+    args
+}
+
+#[test]
+fn a_wall_is_carved_and_a_working_lamp_is_fitted_and_kept() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let m = module(store.clone());
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    call(&m, "set", json!({"x":5,"y":4,"z":4,"material":"glass"}));
+
+    // Nothing sits in a block until it is carved.
+    assert!(refused(
+        &m,
+        "embed",
+        hole(json!({"material":"lamp[lit=false]"}))
+    ));
+    let carved = call(&m, "carve", hole(json!({})));
+    assert_eq!(carved["changed"], 1);
+    let picked = carved["revision"].as_u64().unwrap();
+    assert!(picked > 0);
+    assert_eq!(
+        call(&m, "get", json!({"x":4,"y":4,"z":4}))["shape"],
+        "carved"
+    );
+
+    // The lamp's rule keeps it out of glass, and blocks with no rule stay out.
+    call(
+        &m,
+        "carve",
+        json!({"x":5,"y":4,"z":4,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5}),
+    );
+    assert!(refused(
+        &m,
+        "embed",
+        json!({"x":5,"y":4,"z":4,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5,"material":"lamp[lit=false]"})
+    ));
+    assert!(refused(&m, "embed", hole(json!({"material":"dirt"}))));
+
+    let placed = call(
+        &m,
+        "embed",
+        hole(json!({"material":"lamp[lit=false]","revision":picked})),
+    );
+    let lamp = placed["part"].as_u64().unwrap();
+    // A pick from before the lamp went in is stale now.
+    assert!(refused(
+        &m,
+        "carve",
+        json!({"x":4,"y":4,"z":4,"x1":1,"y1":1,"z1":1,"revision":picked})
+    ));
+
+    // Switch it on in place.
+    let revision = placed["revision"].as_u64().unwrap();
+    let on = call(
+        &m,
+        "set_part",
+        json!({"x":4,"y":4,"z":4,"part":lamp,"material":"lamp[lit=true]","revision":revision}),
+    );
+    assert_eq!(on["changed"], 1);
+    let contents = call(&m, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(contents["carved"], true);
+    assert_eq!(contents["filled"], 1.0);
+    assert_eq!(contents["parts"][0]["part"], lamp);
+    assert_eq!(contents["parts"][0]["block"], "lamp[lit=true]");
+
+    // The lamp and its hole come back after a save and a fresh start.
+    call(&m, "save", json!({}));
+    let again = module(store);
+    start(&again);
+    call(&again, "load", json!({}));
+    let loaded = call(&again, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(loaded["parts"], contents["parts"]);
+    assert_eq!(loaded["host"], contents["host"]);
+
+    // Breaking the wall drops the lamp once, as its own block.
+    let broken = call(&again, "set", json!({"x":4,"y":4,"z":4,"material":"air"}));
+    let drops: Vec<_> = broken["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "part_dropped")
+        .collect();
+    assert_eq!(drops.len(), 1, "{broken}");
+    assert_eq!(drops[0]["args"], json!(["lamp[lit=true]", 4, 4, 4, lamp]));
+    let gone = call(&again, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(gone["block"], "air");
+}
+
+#[test]
+fn taking_the_lamp_out_and_filling_the_hole_leaves_the_plain_block() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    call(&m, "carve", hole(json!({})));
+    let lamp = call(&m, "embed", hole(json!({"material":"lamp[lit=false]"})))["part"].clone();
+    let removed = call(&m, "remove_part", json!({"x":4,"y":4,"z":4,"part":lamp}));
+    assert_eq!(removed["block"], "lamp[lit=false]");
+    call(&m, "uncarve", hole(json!({})));
+    let contents = call(&m, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(contents["carved"], false);
+    assert_eq!(contents["block"], "stone");
+    assert_eq!(call(&m, "get", json!({"x":4,"y":4,"z":4}))["shape"], "cube");
+}

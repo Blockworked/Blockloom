@@ -33,6 +33,7 @@ mod registry;
 mod section;
 mod shape;
 mod smooth;
+mod subcell;
 mod terrain;
 mod ticks;
 mod worldgen;
@@ -1111,6 +1112,25 @@ impl World {
         self.palette.id_of(value)
     }
 
+    /// Whether `part` may be set into a cell of `host`, by the part's embed
+    /// rule.
+    fn embed_allowed(
+        &self,
+        part: crate::grid::Block,
+        host: crate::grid::Block,
+    ) -> Result<(), String> {
+        let def = self.registry.get(part).ok_or("that block isn't defined")?;
+        let host = self
+            .registry
+            .get(host)
+            .ok_or("there's no block there to set it into")?;
+        match &def.embed {
+            None => Err(format!("{} can't be set into another block", def.name)),
+            Some(rule) if rule.allows(host) => Ok(()),
+            Some(_) => Err(format!("{} can't be set into {}", def.name, host.name)),
+        }
+    }
+
     /// Fills the box between two corners (any order), clipped to the world.
     fn fill_box(
         &mut self,
@@ -1687,6 +1707,51 @@ fn cell(args: &Value) -> Result<[i32; 3], Error> {
     Ok([int(args, "x")?, int(args, "y")?, int(args, "z")?])
 }
 
+/// The box of subcells `x0..x1`, `y0..y1`, `z0..z1` in eighths of a cell
+/// (upper bounds left out), the whole cell when none are given.
+fn subcells(args: &Value) -> Result<grid::Mask, Error> {
+    if ["x0", "y0", "z0", "x1", "y1", "z1"]
+        .iter()
+        .all(|k| args[*k].is_null())
+    {
+        return Ok(grid::Mask::FULL);
+    }
+    let read = |k: &str, default: i32| -> Result<usize, Error> {
+        let v = if args[k].is_null() {
+            default
+        } else {
+            int(args, k)?
+        };
+        if !(0..=8).contains(&v) {
+            return Err(Error::bad_argument(format!(
+                "{k} is 0 to 8 eighths of a cell"
+            )));
+        }
+        Ok(v as usize)
+    };
+    let lo = [read("x0", 0)?, read("y0", 0)?, read("z0", 0)?];
+    let hi = [read("x1", 8)?, read("y1", 8)?, read("z1", 8)?];
+    if (0..3).any(|a| lo[a] >= hi[a]) {
+        return Err(Error::bad_argument(
+            "each subcell range runs from low to high",
+        ));
+    }
+    Ok(grid::Mask::block(lo, hi))
+}
+
+/// The revision an edit was picked at, when it says one; 0 skips the check.
+fn revision(args: &Value) -> Result<Option<u64>, Error> {
+    match &args["revision"] {
+        Value::Null => Ok(None),
+        v if v.as_f64() == Some(0.0) => Ok(None),
+        v => v
+            .as_f64()
+            .filter(|r| *r >= 0.0 && r.fract() == 0.0 && *r < 9e15)
+            .map(|r| Some(r as u64))
+            .ok_or_else(|| Error::bad_argument("revision must be a whole number")),
+    }
+}
+
 fn fragment_id(args: &Value) -> Result<u64, Error> {
     let id = number(args, "id")?;
     if !(1.0..1000000000.0).contains(&id) || id.fract() != 0.0 {
@@ -1849,6 +1914,18 @@ impl Voxel {
     }
 
     fn edited(world: &mut World, changed: u64) -> Value {
+        // Parts whose host went away fall out as their block, once each.
+        for (cell, part) in world.grid.take_dropped() {
+            let [x, y, z] = cell;
+            let block = world.registry.get(part.block).map_or_else(
+                || part.block.to_string(),
+                |d| registry::state_name(&d.type_name, &d.state),
+            );
+            world
+                .events
+                .push(json!({"effect":"event","name":"part_dropped",
+                "args":[block, x, y, z, part.id]}));
+        }
         let mut effects = std::mem::take(&mut world.events);
         effects.extend(world.flush());
         if changed > 0 {
@@ -1892,6 +1969,121 @@ impl Voxel {
         let changed = u64::from(world.grid.reshape(at, shape));
         world.touch(at, at);
         Ok(Voxel::edited(world, changed))
+    }
+
+    /// Cuts subcells out of a solid cell, or gives them back with `fill`.
+    fn carve(&mut self, args: &Value, fill: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let region = subcells(args)?;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let changed = if fill {
+            world.grid.fill(at, region, expected)
+        } else {
+            world.grid.carve(at, region, expected)
+        }
+        .map_err(Error::bad_argument)?;
+        world.touch(at, at);
+        let mut answer = Voxel::edited(world, u64::from(changed));
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// Sets a block into carved room in a cell, where its embed rule lets
+    /// it sit in the cell's block.
+    fn embed(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let region = subcells(args)?;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let block = world
+            .material_id(&args["material"])
+            .map_err(Error::bad_argument)?;
+        world
+            .embed_allowed(block, world.grid.get(at))
+            .map_err(Error::bad_argument)?;
+        let id = world
+            .grid
+            .place_part(at, block, region, expected)
+            .map_err(Error::bad_argument)?;
+        world.touch(at, at);
+        let mut answer = Voxel::edited(world, 1);
+        answer["part"] = json!(id);
+        answer["value"] = json!(id);
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// Takes a part out of its cell, or with `material` changes its block
+    /// or state in place (a lamp switched on).
+    fn part(&mut self, args: &Value, remove: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let id = args["part"]
+            .as_f64()
+            .filter(|id| *id >= 1.0 && id.fract() == 0.0 && *id < 9e15)
+            .ok_or_else(|| Error::bad_argument("part must be a part id"))? as u64;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let (changed, block) = if remove {
+            let part = world
+                .grid
+                .remove_part(at, id, expected)
+                .map_err(Error::bad_argument)?;
+            (true, part.block)
+        } else {
+            let block = world
+                .material_id(&args["material"])
+                .map_err(Error::bad_argument)?;
+            world
+                .embed_allowed(block, world.grid.get(at))
+                .map_err(Error::bad_argument)?;
+            let changed = world
+                .grid
+                .set_part_block(at, id, block, expected)
+                .map_err(Error::bad_argument)?;
+            (changed, block)
+        };
+        world.touch(at, at);
+        let name = world.registry.get(block).map_or_else(
+            || block.to_string(),
+            |d| registry::state_name(&d.type_name, &d.state),
+        );
+        let mut answer = Voxel::edited(world, u64::from(changed));
+        answer["block"] = json!(name);
+        answer["value"] = json!(name);
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// What a cell holds: its block and, when carved, which subcells the
+    /// block keeps and each part in it, with the revision a later edit
+    /// passes back to say what it picked.
+    fn contents(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let world = self.world()?;
+        let name = |block: crate::grid::Block| {
+            world.registry.get(block).map_or_else(
+                || block.to_string(),
+                |d| registry::state_name(&d.type_name, &d.state),
+            )
+        };
+        let block = world.grid.get(at);
+        let mask = |mask: &grid::Mask| {
+            mask.0
+                .iter()
+                .map(|w| format!("{w:016x}"))
+                .collect::<Vec<_>>()
+        };
+        Ok(match world.grid.contents(at) {
+            None => json!({"block": if block == 0 { "air".to_string() } else { name(block) },
+                "carved": false, "revision": 0, "parts": [],
+                "filled": world.grid.filled_fraction(at)}),
+            Some(contents) => json!({"block": name(block), "carved": true,
+                "revision": contents.revision, "host": mask(&contents.host),
+                "filled": contents.filled().fraction(),
+                "parts": contents.parts.iter().map(|p| json!({"part": p.id,
+                    "block": name(p.block), "subcells": mask(&p.mask)})).collect::<Vec<_>>()}),
+        })
     }
 
     fn sphere(&mut self, args: &Value) -> Result<Value, Error> {
@@ -2477,6 +2669,12 @@ impl Plugin for Voxel {
             "fill" => self.fill(&args),
             "sphere" => self.sphere(&args),
             "shape" => self.shape(&args),
+            "carve" => self.carve(&args, false),
+            "uncarve" => self.carve(&args, true),
+            "embed" => self.embed(&args),
+            "remove_part" => self.part(&args, true),
+            "set_part" => self.part(&args, false),
+            "contents" => self.contents(&args),
             "generate" => self.regenerate(&args),
             "get" => {
                 let at = cell(&args)?;
@@ -2687,6 +2885,11 @@ impl Plugin for Voxel {
                 | "fill"
                 | "sphere"
                 | "shape"
+                | "carve"
+                | "uncarve"
+                | "embed"
+                | "remove_part"
+                | "set_part"
                 | "generate"
                 | "break"
                 | "place"

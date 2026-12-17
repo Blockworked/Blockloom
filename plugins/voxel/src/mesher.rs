@@ -557,46 +557,81 @@ fn mesh_shapes_inner(
         if !(0..3).all(|a| (base[a]..base[a] + extent[a]).contains(&cell[a])) {
             continue;
         }
-        let id = grid.get(cell);
-        let Some(look) = palette.get(id) else {
-            continue;
-        };
-        let glow = (look.emission > 0.0).then_some(id);
-        let color = shading.lit(look.color, cell);
         let at = [0, 1, 2].map(|a| (cell[a] - base[a]) as f32);
-        for face in shape.faces() {
-            if let Some(e) = face.edge
-                && !smooth
-                && grid.is_full([cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]])
-            {
+        for (id, faces) in cell_faces(grid, &shading, cell, shape) {
+            let Some(look) = palette.get(id) else {
                 continue;
-            }
-            let points: Vec<[f32; 3]> = face
-                .points
-                .iter()
-                .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
-                .collect();
-            match &mut *groups {
-                TupleGroups::Plain(groups) => {
-                    groups
-                        .entry(glow)
-                        .or_default()
-                        .push_poly(&points, face.normal, color);
+            };
+            let glow = (look.emission > 0.0).then_some(id);
+            let color = shading.lit(look.color, cell);
+            for face in faces {
+                if let Some(e) = face.edge
+                    && !smooth
+                    && grid.is_full([cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]])
+                {
+                    continue;
                 }
-                TupleGroups::Textured(groups) => {
-                    let def = registry.and_then(|reg| reg.get(id));
-                    let texture = def
-                        .and_then(|def| def.texture_face(face_for_normal(face.normal)))
-                        .map(str::to_string);
-                    group_for(groups, palette, def, id, texture).push_poly(
-                        &points,
-                        face.normal,
-                        color,
-                    );
+                let points: Vec<[f32; 3]> = face
+                    .points
+                    .iter()
+                    .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
+                    .collect();
+                match &mut *groups {
+                    TupleGroups::Plain(groups) => {
+                        groups
+                            .entry(glow)
+                            .or_default()
+                            .push_poly(&points, face.normal, color);
+                    }
+                    TupleGroups::Textured(groups) => {
+                        let def = registry.and_then(|reg| reg.get(id));
+                        let texture = def
+                            .and_then(|def| def.texture_face(face_for_normal(face.normal)))
+                            .map(str::to_string);
+                        group_for(groups, palette, def, id, texture).push_poly(
+                            &points,
+                            face.normal,
+                            color,
+                        );
+                    }
                 }
             }
         }
     }
+}
+
+/// Each material a shaped cell draws and its faces. A carved cell draws its
+/// host and every part from their subcells, each hiding only against what
+/// it can't be seen through, so stone stays visible behind a glass insert.
+fn cell_faces(
+    grid: &Grid,
+    shading: &Shading,
+    cell: [i32; 3],
+    shape: crate::grid::Shape,
+) -> Vec<(crate::grid::Block, Vec<crate::shape::Face>)> {
+    let Some(contents) = grid
+        .contents(cell)
+        .filter(|_| shape == crate::grid::Shape::Carved)
+    else {
+        return vec![(grid.get(cell), shape.faces())];
+    };
+    let host = grid.get(cell);
+    let members: Vec<(crate::grid::Block, crate::subcell::Mask)> =
+        std::iter::once((host, contents.host))
+            .chain(contents.parts.iter().map(|part| (part.block, part.mask)))
+            .collect();
+    members
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, mask))| {
+            let covers = members
+                .iter()
+                .enumerate()
+                .filter(|&(j, &(other, _))| j != i && shading.hides(id, other))
+                .fold(crate::subcell::Mask::EMPTY, |all, (_, &(_, m))| all.or(m));
+            (id, crate::subcell::faces(&mask, &covers))
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -896,6 +931,52 @@ mod tests {
         let groups = mesh_chunk(&grid, &palette(), [0, 0, 0], 1.0);
         assert_eq!(groups.keys().collect::<Vec<_>>(), [&None, &Some(GLOW)]);
         assert_eq!(groups[&Some(GLOW)].triangles(), 12);
+    }
+
+    fn area(group: &Group) -> f32 {
+        let at = |i: u32| {
+            let i = i as usize * 3;
+            [
+                group.positions[i],
+                group.positions[i + 1],
+                group.positions[i + 2],
+            ]
+        };
+        group
+            .indices
+            .chunks(3)
+            .map(|tri| {
+                let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let cross = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                cross.iter().map(|c| c * c).sum::<f32>().sqrt() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_carved_cell_shows_its_recess_and_a_flush_lamp_closes_it() {
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        let hole = crate::subcell::Mask::block([3, 6, 3], [5, 8, 5]);
+        grid.carve([5, 6, 7], hole, None).unwrap();
+        let groups = mesh_chunk(&grid, &palette(), [0, 0, 0], 1.0);
+        // The top keeps its area (the hole's floor makes up for its
+        // mouth), and the hole adds four walls a quarter by a quarter.
+        assert!((area(&groups[&None]) - 6.25).abs() < 1e-4);
+        grid.place_part([5, 6, 7], GLOW, hole, None).unwrap();
+        let groups = mesh_chunk(&grid, &palette(), [0, 0, 0], 1.0);
+        let stone = area(&groups[&None]);
+        let lamp = area(&groups[&Some(GLOW)]);
+        // Flush in its hole, the lamp shows only its top, and the walls
+        // and floor behind it are gone.
+        assert!((lamp - 0.0625).abs() < 1e-4, "{lamp}");
+        assert!((stone - (6.0 - 0.0625)).abs() < 1e-4, "{stone}");
     }
 
     #[test]

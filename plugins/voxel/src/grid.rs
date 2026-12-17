@@ -24,6 +24,49 @@ const LEGACY_KEEP: u16 = 256;
 
 pub type Cells = crate::section::Packed;
 
+pub use crate::subcell::Mask;
+
+/// A part set into a carved cell, named by an id the world never reuses, so
+/// a click or an update aimed at one lamp can't land on its replacement.
+pub type PartId = u64;
+/// Parts one cell can hold, as the embedding rules study proposes.
+pub const MAX_PARTS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub id: PartId,
+    /// Its block or block state: a lamp toggles by changing this, keeping
+    /// its id.
+    pub block: Block,
+    /// The subcells it fills, none of them the host's or another part's.
+    pub mask: Mask,
+}
+
+/// What a carved cell holds besides its block: the subcells the host block
+/// still fills and the parts in the rest. Ordinary cells have none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contents {
+    pub host: Mask,
+    pub parts: Vec<Part>,
+    /// The grid revision of its last change: a click carries it, and a
+    /// change since makes the click stale.
+    pub revision: u64,
+}
+
+impl Contents {
+    /// Everything solid in the cell.
+    pub fn filled(&self) -> Mask {
+        self.parts
+            .iter()
+            .fold(self.host, |all, part| all.or(part.mask))
+    }
+
+    #[cfg(test)]
+    pub fn part(&self, id: PartId) -> Option<&Part> {
+        self.parts.iter().find(|part| part.id == id)
+    }
+}
+
 pub struct Grid {
     /// Exact logical bounds in cells; section padding is air.
     size: [i32; 3],
@@ -41,6 +84,11 @@ pub struct Grid {
     edits: BTreeMap<[i32; 3], Block>,
     /// The cells that are not whole cubes.
     shapes: BTreeMap<[i32; 3], Shape>,
+    /// Carved cells' host subcells and parts (their shape is `Carved`).
+    contents: BTreeMap<[i32; 3], Contents>,
+    next_part: PartId,
+    /// Parts whose host went away, each listed once, for the world to drop.
+    dropped: Vec<([i32; 3], Part)>,
     /// The shape a block's model gives every cell of it (a stair state).
     block_shapes: std::sync::Arc<BTreeMap<Block, Shape>>,
     /// Blocks rays pass through (fluids and other non-colliding blocks).
@@ -86,6 +134,9 @@ impl Grid {
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
             shapes: BTreeMap::new(),
+            contents: BTreeMap::new(),
+            next_part: 1,
+            dropped: Vec::new(),
             block_shapes: Default::default(),
             passable: Default::default(),
             densities: BTreeMap::new(),
@@ -381,6 +432,18 @@ impl Grid {
         if before == material && self.shapes.get(&cell).copied().unwrap_or_default() == shape {
             return density_changed;
         }
+        // Writing over a carved cell replaces the host, so its parts lose
+        // their support and drop, once each. Carving itself goes through
+        // `carve`, never through here.
+        if let Some(contents) = self.contents.remove(&cell) {
+            self.dropped
+                .extend(contents.parts.into_iter().map(|part| (cell, part)));
+        }
+        let shape = if shape == Shape::Carved {
+            Shape::Cube
+        } else {
+            shape
+        };
         if self.generator.is_some() {
             if self.base(cell) == material {
                 self.edits.remove(&cell);
@@ -407,6 +470,236 @@ impl Grid {
         }
         self.dirty_sample(cell);
         true
+    }
+
+    /// A carved cell's host subcells and parts.
+    pub fn contents(&self, cell: [i32; 3]) -> Option<&Contents> {
+        self.contents.get(&cell)
+    }
+
+    /// Parts whose host was replaced or removed since the last call.
+    pub fn take_dropped(&mut self) -> Vec<([i32; 3], Part)> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// How much of the cell is solid, host and parts, 0 to 1.
+    pub fn filled_fraction(&self, cell: [i32; 3]) -> f32 {
+        match self.contents.get(&cell) {
+            Some(contents) => contents.filled().fraction(),
+            None if self.get(cell) == 0 => 0.0,
+            None => Mask::of_shape(self.shape_at(cell)).map_or(0.5, |mask| mask.fraction()),
+        }
+    }
+
+    /// The subcells of a solid cell its block fills, carving included.
+    fn host_mask(&self, cell: [i32; 3]) -> Result<Mask, String> {
+        if self.get(cell) == 0 {
+            return Err("there's no block there to carve".into());
+        }
+        if let Some(contents) = self.contents.get(&cell) {
+            return Ok(contents.host);
+        }
+        Mask::of_shape(self.shape_at(cell))
+            .ok_or_else(|| "a ramp's slope can't be carved; reshape it first".into())
+    }
+
+    fn check(&self, cell: [i32; 3], expected: Option<u64>) -> Result<(), String> {
+        let now = self
+            .contents
+            .get(&cell)
+            .map_or(0, |contents| contents.revision);
+        match expected {
+            Some(expected) if expected != now => {
+                Err("that cell changed since it was picked; pick it again".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes a carved cell's contents, or turns it back into a plain cell
+    /// when nothing is carved and nothing sits in it.
+    fn store_contents(&mut self, cell: [i32; 3], mut contents: Contents) {
+        self.dirty_sample(cell);
+        if contents.parts.is_empty()
+            && let Some(shape) = [Shape::Cube, Shape::Slab, Shape::TopSlab, Shape::Post]
+                .into_iter()
+                .chain(crate::shape::Facing::all().map(Shape::Stair))
+                .find(|&shape| Mask::of_shape(shape) == Some(contents.host))
+        {
+            self.contents.remove(&cell);
+            if shape == Shape::Cube {
+                self.shapes.remove(&cell);
+            } else {
+                self.shapes.insert(cell, shape);
+            }
+            return;
+        }
+        contents.revision = self.revision;
+        self.contents.insert(cell, contents);
+        self.shapes.insert(cell, Shape::Carved);
+    }
+
+    fn contents_for(&self, cell: [i32; 3]) -> Result<Contents, String> {
+        Ok(match self.contents.get(&cell) {
+            Some(contents) => contents.clone(),
+            None => Contents {
+                host: self.host_mask(cell)?,
+                parts: Vec::new(),
+                revision: 0,
+            },
+        })
+    }
+
+    /// Cuts `region` out of a solid cell's block. The block keeps its id and
+    /// whatever sits in the cell stays; cutting away all of it empties the
+    /// cell. Refused where a part sits, or when parts would be left with
+    /// nothing holding them.
+    pub fn carve(
+        &mut self,
+        cell: [i32; 3],
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        let mut contents = self.contents_for(cell)?;
+        if contents
+            .parts
+            .iter()
+            .any(|part| part.mask.overlaps(&region))
+        {
+            return Err("a part sits there; take it out first".into());
+        }
+        let host = contents.host.without(region);
+        if host == contents.host {
+            return Ok(false);
+        }
+        if host.is_empty() {
+            if !contents.parts.is_empty() {
+                return Err("leave some of the block to hold what's set in it".into());
+            }
+            return Ok(self.set(cell, 0));
+        }
+        contents.host = host;
+        self.store_contents(cell, contents);
+        Ok(true)
+    }
+
+    /// Gives `region` back to a carved cell's block, as undoing a carve
+    /// does. Refused where a part sits.
+    pub fn fill(
+        &mut self,
+        cell: [i32; 3],
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        let Some(mut contents) = self.contents.get(&cell).cloned() else {
+            return Ok(false);
+        };
+        if contents
+            .parts
+            .iter()
+            .any(|part| part.mask.overlaps(&region))
+        {
+            return Err("a part sits there; take it out first".into());
+        }
+        let host = contents.host.or(region);
+        if host == contents.host {
+            return Ok(false);
+        }
+        contents.host = host;
+        self.store_contents(cell, contents);
+        Ok(true)
+    }
+
+    /// Sets a part of `block` into the free subcells `region` of a solid
+    /// cell. Whether that block may sit in this host is the registry's
+    /// rule, checked before this; this checks the fit. The new part's id is
+    /// one the world hasn't used before.
+    pub fn place_part(
+        &mut self,
+        cell: [i32; 3],
+        block: Block,
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<PartId, String> {
+        self.check(cell, expected)?;
+        if block == 0 || block == KEEP {
+            return Err("a part needs a block".into());
+        }
+        if region.is_empty() {
+            return Err("a part needs room to fill".into());
+        }
+        let mut contents = self.contents_for(cell)?;
+        if contents.parts.len() >= MAX_PARTS {
+            return Err(format!("a cell holds at most {MAX_PARTS} parts"));
+        }
+        if region.overlaps(&contents.filled()) {
+            return Err("it doesn't fit: carve room for it first".into());
+        }
+        let id = self.next_part;
+        self.next_part += 1;
+        contents.parts.push(Part {
+            id,
+            block,
+            mask: region,
+        });
+        self.store_contents(cell, contents);
+        Ok(id)
+    }
+
+    /// Takes one part out, leaving the host and any other part as they are.
+    pub fn remove_part(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        expected: Option<u64>,
+    ) -> Result<Part, String> {
+        self.check(cell, expected)?;
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("nothing is set in that cell")?;
+        let at = contents
+            .parts
+            .iter()
+            .position(|part| part.id == id)
+            .ok_or("that part isn't there any more; pick it again")?;
+        let part = contents.parts.remove(at);
+        self.store_contents(cell, contents);
+        Ok(part)
+    }
+
+    /// Changes one part's block or state (a lamp switched on), keeping its
+    /// id and room.
+    pub fn set_part_block(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        block: Block,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        if block == 0 || block == KEEP {
+            return Err("a part needs a block".into());
+        }
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("nothing is set in that cell")?;
+        let part = contents
+            .parts
+            .iter_mut()
+            .find(|part| part.id == id)
+            .ok_or("that part isn't there any more; pick it again")?;
+        if part.block == block {
+            return Ok(false);
+        }
+        part.block = block;
+        self.store_contents(cell, contents);
+        Ok(true)
     }
 
     /// Frees a section that has gone back to air.
@@ -606,8 +899,27 @@ impl Grid {
                     Page { chunk, runs }
                 })
                 .collect(),
-            shapes: self.shapes.iter().map(|(&c, s)| (c, s.name())).collect(),
+            shapes: self
+                .shapes
+                .iter()
+                .filter(|(_, s)| **s != Shape::Carved)
+                .map(|(&c, s)| (c, s.name()))
+                .collect(),
             densities: self.densities.iter().map(|(&c, &d)| (c, d)).collect(),
+            carved: self
+                .contents
+                .iter()
+                .map(|(&cell, contents)| SavedContents {
+                    cell,
+                    host: contents.host.0,
+                    parts: contents
+                        .parts
+                        .iter()
+                        .map(|part| (part.id, part.block, part.mask.0))
+                        .collect(),
+                })
+                .collect(),
+            next_part: self.next_part,
         }
     }
 
@@ -710,6 +1022,48 @@ impl Grid {
             }
             grid.set_density(cell, density, grid.get(cell));
         }
+        if snapshot.carved.len() > 1_048_576 {
+            return Err("too many carved cells in the checkpoint".into());
+        }
+        let mut ids = BTreeSet::new();
+        for saved in snapshot.carved {
+            let cell = saved.cell;
+            if !grid.contains(cell) || grid.get(cell) == 0 || saved.parts.len() > MAX_PARTS {
+                return Err("invalid checkpoint carving".into());
+            }
+            let contents = Contents {
+                host: Mask(saved.host),
+                parts: saved
+                    .parts
+                    .into_iter()
+                    .map(|(id, block, mask)| Part {
+                        id,
+                        block,
+                        mask: Mask(mask),
+                    })
+                    .collect(),
+                revision: 0,
+            };
+            let mut taken = contents.host;
+            for part in &contents.parts {
+                if part.id == 0
+                    || part.id >= snapshot.next_part
+                    || !ids.insert(part.id)
+                    || part.block == 0
+                    || part.block > palette_len
+                    || part.mask.is_empty()
+                    || part.mask.overlaps(&taken)
+                {
+                    return Err("invalid checkpoint part".into());
+                }
+                taken = taken.or(part.mask);
+            }
+            if contents.host.is_empty() || (contents.host.is_full() && contents.parts.is_empty()) {
+                return Err("invalid checkpoint carving".into());
+            }
+            grid.store_contents(cell, contents);
+        }
+        grid.next_part = snapshot.next_part.max(1);
         if grid.generator.is_none() {
             grid.mark_all_dirty();
         }
@@ -869,6 +1223,8 @@ impl Grid {
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
         self.shapes.clear();
+        self.contents.clear();
+        self.dropped.clear();
         self.densities.clear();
         self.dirty.clear();
         self.edited.clear();
@@ -1047,6 +1403,25 @@ pub struct Snapshot {
     pub pages: Vec<Page>,
     pub shapes: Vec<([i32; 3], String)>,
     pub densities: Vec<([i32; 3], i16)>,
+    /// Carved cells: the host's subcells and each part with its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carved: Vec<SavedContents>,
+    /// The next part id, so ids stay unique across a reload.
+    #[serde(default = "first_part")]
+    pub next_part: PartId,
+}
+
+fn first_part() -> PartId {
+    1
+}
+
+/// One carved cell as a checkpoint keeps it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SavedContents {
+    pub cell: [i32; 3],
+    pub host: [u64; 8],
+    /// `(id, block, mask)` per part.
+    pub parts: Vec<(PartId, Block, [u64; 8])>,
 }
 
 /// One section's whole state, as multiplayer sync carries it.
@@ -1199,5 +1574,158 @@ mod tests {
         assert!(grid.section([0, 0, 0]).is_some());
         grid.prune([0, 0, 0]);
         assert!(grid.section([0, 0, 0]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod carving_tests {
+    use super::*;
+
+    const STONE: Block = 1;
+    const COPPER: Block = 2;
+    const LAMP_OFF: Block = 3;
+    const LAMP_ON: Block = 4;
+
+    /// The 2x2x2 hole in the middle of the top face, in eighths.
+    fn hole() -> Mask {
+        Mask::block([3, 6, 3], [5, 8, 5])
+    }
+
+    fn wall() -> Grid {
+        let mut grid = Grid::new([4, 4, 4]);
+        grid.set([1, 1, 1], STONE);
+        grid
+    }
+
+    #[test]
+    fn carving_a_hole_and_fitting_a_lamp_keeps_both() {
+        let mut grid = wall();
+        assert!(grid.carve([1, 1, 1], hole(), None).unwrap());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Carved);
+        assert_eq!(grid.get([1, 1, 1]), STONE);
+        let revision = grid.contents([1, 1, 1]).unwrap().revision;
+        let lamp = grid
+            .place_part([1, 1, 1], LAMP_OFF, hole(), Some(revision))
+            .unwrap();
+        let contents = grid.contents([1, 1, 1]).unwrap();
+        assert_eq!(contents.parts.len(), 1);
+        assert!(contents.filled().is_full());
+        assert_eq!(grid.filled_fraction([1, 1, 1]), 1.0);
+        // Switching it on keeps the part and its room.
+        let revision = contents.revision;
+        assert!(
+            grid.set_part_block([1, 1, 1], lamp, LAMP_ON, Some(revision))
+                .unwrap()
+        );
+        assert_eq!(
+            grid.contents([1, 1, 1]).unwrap().part(lamp).unwrap().block,
+            LAMP_ON
+        );
+    }
+
+    #[test]
+    fn a_part_has_to_fit_and_cannot_be_carved_through() {
+        let mut grid = wall();
+        assert_eq!(
+            grid.place_part([1, 1, 1], COPPER, hole(), None),
+            Err("it doesn't fit: carve room for it first".into())
+        );
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        assert!(grid.carve([1, 1, 1], hole(), None).is_err());
+        // Air can't hold a part, and neither can a ramp until reshaped.
+        assert!(grid.place_part([0, 0, 0], COPPER, hole(), None).is_err());
+        grid.set_shaped([2, 2, 2], STONE, Shape::Ramp(crate::shape::Facing::North));
+        assert!(grid.carve([2, 2, 2], hole(), None).is_err());
+    }
+
+    #[test]
+    fn a_stale_pick_is_refused() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let picked = grid.contents([1, 1, 1]).unwrap().revision;
+        grid.place_part([1, 1, 1], COPPER, hole(), Some(picked))
+            .unwrap();
+        assert_eq!(
+            grid.carve([1, 1, 1], Mask::block([0; 3], [1; 3]), Some(picked)),
+            Err("that cell changed since it was picked; pick it again".into())
+        );
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let first = grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        let removed = grid.remove_part([1, 1, 1], first, None).unwrap();
+        assert_eq!(removed.block, COPPER);
+        let second = grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        assert!(second > first);
+        assert_eq!(
+            grid.remove_part([1, 1, 1], first, None).unwrap_err(),
+            "that part isn't there any more; pick it again"
+        );
+    }
+
+    #[test]
+    fn filling_the_hole_again_gives_back_a_plain_cube() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        assert!(grid.fill([1, 1, 1], hole(), None).unwrap());
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
+        // Carving the top half away leaves an ordinary slab.
+        grid.carve([1, 1, 1], Mask::block([0, 4, 0], [8; 3]), None)
+            .unwrap();
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Slab);
+        // And carving all of it leaves air.
+        grid.carve([1, 1, 1], Mask::FULL, None).unwrap();
+        assert_eq!(grid.get([1, 1, 1]), 0);
+    }
+
+    #[test]
+    fn breaking_the_host_drops_what_was_set_in_it_once() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let lamp = grid.place_part([1, 1, 1], LAMP_OFF, hole(), None).unwrap();
+        assert!(
+            grid.carve([1, 1, 1], Mask::FULL.without(hole()), None)
+                .is_err()
+        );
+        grid.set([1, 1, 1], 0);
+        let dropped = grid.take_dropped();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].0, [1, 1, 1]);
+        assert_eq!(dropped[0].1.id, lamp);
+        assert!(grid.take_dropped().is_empty());
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
+    }
+
+    #[test]
+    fn carved_cells_and_the_next_id_survive_a_checkpoint() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let lamp = grid.place_part([1, 1, 1], LAMP_ON, hole(), None).unwrap();
+        let restored = Grid::restore(grid.snapshot(), LAMP_ON).unwrap();
+        let contents = restored.contents([1, 1, 1]).unwrap();
+        assert_eq!(contents.host, Mask::FULL.without(hole()));
+        assert_eq!(contents.part(lamp).unwrap().block, LAMP_ON);
+        assert_eq!(restored.shape_at([1, 1, 1]), Shape::Carved);
+        let mut restored = restored;
+        let next = restored
+            .place_part([1, 1, 1], COPPER, Mask::block([0; 3], [1; 3]), None)
+            .unwrap_err();
+        assert_eq!(next, "it doesn't fit: carve room for it first");
+        restored
+            .carve([1, 1, 1], Mask::block([0; 3], [1; 3]), None)
+            .unwrap();
+        let next = restored
+            .place_part([1, 1, 1], COPPER, Mask::block([0; 3], [1; 3]), None)
+            .unwrap();
+        assert!(next > lamp);
+        // A block past the palette is refused.
+        assert!(Grid::restore(grid.snapshot(), LAMP_OFF).is_err());
     }
 }

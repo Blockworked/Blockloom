@@ -64,6 +64,29 @@ pub struct BlockDef {
     pub random: Vec<RandomRule>,
     /// Per-cell data this block carries, such as a chest's slots.
     pub entity: Option<EntityDef>,
+    /// Which blocks it can be set into as a part, if any.
+    pub embed: Option<EmbedRule>,
+}
+
+/// Where a block may sit as a part inside another block's carved cell.
+/// Each entry is a block type name or a tag; one match in `into` lets it
+/// in, and any match in `except` keeps it out.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EmbedRule {
+    pub into: Vec<String>,
+    pub except: Vec<String>,
+}
+
+impl EmbedRule {
+    fn names(def: &BlockDef, list: &[String]) -> bool {
+        list.iter()
+            .any(|n| n == "*" || def.type_name.eq_ignore_ascii_case(n) || def.tags.contains(n))
+    }
+
+    /// Whether a part with this rule may sit in `host`.
+    pub fn allows(&self, host: &BlockDef) -> bool {
+        Self::names(host, &self.into) && !Self::names(host, &self.except)
+    }
 }
 
 /// A fluid's spread: `level` 0 is a source, `spread` the last flowing level.
@@ -249,6 +272,7 @@ impl Registry {
                 fluid: None,
                 random: Vec::new(),
                 entity: None,
+                embed: None,
             })
             .collect()
     }
@@ -503,6 +527,37 @@ fn parse_behaviour(v: &Value, def: &mut BlockDef) -> Result<(), String> {
             stack: stack as u32,
         });
     }
+    if let Some(e) = v.get("embed").filter(|e| !e.is_null()) {
+        let list = |key: &str| -> Result<Vec<String>, String> {
+            match e.get(key).filter(|l| !l.is_null()) {
+                None => Ok(Vec::new()),
+                Some(l) => l
+                    .as_array()
+                    .ok_or_else(|| format!("embed {key} is a list of block types or tags"))?
+                    .iter()
+                    .map(|n| match n.as_str() {
+                        Some("*") => Ok("*".to_string()),
+                        n => plain_word(n.unwrap_or(""), "a block type or tag")
+                            .map(|n| n.to_lowercase()),
+                    })
+                    .collect(),
+            }
+        };
+        let rule = EmbedRule {
+            into: list("into")?,
+            except: list("except")?,
+        };
+        if rule.into.is_empty() {
+            return Err("embed into lists the blocks it can be set into, or *".into());
+        }
+        if rule.into.len() + rule.except.len() > 32 {
+            return Err("an embed rule names at most 32 blocks or tags".into());
+        }
+        if def.fluid.is_some() {
+            return Err("a fluid can't be set into a block".into());
+        }
+        def.embed = Some(rule);
+    }
     Ok(())
 }
 
@@ -603,6 +658,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
         fluid: None,
         random: Vec::new(),
         entity: None,
+        embed: None,
     };
     parse_look(&v, &mut base)?;
     parse_behaviour(&v, &mut base)?;
@@ -830,6 +886,32 @@ fn parse_model(v: &Value) -> Result<BlockModel, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_embed_rule_lets_a_part_into_named_hosts_and_deny_wins() {
+        let reg = Registry::parse(&[
+            r#"{"name":"brick","id":8,"tags":["masonry"]}"#.to_string(),
+            r#"{"name":"cracked_brick","id":9,"tags":["masonry","weak"]}"#.to_string(),
+            r#"{"name":"lamp","id":10,"embed":{"into":["masonry","stone"],"except":["weak"]}}"#
+                .to_string(),
+        ])
+        .unwrap();
+        let rule = reg.get(10).unwrap().embed.clone().unwrap();
+        let host = |id| reg.get(id).unwrap();
+        assert!(rule.allows(host(8)), "by tag");
+        assert!(rule.allows(host(1)), "by name");
+        assert!(!rule.allows(host(9)), "a deny beats the tag that let it in");
+        assert!(!rule.allows(host(2)), "dirt isn't named");
+        assert_eq!(reg.get(8).unwrap().embed, None);
+        for bad in [
+            r#"{"name":"lamp","id":10,"embed":{"except":["weak"]}}"#,
+            r#"{"name":"lamp","id":10,"embed":{"into":"stone"}}"#,
+            r#"{"name":"lamp","id":10,"embed":{"into":["a b"]}}"#,
+            r#"{"name":"water","id":10,"fluid":{},"embed":{"into":["*"]}}"#,
+        ] {
+            assert!(Registry::parse(&[bad.to_string()]).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn built_ins_cover_the_palette() {
