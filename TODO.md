@@ -161,8 +161,14 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       camera position and direction read the view the page draws, before
       its smoothing and wall clearance. The crouch eye drop is still
       desktop only.
-- [ ] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
+- [x] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
       `ActionValue`. Test a single press, a held action and analog input.
+      Progress: actions answer keys, mouse buttons, gamepad buttons and
+      axes and mouse motion in Loom. The action hat now matches the
+      lowercased name and stays quiet while paused, as on desktop (it
+      never fired on the web before). `mouse down` and `mouse button down`
+      read real buttons, and the right button no longer opens the page's
+      menu over a game.
 - [ ] Support `MotorAct` and `MotorNumber` for the player controller.
       Match desktop `CircleHit` results for the nearest overlapping body
       and for an empty query.

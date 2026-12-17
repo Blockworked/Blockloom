@@ -184,6 +184,7 @@ fn loom_worker_and_preview() {
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&saver(), None).unwrap(),
         web_copy(&gazer(), None).unwrap(),
+        web_copy(&jumper(), None).unwrap(),
     ];
     child
         .stdin
@@ -875,6 +876,73 @@ fn gazer() -> Project {
             }),
         ],
     ));
+    p
+}
+
+/// Counts Jump presses (Space, the south button or a left click) and says
+/// the count, whether Jump is held and how far the right trigger is pulled.
+fn jumper() -> Project {
+    use blockloom_core::input::{InputAction, InputBinding, MouseButton};
+    let mut p = starter();
+    p.actors[0].name = "Jumper".into();
+    p.actors[0].graph.create_variable("jumps").unwrap();
+    p.settings.input.actions = vec![
+        InputAction::new(
+            "Jump",
+            vec![
+                InputBinding::key("space"),
+                InputBinding::GamepadButton {
+                    button: "south".into(),
+                },
+                InputBinding::Mouse {
+                    button: MouseButton::Left,
+                },
+            ],
+        ),
+        InputAction::new(
+            "Throttle",
+            vec![InputBinding::GamepadAxis {
+                axis: "rightz".into(),
+                direction: 0,
+            }],
+        ),
+    ];
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let space = |a: Slot, b: Slot| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]);
+    let shown = space(
+        Slot::Var {
+            name: "jumps".into(),
+        },
+        space(
+            op("ActionDown", vec![Slot::text("Jump")]),
+            op("ActionValue", vec![Slot::text("Throttle")]),
+        ),
+    );
+    p.actors[0].strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenActionPressed {
+                    action: "Jump".into(),
+                }),
+                Instruction::new(InstructionKind::ChangeVariable {
+                    name: "jumps".into(),
+                    value: Slot::number(1.),
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+                }),
+            ],
+        ),
+    ]);
     p
 }
 

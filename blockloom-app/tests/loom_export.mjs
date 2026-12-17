@@ -57,6 +57,33 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Jumper") {
+    // Actions answer keys, the mouse and the gamepad: a press fires once,
+    // a hold stays down, and an axis reads its value.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const say = (keys = []) => {
+        vm.step(1 / 60, JSON.stringify(keys));
+        return JSON.parse(vm.step(1 / 60, JSON.stringify(keys)))[0].say;
+      };
+      assert.equal(say(), "0 false 0");
+      assert.equal(say(["Space"]), "1 true 0");
+      assert.equal(say(["Space"]), "1 true 0", "a held action fires once");
+      assert.equal(say(), "1 false 0");
+      vm.setMouseButtons('["left","bogus"]');
+      assert.equal(say(), "2 true 0");
+      vm.setMouseButtons("[]");
+      assert.equal(say(), "2 false 0");
+      vm.setGamepad(JSON.stringify({ axes: { rightz: 0.5 }, buttons: ["south"] }));
+      assert.equal(say(), "3 true 0.5");
+      vm.setGamepad("null");
+      assert.equal(say(), "3 false 0");
+      assert.throws(() => vm.setMouseButtons("{}"));
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Saver") {
     // Saves leave through takeSaves and come back through loadSaves, as
     // the page keeps them across reloads.

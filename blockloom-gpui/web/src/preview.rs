@@ -155,6 +155,8 @@ pub struct Preview {
     saves: saves::Saves,
     /// Pointer motion since the last tick, in pixels, y down.
     mouse_delta: [f32; 2],
+    /// Mouse buttons held, or pressed since the last frame, by name.
+    mouse_buttons: HashSet<String>,
     /// The first standard gamepad, as the page last sampled it.
     pad: Option<Pad>,
     /// What `set render setting` and `set shadow distance` chose this run.
@@ -224,6 +226,7 @@ impl Preview {
             pointer: PointerLock::default(),
             saves: Default::default(),
             mouse_delta: [0.; 2],
+            mouse_buttons: HashSet::new(),
             pad: None,
             quality: {
                 let mut quality = project.settings.quality.clone();
@@ -364,6 +367,23 @@ impl Preview {
         if !self.vm.is_paused() {
             self.look([dx, dy], [0.; 2], 0., scroll);
         }
+    }
+
+    /// Mouse buttons held over the game, by name (`left`, `right`,
+    /// `middle`). The page keeps a press until a frame has seen it.
+    #[wasm_bindgen(js_name = setMouseButtons)]
+    pub fn set_mouse_buttons(&mut self, buttons: &str) -> Result<(), JsValue> {
+        const INVALID: &str = "Invalid mouse input: restart the preview";
+        if buttons.len() > 256 {
+            return Err(INVALID.into());
+        }
+        let buttons: Vec<String> =
+            serde_json::from_str(buttons).map_err(|_| JsValue::from_str(INVALID))?;
+        self.mouse_buttons = buttons
+            .into_iter()
+            .filter(|b| blockloom_core::input::MOUSE_BUTTONS.contains(&b.as_str()))
+            .collect();
+        Ok(())
     }
 
     /// The first standard gamepad: `{"axes": {"leftstickx": 0.5, ...},
@@ -672,6 +692,8 @@ impl Preview {
             paused: self.vm.is_paused(),
             mouse_locked: self.pointer.wanted && self.pointer.held,
             mouse_delta: std::mem::take(&mut self.mouse_delta),
+            mouse_down: self.mouse_buttons.contains("left"),
+            mouse_buttons: self.mouse_buttons.clone(),
             gamepad_connected: self.pad.is_some(),
             gamepad_axes: self.pad.as_ref().map(|p| p.axes.clone()).unwrap_or_default(),
             gamepad_buttons: self
@@ -703,10 +725,10 @@ impl Preview {
         }
         let input = LiveInput {
             keys: keys.clone(),
+            mouse: sensors.mouse_buttons.clone(),
             pad_buttons: sensors.gamepad_buttons.clone(),
             axes: sensors.gamepad_axes.clone(),
             mouse_delta: [sensors.mouse_delta[0], -sensors.mouse_delta[1]],
-            ..Default::default()
         };
         // The right stick turns a look camera, as on desktop.
         if dt > 0. {
@@ -745,8 +767,9 @@ impl Preview {
             let name = normalize_action(&action.name);
             let held = input.action_held(action);
             let was = self.input.action_held(action);
-            if held && !was {
-                self.vm.fire(Event::Action(name.clone()));
+            // Hats match the lowercased name, and a paused world hears none, as on desktop.
+            if held && !was && !sensors.paused {
+                self.vm.fire(Event::Action(name.to_lowercase()));
             }
             sensors.actions.insert(
                 name,
