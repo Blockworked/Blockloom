@@ -181,7 +181,17 @@ guest kit's `build.sh` (C is one direct `clang --target=wasm32`) into
 source hash) reuses the last build. `Language::available` checks each
 toolchain's programs on PATH and says how to get a missing one
 (`install_hint`), reported once per language in the run log rather than once per
-script, and Play carries on: blocks still run. `ScriptBackend::is_built`/`load`
+script, and Play carries on: blocks still run. Blockloom Hub downloads every
+language's toolchain but Rust's on request (Script languages on an editor's
+page, or `blockloom-hubctl add-script-language <id>`), pinned to the versions
+CI builds with, into `script-tools/` in the Hub's folder, which every
+installation shares (`blockloom-hub-state/src/script_tools.rs`). A build runs
+its programs through `lang::tool_command`, which searches those folders
+(`TOOL_BIN_DIRS`, under `BLOCKLOOM_SCRIPT_TOOLS` or the Hub's own) ahead of
+PATH and sets `WASI_SDK_PATH`, `JAVA_HOME` and `DOTNET_ROOT` when the machine
+doesn't, so the Hub's copies come first and a machine's own toolchain still
+works for a language the Hub hasn't added. The Hub has them for Linux and macOS; the guest build scripts
+need bash, so Windows isn't covered yet. `ScriptBackend::is_built`/`load`
 look for a guest script's module at `lang::guest_wasm_path`, opening a component
 under wasmtime and a core module under wasmi, so nothing about running one
 differs from a prebuilt `.wasm`. `create-script` takes a `language` (its name or

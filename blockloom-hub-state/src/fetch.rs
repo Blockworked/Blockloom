@@ -291,11 +291,33 @@ pub fn catalog_data(data: &Value, target: &str) -> Result<Vec<Value>> {
 pub enum Checksum {
     Sha256,
     Sha1,
+    /// What Microsoft publishes for .NET downloads.
+    Sha512,
+}
+
+impl Checksum {
+    /// Hex digits in one checksum of this kind.
+    pub fn length(self) -> usize {
+        match self {
+            Checksum::Sha256 => 64,
+            Checksum::Sha1 => 40,
+            Checksum::Sha512 => 128,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Checksum::Sha256 => "sha256",
+            Checksum::Sha1 => "sha1",
+            Checksum::Sha512 => "sha512",
+        }
+    }
 }
 
 enum Hasher {
     Sha256(sha2::Sha256),
     Sha1(sha1_smol::Sha1),
+    Sha512(sha2::Sha512),
 }
 
 impl Hasher {
@@ -303,12 +325,14 @@ impl Hasher {
         match kind {
             Checksum::Sha256 => Hasher::Sha256(sha2::Sha256::new()),
             Checksum::Sha1 => Hasher::Sha1(sha1_smol::Sha1::new()),
+            Checksum::Sha512 => Hasher::Sha512(sha2::Sha512::new()),
         }
     }
     fn update(&mut self, data: &[u8]) {
         match self {
             Hasher::Sha256(h) => h.update(data),
             Hasher::Sha1(h) => h.update(data),
+            Hasher::Sha512(h) => h.update(data),
         }
     }
     fn hex(&self) -> String {
@@ -320,6 +344,12 @@ impl Hasher {
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             Hasher::Sha1(h) => h.digest().to_string(),
+            Hasher::Sha512(h) => h
+                .clone()
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
         }
     }
 }
@@ -335,8 +365,7 @@ pub fn download(
     limit: u64,
     kind: Checksum,
 ) -> Result<()> {
-    let length = if kind == Checksum::Sha256 { 64 } else { 40 };
-    if checksum.len() != length || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if checksum.len() != kind.length() || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::new("Archive must declare its checksum"));
     }
     let expected = checksum.to_lowercase();
@@ -432,11 +461,7 @@ fn fetch_once(
     output.flush()?;
     let got = hash.hex();
     if size.is_some_and(|s| amount != s) || got != expected {
-        let algorithm = if kind == Checksum::Sha256 {
-            "sha256"
-        } else {
-            "sha1"
-        };
+        let algorithm = kind.name();
         let _ = std::fs::remove_file(destination);
         return Err(Failure::Transient(format!(
             "Download size or {algorithm} does not match the manifest: {url} (got {amount} bytes, \

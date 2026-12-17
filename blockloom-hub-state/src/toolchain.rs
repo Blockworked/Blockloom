@@ -483,6 +483,61 @@ fn host() -> (&'static str, &'static str) {
     (host, arch)
 }
 
+/// Downloads the newest Adoptium JDK of `major` into `destination`, reusing
+/// the cache where it already has that version. Answers the version.
+pub fn install_java(
+    major: &str,
+    destination: &Path,
+    temporary: &Path,
+    cache: Option<&Path>,
+) -> Result<String> {
+    let (host, arch) = host();
+    let os = if host == "macosx" { "mac" } else { host };
+    let url = format!(
+        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jdk&os={os}&vendor=eclipse"
+    );
+    eprintln!("Downloading Java {major}...");
+    let assets: Value = serde_json::from_slice(&read_remote(&url, 2 * 1024 * 1024)?)?;
+    let asset = match assets.as_array() {
+        Some(list) if list.len() == 1 => &list[0],
+        _ => return Err(Error::new("Adoptium did not publish one matching JDK")),
+    };
+    let version = asset["version"]["semver"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::new("Adoptium package metadata is missing the Java version"))?;
+    let package = &asset["binary"]["package"];
+    let link = package["link"].as_str().unwrap_or("");
+    let from_adoptium = url::Url::parse(link)
+        .is_ok_and(|u| u.host_str() == Some("github.com") && u.path().starts_with("/adoptium/"));
+    if !from_adoptium {
+        return Err(Error::new("Java package must come from Adoptium"));
+    }
+    let key = tools::java_key(version);
+    let reused = match cache {
+        Some(cache) => tools::reuse_or_drop(cache, &key, destination)?,
+        None => false,
+    };
+    if !reused {
+        let mut root = fetch::tool_archive(
+            link,
+            package["checksum"].as_str().unwrap_or(""),
+            package["size"].as_u64().unwrap_or(0),
+            temporary,
+            "java-download",
+            Checksum::Sha256,
+        )?;
+        if root.join("Contents/Home").is_dir() {
+            root = root.join("Contents/Home");
+        }
+        copy_tree(&root, destination, &|_| false)?;
+        if let Some(cache) = cache {
+            tools::store_quietly(cache, &key, destination)?;
+        }
+    }
+    Ok(version.to_string())
+}
+
 const GOOGLE: &str = "https://dl.google.com/android/repository/";
 
 /// Downloads the chosen Java, Android SDK and NDK into `directory/tools`,
@@ -497,54 +552,9 @@ pub fn install_android_tools(
 ) -> Result<Map<String, Value>> {
     let mut selected = Map::new();
     let wants = |name: &str| components.iter().any(|c| c == name);
-    let (host, arch) = host();
     if wants("java") {
         let major = pin(versions, "JDK_MAJOR")?;
-        let os = if host == "macosx" { "mac" } else { host };
-        let url = format!(
-            "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jdk&os={os}&vendor=eclipse"
-        );
-        eprintln!("Downloading Java {major}...");
-        let assets: Value = serde_json::from_slice(&read_remote(&url, 2 * 1024 * 1024)?)?;
-        let asset = match assets.as_array() {
-            Some(list) if list.len() == 1 => &list[0],
-            _ => return Err(Error::new("Adoptium did not publish one matching JDK")),
-        };
-        let version = asset["version"]["semver"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| Error::new("Adoptium package metadata is missing the Java version"))?;
-        let package = &asset["binary"]["package"];
-        let link = package["link"].as_str().unwrap_or("");
-        let from_adoptium = url::Url::parse(link).is_ok_and(|u| {
-            u.host_str() == Some("github.com") && u.path().starts_with("/adoptium/")
-        });
-        if !from_adoptium {
-            return Err(Error::new("Java package must come from Adoptium"));
-        }
-        let destination = directory.join("tools/java");
-        let key = tools::java_key(version);
-        let reused = match cache {
-            Some(cache) => tools::reuse_or_drop(cache, &key, &destination)?,
-            None => false,
-        };
-        if !reused {
-            let mut root = fetch::tool_archive(
-                link,
-                package["checksum"].as_str().unwrap_or(""),
-                package["size"].as_u64().unwrap_or(0),
-                temporary,
-                "java-download",
-                Checksum::Sha256,
-            )?;
-            if root.join("Contents/Home").is_dir() {
-                root = root.join("Contents/Home");
-            }
-            copy_tree(&root, &destination, &|_| false)?;
-            if let Some(cache) = cache {
-                tools::store_quietly(cache, &key, &destination)?;
-            }
-        }
+        let version = install_java(major, &directory.join("tools/java"), temporary, cache)?;
         selected.insert("java".into(), json!({"version": version}));
     }
     if !wants("android-sdk") && !wants("android-ndk") {
