@@ -168,6 +168,30 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Shaker") {
+    // Look dials zoom and shake the 2D view and the reporters read them back;
+    // the hitstop holds the world, timer included, for a quarter second.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.setViewport(800, 450);
+      let frame;
+      for (let i = 0; i < 30; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const [zoom, shaking, bounded, timer] = frame[0].say.split(" ");
+      assert.equal(zoom, "2", frame[0].say);
+      assert.equal(shaking, "true", frame[0].say);
+      assert.equal(bounded, "false", frame[0].say);
+      assert.ok(Number(timer) > 0.1 && Number(timer) < 0.4, "the hitstop held the timer: " + timer);
+      const [vx, vy, scale] = JSON.parse(vm.view2d());
+      assert.equal(scale, 2);
+      const [x, y] = frame[0].components.find((c) => c.component === "Place").placement.position;
+      assert.ok(Math.hypot(vx - x, vy - y) > 1e-3, "the shake moves the view: " + vx + " " + vy);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Follower") {
     // The 2D view follows the camera actor with its offset, at the zoom its
     // view height gives, held inside the bounds: 1000 less half of 800.

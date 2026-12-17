@@ -680,6 +680,11 @@ impl Preview {
             self.hosted
                 .stage(stage, seconds, paused, &self.project, &mut self.vm);
         }
+        match self.view2d.hitstop(seconds, self.vm.is_paused()) {
+            Some(true) => self.vm.set_paused(true),
+            Some(false) => self.vm.set_paused(false),
+            None => {}
+        }
         self.view = self.view2d.frame(&self.project, seconds.clamp(0., 0.1) as f32);
         let frame: Vec<_> = self
             .project
@@ -927,6 +932,7 @@ impl Preview {
             );
         }
         self.audio.tick(DT, &mut sensors);
+        sensors.camera2d = self.view2d.sense();
         sense::publish(sensors);
         let paused = self.vm.is_paused();
         for stage in [Stage::Input, Stage::PreSimulation] {
@@ -1094,6 +1100,13 @@ impl Preview {
             SetRenderSetting { setting, value } => {
                 if self.quality.set(*setting, value).is_ok() {
                     self.environment_changed = true;
+                }
+                return;
+            }
+            // The 2D camera dials; desktop takes them only while running.
+            SetLook2d { dial, value } => {
+                if !self.vm.is_paused() {
+                    self.view2d.set(*dial, value);
                 }
                 return;
             }

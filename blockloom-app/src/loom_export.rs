@@ -1442,8 +1442,11 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
-const REPORTERS: &str = "ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraDirection CameraPosition Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
+const BLOCKS: &str = "WhenStarted PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const REPORTERS: &str = "ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
+
+/// The `set [look] to` dials the web player follows: the 2D camera's.
+const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight BoundsBottom BoundsTop LockX LockY PixelSnap";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {
@@ -1460,6 +1463,18 @@ fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
                     "{at}: Loom does not support the {} block yet",
                     v["kind"]["verb"].as_str().unwrap_or(kind)
                 ));
+            }
+            // Loom draws the 2D camera's pose, zoom and shake, but not its
+            // roll or the screen effects on top.
+            if v["kind"]["type"] == "SetLook2d" {
+                let dial = v["kind"]["dial"].as_str().unwrap_or_default();
+                if dial == "Rotation" {
+                    errors.push(format!("{at}: Loom cannot turn the 2D view yet"));
+                } else if !LOOK_DIALS.split_whitespace().any(|d| d == dial) {
+                    errors.push(format!(
+                        "{at}: Loom does not support the {dial} 2D look dial yet"
+                    ));
+                }
             }
             if v["kind"] == "Structured" {
                 errors.push(format!(

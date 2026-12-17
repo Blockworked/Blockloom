@@ -80,9 +80,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       the stance drops with a crouch. In 2D the browser follows the Camera
       actor with its offset and PlayerCamera easing, and applies the world
       zoom and 2D camera rules (view height, zoom, axis locks, bounds and
-      pixel snap). Loom refuses a turned 2D view by name; shake and the 2D
-      look blocks are still desktop only, and room guests keep the fitted
-      view. Still to do: checking Arena's camera and the scene switch.
+      pixel snap). The 2D look blocks' camera dials (zoom, view height,
+      bounds, locks, pixel snap, shake and hitstop) and the camera zoom,
+      at bounds and shaking reporters run there too; shake moves the view
+      without rolling it. Loom refuses a turned 2D view and the other look
+      dials (post effects, flash and cover) by name, though a script can
+      still set them and they do nothing. Room guests keep the fitted view.
+      Still to do: checking Arena's camera and the scene switch.
 
 ### Models and components
 

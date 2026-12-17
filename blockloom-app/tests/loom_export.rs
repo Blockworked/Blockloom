@@ -193,6 +193,7 @@ fn loom_worker_and_preview() {
         web_copy(&lantern(), None).unwrap(),
         web_copy(&tuned(), None).unwrap(),
         web_copy(&looker(), None).unwrap(),
+        web_copy(&shaker(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -642,6 +643,79 @@ fn keeps_2d_camera_rules() {
     turned.active_scene_mut().world.camera2d.rotation = 15.;
     let error = web_copy(&turned, None).unwrap_err();
     assert!(error.contains("rotation to 0"), "{error}");
+}
+
+/// A 2D camera actor whose start script zooms to 2 pixels a unit, shakes
+/// the view and holds a quarter second of hitstop, then keeps saying the
+/// camera zoom, whether it shakes, whether it is at its bounds and the timer.
+fn shaker() -> Project {
+    use blockloom_core::blocks::Look2dDial;
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Shaker".into();
+    actor.components.insert(ActorComponent::Camera {
+        camera: Default::default(),
+    });
+    let op = |name: &str| Slot::op(Op::from_name(name), vec![]);
+    let join = |a: Slot, b: Slot| {
+        Slot::op(
+            Op::from_name("Join"),
+            vec![a, Slot::op(Op::from_name("Join"), vec![Slot::text(" "), b])],
+        )
+    };
+    let shown = join(
+        join(
+            join(op("CameraZoom"), op("IsScreenShaking")),
+            op("CameraAtBounds"),
+        ),
+        op("Timer"),
+    );
+    let look = |dial, value: &str| {
+        Instruction::new(InstructionKind::SetLook2d {
+            dial,
+            value: Slot::text(value),
+        })
+    };
+    actor.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            look(Look2dDial::Zoom, "2"),
+            look(Look2dDial::Shake, "1"),
+            look(Look2dDial::Hitstop, "0.25"),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+            }),
+        ],
+    ));
+    p
+}
+
+#[test]
+fn keeps_2d_camera_look_dials() {
+    use blockloom_core::blocks::Look2dDial;
+    web_copy(&shaker(), None).unwrap();
+    for (dial, wanted) in [
+        (Look2dDial::Rotation, "cannot turn the 2D view"),
+        (Look2dDial::Pixelation, "Pixelation 2D look dial"),
+        (Look2dDial::Flash, "Flash 2D look dial"),
+    ] {
+        let mut p = shaker();
+        p.actors[0].strands.push(Strand::with_instructions(
+            0,
+            400,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetLook2d {
+                    dial,
+                    value: Slot::text("1"),
+                }),
+            ],
+        ));
+        let error = web_copy(&p, None).unwrap_err();
+        assert!(error.contains(wanted), "{error}");
+    }
 }
 
 /// Authored cloud weather and two cloud layers, one painted from an image.
