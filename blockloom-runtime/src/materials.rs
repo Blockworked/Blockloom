@@ -43,6 +43,7 @@ use bevy::sprite_render::{
     AlphaMode2d, ColorMaterial, Material2d, Material2dKey, Material2dPipeline, Material2dPlugin,
     MeshMaterial2d,
 };
+use blockloom_core::ink::{InkLook, InkMode};
 use blockloom_core::material::{
     GraphEffect, MaskStack, SurfaceDetail, SurfaceMaterial, TextureSampler, TileMesh, Tilemap,
 };
@@ -59,6 +60,7 @@ pub fn register(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/graph_2d.wesl");
     bevy::asset::embedded_asset!(app, "shaders/graph_3d.wesl");
     bevy::asset::embedded_asset!(app, "shaders/box_pbr.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/ink_pbr.wesl");
     bevy::asset::embedded_asset!(app, "shaders/terrain.wesl");
     bevy::asset::embedded_asset!(app, "shaders/grass.wesl");
     bevy::asset::embedded_asset!(app, "shaders/water_surface.wesl");
@@ -67,6 +69,7 @@ pub fn register(app: &mut App) {
     app.add_plugins(Material2dPlugin::<GraphMaterial2d>::default());
     app.add_plugins(MaterialPlugin::<GraphMaterial3d>::default());
     app.add_plugins(MaterialPlugin::<BoxMaterial>::default());
+    app.add_plugins(MaterialPlugin::<InkMaterial>::default());
     app.init_resource::<TextureVariants>();
     app.init_resource::<TextureDistances>();
     app.init_resource::<SurfaceGlobals>();
@@ -299,6 +302,90 @@ impl MaterialExtension for BoxProjection {
             ))
             .with_source("embedded"),
         )
+    }
+}
+
+/// A lit surface drawn in pen and ink (study 032).
+pub type InkMaterial = ExtendedMaterial<StandardMaterial, InkExtension>;
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct InkExtension {
+    #[uniform(100)]
+    pub ink: InkUniforms,
+}
+
+/// `InkUniforms` in `ink_pbr.wesl`, lane for lane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct InkUniforms {
+    pub ink: Vec4,
+    pub paper: Vec4,
+    /// Pen width (px), stroke gap (px), strokes per UV unit, wobble.
+    pub stroke: Vec4,
+    /// Tone thresholds, lightest first; unused layers are -1.
+    pub tones: Vec4,
+    /// Hatch angle of each layer, radians.
+    pub angles: Vec4,
+    /// Mode (0 anchored, 1 plain, 2 screen), layers, fade distance, regions.
+    pub options: Vec4,
+    pub regions: [Vec4; 4],
+}
+
+impl InkUniforms {
+    pub fn of(look: &InkLook) -> Self {
+        let mut look = look.clone();
+        look.normalize();
+        let mut tones = [-1.0; 4];
+        let mut angles = [0.0; 4];
+        for (k, tone) in look.tones.iter().enumerate() {
+            tones[k] = *tone;
+            angles[k] = look.angle(k);
+        }
+        let mut regions = [Vec4::ZERO; 4];
+        for (slot, r) in regions.iter_mut().zip(&look.skip_regions) {
+            *slot = Vec4::from_array(*r);
+        }
+        let mode = match look.mode {
+            InkMode::Anchored => 0.0,
+            InkMode::Plain => 1.0,
+            InkMode::Screen => 2.0,
+        };
+        Self {
+            ink: crate::world::parse_color(&look.ink).to_linear().to_vec4(),
+            paper: crate::world::parse_color(&look.paper).to_linear().to_vec4(),
+            stroke: Vec4::new(look.width, look.gap, look.density, look.wobble),
+            tones: Vec4::from_array(tones),
+            angles: Vec4::from_array(angles),
+            options: Vec4::new(
+                mode,
+                look.tones.len() as f32,
+                look.fade,
+                look.skip_regions.len() as f32,
+            ),
+            regions,
+        }
+    }
+}
+
+impl MaterialExtension for InkExtension {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(
+            bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!(
+                "shaders/ink_pbr.wesl"
+            ))
+            .with_source("embedded"),
+        )
+    }
+}
+
+/// `base` drawn in pen and ink. The base keeps its maps and tint, which set
+/// the tone the hatching follows.
+pub fn ink_material(mut base: StandardMaterial, look: &InkLook) -> InkMaterial {
+    base.opaque_render_method = bevy::material::OpaqueRendererMethod::Forward;
+    InkMaterial {
+        base,
+        extension: InkExtension {
+            ink: InkUniforms::of(look),
+        },
     }
 }
 
@@ -1212,6 +1299,34 @@ fn main_pass_post_lighting_processing(p: PbrInput, c: vec4<f32>) -> vec4<f32> { 
             )
             .unwrap_or_else(|error| panic!("{error}"));
         }
+    }
+
+    #[test]
+    fn the_ink_shader_compiles() {
+        for uvs in [false, true] {
+            shader_lib::validate(
+                &stubbed(include_str!("shaders/ink_pbr.wesl"), PBR_STUB),
+                &[("VERTEX_UVS_A", uvs)],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        }
+    }
+
+    #[test]
+    fn ink_uniforms_pack_the_look_lane_for_lane() {
+        let look = InkLook {
+            tones: vec![0.3, 0.8],
+            angles: vec![90.0],
+            mode: InkMode::Screen,
+            skip_regions: vec![[0.1, 0.2, 0.3, 0.4]],
+            ..InkLook::default()
+        };
+        let u = InkUniforms::of(&look);
+        assert_eq!(u.tones, Vec4::new(0.8, 0.3, -1.0, -1.0));
+        assert!((u.angles.x - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        assert_eq!(u.angles.x, u.angles.y);
+        assert_eq!(u.options, Vec4::new(2.0, 2.0, 0.0, 1.0));
+        assert_eq!(u.regions[0], Vec4::new(0.1, 0.2, 0.3, 0.4));
     }
 
     #[test]
