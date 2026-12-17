@@ -1625,7 +1625,9 @@ impl World {
                                     && glow
                                         .and_then(|m| self.registry.get(m))
                                         .is_none_or(|d| d.collide),
-                                collider_kind: ColliderKind::Trimesh,
+                                // Smoothed seams, so things slide across section and
+                                // quad edges (research study 087).
+                                collider_kind: ColliderKind::Terrain,
                                 blend,
                                 texture_layers: if arrayed {
                                     array.clone().unwrap_or_default()

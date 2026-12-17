@@ -16,6 +16,8 @@
 //! The fixture is a 96 by 96 one-cell floor in 3 by 3 sections of 32 cells, a
 //! row of glowing cells across z = 48 and one removable cell at (70, 0, 70).
 //! Shaped cells (slabs, stairs) are left out: `Voxels` only holds whole cubes.
+//! A second fixture adds a wall, a ledge and cells touching along one edge, to
+//! check the flags never let anything through.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
@@ -149,8 +151,14 @@ fn section_trimesh(cells: &Cells, s: [i32; 3], group: u8) -> Option<(Vec<Vector>
                             p[v] = (b + dv) as f32;
                             verts.push(Vector::new(p[0], p[1], p[2]));
                         }
-                        tris.push([base, base + 1, base + 2]);
-                        tris.push([base, base + 2, base + 3]);
+                        // Counter-clockwise from outside, as VOXEL winds them.
+                        if sign > 0 {
+                            tris.push([base, base + 1, base + 2]);
+                            tris.push([base, base + 2, base + 3]);
+                        } else {
+                            tris.push([base, base + 2, base + 1]);
+                            tris.push([base, base + 3, base + 2]);
+                        }
                     }
                 }
             }
@@ -724,6 +732,129 @@ fn voxel_section_memory() {
         assert!(
             vox.heap_memory_size() <= 64 * 1024,
             "{name}: a section fits in 64 KiB"
+        );
+    }
+}
+
+/// The floor with things to run into: a two-high wall at x = 40 (crossing both
+/// z section seams and the glowing row, so its faces meet in T-junctions), a
+/// one-high ledge at x = 20 to 22, and two rows touching along one edge, at
+/// x = 60, y = 1 and x = 61, y = 2 for z = 55 to 65: the only shape where four
+/// faces share an edge.
+fn walled() -> Cells {
+    let mut cells = Cells::floor();
+    for z in 10..86 {
+        for y in 1..=2 {
+            cells.solid.insert([40, y, z]);
+        }
+        for x in 20..=22 {
+            cells.solid.insert([x, 1, z]);
+        }
+    }
+    for z in 55..66 {
+        cells.solid.extend([[60, 1, z], [61, 2, z]]);
+    }
+    cells
+}
+
+fn walled_world(cells: &Cells, flags: bool) -> PhysicsWorld {
+    let mut w = world3();
+    for s in cells.sections() {
+        for g in 0..2 {
+            if let Some(c) = trimesh_collider(cells, s, g, flags) {
+                w.colliders.insert(c);
+            }
+        }
+    }
+    sync(&mut w);
+    w
+}
+
+/// The farthest a character gets walking +x at `z` from `x` for two seconds,
+/// and the highest it climbs.
+fn walk_into(w: &PhysicsWorld, x: f32, z: f32) -> (f32, f32) {
+    let ctl = controller(RADIUS);
+    let shape = capsule();
+    let mut pos = Pose::from_translation(Vector::new(x, 1.0 + HEIGHT / 2.0 + 0.08, z));
+    let q = w.query_pipeline();
+    let (mut far, mut top) = (f32::MIN, f32::MIN);
+    for _ in 0..120 {
+        let d = Vector::new(6.0 * DT, -0.02, 0.0);
+        let r = ctl.move_shape(DT, &q, shape.as_ref(), &pos, d, |_| {});
+        pos.translation += r.translation;
+        far = far.max(pos.translation.x);
+        top = top.max(pos.translation.y);
+    }
+    (far, top)
+}
+
+/// The farthest a body thrown +x at `z` gets, and where it ends.
+fn throw(w: &mut PhysicsWorld, ball: bool, at: Vector, v: Vector) -> (f32, Vector) {
+    let half = 0.4;
+    let collider = if ball {
+        ColliderBuilder::ball(half)
+    } else {
+        ColliderBuilder::cuboid(half, half, half)
+    };
+    let (bh, _) = w.insert(
+        RigidBodyBuilder::dynamic().translation(at).linvel(v),
+        collider,
+    );
+    let mut far = f32::MIN;
+    for _ in 0..240 {
+        w.step();
+        far = far.max(w.bodies[bh].translation().x);
+    }
+    let end = w.bodies[bh].translation();
+    w.remove_body(bh);
+    (far, end)
+}
+
+/// The edge flags only smooth edges two coplanar-or-not faces share. Where
+/// faces meet in a T-junction the edge belongs to one face, and where four
+/// faces share an edge its pseudo-normal sums to zero and Parry skips the
+/// correction for that triangle. Neither may let anything through a wall.
+#[test]
+fn voxel_walls_still_block() {
+    let cells = walled();
+    let feet = 1.0 + HEIGHT / 2.0;
+    for flags in [false, true] {
+        let mut w = walled_world(&cells, flags);
+        // Into the wall away from and on the glowing row, and at a section seam.
+        for z in [40.5, 48.5, 32.0] {
+            let (far, top) = walk_into(&w, 34.0, z);
+            println!("flags {flags}: walk at z {z}: x {far:.3}, y {top:.3}");
+            assert!(
+                far < 40.0 - RADIUS + 0.01,
+                "flags {flags}: walked into the wall at z {z}"
+            );
+            assert!(top < feet + 0.2, "flags {flags}: climbed the wall at z {z}");
+        }
+        // A one-high ledge is over the 0.3 step.
+        let (far, top) = walk_into(&w, 14.0, 48.5);
+        println!("flags {flags}: ledge: x {far:.3}, y {top:.3}");
+        assert!(
+            far < 20.0 - RADIUS + 0.01 && top < feet + 0.2,
+            "flags {flags}: took the ledge"
+        );
+        // Thrown hard at the wall, a ball and a crate bounce off it.
+        for (ball, z) in [(true, 48.5), (false, 32.0), (true, 63.9)] {
+            let at = Vector::new(34.0, 1.45, z);
+            let (far, end) = throw(&mut w, ball, at, Vector::new(15.0, 0.0, 0.0));
+            println!("flags {flags}: thrown ball {ball} at z {z}: x {far:.3}, end {end:?}");
+            assert!(
+                far < 40.0 - 0.39,
+                "flags {flags}: through the wall at z {z}"
+            );
+        }
+        // Rolled along the four-face edge on top of the lower row, a ball
+        // stays on it.
+        let at = Vector::new(60.6, 2.41, 56.0);
+        let (_, end) = throw(&mut w, true, at, Vector::new(0.0, 0.0, 3.0));
+        println!("flags {flags}: ball along the shared edge ends {end:?}");
+        assert!(
+            (end.y - 2.4).abs() < 0.02 && end.x < 61.0,
+            "flags {flags}: left the edge"
         );
     }
 }

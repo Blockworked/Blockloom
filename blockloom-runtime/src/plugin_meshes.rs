@@ -214,6 +214,15 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
     }
     match data.collider_kind {
         ColliderKind::Trimesh => rp::Collider::trimesh(vertices, triangles).ok(),
+        // Each edge's normal becomes the sum of the faces that share it, so a
+        // body sliding across a seam between coplanar faces sees the plane,
+        // not the edge. The vertices must merge for faces to share edges.
+        ColliderKind::Terrain => rp::Collider::trimesh_with_flags(
+            vertices,
+            triangles,
+            rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+        )
+        .ok(),
         ColliderKind::ConvexHull => rp::Collider::convex_hull(&vertices),
         ColliderKind::Aabb => {
             let (min, max) = vertices.iter().fold(
@@ -814,6 +823,69 @@ mod tests {
         push(&mut app, vec![MeshOp::Clear]);
         assert_eq!(count::<With<Mesh3d>>(&mut app), 0);
         assert!(app.world().resource::<PluginMeshes>().quads.is_empty());
+    }
+
+    /// The outward quads of unit cubes, four corners apiece and none between
+    /// two cubes, the way VOXEL emits faces.
+    fn cubes(name: &str, at: &[[f32; 3]]) -> MeshData {
+        const FACES: [[[f32; 3]; 4]; 6] = [
+            [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+            [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+            [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+            [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+            [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+            [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+        ];
+        let mut mesh = cube(name, [0.0; 3], true);
+        mesh.collider_kind = ColliderKind::Terrain;
+        mesh.positions.clear();
+        mesh.indices.clear();
+        for o in at {
+            for (f, face) in FACES.iter().enumerate() {
+                let mut next = *o;
+                next[f / 2] += if f % 2 == 0 { -1.0 } else { 1.0 };
+                if at.contains(&next) {
+                    continue;
+                }
+                let base = (mesh.positions.len() / 3) as u32;
+                for corner in *face {
+                    mesh.positions.extend([0, 1, 2].map(|a| o[a] + corner[a]));
+                }
+                mesh.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        let count = mesh.positions.len() / 3;
+        mesh.normals = [0., 1., 0.].repeat(count);
+        mesh.colors = [1.0; 4].repeat(count);
+        mesh.check().unwrap();
+        mesh
+    }
+
+    #[test]
+    fn terrain_colliders_smooth_their_seams() {
+        let shape = |mesh: &MeshData| {
+            let collider = collider(mesh).expect("a terrain mesh collides");
+            let trimesh = collider.raw.as_trimesh().expect("still a trimesh");
+            (
+                trimesh.flags(),
+                trimesh.num_triangles(),
+                trimesh.vertices().len(),
+            )
+        };
+        // A row of two blocks: the per-face corners merge and the seams smooth.
+        let (flags, triangles, vertices) = shape(&cubes("row", &[[0., 0., 0.], [1., 0., 0.]]));
+        assert!(flags.contains(rp::TriMeshFlags::FIX_INTERNAL_EDGES));
+        assert_eq!((triangles, vertices), (20, 12));
+        // Blocks touching along one edge put four faces on it; the mesh still
+        // builds, and Parry leaves the triangles on that edge uncorrected.
+        let (flags, triangles, _) = shape(&cubes("diagonal", &[[0., 0., 0.], [1., 1., 0.]]));
+        assert!(flags.contains(rp::TriMeshFlags::FIX_INTERNAL_EDGES));
+        assert_eq!(triangles, 24);
+        // Plain trimeshes from other plugins are left as they were.
+        let mut plain = cubes("plain", &[[0., 0., 0.]]);
+        plain.collider_kind = ColliderKind::Trimesh;
+        assert!(shape(&plain).0.is_empty());
     }
 
     #[test]

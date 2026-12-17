@@ -69,7 +69,7 @@ Date: 2026-10-02.
 | 38 | Interpolation and pose ownership (5.2) | Design | Existing `PhysicsPose` / `PrevPose` stay; the `PhysicsOwnership` table decides who writes a pose. No probe needed beyond rows 4 to 7. | - |
 | 39 | Joints (9) | Proved, adapter | `GenericJoint` covers every kind: locked axes, limits, force-based motors (velocity and position), spring via position motor, rope via a limited coupled linear axis. Break force is adapter code: `ImpulseJointImpulses` over the step's `dt`, joint despawned past the threshold. One `ImpulseJoint` per entity, so extra constraints hang on child entities. A pendulum holds its radius, a rope stops a fall at its length, a limited hinge stops at its limit, a motor turns a hinge and a statement changes it, and an overloaded joint lets go. | `constraints.rs` |
 | 40 | Mesh cooking, convex decomposition, terrain heightfield (4.1) | Proved, adapter | Hull, V-HACD style decomposition and trimesh colliders are built from cooked data (`physics/cook`), cached per model and carried in builds; terrain is one rapier heightfield with holes and tilemaps collide as merged rects. | `physics_install.rs`, `cook/` |
-| 41 | Voxel world colliders (VOXEL floors, research study 087) | Proved, flags | Keep VOXEL's greedy trimesh per section and material group; build it with `FIX_INTERNAL_EDGES \| MERGE_DUPLICATE_VERTICES`. A ball rolling over the glowing row hops 3 cm and turns 0.5 degrees on today's trimesh and rolls clean with the flags. A character and a sliding crate see nothing a single cuboid plane does not already show. Parry `Voxels` per section is rejected: the controller's overlap recovery is skipped silently against it, and a ball on it trips a Rapier debug check. See "Voxel floor colliders" below. | `voxel_floor.rs` |
+| 41 | Voxel world colliders (VOXEL floors, research study 087) | Adopted, flags | VOXEL's solid sections collide as `collider_kind: terrain`: the same greedy trimesh per section and material group, built with `FIX_INTERNAL_EDGES \| MERGE_DUPLICATE_VERTICES`. Walls, ledges and edge-touching cells still block with the flags on. A ball rolling over the glowing row hops 3 cm and turns 0.5 degrees on today's trimesh and rolls clean with the flags. A character and a sliding crate see nothing a single cuboid plane does not already show. Parry `Voxels` per section is rejected: the controller's overlap recovery is skipped silently against it, and a ball on it trips a Rapier debug check. See "Voxel floor colliders" below. | `voxel_floor.rs` |
 
 ## CCD matrix (row 24)
 
@@ -134,8 +134,21 @@ states combined, and one `Voxels` for the whole floor.
   Rapier, so per-edit collider cost is no reason to switch shapes. A dug hole
   still waits for VOXEL's remesh in the engine; that delay is in the meshing
   queue (`partial_mesh`, `lod_publish.rs`), which this probe does not run.
-- Next: pass the edge flags for VOXEL's trimeshes only (other plugins keep
-  theirs), then measure the edit-to-collider delay in the running engine.
+- Walls with the flags on (`voxel_walls_still_block`): a two-high wall crossing
+  both section seams and the glowing row, a one-high ledge and two rows touching
+  along one edge. On both arms the character stops 0.58 m short of the wall and
+  the ledge and never climbs, and balls and a crate thrown at 15 m/s bounce off.
+  With the flags the thrown bodies keep their line (z 63.9 stays 63.9); today's
+  trimesh turns the ball at z 63.9 aside to z 59.4. Four faces on one edge sum
+  to a zero edge normal, and Parry then leaves those triangles uncorrected, so
+  that shape behaves as today.
+- The flags make the trimesh one-sided: a face wound clockwise from outside lets
+  bodies through it. VOXEL winds every face outward
+  (`plugins/voxel/tests/terrain_seams.rs` checks every generated triangle).
+- Adopted 2026-12-17: `ColliderKind::Terrain` in the plugin API builds this
+  trimesh in `blockloom-runtime/src/plugin_meshes.rs`; VOXEL's colliding
+  sections ask for it, and other plugins' trimeshes are unchanged.
+- Next: measure the edit-to-collider delay in the running engine.
 
 ## Pinned-source audit
 
