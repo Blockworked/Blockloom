@@ -148,8 +148,25 @@ name a screen by its file name without the extension
 (`UiManager::open_screen`; `Composed::screens` lists each screen's roots).
 Per J6 the immediate-mode `show` blocks are retired: they still load and
 run, but the palette lists Screens instead of Showing and their vocabulary
-entries say so. Not yet: a script ABI verb for screens, an `is screen open?`
-reporter, and setting a screen's inputs while it runs.
+entries say so. `is screen {screen} open?` is the declared reporter verb
+`screen_open` (`verbs.rs`, `read_screen_open` over `sensors.screens`).
+Scripts reach the same three through `ACT_UI_SCREEN` (163, `acts.ui-screen`,
+`a` = the screen, `n0` = 1 to open) and `READ_VERB` `screen_open`: the
+prelude's `Actor::screen(name)` gives a `Screen` with `open`, `close`,
+`toggle` and `is_open`, the guest crate's `screens` module and the C
+header's `bl_set_screen_open`/`bl_screen_open` the same. Not yet: setting a
+screen's inputs while it runs.
+
+Scripts name widgets through typed handles, not wire strings: the prelude's
+`Actor::widget(id)` gives a `Widget` whose writes take a `UiProp` (the
+prelude's copy of core's, pinned by `prelude_ui_props_match_core`), with
+`say`, `bind(&[Binding])`, `items(&[&str])`, `select`, `scroll_to`, `hide`,
+`delete`, `focus` and the reads. `Binding::variable(prop, name)`
+(`.of(actor)` for an actor's own) and `Binding::field(prop, actor,
+component, field)`, with `prefix`, `suffix`, `scale`, `decimals`, `invert`
+and `two_way`, write the `Bind` JSON the host parses as `Vec<UiBinding>`;
+`typed_bindings_parse_as_the_hosts_bindings` parses the text the prelude's
+own test pins, so the two can't drift.
 
 A scene's own interface (`World.interface`, and the `Interface` scene
 component's `screen`) is a `UiScreen` too, saved in the scene file the way

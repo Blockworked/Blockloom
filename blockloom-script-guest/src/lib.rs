@@ -54,7 +54,7 @@ pub const WIT_PACKAGE: &str = "blockloom:script@0.2.0";
 
 /// The numeric ABI this binding lowers to. Matches `abi::ABI_VERSION`; the
 /// core drift test refuses a mismatch.
-pub const ABI_VERSION: u32 = 53;
+pub const ABI_VERSION: u32 = 54;
 
 /// What a host call answered. Anything but `OK` leaves the out-parameter
 /// untouched.
@@ -745,6 +745,27 @@ pub mod verbs {
     /// A reporter verb's answer as text.
     pub fn read_text(verb: &str, args: &[super::PluginArg]) -> Option<String> {
         super::read_text(super::TEXT_VERB, verb, &super::slots_json(args))
+    }
+}
+
+/// Whole screens the scene or game lists, named by their file name without
+/// the extension or by their path: what `open screen`, `close screen` and
+/// `is screen open?` do.
+pub mod screens {
+    /// Shows every widget of the screen. It lands at the end of the frame.
+    pub fn open(screen: &str) {
+        super::act(super::ACT_UI_SCREEN, screen, "", "", &[1.0]);
+    }
+
+    /// Hides every widget of the screen.
+    pub fn close(screen: &str) {
+        super::act(super::ACT_UI_SCREEN, screen, "", "", &[0.0]);
+    }
+
+    /// Whether it is open; `None` for a screen nothing lists.
+    pub fn is_open(screen: &str) -> Option<bool> {
+        super::verbs::read_number("screen_open", &[super::PluginArg::from(screen)])
+            .map(|n| n != 0.0)
     }
 }
 
