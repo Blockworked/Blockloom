@@ -135,6 +135,11 @@ struct Settings {
     texture_arrays: bool,
     /// How bright the sky is, 0 (night) to 1; block light is unaffected.
     daylight: f64,
+    /// Tint sunlit faces by the `transmit` colors of see-through blocks the
+    /// sun shines through. A look only; needs `lighting`.
+    colored_sun: bool,
+    /// Where sunlight travels, from the sun toward the ground.
+    sun_direction: [f64; 3],
     /// Run block ticks (fluids, falling blocks, random rules) while playing.
     ticks: bool,
     /// Random ticks per 16-cell cube each fixed step; 0 turns them off.
@@ -201,6 +206,8 @@ impl Default for Settings {
             lighting: false,
             texture_arrays: false,
             daylight: 1.0,
+            colored_sun: false,
+            sun_direction: [-0.4, -1.0, -0.3],
             ticks: true,
             random_tick_speed: 1,
             tick_budget: 2048,
@@ -1467,12 +1474,44 @@ impl World {
         out.into_iter().collect()
     }
 
+    /// Sections whose sun rays cross the dirty ones, which a tinting edit
+    /// can recolor far past the light's own reach.
+    fn sun_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
+        let sun = self.settings.sun_direction.map(|c| c as f32);
+        let len = sun.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if !len.is_finite() || len <= 1e-6 || sun[1] >= 0.0 || self.registry.filters().is_empty() {
+            return dirty;
+        }
+        let (first, last) = self.grid.section_bounds();
+        let bounded = self.settings.preset != "infinite";
+        let mut out: BTreeSet<[i32; 3]> = dirty.iter().copied().collect();
+        let reach = light::SUN_REACH + SECTION as f32;
+        for c in dirty {
+            for corner in 0..8 {
+                let p = [0, 1, 2].map(|a| ((c[a] + (corner >> a & 1)) * SECTION) as f32);
+                let mut t = 0.0;
+                while t <= reach {
+                    let n = [0, 1, 2]
+                        .map(|a| ((p[a] + sun[a] / len * t) / SECTION as f32).floor() as i32);
+                    if !(bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a])) {
+                        out.insert(n);
+                    }
+                    t += SECTION as f32 / 4.0;
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
     fn flush(&mut self) -> Vec<Value> {
         self.invalidate_lod_changes();
         let mut effects = Vec::new();
         let mut dirty = self.grid.take_dirty();
         if self.settings.lighting {
             dirty = self.light_reach(dirty);
+            if self.settings.colored_sun {
+                dirty = self.sun_reach(dirty);
+            }
         }
         if self
             .partial_mesh
@@ -1521,6 +1560,8 @@ impl World {
         let rules = Some(light::LightRules::new(&self.registry, &self.palette));
         let family = self.registry.families();
         let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
+        let filters = self.registry.filters();
+        let sun = self.settings.sun_direction.map(|c| c as f32);
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
         // Past the array's size, faces keep one mesh per texture.
         let array = self
@@ -1540,12 +1581,29 @@ impl World {
                         [SECTION; 3],
                     )
                 });
+            let tint = field
+                .as_ref()
+                .zip(rules.as_ref())
+                .filter(|_| self.settings.colored_sun && !filters.is_empty())
+                .map(|(field, rules)| {
+                    light::SunTint::compute(
+                        &self.grid,
+                        rules,
+                        &filters,
+                        field,
+                        daylight,
+                        sun,
+                        chunk.map(|c| c * SECTION),
+                        [SECTION; 3],
+                    )
+                });
             let shading = mesher::Shading {
                 light: field.as_ref().map(|f| (f, daylight)),
                 rules: rules.as_ref(),
                 array: array.as_deref(),
                 family: Some(&family),
                 looks: looks.as_ref(),
+                sun: tint.as_ref(),
             };
             let sliced = cfg!(target_arch = "wasm32")
                 && self.settings.preset == "infinite"
@@ -2579,6 +2637,30 @@ impl Plugin for Voxel {
                 let effects = world.flush();
                 Ok(json!({"effects":effects,"daylight":level,"relighting":world.relight.len()}))
             }
+            "sun" => {
+                let dir = [
+                    number(&args, "x")?,
+                    number(&args, "y")?,
+                    number(&args, "z")?,
+                ];
+                let world = self.world()?;
+                if !dir.iter().all(|c| c.is_finite()) || dir[1] >= 0.0 {
+                    return Err(Error::new("the sun shines downward: y below 0"));
+                }
+                let relight = world.settings.lighting
+                    && world.settings.colored_sun
+                    && dir != world.settings.sun_direction;
+                world.settings.sun_direction = dir;
+                if relight {
+                    if world.settings.streamed {
+                        world.relight.extend(&world.visible);
+                    } else {
+                        world.relight.extend(world.grid.section_addresses());
+                    }
+                }
+                let effects = world.flush();
+                Ok(json!({"effects":effects,"relighting":world.relight.len()}))
+            }
             "hook.tick" => {
                 let world = self.world()?;
                 if world.preview {
@@ -3062,6 +3144,94 @@ mod lighting_tests {
             }
         }
         (lo, hi)
+    }
+
+    /// Top faces of the floor that read red, by mesh name, kept across flushes.
+    fn red_floor(meshes: &mut BTreeMap<String, Value>, effects: Vec<Value>) -> usize {
+        for effect in effects {
+            if effect["effect"] == "mesh" {
+                meshes.insert(effect["name"].as_str().unwrap().to_string(), effect);
+            } else if effect["effect"] == "remove_mesh" {
+                meshes.remove(effect["name"].as_str().unwrap());
+            }
+        }
+        let mut red = 0;
+        for mesh in meshes.values() {
+            let colors = mesh["colors"].as_array().unwrap();
+            for v in 0..mesh["positions"].as_array().unwrap().len() / 3 {
+                let up = mesh["normals"][v * 3 + 1].as_f64() == Some(1.0);
+                let r = colors[v * 4].as_f64().unwrap();
+                let g = colors[v * 4 + 1].as_f64().unwrap();
+                if up && mesh["positions"][v * 3 + 1].as_f64() == Some(1.0) && r > g * 2.0 {
+                    red += 1;
+                }
+            }
+        }
+        red
+    }
+
+    fn glass_hall(colored_sun: bool) -> World {
+        let mut world = World::new(&Settings {
+            preset: "empty".into(),
+            size: [128.0, 48.0, 32.0],
+            lighting: true,
+            colored_sun,
+            sun_direction: [-1.5, -1.0, 0.0],
+            blocks: vec![
+                r##"{"name":"red_glass","id":41,"color":"#ffffff","layer":"translucent","transmit":"#ff2020"}"##
+                    .into(),
+            ],
+            ..Settings::default()
+        })
+        .unwrap();
+        world.flush();
+        let stone = world.registry.id_of("stone").unwrap();
+        for x in 0..128 {
+            for z in 0..32 {
+                world.grid.set([x, 0, z], stone);
+            }
+        }
+        for x in 100..107 {
+            for z in 8..15 {
+                world.grid.set([x, 30, z], 41);
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn red_glass_tints_the_sunlit_floor_and_clearing_it_far_away_restores_it() {
+        let mut meshes = BTreeMap::new();
+        let mut world = glass_hall(true);
+        let effects = world.flush();
+        // The patch lands about 43 cells sunward of the glass, two sections off.
+        assert!(red_floor(&mut meshes, effects) > 0);
+        let field = light::LightField::compute(
+            &world.grid,
+            &light::LightRules::new(&world.registry, &world.palette),
+            [32, 0, 0],
+            [32, 32, 32],
+        );
+        for x in 100..107 {
+            for z in 8..15 {
+                world.grid.set([x, 30, z], 0);
+            }
+        }
+        assert_eq!(red_floor(&mut meshes, world.flush()), 0);
+        // Gameplay light never saw the tint.
+        let after = light::LightField::compute(
+            &world.grid,
+            &light::LightRules::new(&world.registry, &world.palette),
+            [32, 0, 0],
+            [32, 32, 32],
+        );
+        for x in 32..64 {
+            assert_eq!(field.level([x, 1, 10], 1.0), after.level([x, 1, 10], 1.0));
+        }
+
+        let mut plain = BTreeMap::new();
+        let mut off = glass_hall(false);
+        assert_eq!(red_floor(&mut plain, off.flush()), 0);
     }
 
     #[test]

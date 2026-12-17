@@ -66,6 +66,9 @@ pub struct BlockDef {
     pub entity: Option<EntityDef>,
     /// Face textures picked by which neighbours join each face.
     pub appearance: Option<Appearance>,
+    /// Linear color a see-through block tints sunlight with; light levels
+    /// stay as they are, so this is only a look.
+    pub transmit: Option<[f32; 3]>,
 }
 
 /// A face look picked from 16 tiles by a 4-bit mask of the face's in-plane
@@ -315,6 +318,7 @@ impl Registry {
                 random: Vec::new(),
                 entity: None,
                 appearance: None,
+                transmit: None,
             })
             .collect()
     }
@@ -426,6 +430,15 @@ impl Registry {
         set.into_iter().cloned().collect()
     }
 
+    /// Each see-through block's sunlight tint.
+    pub fn filters(&self) -> BTreeMap<crate::grid::Block, [f32; 3]> {
+        self.by_id
+            .values()
+            .filter(|d| d.layer != Layer::Opaque)
+            .filter_map(|d| d.transmit.map(|t| (d.id, t)))
+            .collect()
+    }
+
     /// The blocks with an appearance, for the mesher.
     pub fn looks(&self) -> Looks {
         let mut looks = Looks::default();
@@ -526,6 +539,9 @@ fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
             }
             def.textures.insert(face.clone(), path.to_string());
         }
+    }
+    if let Some(transmit) = v.get("transmit").and_then(Value::as_str) {
+        def.transmit = Some(crate::palette::linear(transmit)?);
     }
     if let Some(look) = v.get("appearance").filter(|a| !a.is_null()) {
         def.appearance = Some(parse_appearance(look)?);
@@ -747,6 +763,7 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
         random: Vec::new(),
         entity: None,
         appearance: None,
+        transmit: None,
     };
     parse_look(&v, &mut base)?;
     parse_behaviour(&v, &mut base)?;

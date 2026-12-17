@@ -48,6 +48,8 @@ pub(crate) struct Shading<'a> {
     pub family: Option<&'a BTreeMap<crate::grid::Block, crate::grid::Block>>,
     /// Blocks whose face textures follow their neighbours.
     pub looks: Option<&'a crate::registry::Looks>,
+    /// Sunlight colored by the see-through blocks it crossed.
+    pub sun: Option<&'a crate::light::SunTint>,
 }
 
 impl Shading<'_> {
@@ -56,10 +58,22 @@ impl Shading<'_> {
             .map_or(crate::light::MAX, |(field, day)| field.level(cell, day))
     }
 
+    /// The sun tint index of `cell`, 0 for white.
+    fn tint(&self, cell: [i32; 3]) -> u8 {
+        self.sun.map_or(0, |sun| sun.at(cell))
+    }
+
+    fn tinted(&self, color: [f32; 3], tint: u8) -> [f32; 3] {
+        match self.sun {
+            Some(sun) if tint > 0 => [0, 1, 2].map(|c| color[c] * sun.tints[usize::from(tint)][c]),
+            _ => color,
+        }
+    }
+
     /// The color a face takes in the light of `cell`.
     fn lit(&self, color: [f32; 3], cell: [i32; 3]) -> [f32; 3] {
         let b = crate::light::brightness(self.level(cell));
-        color.map(|c| c * b)
+        self.tinted(color.map(|c| c * b), self.tint(cell))
     }
 
     /// Lit by the brightest cell beside `cell`, for a block that fills it.
@@ -481,8 +495,8 @@ pub(crate) fn cube_quads(
         for sign in [1, -1] {
             let n = extent[u] as usize;
             let rows = extent[v] as usize;
-            // Material in the low 16 bits, the face's light above, then its
-            // appearance mask, so faces merge only where all three match.
+            // Material in the low 16 bits, then the face's light, appearance
+            // mask and sun tint, so faces merge only where all match.
             let mut mask = vec![0u32; n * rows];
             for slice in 0..extent[axis] {
                 mask.fill(0);
@@ -503,8 +517,9 @@ pub(crate) fn cube_quads(
                             let level = u32::from(shading.level(next));
                             let look =
                                 u32::from(shading.join(material, cell, axis, sign, &material_at));
+                            let tint = u32::from(shading.tint(next));
                             mask[j as usize * n + i as usize] =
-                                u32::from(material) | level << 16 | look << 20;
+                                u32::from(material) | level << 16 | look << 20 | tint << 24;
                         }
                     }
                 }
@@ -518,7 +533,8 @@ pub(crate) fn cube_quads(
                         }
                         let material = (key & 0xffff) as crate::grid::Block;
                         let level = (key >> 16 & 0xf) as u8;
-                        let joined = (key >> 20) as u8;
+                        let joined = (key >> 20 & 0xf) as u8;
+                        let tint = (key >> 24) as u8;
                         let mut w = 1;
                         while i + w < n && mask[j * n + i + w] == key {
                             w += 1;
@@ -538,7 +554,10 @@ pub(crate) fn cube_quads(
                                     plane: slice + i32::from(sign > 0),
                                     at: [i as i32, j as i32],
                                     size: [w as i32, h as i32],
-                                    color: look.color.map(|c| c * crate::light::brightness(level)),
+                                    color: shading.tinted(
+                                        look.color.map(|c| c * crate::light::brightness(level)),
+                                        tint,
+                                    ),
                                     look: joined,
                                 },
                                 material,
@@ -1005,6 +1024,7 @@ mod tests {
             array: None,
             family: None,
             looks: None,
+            sun: None,
         };
         let groups = mesh_region_with(
             &grid,

@@ -215,6 +215,22 @@
           "description": "How bright the sky is, 0 at night to 1 at noon; block light is unaffected."
         },
         {
+          "name": "colored_sun",
+          "type": "bool",
+          "default": false,
+          "description": "Tint sunlit faces by the transmit color of see-through blocks the sun shines through. A look only; needs lighting."
+        },
+        {
+          "name": "sun_direction",
+          "type": "vec3",
+          "default": [
+            -0.4,
+            -1.0,
+            -0.3
+          ],
+          "description": "Where sunlight travels, from the sun toward the ground."
+        },
+        {
           "name": "ticks",
           "type": "bool",
           "default": true,
@@ -510,6 +526,22 @@
           "max": 1.0,
           "default": 1.0,
           "description": "How bright the sky is, 0 at night to 1 at noon; block light is unaffected."
+        },
+        {
+          "name": "colored_sun",
+          "type": "bool",
+          "default": false,
+          "description": "Tint sunlit faces by the transmit color of see-through blocks the sun shines through. A look only; needs lighting."
+        },
+        {
+          "name": "sun_direction",
+          "type": "vec3",
+          "default": [
+            -0.4,
+            -1.0,
+            -0.3
+          ],
+          "description": "Where sunlight travels, from the sun toward the ground."
         },
         {
           "name": "ticks",
@@ -2335,6 +2367,19 @@
       "action": {
         "do": "module",
         "op": "daylight"
+      }
+    },
+    {
+      "name": "set_sun",
+      "summary": "Point the sun while the world runs; colored sunlight follows it.",
+      "args": [
+        {"name": "x", "type": "number", "default": -0.4},
+        {"name": "y", "type": "number", "max": -0.01, "default": -1},
+        {"name": "z", "type": "number", "default": -0.3}
+      ],
+      "action": {
+        "do": "module",
+        "op": "sun"
       }
     }
   ],
