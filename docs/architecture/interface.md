@@ -320,3 +320,31 @@ added). The anchor's self-shift and the rotation stay in each node's
 `UiTransform`, as before. A widget with a running `UiTween` keeps the size its
 tween writes, since the core doesn't tween sizes. Scroll offsets are still
 `bevy_ui`'s `ScrollPosition` on the list, applied over the placed rows.
+
+`play.rs` is the core's player for a target with no `UiManager` of its own.
+`Player` loads a scene's screens (`ui_layers::scene_interface_from`), follows
+the engine's interface effects (`apply` answers whether it took one), takes
+the pointer, D-pad and confirm, the screen reader's requests (`act`) and the
+bound values (`bind`), and `frame` answers a new draw list only when
+something moved. What a screen does comes back as `Act`s: fire an event,
+write a variable, or an error for the log. `paint_json` is that list for a
+page (`{scale, items}`, each item a kind letter, the centre-based transform
+`[a, b, c, d, e, f]`, the size and CSS colors) and `access_json` the AccessKit
+tree with every node id as a string, since a 64-bit hash doesn't fit a
+JavaScript number; `action_json` reads a request back the same way.
+
+The browser player (`blockloom-gpui/web/src/preview.rs`) runs a `Player`
+beside the VM. Packed screens and stylesheets are Library files named by
+`ui_layers::packed_id` (a hash of `ui:` and the file name), because a Loom
+game names them by file name only: Loom refuses folder paths in what it
+publishes. `setUiViewport`, `uiPointer` and `uiAct` take the page's view,
+pointer and mirror requests before a step, a press the interface takes
+doesn't reach `click`, and `interface()` hands over the paint with its
+`access` tree when it changed. The Loom export (`loom_export/interface.rs`)
+packs each scene's screens and stylesheets that way and renames their paths
+to file names; two files with one name are refused. Loom's page
+(`apps/loom/public/interface-paint.js` in blockworked.com) paints the list on
+a canvas over the game and keeps an invisible copy of the access tree in the
+page, positioned at each node's bounds, for screen readers. Images are still
+a tinted stand-in there, component bindings read nothing on the web yet, and
+the wheel and typed text wait for stage 6.
