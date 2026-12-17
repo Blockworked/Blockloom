@@ -116,9 +116,10 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       Export builds each script for the web, checks it loads and packs it
       as a Library file; the browser player runs it in the shared script
       host's sandbox with start, events, tick, frame and ui, and the page
-      hands the packed files to the player (plugin files too). Scripts
-      can't make or delete actors in Loom yet, and their screens wait on
-      the UI core. Enabled game systems export and run the same way,
+      hands the packed files to the player (plugin files too). Scripts,
+      systems and blocks make clones and new actors and delete them, up
+      to 128 live actors; room guests see only the published actors.
+      Script screens wait on the UI core. Enabled game systems export and run the same way,
       first in each step, with desktop Play's trap and self-target rules.
       Still to do: check those actors.
 

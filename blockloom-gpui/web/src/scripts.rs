@@ -68,32 +68,68 @@ impl Scripts {
         let mut scripts = Scripts::default();
         scripts.open_systems(project, files);
         for actor in &project.actors {
-            for path in actor.components.scripts() {
-                if scripts.running.len() == MAX_RUNNING {
-                    scripts
-                        .log
-                        .push(format!("Only {MAX_RUNNING} scripts run at once in Loom."));
-                    return scripts;
-                }
-                let name = name_of_file(project, path);
-                let Some(bytes) = files.get(&format!("assets/{path}")) else {
-                    scripts.log.push(format!(
-                        "{}'s script {name} isn't in this game.",
-                        actor.name
-                    ));
-                    continue;
-                };
-                match WasmScript::load_bytes(bytes, &name) {
-                    Ok(script) => scripts.running.push(Running {
-                        actor: actor.id.clone(),
-                        script,
-                        started: false,
-                    }),
-                    Err(error) => scripts.log.push(error),
-                }
-            }
+            scripts.add(project, &actor.id, files);
         }
         scripts
+    }
+
+    /// Opens the scripts of one actor, as when a clone of a scripted actor
+    /// starts. Each starts fresh on the next step.
+    pub(crate) fn add(&mut self, project: &Project, id: &str, files: &BTreeMap<String, Vec<u8>>) {
+        let Some(actor) = project.actor(id) else {
+            return;
+        };
+        for path in actor.components.scripts() {
+            if self.running.len() == MAX_RUNNING {
+                self.log
+                    .push(format!("Only {MAX_RUNNING} scripts run at once in Loom."));
+                return;
+            }
+            let name = name_of_file(project, path);
+            let Some(bytes) = files.get(&format!("assets/{path}")) else {
+                self.log.push(format!(
+                    "{}'s script {name} isn't in this game.",
+                    actor.name
+                ));
+                continue;
+            };
+            match WasmScript::load_bytes(bytes, &name) {
+                Ok(script) => self.running.push(Running {
+                    actor: actor.id.clone(),
+                    script,
+                    started: false,
+                }),
+                Err(error) => self.log.push(error),
+            }
+        }
+    }
+
+    /// Closes a deleted actor's scripts. Each gets its `destroy` call first,
+    /// and only its speech and errors count, since the actor is gone.
+    pub(crate) fn remove(&mut self, vm: &Vm, id: &str, out: &mut Vec<Effect>) {
+        if !self.running.iter().any(|entry| entry.actor == id) {
+            return;
+        }
+        let mut asked = Asked::default();
+        blockloom_script_host::with_script_stores(
+            &vm.variable_store(),
+            &vm.list_store(),
+            &vm.dict_store(),
+            || {
+                for entry in self.running.iter().filter(|entry| entry.actor == id) {
+                    entry.script.destroy(id, &mut asked);
+                }
+            },
+        );
+        self.running.retain(|entry| entry.actor != id);
+        SENT.with(|sent| self.log.append(&mut sent.borrow_mut()));
+        for effect in asked.effects {
+            match effect {
+                Effect::Error { message, .. } => self.log.push(message),
+                effect @ Effect::Say { .. } => out.push(effect),
+                _ => {}
+            }
+        }
     }
 
     /// Opens the active scene's systems, each by the Library file the
@@ -186,9 +222,32 @@ impl Scripts {
         for message in asked.messages.drain(..) {
             vm.fire(Event::Message(message));
         }
-        if !asked.clones.is_empty() || !asked.created.is_empty() || !asked.deleted.is_empty() {
-            self.log
-                .push("Loom can't make or delete actors from a script yet.".to_string());
+        // Making and deleting actors is the VM's to do, as on desktop, so
+        // their strands start and stop; the player then adds or drops them.
+        for (actor, wanted) in asked.clones.drain(..) {
+            match vm.clone_actor(&actor, &wanted) {
+                Some((clone, of)) => out.push(Effect::CreateClone { actor, clone, of }),
+                None => self
+                    .log
+                    .push(format!("There's no actor named \"{wanted}\" to clone.")),
+            }
+        }
+        for (actor, name, position) in asked.created.drain(..) {
+            let id = vm.create_actor(&name);
+            out.push(Effect::CreateActor {
+                actor,
+                id,
+                name,
+                position,
+            });
+        }
+        for (actor, wanted) in asked.deleted.drain(..) {
+            match vm.delete_actor(&actor, &wanted) {
+                Some(gone) => out.push(Effect::DeleteActor { actor: gone }),
+                None => self
+                    .log
+                    .push(format!("There's no actor named \"{wanted}\" to delete.")),
+            }
         }
         for effect in asked.effects {
             match effect {

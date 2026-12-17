@@ -89,7 +89,7 @@ impl Emitters {
 
     /// Emission state for every actor carrying an emitter, and none for
     /// the rest, so a mid-run attach and an authored component agree.
-    fn attach(&mut self, project: &Project) {
+    pub(crate) fn attach(&mut self, project: &Project) {
         self.states.retain(|id, _| {
             project
                 .actor(id)

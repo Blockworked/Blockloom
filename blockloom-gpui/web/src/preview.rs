@@ -28,6 +28,8 @@ mod flat;
 mod hosted;
 #[path = "native.rs"]
 mod native;
+#[path = "lifetimes.rs"]
+mod lifetimes;
 #[path = "parents.rs"]
 mod parents;
 #[path = "particles.rs"]
@@ -109,6 +111,9 @@ struct ActiveGlide {
 #[derive(Serialize)]
 struct FrameActor<'a> {
     id: &'a str,
+    /// A clone's authored actor, whose terrain and animation it shares.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    of: Option<&'a str>,
     name: &'a str,
     components: Vec<&'a ActorComponent>,
     say: &'a str,
@@ -174,6 +179,11 @@ pub struct Preview {
     scripts: scripts::Scripts,
     /// The game's packed files by served path, for plugins and scripts.
     files: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Empty slots deleted actors left, which the page never sees.
+    gone: HashSet<String>,
+    /// Each clone's authored actor, for the parts the page keeps.
+    clone_of: HashMap<String, String>,
+    removed: usize,
     /// The fixed colliders of solid plugin meshes, by plugin and mesh name.
     solids: std::collections::BTreeMap<(String, String), rapier3d::prelude::ColliderHandle>,
     time: f64,
@@ -260,6 +270,9 @@ impl Preview {
             hosted: Default::default(),
             scripts: Default::default(),
             files: Default::default(),
+            gone: Default::default(),
+            clone_of: Default::default(),
+            removed: 0,
             solids: Default::default(),
             time: 0.,
             wall: 0.,
@@ -646,10 +659,12 @@ impl Preview {
             .project
             .actors
             .iter()
+            .filter(|a| !self.gone.contains(&a.id))
             .map(|a| {
                 let motion = &self.motion[&a.id];
                 FrameActor {
                     id: &a.id,
+                    of: self.clone_of.get(&a.id).map(String::as_str),
                     name: &a.name,
                     // Keep solver configuration out of the frame. The host restores static terrain.
                     components: a
@@ -837,6 +852,9 @@ impl Preview {
         self.maps
             .publish(&self.project.actors, &mut sensors.level, &mut self.vm);
         for a in &self.project.actors {
+            if self.gone.contains(&a.id) {
+                continue;
+            }
             let p = a.placement();
             let state = self.motion.get_mut(&a.id).unwrap();
             let props = native::properties(a);
@@ -973,6 +991,8 @@ impl Preview {
             self.touch_started = false;
         }
         self.original = Some(self.project.active_scene().clone());
+        self.gone.clear();
+        self.clone_of.clear();
         self.cloud_layers
             .apply(&mut self.project.world.cloud_layers);
         self.director = director::Clock::new(&self.project.world);
@@ -993,6 +1013,9 @@ impl Preview {
     }
 
     fn apply(&mut self, effect: Effect) {
+        if self.apply_lifetime(&effect) {
+            return;
+        }
         if self.physics.is_some() && self.director.apply(&self.project.world, &effect) {
             return;
         }

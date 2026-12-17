@@ -201,6 +201,7 @@ fn loom_worker_and_preview() {
         web_copy(&jumper(), None).unwrap(),
         web_copy(&runner(), None).unwrap(),
         web_copy(&digger(), None).unwrap(),
+        web_copy(&cloner(), None).unwrap(),
     ];
     let mut cases = cases.to_vec();
     if builds_web_scripts() {
@@ -1247,6 +1248,8 @@ fn event(me: &Actor, event: &Event) {
         && message == "ping"
     {
         me.broadcast("pong");
+        me.create_clone("Ground");
+        me.create_actor("Marker", 2.0, 0.0, 0.0);
     }
 }
 
@@ -1429,6 +1432,46 @@ fn packs_enabled_systems_as_their_web_builds() {
         .collect();
     let error = web_copy(&many, Some(dir.path())).unwrap_err();
     assert!(error.contains("Use up to 16 game systems"), "{error}");
+}
+
+/// Clones itself and makes a plain "Made" actor on start. The clone says
+/// "clone", then deletes itself after a short wait.
+fn cloner() -> Project {
+    let mut p = starter();
+    p.actors[0].name = "Cloner".into();
+    p.actors[0].strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::CreateClone { of: String::new() }),
+                Instruction::new(InstructionKind::CreateActor {
+                    name: Slot::text("Made"),
+                    x: Slot::number(5.),
+                    y: Slot::number(0.),
+                    z: Slot::number(0.),
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenCloned),
+                Instruction::new(InstructionKind::Say {
+                    text: Slot::text("clone"),
+                }),
+                Instruction::new(InstructionKind::Wait {
+                    duration: Slot::number(0.2),
+                }),
+                Instruction::new(InstructionKind::DeleteActor {
+                    target: Slot::text(""),
+                }),
+            ],
+        ),
+    ]);
+    p
 }
 
 /// Keeps a volume setting. S saves 7 to the default slot, K saves 3 to

@@ -62,6 +62,15 @@ impl Simulation {
         Some((xyz(ray.point_at(hit.time_of_impact)), xyz(hit.normal)))
     }
 
+    /// The actor at `index` was swapped mid-run, by a clone or a delete:
+    /// its body, contacts, joints and controller start over from `actor`.
+    pub(crate) fn replace(&mut self, index: usize, actor: &Actor) {
+        self.invalidate(index);
+        self.contacts.retain(|&(i, j, _)| i != index && j != index);
+        self.joints.forget(index);
+        self.controllers.replace(index, actor);
+    }
+
     pub(crate) fn invalidate(&mut self, index: usize) {
         if let Some((handle, ..)) = self.bodies.remove(&index) {
             self.world.remove_body(handle);

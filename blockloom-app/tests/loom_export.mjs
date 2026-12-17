@@ -99,6 +99,12 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       const log = vm.takeLog();
       assert.equal(me.say, "pong", "the script heard ping and broadcast pong: " + log);
       assert.ok(x(me) >= start + 9 && x(me) <= start + 10, "the script moved the actor: " + x(me) + " " + log);
+      // A script's clone and new actor join the frame like the blocks' do.
+      const frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const ground = project.actors.find((a) => a.name === "Ground");
+      assert.ok(frame.some((a) => a.of === ground.id), "the script cloned the ground: " + vm.takeLog());
+      const made = frame.find((a) => a.name === "Marker");
+      assert.ok(made && x(made) === 2, "the script made an actor");
     } finally {
       vm.free();
     }
@@ -157,6 +163,38 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       for (let i = 0; i < 3; i++) me = step();
       assert.notEqual(me.say.split("|")[1], "0", "the cell is stone now: " + me.say);
       assert.ok(ops.some((op) => op.op === "put"), "the edited chunk is redrawn");
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
+  if (project.actors[0].name === "Cloner") {
+    // Clones and made actors join the frame with their own ids, a clone
+    // names its template in "of", and a deleted one leaves the frame.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const template = project.actors[0].id;
+      let frame = JSON.parse(vm.step(1 / 60, "[]"));
+      for (let i = 0; i < 3 && frame.length === project.actors.length; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const clone = frame.find((a) => a.of === template);
+      assert.ok(clone && clone.id !== template, "the clone joined the frame: " + JSON.stringify(frame.map((a) => a.id)));
+      const made = frame.find((a) => a.name === "Made");
+      assert.ok(made && !made.of, "the made actor joined the frame");
+      assert.equal(made.components.find((c) => c.component === "Place").placement.position[0], 5);
+      for (let i = 0; i < 4; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      assert.equal(frame.find((a) => a.of === template)?.say, "clone");
+      for (let i = 0; i < 30; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      assert.ok(!frame.some((a) => a.of === template), "the clone deleted itself");
+      assert.equal(frame.length, project.actors.length + 1, "the made actor stays");
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("can't"), "no refusals: " + log);
+      // The page gives the clone its template's static parts.
+      const { playbackScenes } = await import(new URL("public/playback.js", loom));
+      const playback = playbackScenes(project);
+      const index = project.scenes.findIndex((scene) => scene.id === project.active_scene);
+      frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const drawn = playback.actors(Math.max(index, 0), JSON.stringify(frame));
+      assert.equal(drawn.length, frame.length, "the page draws every live actor");
     } finally {
       vm.free();
     }

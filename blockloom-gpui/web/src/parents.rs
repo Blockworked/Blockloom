@@ -59,6 +59,24 @@ impl Links {
         links
     }
 
+    /// A clone hangs where its template hangs, from where it stands now.
+    pub fn adopt(&mut self, project: &mut Project, child: &str) {
+        let Some(parent) = project
+            .actor(child)
+            .and_then(|a| a.parent())
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.attach(project, child, &parent);
+    }
+
+    /// Drops every link that names a deleted actor.
+    pub fn forget(&mut self, id: &str) {
+        self.0.retain(|l| l.child != id && l.parent != id);
+    }
+
     fn attach(&mut self, project: &mut Project, child: &str, parent: &str) {
         self.0.retain(|l| l.child != child);
         let (Some(p), Some(c)) = (project.actor(parent), project.actor(child)) else {

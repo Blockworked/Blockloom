@@ -202,6 +202,13 @@ impl Links {
         }
     }
 
+    /// Drops the joints that hang on the actor at `index`. Removing its body
+    /// already took them out of the world.
+    pub(crate) fn forget(&mut self, index: usize) {
+        self.items
+            .retain(|link| link.actor != index && link.target != Some(index));
+    }
+
     // Multiple preview instances may share the Wasm thread. Restore only
     // this run's readings before any block, including When started.
     pub(crate) fn publish(&mut self, actors: &[Actor]) {

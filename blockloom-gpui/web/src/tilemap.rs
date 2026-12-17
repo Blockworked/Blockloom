@@ -175,6 +175,42 @@ impl Maps {
         maps
     }
 
+    /// The actor at `index` came or went mid-run. `alive` is false for the
+    /// empty slot a deleted actor leaves, which is no room and no occupant.
+    pub fn replace(&mut self, actors: &[Actor], index: usize, alive: bool) {
+        self.rooms.retain(|&i| i != index);
+        self.occupants.retain(|&(i, _)| i != index);
+        self.layers.retain(|layer| layer.index != index);
+        if !alive {
+            return;
+        }
+        let actor = &actors[index];
+        if actor.components.room().is_some() {
+            self.rooms.push(index);
+            self.rooms.sort_by_key(|&i| &actors[i].id);
+        } else {
+            self.occupants.push((index, None));
+            self.occupants.sort_by_key(|(i, _)| &actors[*i].id);
+        }
+        if let Some(Visual::Tilemap { tilemap }) = actor.visual() {
+            let mut layer = Layer {
+                index,
+                sense: TilemapSense {
+                    id: actor.id.clone(),
+                    name: actor.name.clone(),
+                    center: [0.; 3],
+                    scale: [1.; 3],
+                    rotation: Quat::IDENTITY.to_array(),
+                    flat: self.flat,
+                    map: Arc::new(tilemap.clone()),
+                },
+                dirty: false,
+            };
+            layer.place(actor.placement());
+            self.layers.push(layer);
+        }
+    }
+
     pub fn publish(&mut self, actors: &[Actor], level: &mut LevelSense, vm: &mut Vm) {
         for layer in &mut self.layers {
             layer.place(actors[layer.index].placement());

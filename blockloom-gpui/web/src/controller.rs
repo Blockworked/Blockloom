@@ -39,6 +39,36 @@ impl Controllers {
     pub(super) fn spec(&self, i: usize) -> Option<&CharacterControllerSpec> {
         self.specs.get(&i)
     }
+
+    /// Picks up the character controller and motor `actor` carries, as the
+    /// one at `i`.
+    fn register(&mut self, i: usize, actor: &super::Actor) {
+        if let Some(spec) = actor.components.character_controller()
+            && spec.validate(MODE).is_empty()
+        {
+            core::register(&actor.id, spec.clone());
+            self.specs.insert(i, spec.clone());
+            if let Some(m) = actor.components.character_motor()
+                && m.validate().is_empty()
+            {
+                motor::register(&actor.id, m.clone());
+                self.motors.push(i);
+            }
+        }
+    }
+
+    /// The actor at `i` came or went mid-run. Before the first step there is
+    /// nothing to redo: that step registers every actor.
+    pub(super) fn replace(&mut self, i: usize, actor: &super::Actor) {
+        self.specs.remove(&i);
+        self.motors.retain(|&m| m != i);
+        self.jump_held.remove(&i);
+        self.supports.remove(&i);
+        self.contacts.retain(|&(a, b), _| a != i && b != i);
+        if self.tick > 0 {
+            self.register(i, actor);
+        }
+    }
 }
 
 pub(super) fn capsule(spec: &CharacterControllerSpec) -> ColliderBuilder {
@@ -59,18 +89,7 @@ impl Simulation {
         self.controllers.tick += 1;
         if self.controllers.tick == 1 {
             for (i, actor) in project.actors.iter().enumerate() {
-                if let Some(spec) = actor.components.character_controller()
-                    && spec.validate(MODE).is_empty()
-                {
-                    core::register(&actor.id, spec.clone());
-                    self.controllers.specs.insert(i, spec.clone());
-                    if let Some(m) = actor.components.character_motor()
-                        && m.validate().is_empty()
-                    {
-                        motor::register(&actor.id, m.clone());
-                        self.controllers.motors.push(i);
-                    }
-                }
+                self.controllers.register(i, actor);
             }
             // When started can move a controller or cast a ray before integration.
             self.sync_bodies(project, motion, dt.max(1e-4), None);
