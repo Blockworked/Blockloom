@@ -26,7 +26,7 @@ impl Spring {
     /// natural frequency in cycles per second and `damping` its ratio: 1 is
     /// critical, below 1 overshoots.
     pub fn step(&mut self, target: f32, frequency: f32, damping: f32, dt: f32) {
-        let dt = dt.clamp(0.0, MAX_STEP);
+        let dt = finite(dt).clamp(0.0, MAX_STEP);
         let w = std::f32::consts::TAU * frequency.max(1e-3);
         let z = damping.max(0.0);
         let (x0, v0) = (self.value - target, self.velocity);
@@ -173,7 +173,7 @@ impl Tail {
 
     /// Advances one simulation tick of `dt` seconds.
     pub fn tick(&mut self, settings: &TailSettings, dt: f32, input: &TailInput) -> Vec<Bend> {
-        let dt = dt.clamp(0.0, MAX_STEP);
+        let dt = finite(dt).clamp(0.0, MAX_STEP);
         let n = self.joints();
         if n == 0 {
             return Vec::new();
@@ -372,7 +372,7 @@ impl Gait {
 
     /// Advances one simulation tick of `dt` seconds.
     pub fn tick(&mut self, settings: &GaitSettings, dt: f32, input: &GaitInput) -> Vec<Step> {
-        let dt = dt.clamp(0.0, MAX_STEP);
+        let dt = finite(dt).clamp(0.0, MAX_STEP);
         self.speed
             .step(finite(input.speed), settings.response, 1.0, dt);
         self.turn
@@ -420,6 +420,219 @@ impl Gait {
                 }
             })
             .collect()
+    }
+}
+
+/// How a winged creature flies and perches. Angles are in radians.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlightSettings {
+    /// How far the wings swing up and down from their glide at full effort.
+    pub flap: f32,
+    /// Flaps per second at full effort; an easy flap runs at half.
+    pub frequency: f32,
+    /// How far the wings stay raised while gliding.
+    pub glide: f32,
+    /// How far the wingtip swings past the shoulder, as a share of its swing.
+    pub tip: f32,
+    /// How far behind the shoulder the tip turns, as a share of a flap.
+    pub tip_lag: f32,
+    /// How far each wing joint sweeps back when the creature perches.
+    pub fold: f32,
+    /// The most the body banks into a turn.
+    pub max_bank: f32,
+    /// The most the body pitches to climb or dive.
+    pub max_pitch: f32,
+    /// How quickly the tips, the body and folding catch up, in cycles per
+    /// second.
+    pub stiffness: f32,
+    /// Their damping ratio: below 1 a tip snaps a little past.
+    pub damping: f32,
+}
+
+impl Default for FlightSettings {
+    fn default() -> Self {
+        FlightSettings {
+            flap: 0.9,
+            frequency: 3.0,
+            glide: 0.12,
+            tip: 0.5,
+            tip_lag: 0.12,
+            fold: 1.2,
+            max_bank: 0.8,
+            max_pitch: 0.5,
+            stiffness: 8.0,
+            damping: 0.55,
+        }
+    }
+}
+
+/// What the body did this tick, for wings to answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FlightInput {
+    /// Along its forward, metres per second.
+    pub speed: f32,
+    /// About its up axis, radians per second, positive to its left.
+    pub turn_rate: f32,
+    /// Along its up axis, metres per second.
+    pub climb: f32,
+    /// How hard to flap, 0 (glide) to 1.
+    pub effort: f32,
+    /// Whether it's off the ground; on it the wings fold and the body levels.
+    pub airborne: bool,
+}
+
+/// How far a wing joint has turned this tick from where it rests:
+/// `raise` lifts it toward the body's up and `sweep` swings it back.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WingBend {
+    pub raise: f32,
+    pub sweep: f32,
+}
+
+impl WingBend {
+    /// The rotation, given the body's up and forward and the way the wing
+    /// points at rest from this joint, so either wing takes the same bend.
+    pub fn rotation(self, up: Vec3, forward: Vec3, out: Vec3) -> Quat {
+        let lift = out.cross(up).normalize_or_zero();
+        let back = forward.cross(out).normalize_or_zero();
+        Quat::from_axis_angle(back, self.sweep) * Quat::from_axis_angle(lift, self.raise)
+    }
+}
+
+/// The body's lean and both wings' bends after a tick. Both wings flap
+/// alike; the body banks into turns as a coordinated turn would.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FlightPose {
+    /// Roll into a turn, positive dipping the left side (a turn left).
+    pub bank: f32,
+    /// Nose up, positive climbing.
+    pub pitch: f32,
+    /// The wing's root joint.
+    pub shoulder: WingBend,
+    /// The joint after it, trailing the shoulder.
+    pub tip: WingBend,
+}
+
+impl FlightPose {
+    /// The body's lean as a rotation, given its up and forward.
+    pub fn lean(&self, up: Vec3, forward: Vec3) -> Quat {
+        let right = forward.cross(up).normalize_or_zero();
+        // A left bank tilts the up axis toward the left; nose up turns the
+        // forward axis toward the up.
+        Quat::from_axis_angle(forward, -self.bank) * Quat::from_axis_angle(right, self.pitch)
+    }
+}
+
+/// Flapping and perching with no clip: a flap oscillator whose effort and
+/// rate follow intent, the tip trailing the shoulder on a spring, the body
+/// banking and pitching from its own motion, and wings folding back when
+/// it lands. Holds nothing a render frame changes.
+#[derive(Debug, Clone, Default)]
+pub struct Flight {
+    phase: f64,
+    cycles: u64,
+    effort: Spring,
+    folded: Spring,
+    bank: Spring,
+    pitch: Spring,
+    tip_raise: Spring,
+    tip_sweep: Spring,
+}
+
+impl Flight {
+    /// A creature on the ground, wings folded.
+    pub fn new() -> Self {
+        Flight {
+            folded: Spring {
+                value: 1.0,
+                velocity: 0.0,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Back on the ground with folded wings, as after a ragdoll or a new rig.
+    pub fn reset(&mut self) {
+        *self = Flight::new();
+    }
+
+    /// The share of a flap done, 0 to 1.
+    pub fn phase(&self) -> f32 {
+        self.phase as f32
+    }
+
+    /// Whole flaps since it was made or reset.
+    pub fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// Advances one simulation tick of `dt` seconds.
+    pub fn tick(&mut self, settings: &FlightSettings, dt: f32, input: &FlightInput) -> FlightPose {
+        let dt = finite(dt).clamp(0.0, MAX_STEP);
+        let k = settings.stiffness;
+        let (effort, folded) = if input.airborne {
+            (finite(input.effort).clamp(0.0, 1.0), 0.0)
+        } else {
+            (0.0, 1.0)
+        };
+        self.effort.step(effort, k, 1.0, dt);
+        self.folded.step(folded, k * 0.5, 1.0, dt);
+        self.effort.value = self.effort.value.clamp(0.0, 1.0);
+        self.folded.value = self.folded.value.clamp(0.0, 1.0);
+        let rate = settings.frequency.max(0.0) * (0.5 + 0.5 * self.effort.value);
+        self.phase += f64::from(rate) * f64::from(dt);
+        if self.phase >= 1.0 {
+            self.cycles += self.phase.floor() as u64;
+            self.phase = self.phase.fract();
+        }
+        // A coordinated turn banks by the angle whose tangent is the turn's
+        // sideways pull over gravity, so a quicker or faster turn leans more.
+        let (bank, pitch) = if input.airborne {
+            let pull = finite(input.speed) * finite(input.turn_rate) / 9.81;
+            let along = finite(input.speed).abs().max(1.0);
+            (
+                pull.atan().clamp(-settings.max_bank, settings.max_bank),
+                finite(input.climb)
+                    .atan2(along)
+                    .clamp(-settings.max_pitch, settings.max_pitch),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        self.bank.step(bank, k * 0.25, 1.0, dt);
+        self.pitch.step(pitch, k * 0.25, 1.0, dt);
+        let (raise, sweep) = self.drive(settings, settings.tip_lag);
+        self.tip_raise
+            .step(raise * settings.tip, k, settings.damping, dt);
+        self.tip_sweep.step(sweep, k, 1.0, dt);
+        let reach = settings.flap.abs() + settings.glide.abs() + settings.fold.abs();
+        for spring in [&mut self.tip_raise, &mut self.tip_sweep] {
+            spring.value = spring.value.clamp(-reach, reach);
+        }
+        self.pose(settings)
+    }
+
+    /// Where the flap puts a joint running `lag` of a flap behind the
+    /// shoulder: its raise and its sweep.
+    fn drive(&self, settings: &FlightSettings, lag: f32) -> (f32, f32) {
+        let open = 1.0 - self.folded.value;
+        let angle = std::f32::consts::TAU * (self.phase as f32 - lag);
+        let raise = open * (settings.glide + settings.flap * self.effort.value * angle.sin());
+        (raise, self.folded.value * settings.fold)
+    }
+
+    /// The pose the last tick left, advancing nothing.
+    pub fn pose(&self, settings: &FlightSettings) -> FlightPose {
+        let (raise, sweep) = self.drive(settings, 0.0);
+        FlightPose {
+            bank: self.bank.value,
+            pitch: self.pitch.value,
+            shoulder: WingBend { raise, sweep },
+            tip: WingBend {
+                raise: self.tip_raise.value,
+                sweep: self.tip_sweep.value,
+            },
+        }
     }
 }
 
@@ -910,5 +1123,205 @@ mod tests {
                 .tick(&TailSettings::default(), 0.1, &input)
                 .is_empty()
         );
+    }
+
+    fn flying(speed: f32, turn: f32, climb: f32) -> FlightInput {
+        FlightInput {
+            speed,
+            turn_rate: turn,
+            climb,
+            effort: 1.0,
+            airborne: true,
+        }
+    }
+
+    #[test]
+    fn wings_flap_about_the_glide_and_the_tips_trail() {
+        let settings = FlightSettings::default();
+        let mut flight = Flight::new();
+        let dt = 1.0 / 240.0;
+        for _ in 0..240 {
+            flight.tick(&settings, dt, &flying(4.0, 0.0, 0.0));
+        }
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        let (mut shoulder_peak, mut tip_peak) = ((f32::MIN, 0.0f32), (f32::MIN, 0.0f32));
+        // A little over one flap.
+        for _ in 0..100 {
+            let pose = flight.tick(&settings, dt, &flying(4.0, 0.0, 0.0));
+            let at = flight.phase();
+            low = low.min(pose.shoulder.raise);
+            high = high.max(pose.shoulder.raise);
+            if pose.shoulder.raise > shoulder_peak.0 {
+                shoulder_peak = (pose.shoulder.raise, at);
+            }
+            if pose.tip.raise > tip_peak.0 {
+                tip_peak = (pose.tip.raise, at);
+            }
+        }
+        let (g, a) = (settings.glide, settings.flap);
+        assert!(
+            (high - (g + a)).abs() < 0.02 && (low - (g - a)).abs() < 0.02,
+            "{low}..{high}"
+        );
+        // The tip peaks after the shoulder, less than half a flap behind.
+        let behind = (tip_peak.1 - shoulder_peak.1).rem_euclid(1.0);
+        assert!(
+            behind > 0.05 && behind < 0.5,
+            "tip {behind} of a flap behind"
+        );
+        assert!(tip_peak.0 > 0.2, "tip swings: {}", tip_peak.0);
+    }
+
+    #[test]
+    fn a_perched_creature_folds_its_wings_and_holds_still() {
+        let settings = FlightSettings::default();
+        let mut flight = Flight::new();
+        let dt = 1.0 / 60.0;
+        for _ in 0..120 {
+            flight.tick(&settings, dt, &flying(4.0, 1.0, 1.0));
+        }
+        let landed = FlightInput {
+            effort: 1.0,
+            ..Default::default()
+        };
+        for _ in 0..90 {
+            flight.tick(&settings, dt, &landed);
+        }
+        let held = flight.pose(&settings);
+        for _ in 0..60 {
+            let pose = flight.tick(&settings, dt, &landed);
+            for (a, b) in [
+                (pose.shoulder.raise, held.shoulder.raise),
+                (pose.tip.raise, held.tip.raise),
+                (pose.tip.sweep, held.tip.sweep),
+                (pose.bank, held.bank),
+            ] {
+                assert!((a - b).abs() < 2e-3, "{a} moved from {b}");
+            }
+        }
+        assert!(held.shoulder.raise.abs() < 0.02 && held.tip.raise.abs() < 0.02);
+        assert!((held.shoulder.sweep - settings.fold).abs() < 0.02);
+        assert!(held.bank.abs() < 0.01 && held.pitch.abs() < 0.01);
+        // A fresh creature starts that way too.
+        let fresh = Flight::new().pose(&settings);
+        assert!((fresh.shoulder.sweep - settings.fold).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_body_banks_into_a_turn_and_pitches_to_climb() {
+        let settings = FlightSettings::default();
+        let lean = |input: FlightInput| {
+            let mut flight = Flight::new();
+            for _ in 0..180 {
+                flight.tick(&settings, 1.0 / 60.0, &input);
+            }
+            flight.pose(&settings)
+        };
+        // A coordinated turn at 4 m/s and 1 rad/s leans atan(4 / 9.81).
+        let left = lean(flying(4.0, 1.0, 0.0));
+        assert!(
+            (left.bank - (4.0f32 / 9.81).atan()).abs() < 0.02,
+            "{}",
+            left.bank
+        );
+        let right = lean(flying(4.0, -1.0, 0.0));
+        assert!((right.bank + left.bank).abs() < 1e-4);
+        assert!(lean(flying(20.0, 3.0, 0.0)).bank <= settings.max_bank + 1e-4);
+        let up = lean(flying(4.0, 0.0, 2.0));
+        assert!((up.pitch - 0.5f32.atan()).abs() < 0.02, "{}", up.pitch);
+        assert!(lean(flying(4.0, 0.0, -2.0)).pitch < -0.4);
+        // A left bank dips the left side and nose up lifts the front.
+        let (up_axis, forward) = (Vec3::Y, Vec3::NEG_Z);
+        let left_side = left.lean(up_axis, forward) * Vec3::NEG_X;
+        assert!(left_side.y < -0.3, "left side {left_side}");
+        let nose = up.lean(up_axis, forward) * forward;
+        assert!(nose.y > 0.3, "nose {nose}");
+    }
+
+    #[test]
+    fn either_wing_lifts_and_sweeps_back_the_same_way() {
+        let (up, forward) = (Vec3::Y, Vec3::NEG_Z);
+        for out in [Vec3::NEG_X, Vec3::X] {
+            let raised = WingBend {
+                raise: 0.5,
+                sweep: 0.0,
+            }
+            .rotation(up, forward, out)
+                * out;
+            assert!(raised.y > 0.4 && raised.dot(out) > 0.8, "{raised}");
+            let swept = WingBend {
+                raise: 0.0,
+                sweep: 0.5,
+            }
+            .rotation(up, forward, out)
+                * out;
+            assert!(swept.z > 0.4 && swept.y.abs() < 1e-5, "{swept}");
+        }
+    }
+
+    #[test]
+    fn flaps_keep_time_at_any_tick_rate_and_through_hitches() {
+        let settings = FlightSettings::default();
+        let run = |dt: f32, hitch: bool| {
+            let mut flight = Flight::new();
+            let mut t = 0.0f32;
+            let mut ticks = 0u32;
+            while t < 60.0 {
+                let step = if hitch && ticks % 600 == 599 { 0.2 } else { dt };
+                flight.tick(&settings, step, &flying(4.0, 0.3, 0.0));
+                t += step;
+                ticks += 1;
+            }
+            flight.cycles() as f32 + flight.phase()
+        };
+        let reference = run(1.0 / 240.0, false);
+        for (dt, hitch) in [(1.0 / 30.0, false), (1.0 / 60.0, true), (1.0 / 144.0, true)] {
+            let cycles = run(dt, hitch);
+            assert!(
+                (cycles - reference).abs() / reference < 0.01,
+                "{cycles} flaps against {reference}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_hour_of_flight_and_nonsense_stay_in_reach() {
+        let settings = FlightSettings::default();
+        let mut flight = Flight::new();
+        let reach = settings.flap + settings.glide + settings.fold + 1e-3;
+        for tick in 0..216_000u32 {
+            let input = match tick % 7_200 {
+                0..=5_399 => flying(
+                    4.0 + (tick as f32 * 0.01).sin(),
+                    (tick as f32 * 0.003).sin(),
+                    (tick as f32 * 0.002).cos(),
+                ),
+                _ => FlightInput::default(),
+            };
+            let pose = flight.tick(&settings, 1.0 / 60.0, &input);
+            for v in [
+                pose.shoulder.raise,
+                pose.shoulder.sweep,
+                pose.tip.raise,
+                pose.tip.sweep,
+            ] {
+                assert!(v.is_finite() && v.abs() <= reach, "tick {tick}: {v}");
+            }
+            assert!(pose.bank.abs() <= settings.max_bank + 1e-3);
+        }
+        let pose = flight.tick(
+            &settings,
+            f32::NAN,
+            &FlightInput {
+                speed: f32::NAN,
+                turn_rate: f32::INFINITY,
+                climb: f32::NAN,
+                effort: f32::NAN,
+                airborne: true,
+            },
+        );
+        for v in [pose.bank, pose.pitch, pose.shoulder.raise, pose.tip.raise] {
+            assert!(v.is_finite(), "{pose:?}");
+        }
     }
 }

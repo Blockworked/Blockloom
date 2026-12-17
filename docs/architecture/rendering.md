@@ -368,9 +368,21 @@ clip, and the feet then go through the same `FootPlanter` and `two_bone` as
 clip-driven ones. With a gait, `Follow` holds a foot only while its step is
 down. The rest pose is read from the bones the first time the gait runs.
 
+`ik.flight` flies a model with no clip. `left_wing` and `right_wing` each
+name a wing's bones, root first; `creature_motion::Flight` swings the first
+bone up and down about a slight glide by `flap` degrees at `frequency` flaps
+a second, and the second trails it on a spring a little behind, as a
+wingtip does. Climbing flaps hard and fast, level flight easy and slow, and
+a dive glides. The hips bank into turns as a coordinated turn would (the
+lean whose tangent is speed times turn rate over gravity) and pitch with
+the climb. On the ground, the motor's `grounded` reading or, with no motor,
+ground within `perch` metres under the body, the wings fold back and the
+hips level. The flap counts in fixed ticks like the rest, so the tick rate
+and hitches don't change how many flaps there are.
+
 Every bone the IK names goes back each frame to the pose it had before the
-fixes when nothing animated it since, so the feet, hips, head and tail of a
-model with no clip don't wind further every frame.
+fixes when nothing animated it since, so the feet, hips, head, tail and
+wings of a model with no clip don't wind further every frame.
 
 Who decides what is split three ways. A game system decides when a pet
 appears and leaves (`create_clone` from a system's tick; the runtime's

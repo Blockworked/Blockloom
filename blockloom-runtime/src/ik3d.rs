@@ -9,7 +9,8 @@ use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::animation::ModelIk;
 use blockloom_core::creature_motion::{
-    self as creature, Gait, GaitInput, GaitSettings, Leg, Tail, TailInput, TailSettings,
+    self as creature, Flight, FlightInput, FlightSettings, Gait, GaitInput, GaitSettings, Leg,
+    Tail, TailInput, TailSettings,
 };
 use blockloom_core::foot_plant::{
     self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
@@ -95,6 +96,9 @@ pub struct IkBones {
     tail_motion: Tail,
     /// The legs' walk with no clip, made from the rest pose once `gait` is set.
     gait: Option<Gait>,
+    /// Each wing's bones, root first, left then right, and how they flap.
+    wings: [Vec<Entity>; 2],
+    flight: Flight,
     /// The body's facing, position and rise speed at the last tick.
     motion: Option<(Quat, Vec3, f32)>,
     /// Each bone's local transform before the fixes, and the one they left.
@@ -294,6 +298,17 @@ fn find_bones(
         tail_motion: Tail::new(spec.tail.len()),
         tail: spec.tail.iter().filter_map(|bone| named(bone)).collect(),
         gait: None,
+        wings: [
+            spec.left_wing
+                .iter()
+                .filter_map(|bone| named(bone))
+                .collect(),
+            spec.right_wing
+                .iter()
+                .filter_map(|bone| named(bone))
+                .collect(),
+        ],
+        flight: Flight::new(),
         motion: None,
         rest: Vec::new(),
     };
@@ -302,6 +317,7 @@ fn find_bones(
     rest.extend(bones.hips);
     rest.extend(bones.head);
     rest.extend(bones.tail.iter().copied());
+    rest.extend(bones.wings.iter().flatten().copied());
     rest.sort();
     rest.dedup();
     bones.rest = rest.into_iter().map(|bone| (bone, None)).collect();
@@ -317,6 +333,8 @@ struct Moved {
     turn_rate: f32,
     /// Along its up axis, metres per second squared.
     vertical_accel: f32,
+    /// Along its up axis, metres per second.
+    climb: f32,
 }
 
 fn to_creature(v: Vec3) -> creature::Vec3 {
@@ -430,12 +448,16 @@ pub fn solve_ik(
             // A new run, or getting up from a ragdoll: nothing carries over.
             bones.planter.reset();
             bones.tail_motion.reset();
+            bones.flight.reset();
             if let Some(gait) = &mut bones.gait {
                 gait.reset();
             }
             bones.motion = None;
         }
         let gone = (ticks.min(CATCH_UP) as f32 * step).max(1e-4);
+        let motor_grounded = motor::has_reading(&id.0, "grounded")
+            .then(|| motor::read_number(&id.0, "grounded") > 0.5);
+        let grounded = motor_grounded.unwrap_or(true);
         let moved = (ticks > 0).then(|| {
             let height = body.translation.dot(up);
             let (moved, rise) = match bones.motion {
@@ -452,6 +474,7 @@ pub fn solve_ik(
                         speed: (body.translation - at).dot(forward) / gone,
                         turn_rate: about_up / gone,
                         vertical_accel: (rise - last_rise) / gone,
+                        climb: rise,
                     };
                     (moved, rise)
                 }
@@ -512,21 +535,9 @@ pub fn solve_ik(
             );
             let reach = bones.spec.foot_reach;
             let hit = rapier.as_ref().and_then(|rapier| {
-                let own = |collider: Entity| {
-                    let mut at = collider;
-                    loop {
-                        if at == entity {
-                            return true;
-                        }
-                        match parents.get(at) {
-                            Ok(parent) => at = parent.parent(),
-                            Err(_) => return false,
-                        }
-                    }
-                };
                 let predicate =
                     |collider: Entity, _: &bevy_rapier3d::rapier::geometry::Collider| {
-                        !own(collider)
+                        !owned_by(collider, entity, &parents)
                     };
                 let filter = rp::QueryFilter::default()
                     .exclude_sensors()
@@ -607,8 +618,6 @@ pub fn solve_ik(
                     }),
                 })
                 .collect();
-            let grounded = !motor::has_reading(&id.0, "grounded")
-                || motor::read_number(&id.0, "grounded") > 0.5;
             let supports = |support: u64| Entity::try_from_bits(support).and_then(frame);
             // Between ticks a held foot still follows its support as it is
             // now.
@@ -718,10 +727,112 @@ pub fn solve_ik(
             }
         }
 
+        // Wings, flapping on the tick while the body is off the ground, and
+        // the hips leaning into its turns and climbs.
+        if let Some(spec) = bones.spec.flight {
+            let airborne = match motor_grounded {
+                Some(grounded) => !grounded,
+                // With no motor to say, it perches when ground is close under it.
+                None => !rapier.as_ref().is_some_and(|rapier| {
+                    let predicate =
+                        |collider: Entity, _: &bevy_rapier3d::rapier::geometry::Collider| {
+                            !owned_by(collider, entity, &parents)
+                        };
+                    let filter = rp::QueryFilter::default()
+                        .exclude_sensors()
+                        .predicate(&predicate);
+                    rapier.with_query_pipeline(filter, |pipeline| {
+                        pipeline
+                            .cast_ray(body.translation, -up, spec.perch, true)
+                            .is_some()
+                    })
+                }),
+            };
+            let settings = FlightSettings {
+                flap: spec.flap.to_radians(),
+                frequency: spec.frequency,
+                ..Default::default()
+            };
+            if let Some(moved) = moved {
+                let input = FlightInput {
+                    speed: moved.speed,
+                    turn_rate: moved.turn_rate,
+                    climb: moved.climb,
+                    // Climbing takes full effort; a level flight flaps easy and
+                    // a dive glides.
+                    effort: (0.5 + moved.climb * 0.5).clamp(0.0, 1.0),
+                    airborne,
+                };
+                for _ in 0..ticks.min(CATCH_UP) {
+                    bones
+                        .flight
+                        .tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
+                }
+            }
+            let pose = bones.flight.pose(&settings);
+            let (body_up, forward) = (creature::Vec3::Y, creature::Vec3::NEG_Z);
+            let to_world =
+                |local: creature::Quat| body.rotation * from_quat(local) * body.rotation.inverse();
+            for wing in &bones.wings {
+                let Some(&shoulder) = wing.first() else {
+                    continue;
+                };
+                // The way the wing points at rest in the body's frame: along
+                // its bones, or straight out to its side.
+                let root = global(shoulder, &transforms, &parents).translation;
+                let end = global(*wing.last().unwrap(), &transforms, &parents).translation;
+                let along = body.rotation.inverse() * (end - root);
+                let side = body.rotation.inverse() * (root - body.translation);
+                let out = along
+                    .try_normalize()
+                    .or_else(|| Vec3::new(side.x, 0.0, 0.0).try_normalize());
+                let Some(out) = out else {
+                    continue;
+                };
+                let out = to_creature(out);
+                turn(
+                    shoulder,
+                    to_world(pose.shoulder.rotation(body_up, forward, out)),
+                    &mut transforms,
+                    &parents,
+                );
+                if let Some(&tip) = wing.get(1) {
+                    turn(
+                        tip,
+                        to_world(pose.tip.rotation(body_up, forward, out)),
+                        &mut transforms,
+                        &parents,
+                    );
+                }
+            }
+            if let Some(hips) = bones.hips {
+                turn(
+                    hips,
+                    to_world(pose.lean(body_up, forward)),
+                    &mut transforms,
+                    &parents,
+                );
+            }
+        }
+
         for (bone, kept) in &mut bones.rest {
             if let (Some((_, left)), Ok(local)) = (kept.as_mut(), transforms.get(*bone)) {
                 *left = *local;
             }
+        }
+    }
+}
+
+/// Whether `collider` is `entity` or anything under it.
+fn owned_by(collider: Entity, entity: Entity, parents: &Query<&ChildOf>) -> bool {
+    let mut at = collider;
+    loop {
+        if at == entity {
+            return true;
+        }
+        match parents.get(at) {
+            Ok(parent) => at = parent.parent(),
+            Err(_) => return false,
         }
     }
 }
@@ -1092,6 +1203,162 @@ mod tests {
         // Feet lift as they step: a share of the time, not never or always.
         let share = lifted as f32 / (240.0 * 4.0);
         assert!(share > 0.1 && share < 0.6, "feet up {share} of the time");
+    }
+
+    #[test]
+    fn a_clipless_flying_pet_flaps_banks_and_folds_when_it_perches() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Bird",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{"ik":{"hips":"Body","left_wing":["ShoulderL","TipL"],
+                "right_wing":["ShoulderR","TipR"],"flight":{"perch":0.3}}}"#,
+        )
+        .unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Mesh>();
+        app.add_plugins(rp::RapierPhysicsPlugin::<()>::default());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+        // Ground with its top at y = 0, for the perch at the end.
+        app.world_mut().spawn((
+            rp::Collider::cuboid(50.0, 0.5, 50.0),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+        ));
+        // A body with two wings of two 0.1 m bones each and a marker at
+        // each wingtip, no clip at all.
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        let body = app
+            .world_mut()
+            .spawn((Name::new("Body"), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(body);
+        let mut ends = Vec::new();
+        for (side, x) in [("L", -1.0f32), ("R", 1.0)] {
+            let mut parent = body;
+            for (name, at) in [("Shoulder", 0.05), ("Tip", 0.1), ("End", 0.1)] {
+                let bone = app
+                    .world_mut()
+                    .spawn((
+                        Name::new(format!("{name}{side}")),
+                        Transform::from_xyz(x * at, 0.0, 0.0),
+                    ))
+                    .id();
+                app.world_mut().entity_mut(parent).add_child(bone);
+                parent = bone;
+            }
+            ends.push(parent);
+        }
+        let bird = app
+            .world_mut()
+            .spawn((
+                ActorId(id.clone()),
+                ModelChild(scene),
+                Transform::from_xyz(0.0, 5.0, 0.0),
+            ))
+            .id();
+        app.world_mut().entity_mut(bird).add_child(scene);
+        engine.entities.insert(id, bird);
+        app.insert_engine(engine);
+        // It flies forward at 4 m/s, turning left at 1 rad/s.
+        let flying = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let keep_flying = flying.clone();
+        let fly = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
+            if !keep_flying.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let dt = time.delta_secs();
+            let mut at = transforms.get_mut(bird).unwrap();
+            let forward = at.rotation * Vec3::NEG_Z;
+            at.translation += forward * 4.0 * dt;
+            at.rotate_y(dt);
+        };
+        app.add_systems(Update, (fly, solve_ik).chain());
+        let in_body = |app: &mut App, entity: Entity| {
+            let body = app.world().get::<GlobalTransform>(body).unwrap().affine();
+            let at = app
+                .world()
+                .get::<GlobalTransform>(entity)
+                .unwrap()
+                .translation();
+            body.inverse().transform_point3(at)
+        };
+        let bank = |app: &mut App| {
+            let rotation = app.world().get::<GlobalTransform>(body).unwrap().rotation();
+            (rotation * Vec3::NEG_X).y
+        };
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        let mut banks = Vec::new();
+        for frame in 0..600 {
+            app.update();
+            if frame < 120 {
+                continue;
+            }
+            let (left, right) = (in_body(&mut app, ends[0]), in_body(&mut app, ends[1]));
+            // Both wings flap alike, and the bones keep their length.
+            assert!(
+                (left.y - right.y).abs() < 1e-3,
+                "frame {frame}: {left} {right}"
+            );
+            assert!((left.length() - 0.25).abs() < 0.03, "frame {frame}: {left}");
+            low = low.min(left.y);
+            high = high.max(left.y);
+            if frame % 60 == 0 {
+                banks.push(bank(&mut app));
+            }
+        }
+        assert!(low < -0.05 && high > 0.1, "tips flap {low}..{high}");
+        // The body banks into the left turn and holds it, never winding on.
+        let lean = (4.0f32 / 9.81).atan().sin();
+        for b in &banks {
+            assert!((b + lean).abs() < 0.08, "left side at {b}, want {}", -lean);
+        }
+        // Down on the ground it folds its wings back and holds still.
+        flying.store(false, std::sync::atomic::Ordering::Relaxed);
+        app.world_mut()
+            .get_mut::<Transform>(bird)
+            .unwrap()
+            .translation
+            .y = 0.1;
+        for _ in 0..120 {
+            app.update();
+        }
+        let folded = in_body(&mut app, ends[0]);
+        assert!(folded.z > 0.1, "tip swept back: {folded}");
+        assert!(bank(&mut app).abs() < 0.02, "level: {}", bank(&mut app));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert!(in_body(&mut app, ends[0]).distance(folded) < 1e-3);
     }
 
     #[test]

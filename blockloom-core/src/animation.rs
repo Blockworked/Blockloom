@@ -1087,6 +1087,70 @@ pub struct ModelIk {
     /// as left front, right front, left hind, right hind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gait: Option<GaitSpec>,
+    /// The left wing's bones, root first: a shoulder, then the bone that
+    /// trails it. They flap with no clip while `flight` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_wing: Vec<String>,
+    /// The right wing's bones, root first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_wing: Vec<String>,
+    /// Flight with no clip: the wings flap while the body is off the
+    /// ground and fold back when it lands, and the hips bank into turns and
+    /// pitch to climb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<FlightSpec>,
+}
+
+/// How a clipless creature flies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FlightSpec {
+    /// How far the wings swing up and down at full effort, in degrees.
+    #[serde(default = "default_flight_flap")]
+    pub flap: f32,
+    /// Flaps per second at full effort.
+    #[serde(default = "default_flight_frequency")]
+    pub frequency: f32,
+    /// How close below the body the ground must be for it to count as
+    /// perched, in metres, when no motor says whether it's grounded.
+    #[serde(default = "default_flight_perch")]
+    pub perch: f32,
+}
+
+impl Default for FlightSpec {
+    fn default() -> Self {
+        FlightSpec {
+            flap: default_flight_flap(),
+            frequency: default_flight_frequency(),
+            perch: default_flight_perch(),
+        }
+    }
+}
+
+fn default_flight_flap() -> f32 {
+    50.0
+}
+
+fn default_flight_frequency() -> f32 {
+    3.0
+}
+
+fn default_flight_perch() -> f32 {
+    0.3
+}
+
+impl FlightSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                default
+            }
+        };
+        self.flap = clean(self.flap, default_flight_flap(), 90.0);
+        self.frequency = clean(self.frequency, default_flight_frequency(), 30.0);
+        self.perch = clean(self.perch, default_flight_perch(), 10.0);
+    }
 }
 
 /// How a clipless walk steps, in metres and metres per second.
@@ -1162,10 +1226,12 @@ impl ModelIk {
         });
         self.hips = self.hips.trim().to_string();
         self.head = self.head.trim().to_string();
-        self.tail.retain_mut(|bone| {
-            *bone = bone.trim().to_string();
-            !bone.is_empty()
-        });
+        for bones in [&mut self.tail, &mut self.left_wing, &mut self.right_wing] {
+            bones.retain_mut(|bone| {
+                *bone = bone.trim().to_string();
+                !bone.is_empty()
+            });
+        }
         let clean = |v: f32, default: f32, max: f32| {
             if v.is_finite() {
                 v.clamp(0.0, max)
@@ -1180,6 +1246,9 @@ impl ModelIk {
         self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
         if let Some(gait) = &mut self.gait {
             gait.normalize();
+        }
+        if let Some(flight) = &mut self.flight {
+            flight.normalize();
         }
     }
 }

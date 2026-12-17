@@ -721,6 +721,12 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.gait.lift` | number | `0.07999999821186066` | How high a foot lifts mid-step. |
 | `animation.ik.gait.walk_speed` | number | `0.800000011920929` | The speed a full stride is reached at. |
 | `animation.ik.gait.trot_speed` | number | `1.600000023841858` | The speed legs move in diagonal pairs from. |
+| `animation.ik.left_wing` | list of text | `[]` | The left wing's bones, root first: a shoulder, then the bone that trails it. They flap with no clip while `flight` is set. |
+| `animation.ik.right_wing` | list of text | `[]` | The right wing's bones, root first. |
+| `animation.ik.flight` | record or none | `null` | Flight with no clip: the wings flap while the body is off the ground and fold back when it lands, and the hips bank into turns and pitch to climb. |
+| `animation.ik.flight.flap` | number | `50.0` | How far the wings swing up and down at full effort, in degrees. |
+| `animation.ik.flight.frequency` | number | `3.0` | Flaps per second at full effort. |
+| `animation.ik.flight.perch` | number | `0.30000001192092896` | How close below the body the ground must be for it to count as perched, in metres, when no motor says whether it's grounded. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |
