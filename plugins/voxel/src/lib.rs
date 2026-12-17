@@ -19,6 +19,7 @@ const MAX_BLOCK_LINES: usize = 4096;
 mod fracture;
 mod gpu_mesh;
 mod graph_preview;
+mod graph_source;
 mod graphgen;
 mod grid;
 mod light;
@@ -2044,6 +2045,24 @@ impl Voxel {
     }
 }
 
+/// The `.blockgen` draft a worldgen op works on: the editor's unsaved
+/// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
+fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, Error> {
+    if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
+        return Ok(text.to_string());
+    }
+    let file = args["file"]
+        .as_str()
+        .filter(|f| !f.is_empty())
+        .unwrap_or(world_file);
+    if file.is_empty() {
+        return Err(Error::bad_argument(
+            "name a .blockgen file: this world has no worldgen_file",
+        ));
+    }
+    read_asset(host, file).map_err(Error::bad_argument)
+}
+
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
     let answer = host
         .call_json("assets.read", &json!({"path": path, "as": "text"}))
@@ -2740,23 +2759,50 @@ impl Plugin for Voxel {
                         &built
                     }
                 };
-                // An unsaved draft from the editor, else the asset as saved.
-                let text = match args["text"].as_str().filter(|t| !t.is_empty()) {
-                    Some(text) => text.to_string(),
+                let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
+            }
+            "worldgen.outline" | "worldgen.set" => {
+                let built;
+                let world = match &self.world {
+                    Some(world) => world,
                     None => {
-                        let file = match args["file"].as_str().filter(|f| !f.is_empty()) {
-                            Some(file) => file.to_string(),
-                            None => world.settings.worldgen_file.clone(),
-                        };
-                        if file.is_empty() {
-                            return Err(Error::bad_argument(
-                                "name a .blockgen file: this world has no worldgen_file",
-                            ));
-                        }
-                        read_asset(host, &file).map_err(Error::bad_argument)?
+                        let settings = settings_of(host, &args["$project"])?;
+                        built = World::new(&settings).map_err(Error::new)?;
+                        &built
                     }
                 };
-                graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
+                let mut text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                if op == "worldgen.set" {
+                    let path = args["path"].as_str().unwrap_or("");
+                    let spelled = args["value"]
+                        .as_str()
+                        .ok_or_else(|| Error::bad_argument("value is the new value as text"))?;
+                    // `64`, `true` and `"64"` read as JSON; a bare word is a word.
+                    let value = blockloom_plugin_sdk::serde_json::from_str::<Value>(spelled)
+                        .unwrap_or_else(|_| Value::String(spelled.to_string()));
+                    text = graph_source::set(&text, path, &value).map_err(Error::bad_argument)?;
+                }
+                let source = graph_source::read(&text).map_err(Error::bad_argument)?;
+                let mut answer = graph_source::outline(&source);
+                // A draft may be half done: the outline still answers, with
+                // what stops it from generating.
+                let registry = &world.registry;
+                match graphgen::parse(&text, world.seed, &|name| registry.state_id(name)) {
+                    Ok(graph) => {
+                        answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
+                        answer["problem"] = Value::Null;
+                    }
+                    Err(problem) => {
+                        answer["generator"] = Value::Null;
+                        answer["problem"] = json!(problem);
+                    }
+                }
+                if op == "worldgen.set" {
+                    answer["text"] = json!(text);
+                }
+                answer["token"] = args["token"].clone();
+                Ok(answer)
             }
             "blocks" => {
                 let world = self.world()?;

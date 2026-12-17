@@ -263,12 +263,35 @@ it rather than laying old edits over different land. A LAN host sends the id
 in its identity, and a guest with another graph refuses the host's
 sections. Worlds without a graph record no id.
 
+## Cards and one-value edits
+
+The node editor reads a draft through `outline_worldgen` (op
+`worldgen.outline`). Every object in the file is a card named by its JSON
+pointer, such as `/biomes/0/terrain`, with its `type`, a `family` (density,
+material, prop, positions, or a part like biome, rule or layer), its
+`fields` (each value's name, pointer and value) and its `inputs` (the cards
+wired into it, by port). A bare number where a density goes, like the `6`
+in `"inputs": [{"type": "import", "name": "hills"}, 6]`, is a constant card
+marked `literal`. Each export is a card labeled with its name, and every
+import of it is wired from that card, or names the export it misses. The
+root card is `""`. Cards come children first. A draft that can't generate
+still outlines: the answer's `problem` says why and `generator` is null;
+otherwise `generator` is the id a preview and Play would use.
+
+`set_worldgen_value` (op `worldgen.set`) takes a pointer to one number, word
+or switch and a new value (`64`, `true` or `"64"` as JSON; a bare word is a
+word) and answers the new text with its outline. Only that value's bytes
+change, so spacing, key order, unknown fields and a seed spelled `1.0` stay
+as written, and setting the value already there returns the file byte for
+byte. It refuses a pointer to a card or to nothing, and a file that names a
+key twice.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain
 density plus material provider plus props, `Exported`/`Imported` densities,
 `BaseHeight` with named constants, `SpaceAndDepth` layering, `Queue` and
 `Solidity` providers, and props placed by position providers on a floor
-pattern. Not here yet: the node editor, environments and tints, framework
+pattern. Not here yet: the node editor canvas, environments and tints, framework
 positions, scanners and patterns beyond the floor, prefab props, caves made
 from carving densities, and cell noise in 3D.

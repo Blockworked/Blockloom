@@ -312,3 +312,92 @@ fn saves_and_lan_guests_keep_to_the_graph_that_made_them() {
         ints(&before, "heights")
     );
 }
+
+#[test]
+fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
+    let dir = project();
+    let saved = std::fs::read_to_string(dir.path().join(GRAPH)).unwrap();
+    let editor = module(dir.path());
+    let project =
+        json!({"resources":[{"type_id":"world","payload":settings(json!({"seed": SEED}))}]});
+    let with = |mut args: Value| {
+        args["$project"] = project.clone();
+        args
+    };
+
+    // The saved graph outlines as cards, with the generator Play would use.
+    let outline = call(&editor, "worldgen.outline", with(json!({"token": 3})));
+    assert_eq!(outline["token"], 3);
+    assert_eq!(outline["problem"], Value::Null);
+    let shown = map(&editor, with(json!({})));
+    assert_eq!(outline["generator"], shown["generator"]);
+    let nodes = outline["nodes"].as_array().unwrap();
+    // The meadow's hill height is a bare 6 beside an import of hills.
+    let six = nodes
+        .iter()
+        .find(|n| {
+            n["literal"] == true
+                && n["fields"][0]["value"] == 6
+                && n["id"].as_str().unwrap().starts_with("/biomes/0/")
+        })
+        .expect("the meadow's 6");
+    let path = six["id"].as_str().unwrap();
+
+    // Setting it changes those bytes and nothing else, and previews as the
+    // same draft typed by hand.
+    let set = |text: &str, path: &str, value: &str| {
+        call(
+            &editor,
+            "worldgen.set",
+            with(json!({"text": text, "path": path, "value": value})),
+        )
+    };
+    let taller = set(&saved, path, "12");
+    let by_hand = saved.replace(MEADOW_HILLS, &MEADOW_HILLS.replace("6]", "12]"));
+    assert_eq!(taller["text"], by_hand.as_str());
+    assert_eq!(
+        taller["generator"],
+        map(&editor, with(json!({"text": by_hand})))["generator"]
+    );
+    assert_ne!(taller["generator"], outline["generator"]);
+    // Setting what is there already leaves the file byte for byte.
+    let same = set(&saved, path, "6");
+    assert_eq!(same["text"], saved.as_str());
+    assert_eq!(same["generator"], outline["generator"]);
+
+    // An export feeds every import of it: its scale moves the land.
+    let wider = set(&saved, "/exports/hills/scale", "80");
+    assert_ne!(wider["generator"], outline["generator"]);
+
+    // A half-done draft still outlines, saying what stops it.
+    let import = nodes
+        .iter()
+        .find(|n| n["type"] == "import" && n["inputs"][0]["from"] == "/exports/hills")
+        .unwrap();
+    let broken = set(
+        &saved,
+        &format!("{}/name", import["id"].as_str().unwrap()),
+        "gone",
+    );
+    assert_eq!(broken["generator"], Value::Null);
+    assert!(broken["problem"].as_str().unwrap().contains("gone"));
+    let card = broken["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == import["id"])
+        .unwrap();
+    assert_eq!(card["inputs"][0]["missing"], "gone");
+
+    // Only values are set: a card, or a place with nothing in it, is refused.
+    let refuse = |path: &str| {
+        editor
+            .call_json(
+                "worldgen.set",
+                &with(json!({"text": saved, "path": path, "value": "1"})),
+            )
+            .is_err()
+    };
+    assert!(refuse("/exports/hills"));
+    assert!(refuse("/no/such/value"));
+}

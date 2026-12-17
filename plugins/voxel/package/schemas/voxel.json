@@ -1265,6 +1265,70 @@
       }
     },
     {
+      "name": "outline_worldgen",
+      "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to outline; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to outline instead of the file."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.outline"
+      }
+    },
+    {
+      "name": "set_worldgen_value",
+      "summary": "Set one number, word or switch in a .blockgen draft by JSON pointer, changing only that value's bytes, and answer the new text with its outline.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the value, as the outline names it, such as /constants/base."
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "default": "",
+          "max_len": 4096,
+          "description": "The new value: 64, true or \"sand\" as JSON; a bare word is a word."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.set"
+      }
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
