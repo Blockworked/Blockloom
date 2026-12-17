@@ -475,6 +475,13 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         .init_resource::<plugin_meshes::PluginMeshes>()
         .add_systems(Update, plugin_meshes::sync.run_if(is_3d))
         .add_systems(
+            FixedUpdate,
+            plugin_meshes::apply_poses
+                .run_if(is_3d)
+                .after(simulation::SimStep::PluginFixed)
+                .before(simulation::SimStep::Common),
+        )
+        .add_systems(
             PostUpdate,
             plugin_meshes::crossfade
                 .after(bevy::transform::TransformSystems::Propagate)

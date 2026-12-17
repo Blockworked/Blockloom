@@ -123,6 +123,7 @@ pub struct CompactQuads {
 /// A movable mesh. Fixed meshes omit this field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeshBody {
+    /// Ignored for a kinematic body.
     pub mass: f32,
     #[serde(default)]
     pub velocity: [f32; 3],
@@ -130,6 +131,51 @@ pub struct MeshBody {
     pub angular_velocity: [f32; 3],
     #[serde(default = "identity_rotation")]
     pub rotation: [f32; 4],
+    /// Moved only by the plugin's `mesh_pose` effects, never by forces: a deck
+    /// or lift. Riders are carried with it; any collider kind fits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kinematic: bool,
+}
+
+/// Where a plugin moves one of its kinematic meshes this tick. The velocities
+/// are what riders and checkpoints read; the world moves the mesh by the pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshPose {
+    pub name: String,
+    pub position: [f32; 3],
+    #[serde(default = "identity_rotation")]
+    pub rotation: [f32; 4],
+    #[serde(default)]
+    pub velocity: [f32; 3],
+    #[serde(default)]
+    pub angular_velocity: [f32; 3],
+}
+
+impl MeshPose {
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() {
+            return Err("a mesh pose needs the mesh's name".to_string());
+        }
+        if self
+            .position
+            .iter()
+            .chain(&self.rotation)
+            .chain(&self.velocity)
+            .chain(&self.angular_velocity)
+            .any(|v| !v.is_finite())
+            || (self.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
+        {
+            return Err(format!(
+                "mesh pose {name}: finite numbers and a unit rotation, please"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -195,8 +241,7 @@ impl MeshData {
             }
         }
         if let Some(body) = &self.body
-            && (!body.mass.is_finite()
-                || body.mass <= 0.0
+            && ((!body.kinematic && (!body.mass.is_finite() || body.mass <= 0.0))
                 || body
                     .velocity
                     .iter()
@@ -204,11 +249,11 @@ impl MeshData {
                     .any(|v| !v.is_finite())
                 || body.rotation.iter().any(|v| !v.is_finite())
                 || (body.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
-                || self.collider_kind == ColliderKind::Trimesh
+                || (!body.kinematic && self.collider_kind == ColliderKind::Trimesh)
                 || !self.collider)
         {
             return Err(format!(
-                "mesh {name}: a moving mesh needs positive mass and a convex collider"
+                "mesh {name}: a moving mesh needs a collider, and a dynamic one positive mass and a convex shape"
             ));
         }
         let count = self.vertex_count();
@@ -403,6 +448,7 @@ mod tests {
             velocity: [0.; 3],
             angular_velocity: [0.; 3],
             rotation: [0., 0., 0., 1.],
+            kinematic: false,
         });
         assert!(mesh.check().is_err());
         mesh.collider = true;
@@ -410,6 +456,31 @@ mod tests {
         assert!(mesh.check().is_ok());
         mesh.body.as_mut().unwrap().rotation = [0.; 4];
         assert!(mesh.check().is_err());
+        // A kinematic deck may keep its exact trimesh and needs no mass.
+        mesh.collider_kind = ColliderKind::Trimesh;
+        mesh.body = Some(MeshBody {
+            mass: 0.0,
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            rotation: [0., 0., 0., 1.],
+            kinematic: true,
+        });
+        assert!(mesh.check().is_ok());
+        mesh.collider = false;
+        assert!(mesh.check().is_err());
+    }
+
+    #[test]
+    fn mesh_poses_need_a_name_and_a_unit_rotation() {
+        let mut pose: MeshPose =
+            serde_json::from_value(serde_json::json!({"name":"deck","position":[1,2,3]})).unwrap();
+        assert_eq!(pose.rotation, [0., 0., 0., 1.]);
+        assert!(pose.check().is_ok());
+        pose.rotation = [0., 0., 0., 2.];
+        assert!(pose.check().is_err());
+        pose.rotation = [0., 0., 0., 1.];
+        pose.velocity[0] = f32::NAN;
+        assert!(pose.check().is_err());
     }
 
     #[test]

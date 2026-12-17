@@ -395,7 +395,13 @@ pub mod d3 {
                 };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             Ok(context.with_query_pipeline(query_filter, |pipeline| {
-                let queries = &pipeline.query_pipeline;
+                // The motor carries riders on moving bodies itself; a sweep that also read
+                // body velocities would carry them twice, so it sees colliders only.
+                let still = bevy_rapier3d::rapier::dynamics::RigidBodySet::new();
+                let queries = &bevy_rapier3d::rapier::pipeline::QueryPipeline {
+                    bodies: &still,
+                    ..pipeline.query_pipeline
+                };
                 let mut outcome = StepOutcome::default();
                 let mut pose = Pose::from_parts(start, tilt);
                 let mut recovered = Vec3::ZERO;
@@ -626,7 +632,13 @@ pub mod d2 {
                 };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             Ok(context.with_query_pipeline(query_filter, |pipeline| {
-                let queries = &pipeline.query_pipeline;
+                // The motor carries riders on moving bodies itself; a sweep that also read
+                // body velocities would carry them twice, so it sees colliders only.
+                let still = bevy_rapier2d::rapier::dynamics::RigidBodySet::new();
+                let queries = &bevy_rapier2d::rapier::pipeline::QueryPipeline {
+                    bodies: &still,
+                    ..pipeline.query_pipeline
+                };
                 let mut outcome = StepOutcome::default();
                 let mut pose = Pose::new(start, angle);
                 let mut recovered = Vec2::ZERO;

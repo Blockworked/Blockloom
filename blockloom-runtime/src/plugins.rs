@@ -103,6 +103,11 @@ pub enum MeshOp {
         name: String,
         visible: bool,
     },
+    /// Moves a kinematic mesh; a mesh that is not kinematic stays put.
+    Pose {
+        plugin: String,
+        pose: blockloom_plugin_api::mesh::MeshPose,
+    },
     /// Draws copies of a mesh the plugin already submitted.
     Instances {
         plugin: String,
@@ -194,6 +199,10 @@ enum Applied {
         plugin: String,
         name: String,
     },
+    MeshPose {
+        plugin: String,
+        pose: blockloom_plugin_api::mesh::MeshPose,
+    },
     MeshVisibility {
         plugin: String,
         name: String,
@@ -245,6 +254,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
+                Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshVisibility { name, visible } => Applied::MeshVisibility {
                     plugin,
                     name,
@@ -294,6 +304,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::Mesh { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
+            | Applied::MeshPose { .. }
             | Applied::Instances { .. }
             | Applied::RemoveInstances { .. }
                 if !engine.project.active_scene().world.mode.is_3d() =>
@@ -317,6 +328,9 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             }),
             Applied::RemoveMesh { plugin, name } => {
                 engine.plugins.meshes.push(MeshOp::Remove { plugin, name })
+            }
+            Applied::MeshPose { plugin, pose } => {
+                engine.plugins.meshes.push(MeshOp::Pose { plugin, pose })
             }
             Applied::Instances { plugin, set } => engine
                 .plugins

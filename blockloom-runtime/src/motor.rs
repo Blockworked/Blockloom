@@ -131,7 +131,7 @@ pub fn latch_player_input(
 }
 
 /// Where the platform an actor stands on was when it last looked.
-type Carried = HashMap<String, (String, Vec3)>;
+type Carried = HashMap<String, (String, Vec3, Quat)>;
 
 /// Steps every motor one fixed tick.
 pub fn drive_motors(
@@ -142,6 +142,7 @@ pub fn drive_motors(
     facing: Res<crate::player_camera::BodyFacing>,
     views: Option<Res<crate::server::SeatViews>>,
     transforms: Query<(&Transform, &GlobalTransform)>,
+    decks: Query<(&crate::plugin_meshes::PluginBody, &Transform)>,
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut carried: Local<Carried>,
@@ -184,8 +185,15 @@ pub fn drive_motors(
             MoveSpace::Actor => own_yaw,
             MoveSpace::Camera => seat_yaw.or(camera_yaw).unwrap_or(own_yaw),
         };
-        let carry = carry_of(&actor, &engine, &transforms, &mut carried, dt);
-        let _ = global;
+        let (carry, carry_yaw) = carry_of(
+            &actor,
+            global.translation(),
+            &engine,
+            &transforms,
+            &decks,
+            &mut carried,
+            dt,
+        );
         let driven = access.scope(tick, || motor::drive(&actor, yaw, carry));
         match driven {
             Ok(driven) => {
@@ -203,6 +211,9 @@ pub fn drive_motors(
                     }
                     let most = driven.turn_speed.to_radians() * dt;
                     Some(Quat::from_rotation_y(own_yaw + delta.clamp(-most, most)))
+                } else if carry_yaw != 0.0 {
+                    // A turning deck turns who stands on it.
+                    Some(Quat::from_rotation_y(own_yaw + carry_yaw))
                 } else {
                     None
                 };
@@ -235,44 +246,67 @@ pub fn drive_motors(
     }
 }
 
-/// How far the thing an actor stands on moved since last tick. A jump past a
-/// few metres is a teleport, not a ride.
+/// How far the point an actor stands on moved since last tick, turning
+/// included, and how far the support turned about up. A jump past a few
+/// metres is a teleport, not a ride.
 fn carry_of(
     actor: &str,
+    at: Vec3,
     engine: &Engine,
     transforms: &Query<(&Transform, &GlobalTransform)>,
+    decks: &Query<(&crate::plugin_meshes::PluginBody, &Transform)>,
     carried: &mut Carried,
     dt: f32,
-) -> [f32; 3] {
+) -> ([f32; 3], f32) {
     const TELEPORT: f32 = 5.0;
     let Some(support) = motor::support_of(actor) else {
         carried.remove(actor);
-        return [0.0; 3];
+        return ([0.0; 3], 0.0);
     };
-    let Some(&entity) = engine.entities.get(&support) else {
+    let entity = engine.entities.get(&support).copied();
+    let pose = if support.starts_with(crate::plugin_meshes::PluginBody::PREFIX) {
+        decks
+            .iter()
+            .find(|(body, _)| body.0 == support)
+            .map(|(_, t)| (t.scale, t.rotation, t.translation))
+    } else {
+        entity
+            .and_then(|e| transforms.get(e).ok())
+            .map(|(_, global)| global.to_scale_rotation_translation())
+    };
+    let Some((_, rotation, now)) = pose else {
         carried.remove(actor);
-        return [0.0; 3];
+        return ([0.0; 3], 0.0);
     };
-    let Ok((_, global)) = transforms.get(entity) else {
-        return [0.0; 3];
+    let (mut delta, yaw) = match carried.get(actor) {
+        Some((was, before, turned)) if *was == support => {
+            carry_through((*before, *turned), (now, rotation), at)
+        }
+        _ => (Vec3::ZERO, 0.0),
     };
-    let now = global.translation();
-    let mut delta = match carried.get(actor) {
-        Some((was, before)) if *was == support => now - *before,
-        _ => Vec3::ZERO,
-    };
-    carried.insert(actor.to_string(), (support.clone(), now));
+    carried.insert(actor.to_string(), (support.clone(), now, rotation));
     if delta.length() > TELEPORT {
-        return [0.0; 3];
+        return ([0.0; 3], 0.0);
     }
-    if let Some(belt) = engine.actor(&support).and_then(|a| a.components.conveyor()) {
+    if let Some(entity) = entity
+        && let Some(belt) = engine.actor(&support).and_then(|a| a.components.conveyor())
+    {
         let yaw = transforms
             .get(entity)
             .map_or(0.0, |(t, _)| t.rotation.to_euler(EulerRot::ZYX).0);
         let [x, y] = belt.velocity(yaw);
         delta += Vec3::new(x, y, 0.0) * dt;
     }
-    delta.to_array()
+    (delta.to_array(), yaw)
+}
+
+/// How a point riding a support moves when the support goes from `before`
+/// to `now`, and the support's turn about up over that step.
+fn carry_through(before: (Vec3, Quat), now: (Vec3, Quat), at: Vec3) -> (Vec3, f32) {
+    let turn = now.1 * before.1.inverse();
+    let moved = now.0 + turn * (at - before.0);
+    let (yaw, _, _) = turn.to_euler(EulerRot::YXZ);
+    (moved - at, if yaw.abs() < 1e-6 { 0.0 } else { yaw })
 }
 
 /// Throws every motor touching a hazard, once per invulnerability window.
@@ -323,5 +357,33 @@ fn strike_hazards(
     }
     for message in hurts {
         engine.fire(Event::Message(message));
+    }
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::*;
+
+    #[test]
+    fn a_rider_off_centre_is_swung_round_a_turning_deck() {
+        let before = (Vec3::new(10.0, 0.0, 0.0), Quat::IDENTITY);
+        // A quarter turn about up, no translation.
+        let now = (before.0, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let (delta, yaw) = carry_through(before, now, Vec3::new(12.0, 1.0, 0.0));
+        // (2, 1, 0) from the pivot turns to (0, 1, -2).
+        assert!(
+            (delta - Vec3::new(-2.0, 0.0, -2.0)).length() < 1e-5,
+            "{delta}"
+        );
+        assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_sliding_deck_carries_by_its_translation_alone() {
+        let before = (Vec3::ZERO, Quat::from_rotation_y(0.3));
+        let now = (Vec3::new(0.1, 0.0, -0.2), before.1);
+        let (delta, yaw) = carry_through(before, now, Vec3::new(5.0, 2.0, 3.0));
+        assert!((delta - Vec3::new(0.1, 0.0, -0.2)).length() < 1e-6);
+        assert_eq!(yaw, 0.0);
     }
 }
