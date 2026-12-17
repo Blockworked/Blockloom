@@ -148,7 +148,15 @@ states combined, and one `Voxels` for the whole floor.
 - Adopted 2026-12-17: `ColliderKind::Terrain` in the plugin API builds this
   trimesh in `blockloom-runtime/src/plugin_meshes.rs`; VOXEL's colliding
   sections ask for it, and other plugins' trimeshes are unchanged.
-- Next: measure the edit-to-collider delay in the running engine.
+- Edit to collider: VOXEL remeshes a dug section in the edit's own answer,
+  even with streamed pages queued behind it
+  (`a_dig_remeshes_its_section_in_the_same_answer`). The engine applies mesh
+  effects in `plugin_meshes::sync`, which runs in `Update`, after the frame's
+  fixed ticks. So a dig made in a fixed tick still stands for the rest of that
+  frame's ticks and the hole opens on the next frame: about one 16 ms tick at
+  60 Hz, plus the probe's two steps for a body to start falling. Running the
+  collider half of `sync` in `FixedUpdate` after `PluginEffects` would cut
+  that to the next tick; not measured in a running engine yet.
 
 ## Pinned-source audit
 
