@@ -104,6 +104,7 @@ impl Fragment {
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
             }),
+            cull_cell: None,
         };
         data.check().map_err(Error::new)?;
         let mut value = serde_value(&data);

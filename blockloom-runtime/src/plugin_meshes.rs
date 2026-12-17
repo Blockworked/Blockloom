@@ -245,6 +245,7 @@ pub fn sync(
     mut arrays: Option<ResMut<crate::plugin_arrays::TextureArrays>>,
     mut array_materials: Option<ResMut<Assets<crate::plugin_arrays::ArrayMaterial>>>,
     mut array_images: Option<ResMut<Assets<Image>>>,
+    mut caves: Option<ResMut<crate::culling::CaveCulling>>,
 ) {
     if engine.plugins.meshes.is_empty() {
         return;
@@ -465,6 +466,12 @@ pub fn sync(
                         retire: false,
                     });
                 }
+                if let (Some(tile), Some(caves)) = (mesh.cull_cell, caves.as_mut()) {
+                    entity.insert(crate::culling::CullTile {
+                        map: caves.index(&plugin),
+                        tile,
+                    });
+                }
                 state
                     .transitions
                     .insert((plugin.clone(), mesh.name.clone()), mesh.transition_ms);
@@ -564,7 +571,16 @@ pub fn sync(
                     lod.submit(plugin, set);
                 }
             }
+            MeshOp::CullCells { plugin, set } => {
+                if let Some(caves) = caves.as_mut() {
+                    let map = caves.index(&plugin);
+                    caves.maps[map].1.apply(&set);
+                }
+            }
             MeshOp::Clear => {
+                if let Some(caves) = caves.as_mut() {
+                    caves.maps.clear();
+                }
                 if let Some(lod) = &lod {
                     lod.clear();
                 }
@@ -635,6 +651,7 @@ mod tests {
             uvs: Vec::new(),
             texture: None,
             body: None,
+            cull_cell: None,
         }
     }
 

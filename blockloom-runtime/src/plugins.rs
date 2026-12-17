@@ -90,6 +90,10 @@ pub enum MeshOp {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
     },
+    CullCells {
+        plugin: String,
+        set: blockloom_plugin_api::cull::CullCells,
+    },
     Put {
         plugin: String,
         mesh: MeshData,
@@ -203,6 +207,10 @@ enum Applied {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
     },
+    CullCells {
+        plugin: String,
+        set: blockloom_plugin_api::cull::CullCells,
+    },
     NavDirty,
     Instances {
         plugin: String,
@@ -251,6 +259,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                     visible,
                 },
                 Effect::LodTiles(set) => Applied::LodTiles { plugin, set },
+                Effect::CullCells(set) => Applied::CullCells { plugin, set },
                 Effect::NavDirty { .. } => Applied::NavDirty,
                 Effect::Instances(set) => Applied::Instances { plugin, set },
                 Effect::RemoveInstances { name } => Applied::RemoveInstances { plugin, name },
@@ -329,6 +338,10 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::LodTiles { plugin, set } => {
                 engine.plugins.meshes.push(MeshOp::LodTiles { plugin, set })
             }
+            Applied::CullCells { plugin, set } => engine
+                .plugins
+                .meshes
+                .push(MeshOp::CullCells { plugin, set }),
             Applied::NavDirty => engine.plugins.nav_dirty.set(true),
             Applied::Gpu { plugin, command } => engine.plugins.gpu.push((plugin, command)),
         }
@@ -1377,7 +1390,11 @@ mod tests {
         // A plugin the runtime doesn't link says so instead of loading.
         assert_eq!(world.plugins().collect::<Vec<_>>(), vec![ID]);
         install(&mut engine, world);
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let ops = &engine.plugins.meshes;
+        let puts = ops.iter().filter(|op| matches!(op, MeshOp::Put { .. }));
+        assert_eq!(puts.count(), 4);
+        // The cave masks for those tiles ride along.
+        assert!(ops.iter().any(|op| matches!(op, MeshOp::CullCells { .. })));
     }
 
     /// A mob told to navigate on VOXEL ground walks round a wall the baked

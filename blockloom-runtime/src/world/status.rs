@@ -213,6 +213,7 @@ pub fn report_status(
             ("culling/occluders", stats.occluders),
             ("culling/occlusion_tested", stats.tested),
             ("culling/occluded", stats.occluded),
+            ("culling/caves_hidden", stats.caves_hidden),
         ] {
             render_metrics.push(RenderMetric {
                 name: name.into(),

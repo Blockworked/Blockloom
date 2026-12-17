@@ -66,6 +66,8 @@ pub enum Effect {
     Mesh(MeshData),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
     LodTiles(blockloom_plugin_api::lod::TileSet),
+    /// Which faces air joins in tiles of the plugin's world, for cave culling.
+    CullCells(blockloom_plugin_api::cull::CullCells),
     /// Takes the plugin's mesh of that name out of the world.
     RemoveMesh { name: String },
     /// Changes drawing without removing the mesh or its collider.
@@ -1081,6 +1083,10 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     message: format!("{op}: GPU meshes need the gpu-compute capability"),
                 },
                 Ok(Effect::LodTiles(set)) if set.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", set.check().unwrap_err()),
+                },
+                Ok(Effect::CullCells(set)) if set.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", set.check().unwrap_err()),
                 },

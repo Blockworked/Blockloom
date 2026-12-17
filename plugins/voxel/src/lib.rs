@@ -39,6 +39,7 @@ mod shape;
 mod smooth;
 mod terrain;
 mod ticks;
+mod visibility;
 mod walk;
 mod worldgen;
 
@@ -268,6 +269,8 @@ struct World {
     last_removed: Value,
     sync: SectionSync,
     navigator: navigate::Navigator,
+    /// The next cave masks sent start the host's over.
+    cull_reset: bool,
 }
 
 /// Multiplayer section sync: what changed since a guest last heard.
@@ -717,6 +720,7 @@ impl World {
             relight: BTreeSet::new(),
             sync: SectionSync::default(),
             navigator: navigate::Navigator::default(),
+            cull_reset: true,
             collision_ready: BTreeMap::new(),
             collision_needed: BTreeSet::new(),
             stream_frame: 0,
@@ -879,6 +883,7 @@ impl World {
     }
 
     fn generate(&mut self, preset: &str, seed: i64) -> Result<(), String> {
+        self.cull_reset = true;
         if !terrain::PRESETS.contains(&preset) {
             return Err(format!(
                 "no terrain preset called {preset} (try {})",
@@ -1181,6 +1186,11 @@ impl World {
             }
             for name in self.published.remove(gone).unwrap_or_default() {
                 effects.push(json!({"effect":"remove_mesh","name":name}));
+            }
+            if self.surface == Surface::Cubes {
+                let forget = self.cull_tiles(*gone).collect::<Vec<_>>();
+                effects.push(json!({"effect":"cull_cells","origin":self.origin,
+                    "tile":self.voxel * visibility::TILE as f32,"forget":forget}));
             }
         }
         self.collision_ready.retain(|c, _| next.contains(c));
@@ -1562,6 +1572,9 @@ impl World {
             if self.settings.streamed {
                 self.grid.load_page(chunk);
             }
+            if start == 0 && self.surface == Surface::Cubes {
+                effects.push(self.cull_cells(chunk));
+            }
             let mut next = start;
             let mut meshed = false;
             for z in 0..tiles_per_axis {
@@ -1672,6 +1685,8 @@ impl World {
                                 texture: texture.filter(|_| !arrayed),
                                 gpu,
                                 body: None,
+                                cull_cell: (self.surface == Surface::Cubes)
+                                    .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
                             let mut effect = serde_value(&mesh);
                             effect["effect"] = json!("mesh");
@@ -1709,6 +1724,36 @@ impl World {
         effects.extend(self.release_fragments());
         effects
     }
+    /// The culling tiles of one section.
+    fn cull_tiles(&self, chunk: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
+        let per = SECTION / visibility::TILE;
+        (0..per * per * per).map(move |i| {
+            let t = [i % per, i / per % per, i / (per * per)];
+            [0, 1, 2].map(|a| chunk[a] * per + t[a])
+        })
+    }
+
+    /// Which faces air joins in each culling tile of a section.
+    fn cull_cells(&mut self, chunk: [i32; 3]) -> Value {
+        let blocks = |c: [i32; 3]| {
+            self.grid.density(c) == -256
+                && self
+                    .registry
+                    .get(self.grid.get(c))
+                    .is_none_or(|d| d.layer == registry::Layer::Opaque)
+        };
+        let cells: Vec<_> = self
+            .cull_tiles(chunk)
+            .map(|t| {
+                let mask = visibility::face_pairs(t.map(|v| v * visibility::TILE), blocks);
+                [t[0], t[1], t[2], i32::from(mask)]
+            })
+            .collect();
+        let reset = std::mem::take(&mut self.cull_reset);
+        json!({"effect":"cull_cells","origin":self.origin,"reset":reset,
+            "tile":self.voxel * visibility::TILE as f32,"cells":cells})
+    }
+
     fn release_fragments(&mut self) -> Vec<Value> {
         if self.lod_publisher.active
             && (self.lod_publisher.generation != self.lod_generation
@@ -2691,6 +2736,7 @@ impl Plugin for Voxel {
                         uvs: Vec::new(),
                         texture: None,
                         body: None,
+                        cull_cell: None,
                     };
                     mesh.check().map_err(Error::new)?;
                     meshes.push(serde_value(&mesh));

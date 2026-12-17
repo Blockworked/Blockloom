@@ -115,7 +115,7 @@ impl Scene {
                 } => self.said.push(text),
                 Outcome::Log { .. } => {}
                 Outcome::Effect {
-                    effect: Effect::NavDirty { .. },
+                    effect: Effect::NavDirty { .. } | Effect::CullCells(_),
                     ..
                 } => {}
                 other => panic!("unexpected outcome {other:?}"),

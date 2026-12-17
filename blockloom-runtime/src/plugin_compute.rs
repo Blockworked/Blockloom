@@ -421,6 +421,7 @@ mod tests {
                     quads: None,
                 }),
                 body: None,
+                cull_cell: None,
             },
         });
         app.insert_engine(engine)

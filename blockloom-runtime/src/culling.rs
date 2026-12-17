@@ -3,6 +3,7 @@
 //! it thresholds and meshes rather than picking its own. Occlusion is a
 //! software Hi-Z over solid `Occluder` boxes, pruning the world camera's
 //! visible list after Bevy's frustum pass, beside Bevy's own GPU occlusion.
+//! Cave culling drops plugin tiles no line of sight through air reaches.
 
 use crate::batching::InstancedMaterial;
 use crate::materials::BoxMaterial;
@@ -18,7 +19,8 @@ use std::collections::HashSet;
 pub fn register(app: &mut App) {
     app.init_resource::<LodPolicy>()
         .init_resource::<OcclusionPolicy>()
-        .init_resource::<Culling>();
+        .init_resource::<Culling>()
+        .init_resource::<CaveCulling>();
 }
 
 /// One level: used while the screen size is at least `min_screen`. A level
@@ -134,6 +136,9 @@ pub struct OcclusionPolicy {
     /// Frustum culling on the GPU instead of the CPU, for scenes with many
     /// thousands of instances.
     pub gpu_frustum: bool,
+    /// Skip plugin tiles (VOXEL caves) no line of sight through air reaches.
+    /// Off until it is measured on an integrated GPU and the web player.
+    pub caves: bool,
 }
 
 impl Default for OcclusionPolicy {
@@ -146,6 +151,7 @@ impl Default for OcclusionPolicy {
             gpu_occlusion: true,
             gpu_occlusion_meshes: 2000,
             gpu_frustum: false,
+            caves: false,
         }
     }
 }
@@ -158,6 +164,41 @@ pub struct CullStats {
     pub occluders: usize,
     pub tested: usize,
     pub occluded: usize,
+    /// Plugin tiles cave culling took out of the world camera's view.
+    pub caves_hidden: usize,
+}
+
+/// Which tile of a plugin's cave map a mesh draws.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct CullTile {
+    pub map: usize,
+    pub tile: [i32; 3],
+}
+
+/// Each plugin's cave map, by the index its `CullTile`s carry.
+#[derive(Resource, Default)]
+pub struct CaveCulling {
+    pub maps: Vec<(String, blockloom_plugin_api::cull::CaveMap)>,
+}
+
+impl CaveCulling {
+    pub fn index(&mut self, plugin: &str) -> usize {
+        self.maps
+            .iter()
+            .position(|(p, _)| p == plugin)
+            .unwrap_or_else(|| {
+                self.maps.push((plugin.to_string(), Default::default()));
+                self.maps.len() - 1
+            })
+    }
+
+    /// Per map, the tiles the eye may see, or `None` to keep them all.
+    fn reach(&self, eye: Vec3) -> Vec<Option<HashSet<[i32; 3]>>> {
+        self.maps
+            .iter()
+            .map(|(_, map)| map.reach(map.tile_of(eye.to_array())))
+            .collect()
+    }
 }
 
 #[derive(Resource, Default)]
@@ -342,6 +383,8 @@ pub fn cull_views(
         Option<&MeshMaterial3d<BoxMaterial>>,
     )>,
     bounds: Query<(&Aabb, &GlobalTransform)>,
+    tiles: Query<&CullTile>,
+    caves: Option<Res<CaveCulling>>,
     standard: Res<Assets<StandardMaterial>>,
     instanced: Res<Assets<InstancedMaterial>>,
     boxes: Res<Assets<BoxMaterial>>,
@@ -351,6 +394,7 @@ pub fn cull_views(
     culling.stats.occluders = 0;
     culling.stats.tested = 0;
     culling.stats.occluded = 0;
+    culling.stats.caves_hidden = 0;
     // Warming draws everything, so every pipeline compiles up front.
     if warmup.is_some_and(|warmup| warmup.active()) {
         return;
@@ -366,6 +410,24 @@ pub fn cull_views(
         .filter(|(_, group)| !group.levels.is_empty() && group.current().is_none())
         .map(|(entity, _)| entity)
         .collect();
+
+    if policy.caves
+        && let Some(caves) = caves.as_deref()
+        && !caves.maps.is_empty()
+    {
+        let reached = caves.reach(eye.translation());
+        for entity in visible.get(TypeId::of::<Mesh3d>()) {
+            let Ok(tile) = tiles.get(*entity) else {
+                continue;
+            };
+            if let Some(Some(seen)) = reached.get(tile.map)
+                && !seen.contains(&tile.tile)
+                && removed.insert(*entity)
+            {
+                culling.stats.caves_hidden += 1;
+            }
+        }
+    }
 
     if policy.software
         && let Projection::Perspective(perspective) = projection
@@ -974,5 +1036,73 @@ mod tests {
         assert!(hiz.occludes(&aabb, &under));
         let (aabb, above) = cube_at(Vec3::new(0.0, 1.0, -8.0));
         assert!(!hiz.occludes(&aabb, &above));
+    }
+
+    #[test]
+    fn cave_culling_hides_tiles_behind_sealed_rock() {
+        use blockloom_plugin_api::cull::{CullCells, OPEN};
+        let mut app = App::new();
+        app.insert_resource(OcclusionPolicy {
+            software: false,
+            caves: true,
+            ..default()
+        })
+        .init_resource::<Culling>()
+        .init_resource::<CaveCulling>()
+        .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<Assets<InstancedMaterial>>()
+        .init_resource::<Assets<BoxMaterial>>()
+        .add_systems(Update, cull_views);
+        {
+            let mut caves = app.world_mut().resource_mut::<CaveCulling>();
+            let map = caves.index("voxel");
+            // Open air, sealed rock, then open air behind it along +x.
+            caves.maps[map].1.apply(&CullCells {
+                origin: [0.0; 3],
+                tile: 16.0,
+                reset: true,
+                cells: vec![
+                    [0, 0, 0, i32::from(OPEN)],
+                    [1, 0, 0, 0],
+                    [2, 0, 0, i32::from(OPEN)],
+                ],
+                forget: Vec::new(),
+            });
+        }
+        let rock = app
+            .world_mut()
+            .spawn(CullTile {
+                map: 0,
+                tile: [1, 0, 0],
+            })
+            .id();
+        let behind = app
+            .world_mut()
+            .spawn(CullTile {
+                map: 0,
+                tile: [2, 0, 0],
+            })
+            .id();
+        let other = app.world_mut().spawn_empty().id();
+        let mut visible = VisibleEntities::default();
+        visible
+            .get_mut(TypeId::of::<Mesh3d>())
+            .extend([rock, behind, other]);
+        let camera = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera::default(),
+                GlobalTransform::from_translation(Vec3::new(8.0, 8.0, 8.0)),
+                Projection::Perspective(PerspectiveProjection::default()),
+                visible,
+            ))
+            .id();
+        app.update();
+        let left = app.world().get::<VisibleEntities>(camera).unwrap();
+        let left = left.get(TypeId::of::<Mesh3d>());
+        assert!(left.contains(&rock) && left.contains(&other));
+        assert!(!left.contains(&behind));
+        assert_eq!(app.world().resource::<Culling>().stats.caves_hidden, 1);
     }
 }
