@@ -22,6 +22,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPlugin};
+use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::light2d::{
     Light2dSense, LightSample, MAX_LIGHTS, MAX_SHADOW_LIGHTS, Occluder, SHADOW_SAMPLES,
@@ -291,12 +292,14 @@ pub struct ShadowCache {
     maps: HashMap<String, (u64, Vec<f32>)>,
 }
 
-/// The last bounce pass and what it was computed from, so a still scene
-/// costs nothing.
+/// The bounce on screen, what it was computed from, and the pass running
+/// for newer inputs. A still scene costs nothing; a moving one shows the last
+/// finished pass while the next runs off the frame.
 #[derive(Resource, Default)]
 pub struct BounceCache {
     print: u64,
     field: Option<IndirectField>,
+    running: Option<(u64, Task<IndirectField>)>,
 }
 
 /// The bounce field as a texture: half floats, filtered, clamped at the edge.
@@ -678,16 +681,34 @@ pub fn sync_lighting(
             &walls,
             settings.bounce,
         );
-        if bounce_cache.field.is_none() || bounce_cache.print != print {
-            let direct = |p: [f32; 2]| light_sense.direct_at(p);
-            bounce_cache.field = Some(blockloom_core::radiance2d::indirect(
-                lattice,
-                &walls,
-                &direct,
-                settings.bounce,
-            ));
-            bounce_cache.print = print;
+        if let Some((done, task)) = bounce_cache.running.as_mut()
+            && let Some(field) = bevy::tasks::futures::check_ready(task)
+        {
+            bounce_cache.print = *done;
+            bounce_cache.field = Some(field);
+            bounce_cache.running = None;
             bounce_changed = true;
+        }
+        let stale = bounce_cache.field.is_none() || bounce_cache.print != print;
+        if stale && bounce_cache.running.is_none() {
+            let strength = settings.bounce;
+            if bounce_cache.field.is_none() {
+                // The first pass runs here, so the scene opens lit.
+                let direct = |p: [f32; 2]| light_sense.direct_at(p);
+                bounce_cache.field = Some(blockloom_core::radiance2d::indirect(
+                    lattice, &walls, &direct, strength,
+                ));
+                bounce_cache.print = print;
+                bounce_changed = true;
+            } else {
+                let lit = light_sense.clone();
+                let walls = walls.clone();
+                let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+                    let direct = |p: [f32; 2]| lit.direct_at(p);
+                    blockloom_core::radiance2d::indirect(lattice, &walls, &direct, strength)
+                });
+                bounce_cache.running = Some((print, task));
+            }
         }
         light_sense.indirect = bounce_cache.field.clone();
     } else if bounce_cache.field.is_some() {

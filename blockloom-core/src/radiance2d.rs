@@ -354,65 +354,68 @@ impl Scene {
     }
 }
 
-/// Calls `mark` with every cell the occluder overlaps.
+/// Marks the cells whose centres a shape covers, so a wall stops where it
+/// really stops and a doorway keeps its width. A shape thinner than a cell
+/// is widened across its thin side just enough that a ray can't slip
+/// between two cells that only meet at a corner, and a shape that covers
+/// no centre at all still takes the cell it sits in.
 fn rasterize(lattice: &Lattice, occluder: &Occluder, mut mark: impl FnMut(usize)) {
     let h = lattice.cell * 0.5;
-    let eps = lattice.cell * 1e-3;
-    let (lo, hi) = match *occluder {
-        Occluder::Circle { center, radius } => (
-            [center[0] - radius, center[1] - radius],
-            [center[0] + radius, center[1] + radius],
-        ),
+    // Half-widths along the shape's own axes, and its axes.
+    let (center, reach, u, v, round) = match *occluder {
+        Occluder::Circle { center, radius } => {
+            let r = radius.max(h);
+            (center, [r, r], [1.0, 0.0], [0.0, 1.0], true)
+        }
         Occluder::Box {
             center,
             half,
             angle,
         } => {
             let (s, c) = angle.sin_cos();
-            let ex = half[0] * c.abs() + half[1] * s.abs();
-            let ey = half[0] * s.abs() + half[1] * c.abs();
+            let (u, v) = ([c, s], [-s, c]);
+            let across = |n: [f32; 2]| h * (n[0].abs() + n[1].abs());
             (
-                [center[0] - ex, center[1] - ey],
-                [center[0] + ex, center[1] + ey],
+                center,
+                [half[0].max(across(u)), half[1].max(across(v))],
+                u,
+                v,
+                false,
             )
         }
     };
-    let g0 = lattice.to_grid(lo);
-    let g1 = lattice.to_grid(hi);
+    let ex = reach[0] * u[0].abs() + reach[1] * v[0].abs();
+    let ey = reach[0] * u[1].abs() + reach[1] * v[1].abs();
+    let g0 = lattice.to_grid([center[0] - ex, center[1] - ey]);
+    let g1 = lattice.to_grid([center[0] + ex, center[1] + ey]);
     let x0 = (g0[0].floor() as i64).max(0);
     let y0 = (g0[1].floor() as i64).max(0);
     let x1 = (g1[0].floor() as i64).min(lattice.width as i64 - 1);
     let y1 = (g1[1].floor() as i64).min(lattice.height as i64 - 1);
+    // Half open, so an edge on a centre goes to one side only.
+    let within = |t: f32, r: f32| -r <= t && t < r;
+    let mut any = false;
     for y in y0..=y1 {
         for x in x0..=x1 {
             let c = lattice.center(x as usize, y as usize);
-            let hit = match *occluder {
-                Occluder::Circle { center, radius } => {
-                    let dx = (c[0] - center[0]).abs() - h;
-                    let dy = (c[1] - center[1]).abs() - h;
-                    let (dx, dy) = (dx.max(0.0), dy.max(0.0));
-                    dx * dx + dy * dy < (radius - eps).max(0.0).powi(2)
-                }
-                Occluder::Box {
-                    center,
-                    half,
-                    angle,
-                } => {
-                    let (s, cs) = angle.sin_cos();
-                    let u = [cs, s];
-                    let v = [-s, cs];
-                    let d = [c[0] - center[0], c[1] - center[1]];
-                    d[0].abs() < h + half[0] * u[0].abs() + half[1] * v[0].abs() - eps
-                        && d[1].abs() < h + half[0] * u[1].abs() + half[1] * v[1].abs() - eps
-                        && (d[0] * u[0] + d[1] * u[1]).abs()
-                            < half[0] + h * (u[0].abs() + u[1].abs()) - eps
-                        && (d[0] * v[0] + d[1] * v[1]).abs()
-                            < half[1] + h * (v[0].abs() + v[1].abs()) - eps
-                }
+            let d = [c[0] - center[0], c[1] - center[1]];
+            let hit = if round {
+                d[0] * d[0] + d[1] * d[1] < reach[0] * reach[0]
+            } else {
+                within(d[0] * u[0] + d[1] * u[1], reach[0])
+                    && within(d[0] * v[0] + d[1] * v[1], reach[1])
             };
             if hit {
                 mark(y as usize * lattice.width + x as usize);
+                any = true;
             }
+        }
+    }
+    if !any {
+        let g = lattice.to_grid(center);
+        let (x, y) = (g[0].floor() as i64, g[1].floor() as i64);
+        if (0..lattice.width as i64).contains(&x) && (0..lattice.height as i64).contains(&y) {
+            mark(y as usize * lattice.width + x as usize);
         }
     }
 }
@@ -502,6 +505,39 @@ fn direction(a: usize, n: usize) -> [f32; 2] {
     [angle.cos(), angle.sin()]
 }
 
+/// Runs `row` for each of `rows` rows, spread over the machine's cores, and
+/// joins the results in row order, so the answer never depends on how the
+/// work was split.
+fn by_rows<T: Send>(rows: usize, row: impl Fn(usize) -> Vec<T> + Sync) -> Vec<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(rows.div_ceil(2))
+        .max(1);
+    #[cfg(target_arch = "wasm32")]
+    let threads = 1;
+    if threads == 1 {
+        return (0..rows).flat_map(&row).collect();
+    }
+    let chunk = rows.div_ceil(threads);
+    let row = &row;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|t| {
+                scope.spawn(move || {
+                    (t * chunk..((t + 1) * chunk).min(rows))
+                        .flat_map(row)
+                        .collect::<Vec<T>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("a bounce worker panicked"))
+            .collect()
+    })
+}
+
 /// The bounced light over `lattice`: `direct` is the light (lamps, no
 /// ambient) arriving at a point, and `strength` scales the result.
 pub fn indirect(
@@ -527,18 +563,20 @@ pub fn indirect(
     // The top level traces its own intervals.
     let top = levels.len() - 1;
     {
-        let level = &mut levels[top];
+        let level = &levels[top];
         let (t0, t1) = (interval_start(top), interval_start(top + 1));
-        level.rays.reserve(level.cols * level.rows * level.dirs);
-        for py in 0..level.rows {
+        let rays = by_rows(level.rows, |py| {
+            let mut row = Vec::with_capacity(level.cols * level.dirs);
             for px in 0..level.cols {
                 let from = level.probe(px, py);
                 for a in 0..level.dirs {
                     let dir = direction(a, level.dirs);
-                    level.rays.push(scene.trace(from, dir, t0, t1, top == 0));
+                    row.push(scene.trace(from, dir, t0, t1, top == 0));
                 }
             }
-        }
+            row
+        });
+        levels[top].rays = rays;
     }
 
     // Each lower level, from the top down: an interval runs from its probe
@@ -547,11 +585,10 @@ pub fn indirect(
     // carries on with that probe's light averaged over the four directions
     // that split this one.
     for i in (0..top).rev() {
-        let (lower, upper) = levels.split_at_mut(i + 1);
-        let (lower, upper) = (&mut lower[i], &upper[0]);
+        let (lower, upper) = (&levels[i], &levels[i + 1]);
         let (t0, t1) = (interval_start(i), interval_start(i + 1));
-        lower.rays.reserve(lower.cols * lower.rows * lower.dirs);
-        for py in 0..lower.rows {
+        let rays = by_rows(lower.rows, |py| {
+            let mut row = Vec::with_capacity(lower.cols * lower.dirs);
             for px in 0..lower.cols {
                 let pos = lower.probe(px, py);
                 let ux = pos[0] / upper.spacing as f32 - 0.5;
@@ -595,10 +632,12 @@ pub fn indirect(
                         }
                         merged[3] += weight * ray[3] * far[3];
                     }
-                    lower.rays.push(merged);
+                    row.push(merged);
                 }
             }
-        }
+            row
+        });
+        levels[i].rays = rays;
     }
 
     let base = &levels[0];
@@ -863,19 +902,28 @@ mod tests {
         };
         let mut err = 0.0;
         let mut total = 0.0;
+        let (mut sum_got, mut sum_want) = (0.0, 0.0);
         for i in 0..6 {
             for j in 0..6 {
                 let p = [40.0 + i as f32 * 24.0, -20.0 - j as f32 * 30.0];
                 let (got, want) = (luma(field.sample(p)), reference(p));
                 err += (got - want).powi(2);
                 total += want * want;
+                (sum_got, sum_want) = (sum_got + got, sum_want + want);
             }
         }
         let relative = (err / total).sqrt();
+        // The doorway's edges sit on cell centres here, the worst case for
+        // an 8 unit cell; at 4 units this is about 2%.
         assert!(
-            relative < 0.25,
+            relative < 0.15,
             "relative RMS error {:.1}%",
             relative * 100.0
+        );
+        assert!(
+            sum_got > sum_want * 0.85,
+            "the bounce reads {:.0}% of the reference",
+            sum_got / sum_want * 100.0
         );
     }
 
@@ -958,6 +1006,56 @@ mod tests {
         let mut edge = Vec::new();
         rasterize(&lattice, &wall(0.0, 0.0, 16.0, 16.0), |i| edge.push(i));
         assert_eq!(edge.len(), 4);
+        // A wall ends where it ends: 60 units of wall is 7 rows and a half
+        // row left open, not 8.
+        let mut tall = Vec::new();
+        rasterize(&lattice, &wall(0.0, 0.0, 16.0, 60.0), |i| tall.push(i));
+        assert_eq!(tall.len(), 14);
+    }
+
+    #[test]
+    fn a_thin_slanted_wall_has_no_gaps() {
+        // Rays step cell to cell through faces, so the wall's cells must
+        // join by faces, not only at corners.
+        let lattice = Lattice::around([0.0, 0.0], [64.0, 64.0], 8.0);
+        let (w, h) = (lattice.width, lattice.height);
+        for angle in [0.3f32, 0.785, 1.1] {
+            let mut solid = vec![false; w * h];
+            let slant = Occluder::Box {
+                center: [0.0, 0.0],
+                half: [200.0, 1.0],
+                angle,
+            };
+            rasterize(&lattice, &slant, |i| solid[i] = true);
+            // Flood the open cells from the corner below the wall; the corner
+            // above it stays dry.
+            let mut seen = vec![false; w * h];
+            let mut todo = vec![w - 1];
+            seen[w - 1] = true;
+            while let Some(i) = todo.pop() {
+                let (x, y) = (i % w, i / w);
+                let mut visit = |nx: usize, ny: usize| {
+                    let j = ny * w + nx;
+                    if !solid[j] && !seen[j] {
+                        seen[j] = true;
+                        todo.push(j);
+                    }
+                };
+                if x > 0 {
+                    visit(x - 1, y);
+                }
+                if x + 1 < w {
+                    visit(x + 1, y);
+                }
+                if y > 0 {
+                    visit(x, y - 1);
+                }
+                if y + 1 < h {
+                    visit(x, y + 1);
+                }
+            }
+            assert!(!seen[w * h - w], "light leaks through at angle {angle}");
+        }
     }
 
     #[test]
