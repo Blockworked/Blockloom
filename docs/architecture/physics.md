@@ -484,3 +484,5 @@ in one frame) needs none of it. The headless test is
 keeps the same path, contacts, pushes and ray distances, and the doorway adds about 6%
 to a straddling body's step. Not covered: the other room's dynamic bodies, a room with
 its own gravity, a query shape that itself crosses the plane, and 3D.
+
+A 2D `Room` names its doorway with `room.doorway` (the room it leads into, the edge and offset of each opening, and a width); `room_doorway` turns two room boxes and that link into a `Doorway`. A default link is left out of the save. The runtime does not act on it yet: proxies, the contact clip, the hand-over and queries through the opening are still to wire into the 2D world. In a level every room falls the world's way, so a doorway between edges that face differently turns "down" as a body changes owner; the probe measured only the one-gravity case.

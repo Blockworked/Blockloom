@@ -1287,6 +1287,13 @@ A 2D world starts it with its own defaults.
 | `room.camera` | switch | `true` | Keeps the camera inside the room while its target is in it. |
 | `room.blend` | number | `0.4000000059604645` | Seconds the camera takes to slide into a newly entered room. |
 | `room.stream` | switch | `false` | Builds the tilemaps inside it only while it is near the camera, through the streaming cells. |
+| `room.doorway` | record |  | 2D only. An opening in one of its edges that leads into another room's edge, which may face any way: a crate pushed out through the right wall can come up through the other room's floor. 2D only. |
+| `room.doorway.to` | actor |  | The room it leads into. Empty for no doorway. |
+| `room.doorway.edge` | one of `Right`, `Left`, `Top`, `Bottom` |  | The edge of this room the opening is in. |
+| `room.doorway.offset` | number |  | World units along the edge from its middle, towards the right or up. |
+| `room.doorway.to_edge` | one of `Right`, `Left`, `Top`, `Bottom` |  | The edge of the other room it comes out of. |
+| `room.doorway.to_offset` | number |  | World units along that edge from its middle, towards the right or up. |
+| `room.doorway.width` | number from 1 |  | World units across the opening. |
 
 ## Persist
 
