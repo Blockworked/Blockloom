@@ -4,7 +4,7 @@
 (https://creativecommons.org/publicdomain/zero/1.0/), from
 https://opengameart.org/content/animated-human-low-poly. It was converted
 from the pack's `.blend` by `scripts/convert-human.py`: scaled to 1.8 m,
-feet at -0.9, facing -Z, with the light clothed skin, and only the Idle,
+feet at -0.9, facing +Z (glTF's front), with the light clothed skin, and only the Idle,
 Walk, Run, Jump, Punch and Death clips kept.
 
 `human.loom.gz` is a web copy of that same model with the texture, geometry

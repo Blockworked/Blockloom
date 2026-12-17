@@ -1,6 +1,6 @@
 //! The third-person template's character: Quaternius's CC0 "Animated
 //! Human" (see `res/models/README.md`), 1.8 m tall around its origin and
-//! facing -Z, with Idle, Walk, Run, Jump, Punch and Death clips.
+//! facing +Z, glTF's front, with Idle, Walk, Run, Jump, Punch and Death clips.
 
 /// The model, as the template writes it into a new project.
 pub const GLB: &[u8] = include_bytes!("../../res/models/human.glb");

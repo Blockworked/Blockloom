@@ -239,7 +239,9 @@ dropdown in `Blocks.qml`.
 ## Models, tilemaps and surface shaders
 
 A `Visual::Model` draws its glTF/GLB file's first scene as a child of the
-actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale`, and
+actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale` and
+turned half a turn about up, since a glTF model faces +Z and an actor faces -Z
+(`model::scene_transform`). It
 loops the animation the look names (the file's first when empty). The
 authored box stands in until the scene is ready, stays for OBJ/FBX or a file
 that won't load, and is always what the actor collides as. `ModelCache` keeps
@@ -359,7 +361,7 @@ a ragdoll is the one part of a run a replay doesn't repeat exactly.
 Run and Jump), which runtime tests load as a tiny fixture. The `third-person`
 sample (3D only) uses `human::GLB` instead: Quaternius's CC0 Animated Human,
 converted by `scripts/convert-human.py` into `res/models/human.glb` (1.8 m
-tall around its origin, facing -Z, license in `res/models/README.md`). It
+tall around its origin, facing +Z like any glTF, license in `res/models/README.md`). It
 ships as `assets/models/human.glb` through `sample::files`, which
 `create-project` writes into the new folder. Its player is the third-person
 preset scaled to the controller's height, with a Locomotion blend over the
