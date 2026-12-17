@@ -5,8 +5,9 @@
 //! Each system is a sandboxed core wasm module. It hears the gameplay events
 //! of the tick before, once each, in the order they fired, and nothing while
 //! the game is paused. What one call asks for is kept apart until the call
-//! returns: a system that traps loses everything it asked for that call,
-//! stops for the rest of the scene, and the others carry on.
+//! returns: a system that traps loses everything it asked for that tick,
+//! variable, list and dict writes included, stops for the rest of the scene,
+//! and the others carry on.
 
 use crate::bridge;
 use crate::engine::Engine;
@@ -212,12 +213,17 @@ fn call_all(
 ) -> Vec<Asked> {
     let mut outcomes = Vec::with_capacity(engine.systems.len());
     let systems = &engine.systems;
-    crate::script::with_script_stores(&engine.variables, &engine.lists, &engine.dicts, || {
+    let (variables, lists, dicts) = (&engine.variables, &engine.lists, &engine.dicts);
+    crate::script::with_script_stores(variables, lists, dicts, || {
         sensing(&mut || {
             for system in systems {
-                // Each call gets its own buffer, so a trap can drop it whole.
+                // Each call gets its own buffer, so a trap can drop it whole,
+                // and its store writes are kept until it returns.
                 let mut asked = Asked::default();
                 if !system.stopped {
+                    variables.begin_undo();
+                    lists.begin_undo();
+                    dicts.begin_undo();
                     let script = &system.script;
                     if !system.started {
                         script.start(&system.owner, &mut asked);
@@ -229,6 +235,10 @@ fn call_all(
                         script.event(&system.owner, &mut asked, event);
                     }
                     script.tick(&system.owner, &mut asked, dt);
+                    let trapped = script.is_stopped();
+                    variables.finish_undo(trapped);
+                    lists.finish_undo(trapped);
+                    dicts.finish_undo(trapped);
                 }
                 outcomes.push(asked);
             }
@@ -320,11 +330,13 @@ mod tests {
     use super::*;
     use blockloom_core::scene::Mode;
     use blockloom_core::script::abi;
+    use blockloom_core::value::Evaluated;
 
     /// A system module in WAT. `tick` and `event` are WAT bodies with a
     /// mutable `$n` counter and `$act_text` (act code, text address, length)
-    /// to hand them. Text lives at 2048 ("wave"), 2056 ("Enemy"), 2064
-    /// ("first"), 2072 ("second") and 2080 ("heard").
+    /// and `$act_num` (code, text address, length, number) to hand them. Text
+    /// lives at 2048 ("wave"), 2056 ("Enemy"), 2064 ("first"), 2072
+    /// ("second"), 2080 ("heard"), 2088 ("score") and 2096 ("log").
     fn module(tick: &str, event: &str) -> String {
         format!(
             r#"
@@ -339,6 +351,8 @@ mod tests {
   (data (i32.const 2064) "first")
   (data (i32.const 2072) "second")
   (data (i32.const 2080) "heard")
+  (data (i32.const 2088) "score")
+  (data (i32.const 2096) "log")
 
   (func (export "blockloom_script_abi") (result i32) (i32.const {abi}))
 
@@ -346,6 +360,15 @@ mod tests {
     (memory.fill (i32.const 1024) (i32.const 0) (i32.const 56))
     (i32.store (i32.const 1024) (local.get $ptr))
     (i32.store (i32.const 1028) (local.get $len))
+    (drop (call $act (i32.const 0) (local.get $code) (i32.const 1024))))
+
+  (func $act_num (param $code i32) (param $ptr i32) (param $len i32) (param $value f64)
+    (memory.fill (i32.const 1024) (i32.const 0) (i32.const 56))
+    (i32.store (i32.const 1024) (local.get $ptr))
+    (i32.store (i32.const 1028) (local.get $len))
+    (f64.store (i32.const 4112) (local.get $value))
+    (i32.store (i32.const 1048) (i32.const 4112))
+    (i32.store (i32.const 1052) (i32.const 1))
     (drop (call $act (i32.const 0) (local.get $code) (i32.const 1024))))
 
   (func (export "blockloom_script_start") (param i32 i32))
@@ -368,6 +391,8 @@ mod tests {
         text.replace("BROADCAST", &abi::ACT_BROADCAST.to_string())
             .replace("CLONE", &abi::ACT_CREATE_CLONE.to_string())
             .replace("SAY", &abi::ACT_SAY.to_string())
+            .replace("SET_VAR", &abi::ACT_SET_VARIABLE.to_string())
+            .replace("LIST_ADD", &abi::ACT_LIST_ADD.to_string())
     }
 
     fn engine() -> Engine {
@@ -600,5 +625,41 @@ blockloom::export_system!(tick = tick, event = event);
         assert!(refused.deleted.is_empty());
         assert!(errors(&refused)[0].contains("name the actor"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_trapped_tick_takes_back_its_variable_and_list_writes() {
+        let mut engine = engine();
+        engine.project.create_global("score").unwrap();
+        engine.project.create_global_list("log").unwrap();
+        let project = engine.project.clone();
+        engine.variables.load(&project);
+        engine.lists.load(&project);
+        add(
+            &mut engine,
+            "scorer",
+            "(call $act_num (i32.const SET_VAR) (i32.const 2088) (i32.const 5) (f64.const 7))
+             (call $act_num (i32.const LIST_ADD) (i32.const 2096) (i32.const 3) (f64.const 1))
+             (if (i32.eq (global.get $n) (i32.const 2)) (then
+               (call $act_num (i32.const SET_VAR) (i32.const 2088) (i32.const 5) (f64.const 99))
+               (call $act_num (i32.const LIST_ADD) (i32.const 2096) (i32.const 3) (f64.const 2))
+               unreachable))",
+            "",
+        );
+        let state = |engine: &Engine| {
+            (
+                engine.variables.read("", "score"),
+                engine.lists.snapshot_for("")["log"].len(),
+            )
+        };
+        assert!(tick(&mut engine).effects.is_empty());
+        assert_eq!(state(&engine), (Evaluated::Number(7.0), 1));
+        let trapped = tick(&mut engine);
+        assert_eq!(errors(&trapped).len(), 1, "{:?}", trapped.effects);
+        assert_eq!(
+            state(&engine),
+            (Evaluated::Number(7.0), 1),
+            "the trapped tick's writes are gone"
+        );
     }
 }

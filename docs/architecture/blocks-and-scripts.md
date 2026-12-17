@@ -180,7 +180,8 @@ folder, non-Rust entries and scenes that no longer exist, each with its fix.
 Systems run only in the sandbox: Play and desktop exports compile every enabled
 system, in every scene, to core wasm (`wasm32-unknown-unknown` is required, and
 its absence is an error, not a fallback), and the build copies that module.
-Android and web builds refuse a project with enabled systems.
+Android and web builds, and hosted Loom publishing, refuse a project with
+enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
 active scene's systems fresh after its actors' scripts, so a scene switch
@@ -194,8 +195,10 @@ actors touching, and nothing is queued while paused. Each call fills its own
 logs one line naming it, while the others carry on. An ask aimed at the system
 itself (say, move, clone or delete "myself") is dropped and reported once.
 What a system asks is then applied by `apply_script_asks`, the same path as
-scripts. Variable and list writes still land at once through the shared
-stores, so a trap can't undo the ones it made before trapping.
+scripts. Variable, list and dict writes land at once through the shared
+stores, so a read straight after sees them, but each store keeps an undo
+journal while a system's call runs (`begin_undo`/`finish_undo`): a trap puts
+back every value that call changed before the next system runs.
 
 A system's source uses `blockloom::export_system!(start = .., tick = ..,
 event = ..)`, whose functions take a `&System` instead of an `&Actor`.
