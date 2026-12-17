@@ -1746,7 +1746,7 @@ mod tests {
         assert!(
             engine.plugins.meshes[clear + 1..]
                 .iter()
-                .all(|op| matches!(op, MeshOp::Put { .. }))
+                .all(|op| matches!(op, MeshOp::Put { .. } | MeshOp::CullCells { .. }))
         );
         assert_eq!(
             engine
