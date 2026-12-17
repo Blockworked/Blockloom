@@ -15,6 +15,7 @@ use blockloom_schema_derive::Schema;
 pub mod contacts;
 pub mod controller;
 pub mod cook;
+pub mod doorway;
 pub mod edit;
 pub mod genres;
 pub mod geometry;

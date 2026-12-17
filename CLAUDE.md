@@ -398,7 +398,7 @@ thread the thread-local sensor snapshot lives on. Keep it that way.
 The rest of the architecture lives in `docs/architecture/`, one page per area. Read the page for the area you touch before changing it, and keep it current in the same commit.
 
 - `docs/architecture/data-model.md` (Document and data model): Saving, Resource database, Prefabs, Material and environment assets, Game settings, Components, Type registry, Actors that come and go.
-- `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping.
+- `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping, Doorways between turned rooms.
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/runtime.md` (Runtime): Game view, Scene view, Simulation and presentation registration, Per-frame cost, Sound, Cinematics.
