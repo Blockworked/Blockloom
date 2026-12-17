@@ -14,6 +14,14 @@ pub(super) enum Screen {
     Releases,
 }
 
+// Read-only: the Hub shows what the editor last saw on Loom and never publishes.
+fn loom_status(path: &Path) -> Value {
+    blockloom_gpui::loom_publish::known(path).map_or(
+        Value::Null,
+        |s| json!({"summary": s.summary(), "url": s.live().map(|_| s.url())}),
+    )
+}
+
 impl Screen {
     pub fn load(&self, store: &Store) -> Result<Value> {
         Ok(match self {
@@ -27,6 +35,7 @@ impl Screen {
                 "active": store.project_owner(path).is_some(),
                 "editors": store.installations()?,
                 "backups": store.backups(path)?,
+                "loom": loom_status(path),
             }),
             Self::Installations => json!(store.installations()?),
             Self::Editor(id) => {
@@ -409,6 +418,8 @@ mod tests {
         let (page, _) = Job::Backup(path.clone()).execute(&store).unwrap();
         let data = page.load(&store).unwrap();
         assert_eq!(data["project"]["name"], "Demo");
+        // A folder never uploaded from the editor has no Loom section.
+        assert!(data["loom"].is_null());
         let name = data["backups"][0]["name"].as_str().unwrap().to_owned();
         fs::write(&scene, "modified").unwrap();
         Job::Restore(path, name).execute(&store).unwrap();
