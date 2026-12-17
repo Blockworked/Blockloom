@@ -393,6 +393,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
+  `graphgen/cubic.rs` is the opt-in cubic evaluator: `Graph::page` builds
+  one signed 32-cell cube from bounded reads (`Graph::reach`), terrain only
+  and not yet streamed.
   `plugins/voxel/samples/mini-survival` is the reference sample (a graph
   world, a survival block set, `setup.py` for a first-person project);
   `tests/sample.rs` plays it and holds its release budget. Saved edits are the `world` resource's

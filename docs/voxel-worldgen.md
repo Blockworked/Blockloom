@@ -108,6 +108,19 @@ positive, and belongs to the biome at its anchor. Props fill air only.
 A prop reaches at most 16 cells from its anchor, and a graph holds at most
 4096 nodes after imports are expanded.
 
+## Cubic pages
+
+`Graph::page` (`graphgen/cubic.rs`) generates one signed 32-cell cube
+without the columns above or below it: page -1 covers cells -32 to -1, so
+a world has no floor at y 0 and a cave 4000 cells down costs the same as
+the surface. The biome plan is read once per column and density only
+through the cube plus the reach its `depth` providers need: a floor stack
+of thickness T with `min_space` A reads T + A - 1 cells above, a ceiling
+stack of thickness T reads T below. A page reading more than 1024 cells
+past itself is refused. Away from a v1 world's floor and ceiling a page
+matches `column` cell for cell. Pages hold terrain only: props, the grid
+and the canvas don't use them yet.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain

@@ -12,6 +12,10 @@ use blockloom_plugin_sdk::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+// Not streamed yet: only its tests call it until the grid asks for cubes.
+#[cfg_attr(not(test), allow(dead_code))]
+mod cubic;
+
 /// Nodes one graph may hold after its imports are expanded.
 pub const MAX_NODES: usize = 4096;
 /// The farthest a prop may reach from its anchor, in cells.
@@ -1299,7 +1303,7 @@ impl Builder<'_> {
 mod tests {
     use super::*;
 
-    fn blocks(name: &str) -> Result<Block, String> {
+    pub(super) fn blocks(name: &str) -> Result<Block, String> {
         match name {
             "stone" => Ok(1),
             "dirt" => Ok(2),
@@ -1312,7 +1316,7 @@ mod tests {
         }
     }
 
-    const PLAINS: &str = r#"{
+    pub(super) const PLAINS: &str = r#"{
       "constants": {"base": 20, "water": 18},
       "exports": {"hills": {"type": "noise2d", "scale": 40, "octaves": 3, "seed": "hills"}},
       "biome_map": {"type": "noise2d", "scale": 200, "seed": "biomes"},
