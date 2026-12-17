@@ -5,9 +5,14 @@ edition.workspace = true
 license.workspace = true
 description = "Prototype co-editing: a project as a Loro document that two editors can merge."
 
+[features]
+default = ["lan"]
+# Sharing over the network. quiche can't build for the browser.
+lan = ["dep:blockloom-net"]
+
 [dependencies]
 blockloom-core = { path = "../blockloom-core" }
-blockloom-net = { path = "../blockloom-net" }
+blockloom-net = { path = "../blockloom-net", optional = true }
 blockstitch-core.workspace = true
 loro = "1.21.1"
 serde.workspace = true

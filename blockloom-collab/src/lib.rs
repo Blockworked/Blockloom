@@ -5,6 +5,7 @@
 
 mod graph;
 mod keyed;
+#[cfg(feature = "lan")]
 pub mod lan;
 mod replica;
 mod session;
