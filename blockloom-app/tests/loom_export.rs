@@ -146,6 +146,13 @@ fn refuses_unsupported_and_private_content() {
             .unwrap_err()
             .contains("smoke puffs in 2D")
     );
+    // Lightning plays in 2D only, with the built-in thunder.
+    let mut p = stormer();
+    p.world.mode = Mode::ThreeD;
+    assert!(web_copy(&p, None).unwrap_err().contains("lightning in 2D"));
+    let mut p = stormer();
+    p.world.lightning.thunder_sound = "sounds/boom.ogg".into();
+    assert!(web_copy(&p, None).unwrap_err().contains("built-in thunder"));
     // Sprite effects and their dials are named; flips, order and Y-sort pass.
     let mut p = flipper();
     let Some(ActorComponent::Sprite { sprite }) = p.actors[0].components.get_mut("Sprite") else {
@@ -275,6 +282,7 @@ fn loom_worker_and_preview() {
         web_copy(&layers(), None).unwrap(),
         web_copy(&trailer(), None).unwrap(),
         web_copy(&smoker(), None).unwrap(),
+        web_copy(&stormer(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1747,6 +1755,39 @@ fn smoker() -> Project {
                 Instruction::new(InstructionKind::WhenStarted),
                 puff(2.),
                 puff(0.),
+            ],
+        )
+        .into(),
+    );
+    p
+}
+
+/// Strikes lightning far off to the right, then two seconds later sets the
+/// storm going hard over a seeded region near the camera.
+fn stormer() -> Project {
+    let mut p = starter();
+    p.world.lightning.seed = 7;
+    p.world.lightning.region_min = [-400., 0., 0.];
+    p.world.lightning.region_max = [400., 300., 0.];
+    let actor = &mut p.actors[0];
+    actor.name = "Stormer".into();
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::StrikeLightning {
+                    x: Slot::number(34300.),
+                    y: Slot::number(0.),
+                    z: Slot::number(0.),
+                }),
+                Instruction::new(InstructionKind::Wait {
+                    duration: Slot::number(2.),
+                }),
+                Instruction::new(InstructionKind::SetLightningRate {
+                    rate: Slot::number(600.),
+                }),
             ],
         )
         .into(),

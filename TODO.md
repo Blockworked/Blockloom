@@ -303,6 +303,15 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       four radii across, sorted by its depth among the actors. The export
       test checks the puff, its rise and fade and the page's last update;
       the drawn smoke needs a browser render check. 3D smoke stays refused.
+- [x] Export lightning in 2D: the world's storm settings, `strike
+      lightning at` and `set lightning storm to`. The web player steps
+      desktop's seeded storm on the fixed tick and plays each strike's
+      flash on the drawn frames; the published player washes the
+      background towards the flash color and plays the built-in thunder
+      once the sound arrives from the strike, quieter with distance. The
+      export test checks the flash, its end, the thunder's delay and gain
+      and the storm's own strikes; the flash and thunder need a browser
+      check. A custom thunder sound and 3D lightning stay refused.
 
 ### End-to-end checks
 

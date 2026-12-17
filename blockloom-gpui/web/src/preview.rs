@@ -62,6 +62,8 @@ mod screen;
 mod sprite_fx;
 #[path = "smoke.rs"]
 mod smoke;
+#[path = "lightning.rs"]
+mod lightning;
 #[path = "trails.rs"]
 mod trails;
 
@@ -228,6 +230,7 @@ pub struct Preview {
     trails: trails::Trails,
     smoke: smoke::Smoke,
     smoke_alpha: Vec<u8>,
+    lightning: lightning::Storm,
     /// `bind` and `clear bindings` remaps for the run, by lowercased action.
     bindings: HashMap<String, Vec<InputBinding>>,
     /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
@@ -333,6 +336,7 @@ impl Preview {
             trails: Default::default(),
             smoke: Default::default(),
             smoke_alpha: Vec::new(),
+            lightning: Default::default(),
             bindings: HashMap::new(),
             rumble: None,
             dt: 0.,
@@ -519,6 +523,20 @@ impl Preview {
     #[wasm_bindgen(js_name = smokeAlpha)]
     pub fn smoke_alpha(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.smoke_alpha)
+    }
+
+    /// The lightning flash as JSON `[level, pulse, color]`: the 2D
+    /// background washes towards the color, as desktop's does.
+    pub fn lightning(&mut self) -> Option<String> {
+        self.lightning.snapshot(&self.project.world.lightning)
+    }
+
+    /// The built-in thunder's samples, mono 16-bit at 22050 a second, once
+    /// before the first audio frame that plays it. Thunder voices have an
+    /// empty name.
+    #[wasm_bindgen(js_name = thunderSound)]
+    pub fn thunder_sound(&mut self) -> Option<Vec<i16>> {
+        self.lightning.take_sound()
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -796,6 +814,20 @@ impl Preview {
             let (offset, _) = self.screen.shake();
             view[0] += offset[0];
             view[1] += offset[1];
+        }
+        // Strikes play out on the drawn frames in virtual time, as desktop's do.
+        let lit = if self.vm.is_paused() {
+            0.
+        } else {
+            drawn * self.speed as f32
+        };
+        // A scene the page frames itself keeps desktop's camera at the origin.
+        let camera = self.view.map_or([0.; 2], |v| [v[0], v[1]]);
+        for gain in self
+            .lightning
+            .step(&self.project.world.lightning, lit, camera)
+        {
+            self.audio.thunder(gain);
         }
         let frame: Vec<_> = self
             .project
@@ -1147,6 +1179,7 @@ impl Preview {
             self.smoke.step(dt as f32, |at| {
                 world.wind.sample(&dials, time, at, flat, &[])
             });
+            self.lightning.direct(&world.lightning, dt as f32);
         }
         self.hosted
             .stage(Stage::PostPhysics, dt, paused, &self.project, &mut self.vm);
@@ -1192,6 +1225,7 @@ impl Preview {
         self.emitters = particles::Emitters::new(&self.project);
         self.trails.clear();
         self.smoke.clear();
+        self.lightning.enter_scene();
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
@@ -1328,6 +1362,8 @@ impl Preview {
                     self.smoke.puff(*at, *radius, *strength);
                 }
             }
+            Effect::StrikeLightning { at } => self.lightning.strike(*at),
+            Effect::SetLightningRate { rate } => self.lightning.set_rate(*rate),
             Effect::RumbleGamepad { strength, duration } => {
                 if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {
                     self.rumble = Some(if *strength <= 0. || *duration <= 0. {

@@ -150,6 +150,9 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 Ok(()) => doc["world"]["camera2d"] = expected["camera2d"].clone(),
                 Err(reason) => errors.push(format!("{name}: {reason}")),
             }
+            if let Err(reason) = web_lightning(&doc["world"], &mut expected) {
+                errors.push(format!("{name}: {reason}"));
+            }
         }
         let mut off = Vec::new();
         differences(&doc["world"], &expected, "", &mut off);
@@ -262,6 +265,13 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             if three && uses_block(data, "PuffSmoke") {
                 errors.push(format!(
                     "{at}: Loom draws smoke puffs in 2D games only for now"
+                ));
+            }
+            if three
+                && (uses_block(data, "StrikeLightning") || uses_block(data, "SetLightningRate"))
+            {
+                errors.push(format!(
+                    "{at}: Loom plays lightning in 2D games only for now"
                 ));
             }
             let mut played = Vec::new();
@@ -511,6 +521,33 @@ fn web_camera_2d(world: &Value, expected: &mut Value) -> Result<(), String> {
         return Err("Invalid 2D camera: keep the soft edge and view height within 1000000".into());
     }
     expected["camera2d"] = serde_json::to_value(&settings).unwrap();
+    Ok(())
+}
+
+// A 2D world's lightning: the flash washes the background and the built-in
+// thunder rolls in Loom, as on desktop.
+fn web_lightning(world: &Value, expected: &mut Value) -> Result<(), String> {
+    let Ok(lightning) =
+        serde_json::from_value::<blockloom_core::lightning::Lightning>(world["lightning"].clone())
+    else {
+        return Err("Invalid lightning: save the project again".into());
+    };
+    // Copied as written, so numbers keep the digits the project saved.
+    let mut normal = lightning.clone();
+    normal.normalize();
+    if normal != lightning {
+        return Err("Invalid lightning: save the project again".into());
+    }
+    if !lightning.thunder_sound.is_empty() {
+        return Err(
+            "Loom plays the built-in thunder only for now: clear the lightning's thunder sound"
+                .into(),
+        );
+    }
+    if !color(&lightning.color) {
+        return Err("Invalid lightning color: use #RRGGBB".into());
+    }
+    expected["lightning"] = world["lightning"].clone();
     Ok(())
 }
 
@@ -1563,7 +1600,7 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted StrikeLightning SetLightningRate PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmosphere ActorLocalPosition MyLocalPosition MyParent IsClone NewActor TouchCount TouchX TouchY LightLevel QueryNumber QueryText RayHit RayDistance AngularVelocity JointNumber ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 /// The `set [look] to` dials the web player follows: the 2D camera's.

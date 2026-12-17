@@ -318,6 +318,56 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Stormer") {
+    // A far strike flashes the background at once and its thunder comes a
+    // second later, quiet for the distance; the storm then strikes on its own.
+    assert.equal(project.world.lightning.seed, 7);
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.step(1 / 60, "[]");
+      const [level, pulse, color] = JSON.parse(vm.lightning());
+      assert.ok(level > 0.8 && level <= 1, String(level));
+      assert.deepEqual([pulse, color], [6, "#D8E4FF"]);
+      assert.equal(vm.thunderSound(), undefined);
+      let flash,
+        sound,
+        voices,
+        frames = 1;
+      // Dark again by 1.5 times the decay, heard at 34300 px / 100 / 343 m/s.
+      while (frames < 62) {
+        vm.step(1 / 60, "[]");
+        frames++;
+        flash = vm.lightning() ?? flash;
+        sound = vm.thunderSound() ?? sound;
+        const audio = vm.audio();
+        if (audio && !voices) voices = { frames, list: JSON.parse(audio) };
+      }
+      assert.equal(JSON.parse(flash)[0], 0);
+      assert.equal(vm.lightning(), undefined);
+      assert.ok(sound instanceof Int16Array && sound.length === 110250, String(sound?.length));
+      assert.ok(Math.max(...sound.subarray(0, 22050).map(Math.abs)) > 10000);
+      assert.ok(voices.frames >= 60 && voices.frames <= 61, String(voices.frames));
+      assert.equal(voices.list.length, 1);
+      const [, name, gain, pitch, loop, pan] = voices.list[0];
+      assert.deepEqual([name, pitch, loop, pan], ["", 1, false, 0]);
+      assert.ok(Math.abs(gain - 0.8 / (1 + 34300 / 1500)) < 1e-4, String(gain));
+      // The storm starts at two seconds and strikes near the camera.
+      let flashes = 0;
+      for (let i = 0; i < 120; i++) {
+        vm.step(1 / 60, "[]");
+        const now = vm.lightning();
+        if (now && JSON.parse(now)[0] > 0.5) flashes++;
+        assert.equal(vm.thunderSound(), undefined);
+      }
+      assert.ok(flashes > 20, String(flashes));
+      assert.ok(JSON.parse(vm.audio()).filter((v) => v[1] === "").length > 2);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Smoker") {
     // One puff rises from just above where it was puffed as a grey density
     // plane, fades as it goes, and the page hears once when it is gone.

@@ -76,8 +76,29 @@ impl Mixer {
     }
 
     pub fn reset(&mut self, project: &Project) {
-        self.voices.clear();
+        // Thunder rolls on through a scene switch, as desktop's does.
+        self.voices.retain(|v| v.name.is_empty());
         self.bus = project.settings.sound;
+    }
+
+    /// One clap of the built-in thunder: five seconds on the effects bus,
+    /// as desktop's `Thunder`. Its voice has an empty name, which no sound
+    /// in the Library has, so no sound block can stop or reshape it.
+    pub fn thunder(&mut self, gain: f32) {
+        if self.voices.len() == VOICES {
+            self.voices.remove(0);
+        }
+        self.serial = self.serial.wrapping_add(1);
+        self.voices.push(Voice {
+            serial: self.serial,
+            name: String::new(),
+            remaining: 5.,
+            gain,
+            pitch: 1.,
+            looping: false,
+            bus: SoundBus::Sfx,
+            at: None,
+        });
     }
 
     pub fn tick(&mut self, dt: f64, sensors: &mut Sensors) {
@@ -85,9 +106,12 @@ impl Mixer {
             voice.remaining -= dt * f64::from(voice.pitch);
             voice.looping || voice.remaining > 0.
         });
-        sensors
-            .sounds
-            .extend(self.voices.iter().map(|v| v.name.clone()));
+        sensors.sounds.extend(
+            self.voices
+                .iter()
+                .filter(|v| !v.name.is_empty())
+                .map(|v| v.name.clone()),
+        );
         for &bus in SoundBus::ALL {
             sensors
                 .bus_volumes
@@ -132,7 +156,7 @@ impl Mixer {
             Stopped => self.voices.clear(),
             StopSound { sound, .. } => self
                 .voices
-                .retain(|v| !sound.is_empty() && *sound != v.name),
+                .retain(|v| v.name.is_empty() || (!sound.is_empty() && *sound != v.name)),
             SetSoundVolume { sound, volume, .. } => {
                 for voice in self.voices.iter_mut().filter(|v| v.name == *sound) {
                     voice.gain = *volume;
