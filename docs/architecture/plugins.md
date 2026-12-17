@@ -399,6 +399,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   every floor, not yet streamed. `graphgen/caves.rs` carves version 2
   cave routes: authored point lists cut at 64-cell region faces and bent
   once per region, so every page carves its part alone.
+  `graphgen/preview.rs` holds the generator id, request tokens and box and
+  map sampling over cubic pages for a future editor preview.
   `plugins/voxel/samples/mini-survival` is the reference sample (a graph
   world, a survival block set, `setup.py` for a first-person project);
   `tests/sample.rs` plays it and holds its release budget. Saved edits are the `world` resource's

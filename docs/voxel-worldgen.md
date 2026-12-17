@@ -190,6 +190,24 @@ whole whichever page loads first. In a cubic world a prop reaches at most
 64 cells above or below its anchor. The grid and the canvas don't use
 pages yet.
 
+## Preview and identity
+
+Every compiled graph has a generator id: a stable hash of the evaluator
+version, the graph's JSON with key order and whitespace ignored, the seed
+and the block each name resolved to. Moving a node's text around changes
+nothing; changing a number, the seed or the block palette changes the id,
+and undo returns the old one.
+
+A live view takes a fresh request token for every edit, undo or teleport,
+and installs a reply only if its token and generator id are the newest, so
+a slow reply to an older graph never replaces a newer picture, even when
+undo brings the same graph back.
+
+`sample_box` and `sample_map` build preview boxes, vertical slices and
+overhead maps from the same cubic pages, so they agree with generation
+cell for cell. Nothing in the editor or the grid calls them yet, and saves
+and LAN guests do not check the generator id yet.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain

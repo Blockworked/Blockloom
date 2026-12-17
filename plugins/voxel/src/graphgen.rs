@@ -19,6 +19,10 @@ mod cubic;
 mod caves;
 use caves::{Carve, Caves};
 
+// Not called yet: the editor's preview and the grid will ask through it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod preview;
+
 /// Nodes one graph may hold after its imports are expanded.
 pub const MAX_NODES: usize = 4096;
 /// The farthest a prop may reach from its anchor, in cells.
@@ -181,6 +185,7 @@ pub struct Graph {
     biomes: Vec<Biome>,
     selector: Selector,
     caves: Caves,
+    id: u64,
     transition: i32,
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     columns: Mutex<BTreeMap<ColumnKey, Arc<Vec<Block>>>>,
@@ -842,6 +847,7 @@ pub fn parse(
         m: Vec::new(),
         p: Vec::new(),
         block,
+        used: Default::default(),
     };
     if let Some(constants) = doc["constants"].as_object() {
         for (name, v) in constants {
@@ -973,8 +979,10 @@ pub fn parse(
         return Err("transition is 0 to 64 cells".into());
     }
     let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
+    let id = preview::digest(&doc, seed, &b.used.borrow());
     Ok(Graph {
         depends_y,
+        id,
         d: b.d,
         m: b.m,
         p: b.p,
@@ -1032,6 +1040,8 @@ struct Builder<'a> {
     m: Vec<M>,
     p: Vec<P>,
     block: &'a dyn Fn(&str) -> Result<Block, String>,
+    /// Every block name resolved, for the generator id.
+    used: std::cell::RefCell<BTreeMap<String, Block>>,
 }
 
 fn num(v: &Value, key: &str, default: f64) -> Result<f64, String> {
@@ -1249,7 +1259,9 @@ impl Builder<'_> {
         if name.eq_ignore_ascii_case("air") || name.eq_ignore_ascii_case("empty") {
             return Ok(0);
         }
-        (self.block)(name)
+        let id = (self.block)(name)?;
+        self.used.borrow_mut().insert(name.to_string(), id);
+        Ok(id)
     }
 
     fn material(&mut self, v: &Value) -> Result<usize, String> {
