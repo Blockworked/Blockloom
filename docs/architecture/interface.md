@@ -204,3 +204,22 @@ shadow, image and text colours. Not faded yet: slider tracks and fills.
 document animation at a time in the design session through
 `UiManager::sample_animation`; the editor's timeline Preview/scrub uses it and
 pauses editing while it is on. Nothing is saved.
+
+## Shared interface core
+
+`blockloom-ui` is study 091's core: the player's layout without Bevy. It
+mirrors `ui::layout_node` and `overlay::draw_ui` (`widget.rs`), Bevy's style
+conversion, rounding and transform composition (`style.rs`, `layout.rs`) and
+`bevy_text`'s measure (`text.rs`, FiraMono registered under the same alias), so
+a widget lands on the same rect with the same line count.
+`ui_parity::the_core_lays_every_fixture_out_where_the_player_does` lays eleven
+screens (gate HUD, modal, inventory, scroll menu, German and Japanese
+settings, rich text, a 200-row list, every kind) at three window sizes, scale
+1 and 2 and text 100% and 200% through both and wants 98% within 1 px with
+every line count equal; it was 100% when added. `tests/scale.rs` and
+`tests/bind.rs` hold the timing gates (`--release -- --ignored`). Neither
+Parley build carries ICU4X's Chinese/Japanese segmentation model (each logs
+that it is missing), so neither breaks Japanese by dictionary. Taffy's rounding is switched off and `Interface::placed`
+does it with Taffy's own formula, so a one-label relayout doesn't walk the
+whole tree. Nothing draws from the core yet; the player
+still lays out through `bevy_ui`.

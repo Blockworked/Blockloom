@@ -3114,6 +3114,7 @@ dependencies = [
  "blockloom-plugin-host",
  "blockloom-protocol",
  "blockloom-script-host",
+ "blockloom-ui",
  "blockloom-voxel",
  "bytemuck",
  "getrandom 0.4.3",
@@ -3164,6 +3165,17 @@ dependencies = [
  "blockloom-protocol",
  "serde_json",
  "wasmi",
+]
+
+[[package]]
+name = "blockloom-ui"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "parley",
+ "serde",
+ "serde_json",
+ "taffy 0.14.0",
 ]
 
 [[package]]

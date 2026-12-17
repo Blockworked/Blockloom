@@ -153,7 +153,7 @@ pub struct UiStyles {
     pub focused: UiPaint,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum UiSource {
     Variable {
         #[serde(default)]

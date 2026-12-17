@@ -139,6 +139,8 @@ mod traced;
 mod transition;
 mod ui;
 mod ui_design;
+#[cfg(test)]
+mod ui_parity;
 mod ui_systems;
 mod verbs;
 mod vfx;

@@ -219,6 +219,11 @@ and installs only the bridge beside the editor.
   mesh/`bevy_rapier3d` halves. The same binary is what a built game ships:
   with a pack beside it, it loads that instead of waiting for an editor, and
   `src/player.rs` is the whole of the difference (see Building a game in `docs/architecture/shipping.md`).
+- **`blockloom-ui`** - the interface core with no renderer: it lays a game's
+  screens out with the same Taffy and Parley the player uses, so the
+  designer, the player and Loom can share one layout. `src/bind.rs` is the
+  dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
+  the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown

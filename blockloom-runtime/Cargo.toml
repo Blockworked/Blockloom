@@ -159,6 +159,7 @@ dlss = ["bevy/dlss"]
 embedder = []
 
 [dev-dependencies]
+blockloom-ui = { path = "../blockloom-ui" }
 naga.workspace = true
 wat.workspace = true
 blockloom-voxel = { path = "../plugins/voxel" }
