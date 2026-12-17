@@ -2433,9 +2433,10 @@ impl Plugin for Voxel {
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (grid, fragments, seed, (ticks, entities)) =
+                let (mut grid, fragments, seed, (ticks, entities)) =
                     decode_checkpoint(world, args["state"].clone())?;
                 let mut effects = world.replace_fragments(fragments)?;
+                grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;
@@ -2464,10 +2465,11 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
-                let (grid, fragments, seed, (ticks, entities)) =
+                let (mut grid, fragments, seed, (ticks, entities)) =
                     read_checkpoint(host, world, slot)?
                         .ok_or_else(|| Error::new("no voxel save in this slot"))?;
                 let mut effects = world.replace_fragments(fragments)?;
+                grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;

@@ -442,7 +442,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   faces), so they pass through holes, and `cast` answers the `subcell`, the
   `part` there and the cell's `revision`; `break` aimed at a part takes out
   just that part. A part's block light shines from its cell, so a lamp set
-  into a wall lights the room. Collision follows the drawn faces.
+  into a wall lights the room. Collision follows the drawn faces. Carved
+  cells are kept apart from the pages, so a streamed world can evict and
+  reload a page without losing them. `world.restore` and `load` carry the
+  grid's revision on past the one they replace, so a pick made before an
+  undo is refused rather than landing on the restored cell by chance.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees

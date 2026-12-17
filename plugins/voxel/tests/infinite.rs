@@ -259,3 +259,38 @@ fn persistent_infinite_restart_keeps_unloaded_terrain() {
     );
     assert_eq!(second.call_json("get", &cell).unwrap(), before);
 }
+
+#[test]
+fn a_carved_wall_and_its_lamp_survive_walking_away_and_back() {
+    let m = module(Arc::new(MemoryStore::new()));
+    let mut payload = infinite_payload();
+    payload["blocks"] = json!([
+        r##"{"name":"lamp","id":20,"color":"#ffd27a","properties":{"lit":["false","true"]},"embed":{"into":["*"]}}"##,
+    ]);
+    start(&m, payload);
+    m.call_json("stream", &json!({"x": 0.0, "y": 2.0, "z": 0.0}))
+        .unwrap();
+    let cell = json!({"x":0, "y":2, "z":0});
+    let block = m.call_json("get", &cell).unwrap();
+    assert_ne!(block["material"], 0, "{block}");
+    let hole = json!({"x":0,"y":2,"z":0,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5});
+    m.call_json("carve", &hole).unwrap();
+    let mut embed = hole.clone();
+    embed["material"] = json!("lamp[lit=true]");
+    m.call_json("embed", &embed).unwrap();
+    let before = m.call_json("contents", &cell).unwrap();
+
+    // Far enough that the page is evicted, then back again.
+    for _ in 0..8 {
+        m.call_json("stream", &json!({"x": 200.0, "y": 20.0, "z": 200.0}))
+            .unwrap();
+    }
+    let away = m.call_json("count", &json!({})).unwrap();
+    assert!(away["resident"].as_u64().unwrap() <= 32, "{away}");
+    for _ in 0..8 {
+        m.call_json("stream", &json!({"x": 0.0, "y": 2.0, "z": 0.0}))
+            .unwrap();
+    }
+    assert_eq!(m.call_json("contents", &cell).unwrap(), before);
+    assert_eq!(m.call_json("get", &cell).unwrap()["shape"], "carved");
+}

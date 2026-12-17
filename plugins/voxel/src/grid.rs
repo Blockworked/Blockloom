@@ -175,6 +175,17 @@ impl Grid {
         self.revision
     }
 
+    /// Carries on past `earlier`'s revisions when this grid replaces it, as
+    /// a restore does, so a pick made before the restore can't match a
+    /// carved cell again by chance.
+    pub fn resume_after(&mut self, earlier: u64) {
+        self.revision = self.revision.max(earlier).wrapping_add(1);
+        let revision = self.revision;
+        for contents in self.contents.values_mut() {
+            contents.revision = revision;
+        }
+    }
+
     pub fn take_lod_changes(&mut self) -> Option<([i32; 3], [i32; 3])> {
         self.lod_changes.take()
     }
@@ -1817,5 +1828,87 @@ mod carving_tests {
         assert!(next > lamp);
         // A block past the palette is refused.
         assert!(Grid::restore(grid.snapshot(), LAMP_OFF).is_err());
+    }
+
+    #[test]
+    fn carved_cells_outlive_their_pages_in_a_streamed_world() {
+        let mut grid = Grid::new([64, 64, 64]);
+        grid.stream("flat", 1);
+        // A generated cell nobody has set: the floor's top layer.
+        let cell = (0..64)
+            .rev()
+            .map(|y| [20, y, 20])
+            .find(|&c| grid.get(c) != 0)
+            .unwrap();
+        let block = grid.get(cell);
+        let page = cell.map(|c| c.div_euclid(SECTION));
+        grid.load_page(page);
+        grid.carve(cell, hole(), None).unwrap();
+        let lamp = grid.place_part(cell, LAMP_OFF, hole(), None).unwrap();
+        let before = grid.contents(cell).unwrap().clone();
+
+        // Walking away drops the page; the carving and the lamp stay.
+        grid.retain_pages(&BTreeSet::new());
+        assert_eq!(grid.resident_pages(), 0);
+        assert_eq!(grid.contents(cell), Some(&before));
+        assert_eq!(grid.get(cell), block);
+        assert_eq!(grid.shape_at(cell), Shape::Carved);
+
+        // Coming back loads the same block under them.
+        grid.load_page(page);
+        assert_eq!(grid.get(cell), block);
+        assert_eq!(grid.contents(cell), Some(&before));
+        let revision = before.revision;
+        assert!(
+            grid.set_part_block(cell, lamp, LAMP_ON, Some(revision))
+                .unwrap()
+        );
+
+        // A streamed checkpoint keeps it though the cell was never set.
+        grid.retain_pages(&BTreeSet::new());
+        let restored = Grid::restore(grid.snapshot(), LAMP_ON).unwrap();
+        assert_eq!(restored.get(cell), block);
+        let contents = restored.contents(cell).unwrap();
+        assert_eq!(contents.host, before.host);
+        assert_eq!(contents.part(lamp).unwrap().block, LAMP_ON);
+    }
+
+    #[test]
+    fn a_restored_grid_turns_away_picks_from_before_it() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let mut picks = vec![grid.contents([1, 1, 1]).unwrap().revision];
+        let lamp = grid.place_part([1, 1, 1], LAMP_OFF, hole(), None).unwrap();
+        let saved = grid.snapshot();
+        picks.push(grid.contents([1, 1, 1]).unwrap().revision);
+        for _ in 0..4 {
+            let revision = grid.contents([1, 1, 1]).unwrap().revision;
+            let block = if grid.contents([1, 1, 1]).unwrap().part(lamp).unwrap().block == LAMP_ON {
+                LAMP_OFF
+            } else {
+                LAMP_ON
+            };
+            grid.set_part_block([1, 1, 1], lamp, block, Some(revision))
+                .unwrap();
+            picks.push(grid.contents([1, 1, 1]).unwrap().revision);
+        }
+
+        // Undo to the checkpoint: no pick made before it still lands.
+        let mut restored = Grid::restore(saved, LAMP_ON).unwrap();
+        restored.resume_after(grid.revision());
+        let now = restored.contents([1, 1, 1]).unwrap().revision;
+        assert!(picks.iter().all(|&pick| pick != now));
+        for pick in picks {
+            assert!(
+                restored
+                    .set_part_block([1, 1, 1], lamp, LAMP_ON, Some(pick))
+                    .is_err()
+            );
+        }
+        assert!(
+            restored
+                .set_part_block([1, 1, 1], lamp, LAMP_ON, Some(now))
+                .unwrap()
+        );
     }
 }

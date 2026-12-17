@@ -206,3 +206,51 @@ fn a_ray_picks_the_lamp_and_breaking_it_leaves_the_wall() {
     assert_eq!(hit["part"], Value::Null);
     assert_eq!(hit["subcell"], json!([4, 5, 4]));
 }
+
+#[test]
+fn undoing_to_a_checkpoint_puts_the_lamp_back_and_drops_old_picks() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    let carved = call(&m, "carve", hole(json!({})));
+    let placed = call(&m, "embed", hole(json!({"material":"lamp[lit=false]"})));
+    let lamp = placed["part"].clone();
+    let before = call(&m, "contents", json!({"x":4,"y":4,"z":4}));
+    let state = call(&m, "world.save", json!({}))["state"].clone();
+
+    // Take the lamp out and fill the hole, then undo both at once.
+    let removed = call(&m, "remove_part", json!({"x":4,"y":4,"z":4,"part":lamp}));
+    call(&m, "uncarve", hole(json!({})));
+    assert_eq!(
+        call(&m, "contents", json!({"x":4,"y":4,"z":4}))["carved"],
+        false
+    );
+    call(&m, "world.restore", json!({"state":state}));
+    let after = call(&m, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(after["parts"], before["parts"]);
+    assert_eq!(after["host"], before["host"]);
+
+    // Picks made before the undo no longer land; a fresh one does.
+    for old in [
+        &carved["revision"],
+        &placed["revision"],
+        &removed["revision"],
+    ] {
+        assert!(refused(
+            &m,
+            "set_part",
+            json!({"x":4,"y":4,"z":4,"part":lamp,"material":"lamp[lit=true]","revision":old})
+        ));
+    }
+    let on = call(
+        &m,
+        "set_part",
+        json!({"x":4,"y":4,"z":4,"part":lamp,"material":"lamp[lit=true]","revision":after["revision"]}),
+    );
+    assert_eq!(on["changed"], 1);
+
+    // The lamp that came back keeps its id, and a new one gets a fresh id.
+    call(&m, "remove_part", json!({"x":4,"y":4,"z":4,"part":lamp}));
+    let again = call(&m, "embed", hole(json!({"material":"lamp[lit=false]"})));
+    assert!(again["part"].as_u64() > lamp.as_u64());
+}
