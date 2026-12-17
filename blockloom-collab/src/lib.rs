@@ -6,8 +6,10 @@
 mod graph;
 mod keyed;
 mod replica;
+mod session;
 
 pub use replica::{Conflict, MergeReport, Replica};
+pub use session::{Incoming, Session};
 
 /// What reading the merged document found that a person should hear about.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -26,6 +28,22 @@ impl Report {
     pub fn is_clean(&self) -> bool {
         self.orphaned.is_empty() && self.duplicates.is_empty() && self.invalid.is_empty()
     }
+}
+
+/// Whether any actor repeats a strand or block id.
+pub fn has_repeated_ids(project: &blockloom_core::project::Project) -> bool {
+    project.scenes.iter().flat_map(|s| &s.actors).any(|actor| {
+        let mut strands = std::collections::HashSet::new();
+        let mut blocks = std::collections::HashSet::new();
+        let mut repeat = false;
+        for strand in &actor.graph.strands {
+            repeat |= !strands.insert(strand.id.as_str());
+        }
+        actor
+            .graph
+            .walk_instructions(&mut |i| repeat |= !blocks.insert(i.id.clone()));
+        repeat
+    })
 }
 
 /// Gives repeated strand or block ids within one actor a new id

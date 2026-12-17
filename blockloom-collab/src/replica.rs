@@ -9,6 +9,7 @@
 use crate::Report;
 use crate::graph::{self, Names};
 use crate::keyed::{get_json, get_str, keys_with, read_order, set_json, set_str, write_order};
+use blockloom_core::change::Change;
 use blockloom_core::components::{ActorComponent, Components};
 use blockloom_core::project::{Actor, Project, Scene};
 use loro::{ExportMode, Frontiers, ID, LoroDoc, VersionVector};
@@ -46,7 +47,7 @@ impl Replica {
         let doc = LoroDoc::new();
         doc.set_peer_id(peer).expect("peer id");
         let replica = Self { doc };
-        replica.write(project);
+        replica.write(project, None);
         replica.doc.commit();
         replica
     }
@@ -80,7 +81,7 @@ impl Replica {
     /// Records `project` as this editor's next edit: only what differs from
     /// the document becomes ops.
     pub fn commit(&self, project: &Project) {
-        self.write(project);
+        self.write(project, None);
         self.doc.commit();
     }
 
@@ -183,27 +184,39 @@ impl Replica {
         &self.doc
     }
 
-    fn write(&self, project: &Project) {
-        let mut copy;
-        let project = if crate::unique_ids(&mut project.clone()) > 0 {
-            copy = project.clone();
-            crate::unique_ids(&mut copy);
+    /// Records an edit the editor already diffed: only what `change`
+    /// touched is compared and written. Same result as [`Replica::commit`].
+    pub fn commit_change(&self, project: &Project, change: &Change) {
+        self.write(project, Some(change));
+        self.doc.commit();
+    }
+
+    fn write(&self, project: &Project, change: Option<&Change>) {
+        let copy;
+        let project = if crate::has_repeated_ids(project) {
+            let mut c = project.clone();
+            crate::unique_ids(&mut c);
+            copy = c;
             &copy
         } else {
             project
         };
+        let change = change.filter(|c| c.whole.is_none());
         let doc = &self.doc;
-        let header = doc.get_map("project");
-        set_json(&header, "id", &project.id);
-        set_json(&header, "name", &project.name);
-        set_json(&header, "icon", &project.icon);
-        set_json(&header, "android", &project.android);
-        set_json(&header, "default_scene", &project.default_scene);
-        set_json(&header, "plugin_resources", &project.plugin_resources);
-        set_json(&header, "physics", &project.physics);
-        set_json(&header, "multiplayer", &project.multiplayer);
-        set_json(&header, "localization", &project.localization);
-        set_json(&header, "settings", &project.settings);
+        if change.is_none_or(|c| c.header.is_some()) {
+            let header = doc.get_map("project");
+            set_json(&header, "id", &project.id);
+            set_json(&header, "name", &project.name);
+            set_json(&header, "icon", &project.icon);
+            set_json(&header, "android", &project.android);
+            set_json(&header, "default_scene", &project.default_scene);
+            set_json(&header, "plugin_resources", &project.plugin_resources);
+            set_json(&header, "physics", &project.physics);
+            set_json(&header, "multiplayer", &project.multiplayer);
+            set_json(&header, "localization", &project.localization);
+            set_json(&header, "settings", &project.settings);
+        }
+        // Always: blocks are written against the globals' keys.
         let globals = graph::write_globals(
             doc,
             &project.globals,
@@ -211,10 +224,25 @@ impl Replica {
             &project.global_dicts,
         );
         for scene in &project.scenes {
-            write_scene(doc, scene, &globals);
+            let Some(change) = change else {
+                write_scene(doc, scene, &globals, None);
+                continue;
+            };
+            let Some(sc) = change.scenes.iter().find(|c| c.id == scene.id) else {
+                continue;
+            };
+            let added = matches!(&sc.settings, Some(swap) if swap.before.is_none());
+            let only: Option<Vec<String>> = if added || sc.all_actors.is_some() {
+                None
+            } else {
+                Some(sc.actors.iter().map(|a| a.id.clone()).collect())
+            };
+            write_scene(doc, scene, &globals, only.as_deref());
         }
-        let ids: Vec<String> = project.scenes.iter().map(|s| s.id.clone()).collect();
-        write_order(&doc.get_movable_list("scenes"), &ids);
+        if change.is_none_or(|c| c.scene_order.is_some()) {
+            let ids: Vec<String> = project.scenes.iter().map(|s| s.id.clone()).collect();
+            write_order(&doc.get_movable_list("scenes"), &ids);
+        }
     }
 }
 
@@ -222,13 +250,28 @@ fn actor_scope(scene: &str, actor: &str) -> String {
     format!("actor:{scene}:{actor}")
 }
 
-fn write_scene(doc: &LoroDoc, scene: &Scene, globals: &Names) {
+/// Writes a scene's settings and order, and its actors: all of them, or
+/// only those in `only`.
+fn write_scene(doc: &LoroDoc, scene: &Scene, globals: &Names, only: Option<&[String]>) {
     let map = doc.get_map(format!("scene:{}", scene.id));
     set_json(&map, "name", &scene.name);
     set_json(&map, "path", &scene.path);
-    set_json(&map, "world", &scene.world);
+    // One register per world setting, so lighting and gravity edits merge.
+    let world = doc.get_map(format!("scene:{}:world", scene.id));
+    if let serde_json::Value::Object(fields) = serde_json::to_value(&scene.world).expect("world") {
+        for (key, value) in &fields {
+            set_str(&world, key, &value.to_string());
+        }
+        for key in keys_with(&world, "") {
+            if !fields.contains_key(&key) {
+                world.delete(&key).unwrap();
+            }
+        }
+    }
     for actor in &scene.actors {
-        write_actor(doc, &actor_scope(&scene.id, &actor.id), actor, globals);
+        if only.is_none_or(|ids| ids.contains(&actor.id)) {
+            write_actor(doc, &actor_scope(&scene.id, &actor.id), actor, globals);
+        }
     }
     let ids: Vec<String> = scene.actors.iter().map(|a| a.id.clone()).collect();
     write_order(
@@ -263,9 +306,22 @@ fn read_scene(
         id: id.to_string(),
         name: get_json(&map, "name").unwrap_or_default(),
         path: get_json(&map, "path").unwrap_or_default(),
-        world: get_json(&map, "world").unwrap_or_default(),
+        world: read_world(doc, id),
         actors,
     }
+}
+
+fn read_world(doc: &LoroDoc, id: &str) -> blockloom_core::scene::World {
+    let map = doc.get_map(format!("scene:{id}:world"));
+    let mut object = serde_json::Map::new();
+    for key in keys_with(&map, "") {
+        if let Some(raw) = get_str(&map, &key)
+            && let Ok(value) = serde_json::from_str(&raw)
+        {
+            object.insert(key, value);
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(object)).unwrap_or_default()
 }
 
 fn write_actor(doc: &LoroDoc, scope: &str, actor: &Actor, globals: &Names) {
