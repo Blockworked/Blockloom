@@ -93,8 +93,9 @@ pub(super) struct Bounds {
 struct Strip {
     from: i32,
     below: i32,
-    /// Each domain's centre biome.
+    /// Each domain's centre biome and biome weights.
     centres: Vec<usize>,
+    weights: Vec<Vec<(usize, f64)>>,
     owner: Vec<Option<usize>>,
     blocks: Vec<Block>,
 }
@@ -268,6 +269,7 @@ impl Graph {
             from,
             below,
             centres: plan.iter().map(|(c, _)| *c).collect(),
+            weights: plan.iter().map(|(_, w)| w.clone()).collect(),
             owner,
             blocks,
         }
@@ -322,26 +324,21 @@ impl Graph {
                         continue;
                     };
                     let floor = [ax, fy, az].map(f64::from);
-                    let biome =
-                        self.cell_biome(o, strip.centres[o], floor, &mut Cache::new(self.d.len()));
-                    if !self.biomes[biome]
-                        .props
-                        .iter()
-                        .any(|r| std::ptr::eq(r, rule))
-                    {
-                        continue;
-                    }
-                    let ground = strip.block(fy);
-                    if !rule.on.is_empty() && !rule.on.contains(&ground) {
-                        continue;
-                    }
+                    let centre = strip.centres[o];
+                    let biome = self.cell_biome(o, centre, floor, &mut Cache::new(self.d.len()));
                     let h = hash(
                         props_seed ^ (fy as u32).wrapping_mul(0x9e37_79b9),
                         ax,
                         n as i32,
                         az,
                     );
-                    if unit(h) >= rule.chance {
+                    if unit(h) >= rule.chance
+                        || !self.grows(rule, biome, centre, &strip.weights[o], h)
+                    {
+                        continue;
+                    }
+                    let ground = strip.block(fy);
+                    if !rule.on.is_empty() && !rule.on.contains(&ground) {
                         continue;
                     }
                     let anchor = [ax, fy + 1, az];
@@ -1324,5 +1321,78 @@ mod tests {
                 .unwrap()
                 .contains("set version to 2")
         );
+    }
+
+    /// Forest below x 0 and desert above it on flat ground, with a 32-cell
+    /// transition, each growing a one-cell column at every cell.
+    fn ecotone(blend: bool) -> String {
+        format!(
+            r#"{{"version": 2, "transition": 32,
+              "climate": {{"temperature": {{"type": "x"}}, "moisture": 0}},
+              "biomes": [
+                {{"name": "forest", "temperature": [-1000, 0],
+                  "terrain": {{"type": "less", "inputs": [{{"type": "y"}}, 4]}}, "materials": {{"type": "solidity", "solid": "grass"}},
+                  "props": [{{"positions": {{"type": "grid", "spacing": 1}}, "chance": 1, "blend": {blend},
+                             "prop": {{"type": "column", "material": "wood", "height": 1}}}}]}},
+                {{"name": "desert", "temperature": [0, 1000],
+                  "terrain": {{"type": "less", "inputs": [{{"type": "y"}}, 4]}}, "materials": {{"type": "solidity", "solid": "sand"}},
+                  "props": [{{"positions": {{"type": "grid", "spacing": 1}}, "chance": 1, "blend": {blend},
+                             "prop": {{"type": "column", "material": "leaves", "height": 1}}}}]}}]}}"#
+        )
+    }
+
+    /// Wood and leaves in each 8-cell band of x from -64 to 63.
+    fn bands(g: &Graph) -> Vec<(usize, usize)> {
+        let mut bands = vec![(0, 0); 16];
+        for px in -2..2 {
+            for pz in 0..2 {
+                let page = g.page(1, [px, 0, pz]).unwrap();
+                for x in 0..SECTION {
+                    for z in 0..SECTION {
+                        let band = ((px * SECTION + x + 64) / 8) as usize;
+                        match page.local([x, 4, z]) {
+                            5 => bands[band].0 += 1,
+                            6 => bands[band].1 += 1,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        bands
+    }
+
+    #[test]
+    fn blended_props_thin_out_through_a_biome_edge() {
+        let hard = bands(&parse(&ecotone(false), 1, &blocks).unwrap());
+        let soft = bands(&parse(&ecotone(true), 1, &blocks).unwrap());
+        let cells = 8 * 64;
+        // Hard rules stop where the centre biome changes.
+        for (n, (wood, leaves)) in hard.iter().enumerate() {
+            assert_eq!(
+                (*wood, *leaves),
+                if n < 8 { (cells, 0) } else { (0, cells) }
+            );
+        }
+        // Blended ones keep to their own side past the transition and mix
+        // across it, each thinning toward the other side.
+        assert_eq!(soft[0], (cells, 0));
+        assert_eq!(soft[15], (0, cells));
+        for n in 1..16 {
+            assert!(soft[n].0 <= soft[n - 1].0 + 20, "wood thins {soft:?}");
+            assert!(soft[n].1 + 20 >= soft[n - 1].1, "leaves thicken {soft:?}");
+        }
+        let mixed = soft.iter().filter(|(w, l)| *w > 0 && *l > 0).count();
+        assert!(mixed >= 4, "{mixed} bands grow both: {soft:?}");
+        assert!(
+            soft[7].1 > 0 && soft[8].0 > 0,
+            "each crosses the line: {soft:?}"
+        );
+        // The ground itself still follows the centre biome.
+        let g = parse(&ecotone(true), 1, &blocks).unwrap();
+        let page = g.page(1, [-1, 0, 0]).unwrap();
+        assert_eq!(page.local([31, 3, 0]), 3, "grass at x -1");
+        let page = g.page(1, [0, 0, 0]).unwrap();
+        assert_eq!(page.local([0, 3, 0]), 4, "sand at x 0");
     }
 }

@@ -147,6 +147,9 @@ enum Positions {
 struct PropRule {
     positions: Positions,
     chance: f64,
+    /// Thin out through a biome edge by the biome's weight at the anchor,
+    /// instead of stopping where the centre biome changes.
+    blend: bool,
     on: BTreeSet<Block>,
     gate: Option<Id>,
     prop: usize,
@@ -808,6 +811,31 @@ impl Graph {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether `rule` grows on a floor whose biome is `biome` (the centre
+    /// biome `centre` or an overlay) given its roll `h`, already under the
+    /// rule's chance. A blended rule grows where its own biome has weight,
+    /// as often as that weight, unless an overlay holds.
+    fn grows(
+        &self,
+        rule: &PropRule,
+        biome: usize,
+        centre: usize,
+        weights: &[(usize, f64)],
+        h: u32,
+    ) -> bool {
+        let owns = |b: usize| self.biomes[b].props.iter().any(|r| std::ptr::eq(r, rule));
+        if !rule.blend || biome != centre {
+            return owns(biome);
+        }
+        let weight: f64 = weights
+            .iter()
+            .filter(|(b, _)| owns(*b))
+            .map(|(_, w)| w)
+            .sum();
+        // A second roll, so the first still decides the rule's own chance.
+        weight > 0.0 && unit(h.rotate_left(16) ^ 0x5bd1_e995) < weight
+    }
+
     fn place(
         &self,
         seed: u32,
@@ -827,7 +855,7 @@ impl Graph {
         }
         // A prop belongs to the biome of the domain it stands on, or to the
         // overlay that holds at its floor.
-        let (centre, _) = self.biome_weights(ground.top_domain, ax, az);
+        let (centre, weights) = self.biome_weights(ground.top_domain, ax, az);
         let floor = [f64::from(ax), f64::from(ground.top), f64::from(az)];
         let biome = self.cell_biome(
             ground.top_domain,
@@ -835,11 +863,7 @@ impl Graph {
             floor,
             &mut Cache::new(self.d.len()),
         );
-        if !self.biomes[biome]
-            .props
-            .iter()
-            .any(|r| std::ptr::eq(r, rule))
-        {
+        if !self.grows(rule, biome, centre, &weights, h) {
             return;
         }
         if !rule.on.is_empty() && !rule.on.contains(&ground.blocks[ground.top as usize]) {
@@ -1853,6 +1877,10 @@ impl Builder<'_> {
         Ok(PropRule {
             positions,
             chance: num(v, "chance", 1.0)?.clamp(0.0, 1.0),
+            blend: match v.get("blend") {
+                None | Some(Value::Null) => false,
+                Some(b) => b.as_bool().ok_or("blend is true or false")?,
+            },
             on,
             gate,
             prop,

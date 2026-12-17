@@ -307,6 +307,15 @@ A prop rule is `{positions, prop, on, chance, where}`. `positions` is a
 surface block is in `on` (any when empty) and `where` (a density) is
 positive, and belongs to the biome at its anchor. Props fill air only.
 
+With `"blend": true` a rule thins out through its biome's edge instead of
+stopping where the centre biome changes: it can grow wherever its biome has
+weight in the anchor's `transition` ring, and grows there as often as that
+weight times `chance`. Trees then give way to cacti over the transition
+while the ground blocks still change on one line, so a river or a sand
+edge stays sharp. Where an overlay holds, its own rules decide as before.
+Rules keep their order, so where two blended rules pick the same anchor
+the earlier one is written.
+
 | Type | Fields |
 | --- | --- |
 | `cuboid` | `from`, `to` (relative to the anchor), `material` |
