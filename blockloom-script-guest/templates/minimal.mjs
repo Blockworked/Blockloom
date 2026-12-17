@@ -1,11 +1,6 @@
 // Minimal JavaScript/TypeScript guest: the same contract as minimal.rs, .c
-// and .py. Built against the frozen world with jco (componentize-js):
-//
-//   npm i @bytecodealliance/jco
-//   npx jco componentize minimal.mjs --wit wit --world-name script --out minimal.wasm
-//
-// then put minimal.wasm under assets/scripts and add it as the actor's script.
-// TypeScript compiles to this shape first (tsc/esbuild), then componentizes.
+// and .py. Play builds it with componentize-js through js/build.sh; TypeScript
+// is stripped to this shape by esbuild first.
 import { act } from 'blockloom:script/acts@0.2.0';
 import { read } from 'blockloom:script/sensors@0.2.0';
 

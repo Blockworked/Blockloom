@@ -917,9 +917,84 @@ mod tests {
         assert!(ComponentScript::load_bytes(&module, "x.wasm").is_err());
     }
 
+    /// Builds each component language's `templates/minimal.*` the way Play
+    /// does and runs it. A language whose toolchain is missing is skipped,
+    /// unless `BLOCKLOOM_REQUIRE_GUESTS` names it (comma separated, as file
+    /// extensions), which CI sets so a broken toolchain fails the run.
+    #[test]
+    fn every_guest_language_builds_and_runs_its_template() {
+        use blockloom_core::script::lang::{Language, build_guest};
+        let required = std::env::var("BLOCKLOOM_REQUIRE_GUESTS").unwrap_or_default();
+        let required: Vec<&str> = required.split(',').map(str::trim).collect();
+        let kit =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../blockloom-script-guest");
+        let languages = [
+            Language::Python,
+            Language::TypeScript,
+            Language::JavaScript,
+            Language::Go,
+            Language::CSharp,
+            Language::Kotlin,
+        ];
+        for language in languages {
+            let extension = language.extension();
+            if let Err(missing) = language.available() {
+                assert!(!required.contains(&extension), "{missing}");
+                eprintln!("skipped: {missing}");
+                continue;
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "blockloom-guest-{extension}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let relative = format!("assets/scripts/walker.{extension}");
+            let source = dir.join(&relative);
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::copy(kit.join(format!("templates/minimal.{extension}")), &source).unwrap();
+            let started = std::time::Instant::now();
+            build_guest(&dir, &relative)
+                .unwrap_or_else(|error| panic!("the {} template builds: {error}", language.name()));
+            eprintln!("{} built in {:?}", language.name(), started.elapsed());
+            let script = match crate::engine::ScriptBackend::load(&dir, &relative) {
+                Ok(crate::engine::ScriptBackend::Component(script)) => script,
+                Ok(_) => panic!("a {} guest is a component", language.name()),
+                Err(error) => panic!("the {} guest loads: {error}", language.name()),
+            };
+            publish_one("a1");
+            let mut asked = Asked::default();
+            script.start("a1", &mut asked);
+            script.tick("a1", &mut asked, 1.0 / 60.0);
+            script.event(
+                "a1",
+                &mut asked,
+                &ScriptEvent::new(abi::EVENT_MESSAGE, "hi"),
+            );
+            let effects = format!("{} guest: {:?}", language.name(), asked.effects);
+            assert!(!script.is_stopped(), "{effects}");
+            assert!(
+                asked.effects.iter().any(|e| matches!(
+                    e, Effect::Say { actor, text } if actor == "a1" && text == "hello from wasm")),
+                "{effects}"
+            );
+            assert!(
+                asked.effects.iter().any(|e| matches!(
+                    e, Effect::ChangePosition { actor, axis: Axis::X, by }
+                    if actor == "a1" && (*by - 1.0).abs() < f32::EPSILON)),
+                "{effects}"
+            );
+            assert!(
+                asked.effects.iter().any(|e| matches!(
+                    e, Effect::Say { text, .. } if text == "event heard")),
+                "{effects}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// `BLOCKLOOM_COMPONENT=<file.wasm>` names a guest built against the
     /// frozen world with its language's toolchain (`templates/minimal.py`
-    /// via componentize-py, `templates/minimal.mjs` via jco). Prints load and
+    /// via componentize-py, `templates/minimal.mjs` via componentize-js). Prints load and
     /// per-tick cost.
     #[test]
     #[ignore]
