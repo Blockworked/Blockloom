@@ -58,6 +58,7 @@ pub mod fields;
 pub mod figure;
 pub mod files;
 pub mod fog;
+pub mod foot_plant;
 pub mod hub;
 pub mod human;
 pub mod input;

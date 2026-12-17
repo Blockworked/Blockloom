@@ -264,7 +264,23 @@ gradient bands. The animator keeps the shares (`AnimationPlayer::blend`), the
 blended cycle length and a shared `phase` on the tick, so every clip of a blend
 plays in step and root motion moves by the weighted share of each clip's
 motion. The heaviest clip is the one the state reports, and the one a 2D blend
-shows. On load `model::on_ready` puts every animation in one `AnimationGraph`
+shows.
+
+A blend point can carry a `stride`, how far one cycle of its clip carries the
+body, and `contacts`, where each foot plants and lifts in that cycle.
+`AnimationSpec::measure_strides` fills both from a model's feet
+(`foot_plant::trace_bone`, the longest run each foot stays low) and moves each
+point to the speed its feet were animated at. A strided blend
+(`BlendSpace::cycle`) then makes one cycle cover the mixed stride at the
+current speed, counting a point with no stride (an idle) as standing still, so
+planted feet move with the ground instead of sliding. That idle plays on its
+own clock (`AnimationPlayer::free`) rather than stretching the step cycle.
+`BlendSpace::sync` averages the mixed clips' contacts into one footfall
+schedule and `BlendSync::local` warps each clip onto it, so a walk and a run
+put a foot down and lift it together however long each keeps it there. Markers
+of a strided blend count on that warped cycle, so footsteps land with the
+feet. `foot_plant_replay` in blockloom-core replays the sample's clips through
+today's foot IK, a phase-gated follower and support-relative locks. On load `model::on_ready` puts every animation in one `AnimationGraph`
 with a `ModelRig` (name to node), looping the look's own animation through
 `AnimationTransitions` until the animator takes over. `model::drive_animations`
 is the drawing half: it removes the transitions and sets every node's weight
@@ -296,7 +312,26 @@ foot and its two parents. A ray down from `foot_reach` above the ankle finds
 the ground under it, ignoring the actor's own colliders and sensors. The
 `hips` drop by however much the lowest foot needs, and `two_bone` bends the
 thigh and shin to put the ankle `foot_height` above the hit, keeping the
-knee's bend side. The foot keeps the world angle its animation gave it. The
+knee's bend side. The foot keeps the world angle its animation gave it.
+`ik.plant` picks what the feet hold to. `Follow`, the default, is the above:
+the ground under the animated foot every frame. Any other mode hands the hits
+to a `foot_plant::FootPlanter` kept on `IkBones`. A foot counts as down while
+its animated ankle is within `foot_height` plus 5 cm of the hit. `Locked`
+holds each foot where it touched down, in the frame of the collider it stands
+on (the collider's entity bits are the support id), so a planted foot rides a
+moving platform and stays put while the animation slides. It lets go when the
+foot lifts, the motor reads not grounded, the collider is gone, the body jumps
+more than a metre in a frame, or the animated foot strays past `max_slip`
+(12 cm). A held spot turns with its collider as well as moving with it.
+While the actor is getting up from a ragdoll the planter is cleared and the
+feet follow the animation, so nothing held from before the fall pulls a leg,
+and they plant afresh once it is up. The planter does its own easing. The sample's third person character
+uses `Locked`. The planter advances once per fixed simulation tick: each frame
+counts the ticks run since it last advanced, catching up at most eight. A frame
+drawn between ticks only poses the feet with `FootPlanter::pose`, so a held foot
+still follows its support as it moves but nothing it remembers changes, and the
+contacts come out the same at 30, 60 and 120 fps. Without a fixed clock it
+advances once a frame. The
 `look_at`, `look_at_point` and `stop_looking` verbs set
 `ik3d::LookTarget` on the tick. The head then turns from the body's facing
 (-Z) toward the target, at most `look_limit`, without needing to know the

@@ -692,6 +692,8 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.states[].blend.points[].clip` | text |  |  |
 | `animation.states[].blend.points[].x` | number | `0.0` |  |
 | `animation.states[].blend.points[].y` | number | `0.0` |  |
+| `animation.states[].blend.points[].stride` | number | `0.0` | How far the clip carries the body in one cycle, in metres. Zero keeps the clip on its own clock. |
+| `animation.states[].blend.points[].contacts` | list of list of number | `[]` | Where each foot plants and lifts in the clip's cycle, as fractions of it. Clips mixed in step are warped so these line up, so a walk and a run put a foot down together however long each keeps it there. |
 | `animation.initial` | text |  | The state the player starts in when the run does. Empty starts idle. |
 | `animation.crossfade` | number | `0.0` | Crossfade seconds for a transition that doesn't set its own. |
 | `animation.rig` | text |  | A skeletal rig file (Spine or DragonBones JSON) under the project's assets. Empty, or a file that won't load, plays the flipbooks. |
@@ -710,6 +712,7 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.foot_height` | number | `0.0` | The ankle's height above the sole, in metres. |
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
+| `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |

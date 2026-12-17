@@ -362,6 +362,11 @@ pub struct AnimationPlayer {
     pub phase: f32,
     /// The length of one blended cycle, in seconds.
     pub cycle: f32,
+    /// Blend clips on their own clock rather than the cycle, such as an
+    /// idle under a strided walk.
+    pub free: Vec<String>,
+    /// The blend's footfall schedule, warping each synced clip's time.
+    pub sync: Option<blockloom_core::animation::BlendSync>,
 }
 
 /// The previous clip, still advancing while it fades out.
@@ -374,6 +379,8 @@ pub struct AnimationFade {
     pub total: f32,
     /// The blend it was showing, held as it was, and that blend's cycle.
     pub blend: Vec<(String, f32)>,
+    pub free: Vec<String>,
+    pub sync: Option<blockloom_core::animation::BlendSync>,
     pub phase: f32,
     pub cycle: f32,
 }

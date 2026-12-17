@@ -115,6 +115,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
     let clips = human::clips();
     animation.add_model_clips(&clips);
     animation.add_locomotion(motor.walk_speed, motor.sprint_speed);
+    // Steps keep pace with the ground, and Idle keeps its own clock.
+    let _ = animation.measure_strides(human::GLB, &human::FEET);
     // A footstep at each foot's plant.
     for clip in &mut animation.clips {
         let frames: &[usize] = match clip.name.as_str() {
@@ -137,6 +139,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         foot_height: 0.05 * size,
         head: human::HEAD.to_string(),
         look_limit: 70.0,
+        // A foot stays where it touched down, so it doesn't skate.
+        plant: crate::foot_plant::PlantMode::Locked,
     });
     animation.ragdoll = Some(RagdollSpec {
         bones: human::RAGDOLL.iter().map(|b| b.to_string()).collect(),
