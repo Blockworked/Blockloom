@@ -50,6 +50,8 @@ mod surface;
 mod tilemap;
 #[path = "view.rs"]
 mod view;
+#[path = "navigate.rs"]
+mod navigate;
 #[path = "view2d.rs"]
 mod view2d;
 
@@ -194,6 +196,7 @@ pub struct Preview {
     removed: usize,
     /// The 2D camera, framed as desktop Play frames it.
     view2d: view2d::View2d,
+    nav: navigate::Nav,
     /// The last drawn frame's 2D view: centre and pixels per world unit.
     view: Option<[f32; 3]>,
     /// The fixed colliders of solid plugin meshes, by plugin and mesh name.
@@ -289,6 +292,7 @@ impl Preview {
             clone_of: Default::default(),
             removed: 0,
             view2d: Default::default(),
+            nav: Default::default(),
             view: None,
             solids: Default::default(),
             time: 0.,
@@ -1043,6 +1047,7 @@ impl Preview {
         self.gone.clear();
         self.clone_of.clear();
         self.view2d.reset();
+        self.nav.reset();
         self.cloud_layers
             .apply(&mut self.project.world.cloud_layers);
         self.director = director::Clock::new(&self.project.world);
@@ -1230,6 +1235,35 @@ impl Preview {
                         *animation = clip.clone();
                     }
                     a.components.set_visual(visual);
+                }
+                return;
+            }
+            NavigateTo {
+                actor,
+                target,
+                speed,
+            } => {
+                let Some(from) = self.project.actor(actor).map(|a| a.placement().position) else {
+                    return;
+                };
+                let (at, linked) =
+                    self.nav
+                        .step(&self.project, from, *target, *speed, self.dt as f32);
+                let three = self.project.world.mode == blockloom_core::scene::Mode::ThreeD;
+                let (Some(a), Some(state)) =
+                    (self.project.actor_mut(actor), self.motion.get_mut(actor))
+                else {
+                    return;
+                };
+                // A dynamic body walks there under physics, keeping its fall;
+                // anything else, and a link crossing, moves there outright.
+                if !linked && a.physics().body == BodyKind::Dynamic {
+                    for i in if three { [0, 2] } else { [0, 1] } {
+                        *state.walk[i].get_or_insert(0.) += at[i] - from[i];
+                    }
+                } else {
+                    a.components.placement_mut().position = at;
+                    state.glide = None;
                 }
                 return;
             }

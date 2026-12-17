@@ -101,6 +101,15 @@ fn refuses_unsupported_and_private_content() {
     p.active_scene_mut().world.fixed_rate = 30.;
     let out = web_copy(&p, None).unwrap();
     assert_eq!(out["world"]["fixed_rate"], 30.);
+    let out = web_copy(&walker(), None).unwrap();
+    assert_eq!(out["world"]["navigation"]["links"][0]["to"][1], 1.);
+    let mut p = walker();
+    p.active_scene_mut().world.navigation.links[0].cost = -1.;
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("navigation areas and links")
+    );
     let mut p = starter();
     let bubble = &mut p.active_scene_mut().world.speech_bubble;
     bubble.background = "#102030".into();
@@ -126,14 +135,9 @@ fn refuses_unsupported_and_private_content() {
     p.actors[0].strands.push(Strand::with_instructions(
         0,
         0,
-        vec![Instruction::new(InstructionKind::NavigateTo {
-            x: Slot::number(1.),
-            y: Slot::number(1.),
-            z: Slot::number(1.),
-            speed: Slot::number(1.),
-        })],
+        vec![Instruction::new(InstructionKind::CaptureProbes)],
     ));
-    assert!(web_copy(&p, None).unwrap_err().contains("NavigateTo"));
+    assert!(web_copy(&p, None).unwrap_err().contains("CaptureProbes"));
 
     let mut p = starter();
     p.systems = vec![blockloom_core::systems::GameSystem::new(
@@ -224,6 +228,7 @@ fn loom_worker_and_preview() {
         web_copy(&looker(), None).unwrap(),
         web_copy(&shaker(), None).unwrap(),
         web_copy(&stepper(), None).unwrap(),
+        web_copy(&walker(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -719,6 +724,67 @@ fn shaker() -> Project {
             }),
         ],
     ));
+    p
+}
+
+/// A top-down 2D floor with a wall between the walker and where it heads,
+/// so only the navmesh's way round reaches it. Every solid is a trigger, so
+/// physics never pushes the walker off its route.
+fn walker() -> Project {
+    use blockloom_core::scene::BodyKind;
+    let mut p = starter();
+    let mut floor = p.actors[1].clone();
+    let solid = |a: &mut blockloom_core::project::Actor, at: [f32; 3], size: [f32; 2]| {
+        a.components.placement_mut().position = at;
+        let mut look = a.visual().cloned().unwrap();
+        if let Visual::Rect { size: s, .. } = &mut look {
+            *s = size;
+        }
+        a.components.set_visual(look);
+        let mut body = a.physics();
+        body.body = BodyKind::Static;
+        body.trigger = true;
+        a.components.set_physics(body);
+    };
+    solid(&mut floor, [0., 0., 0.], [1000., 1000.]);
+    let mut wall = floor.clone();
+    wall.id = "00000000000000000000000000000005".into();
+    wall.name = "Wall".into();
+    solid(&mut wall, [0., 0., 0.], [40., 400.]);
+    p.actors[1] = floor;
+    p.actors.push(wall);
+    let walker = &mut p.actors[0];
+    walker.name = "Walker".into();
+    walker.components.placement_mut().position = [-300., 0., 0.];
+    let mut body = walker.physics();
+    body.body = BodyKind::Kinematic;
+    walker.components.set_physics(body);
+    walker.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::NavigateTo {
+                    x: Slot::number(300.),
+                    y: Slot::number(0.),
+                    z: Slot::number(0.),
+                    speed: Slot::number(600.),
+                })],
+            }),
+        ],
+    ));
+    p.active_scene_mut()
+        .world
+        .navigation
+        .links
+        .push(blockloom_core::nav::NavLink {
+            from: [400., 400.],
+            to: [410., 1.],
+            bidirectional: false,
+            cost: 1.,
+            layers: 0,
+        });
     p
 }
 

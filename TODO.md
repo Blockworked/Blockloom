@@ -225,6 +225,11 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       body and collider collapse into the web controller's capsule in
       both dimensions, and a 2D game keeps its material library, since
       Loom takes material overrides only in 3D.
+- [x] Run `navigate to` in the browser. The player bakes the same polyanya
+      navmesh from static solids (rebaking when one moves), follows the
+      world's navigation areas and links, and walks a dynamic body under
+      physics or moves anything else, as the desktop does. Brains, and
+      the crowd separation they bring, are still desktop only.
 
 ### End-to-end checks
 

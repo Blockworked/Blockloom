@@ -168,6 +168,29 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Walker") {
+    // The walker heads for x 300 past a wall 400 tall at the origin, so its
+    // route bends round the wall's end before it arrives.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      let frame,
+        wide = 0;
+      for (let i = 0; i < 120; i++) {
+        frame = JSON.parse(vm.step(1 / 60, "[]"));
+        const [x, y] = frame[0].components.find((c) => c.component === "Place").placement.position;
+        wide = Math.max(wide, Math.abs(y));
+        if (Math.abs(x) < 10) assert.ok(Math.abs(y) > 190, "passes the wall at its end: " + x + " " + y);
+      }
+      const [x, y] = frame[0].components.find((c) => c.component === "Place").placement.position;
+      assert.ok(Math.hypot(x - 300, y) < 1, "arrives: " + x + " " + y);
+      assert.ok(wide > 190, "went round the wall: " + wide);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Stepper") {
     // The world steps 30 times a second, so a second of 60 Hz frames runs
     // its forever loop about 30 times, not 60.

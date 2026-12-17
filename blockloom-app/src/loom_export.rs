@@ -124,8 +124,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             "gravity",
             "fixed_rate",
             "speech_bubble",
+            "navigation",
         ] {
             expected[key] = doc["world"][key].clone();
+        }
+        if let Err(reason) = web_navigation(&scene.world.navigation) {
+            errors.push(format!("{name}: {reason}"));
         }
         if let Err(reason) = web_speech_bubble(&scene.world.speech_bubble) {
             errors.push(format!("{name}: {reason}"));
@@ -337,6 +341,28 @@ fn valid_id(id: &str) -> bool {
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.encode_utf16().count() <= 150 && !s.chars().any(char::is_control)
 }
+/// Loom walks `navigate to` over the same navmesh areas and links.
+fn web_navigation(settings: &blockloom_core::nav::NavSettings) -> Result<(), String> {
+    let near = |v: &[f32]| v.iter().all(|n| n.abs() <= 1e6);
+    let cost = |c: f32| (0.0..=1000.).contains(&c);
+    if settings.areas.len() > 256
+        || settings.links.len() > 256
+        || !settings.areas.iter().all(|a| {
+            near(&a.center) && near(&a.size) && a.size.iter().all(|s| *s >= 0.) && cost(a.cost)
+        })
+        || !settings
+            .links
+            .iter()
+            .all(|l| near(&l.from) && near(&l.to) && cost(l.cost))
+    {
+        return Err(
+            "use up to 256 navigation areas and links, within ±1000000, with costs of 0 to 1000"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Loom draws Say bubbles as the desktop does, within the same limits it
 /// clamps to, and has no way to load a custom bubble font yet.
 fn web_speech_bubble(style: &blockloom_core::scene::SpeechBubbleStyle) -> Result<(), String> {
@@ -1493,7 +1519,7 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted NavigateTo PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 /// The `set [look] to` dials the web player follows: the 2D camera's.

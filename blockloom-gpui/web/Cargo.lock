@@ -958,6 +958,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "polyanya",
  "rapier2d",
  "rapier3d",
  "serde",
