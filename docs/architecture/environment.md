@@ -348,6 +348,34 @@ The GPU half is the ignored `embed` tests `a_lake_tints_the_floor_under_it`
 and `a_planar_mirror_reflects_what_stands_over_the_water`; on lavapipe the
 water's pipelines take a few hundred frames to compile.
 
+## Moisture
+
+A `Moisture` component (`blockloom-core/src/material_flow.rs`,
+`MoistureSpec`) makes an actor hold and pass water: cloth, soil, a seed, a
+basin that never runs dry, or a hydrophobic body that passes none. Research
+study 024 picked the model. Every Moisture actor is a node with a capacity,
+a permeability and its moisture; its head is moisture over capacity. Two
+nodes share an edge while their shapes come within `ContactRules::for_mode`
+(4 px in 2D, 0.05 m in 3D; once made, an edge holds out to half again as
+far, so a body resting on the margin does not flicker). Each fixed tick `Flow::step` moves
+`k * dt * min(Ca, Cb) * (ha - hb)` along every edge, `k` the smaller
+permeability, all from the old state, then scales flows so no node goes
+below empty or above full. A basin holds its head at 1 and the refill
+counts as supplied; evaporation counts as lost; `Flow::imbalance` is what
+is left over and stays at rounding. A node with `sprout_at` sprouts after
+its head has stayed at or over it for `sprout_after` seconds. Steady ticks
+allocate nothing.
+
+`blockloom-runtime/src/moisture.rs` builds the graph. Each node's shape is
+its solid colliders, measured with parry's exact distance, or a box the
+size of its look when it has none, so a strip at an angle touches what it
+touches rather than what its bounds reach. Bounds are swept along x first.
+Nodes and edges are ordered by a hash of the actor id, so spawn order does
+not change the result. `wick_2d` and `wick_3d` run in the simulation set
+before the VM, publish `MoistureSense` with `sense::publish_moisture`, and
+forget everything when the run stops. `experiments/024-materials` is the
+study's probe: the puzzle, its controls, a grid baseline and the timings.
+
 ## Particles and VFX
 
 An `Emitter` component (`ParticleSpec`, `blockloom-core/src/material.rs`)

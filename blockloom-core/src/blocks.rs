@@ -305,6 +305,11 @@ pub enum InstructionKind {
     WhenSceneStarts,
     /// Runs when the weather blend lands on the named preset (an empty name
     /// matches any weather arriving).
+    /// Runs when an actor with a Moisture component sprouts, named by id
+    /// or name. Empty is this actor.
+    WhenSprouts {
+        actor: String,
+    },
     WhenWeather {
         weather: String,
     },
@@ -645,6 +650,12 @@ pub enum InstructionKind {
     /// when it has some, every body's otherwise.
     SetWater {
         property: crate::water::WaterProperty,
+        value: Value,
+    },
+    /// An actor's moisture, 0 dry to 1 full, for the rest of the run. Empty
+    /// is this actor.
+    SetMoisture {
+        actor: Value,
         value: Value,
     },
     /// Paints one cell of a tilemap for the rest of the run, at a world
@@ -1686,6 +1697,10 @@ impl BlockKind for InstructionKind {
                 f(weather, InputValueType::Any);
                 f(seconds, InputValueType::Any);
             }
+            K::SetMoisture { actor, value } => {
+                f(actor, InputValueType::Any);
+                f(value, InputValueType::Any);
+            }
             K::SwitchScene { scene, transition } => {
                 f(scene, InputValueType::Any);
                 f(transition, InputValueType::Any);
@@ -1930,6 +1945,7 @@ impl BlockKind for InstructionKind {
             | K::WhenMotor { .. }
             | K::WhenSceneStarts
             | K::WhenWeather { .. }
+            | K::WhenSprouts { .. }
             | K::WhenSceneEnds
             | K::WhenTestRuns { .. }
             | K::WhenPlayerJoins { .. }
@@ -1999,6 +2015,7 @@ impl BlockKind for InstructionKind {
                 | InstructionKind::WhenMotor { .. }
                 | InstructionKind::WhenSceneStarts
                 | InstructionKind::WhenWeather { .. }
+                | InstructionKind::WhenSprouts { .. }
                 | InstructionKind::WhenSceneEnds
                 | InstructionKind::WhenTestRuns { .. }
                 | InstructionKind::WhenPlayerJoins { .. }

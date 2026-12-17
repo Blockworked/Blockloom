@@ -1204,6 +1204,7 @@ fn line_of(act: &Act) -> String {
         Act::SetLetterbox { on } => format!("SetLetterbox {on:?}"),
         Act::FadeScreen { color } => format!("FadeScreen {color}"),
         Act::SetWater { property, value } => format!("SetWater {property} {value:?}"),
+        Act::SetMoisture { target, value } => format!("SetMoisture {target} {value:?}"),
         Act::PaintTile { map, tile, x, y, z } => format!(
             "PaintTile {map} {} {x:?} {y:?} {z:?}",
             (tile.floor() as i32).max(-1)
@@ -1345,6 +1346,8 @@ fn main() {
     // A storm arriving, beside the green flag: a case with a `when weather
     // becomes` strand gets one, and nothing else sees it.
     runner.fire("Weather", "", "Storm", "");
+    // The harness player sprouting, likewise.
+    runner.fire("Sprouted", "a1", "Player", "");
     // A cutscene signal and end, likewise.
     runner.fire("CutsceneSignal", "", "beat", "");
     runner.fire("CutsceneEnded", "", "Opener", "");
@@ -1560,6 +1563,11 @@ fn line_of(effect: &Effect) -> Option<String> {
             property,
             value,
         } => format!("{actor}|SetWater {} {value:?}", property.name()),
+        // The effect carries its target, not the strand that ran it; the
+        // harness always runs as ACTOR. Both halves resolve empty to me.
+        Effect::SetMoisture { actor, value } => {
+            format!("{ACTOR}|SetMoisture {actor} {value:?}")
+        }
         Effect::PaintTile {
             actor,
             map,
@@ -2037,6 +2045,10 @@ fn by_vm_ticks(project: &Project) -> Vec<String> {
     vm.fire(Event::Weather {
         weather: "Storm".to_string(),
     });
+    vm.fire(Event::Sprouted {
+        actor: ACTOR.to_string(),
+        name: "Player".to_string(),
+    });
     // A cutscene signal and end, likewise: a case with a `when cutscene`
     // strand gets them, and nothing else sees them.
     vm.fire(Event::CutsceneSignal {
@@ -2463,6 +2475,14 @@ fn arithmetic_lands_on_the_same_numbers() {
             K::SetWater {
                 property: WaterProperty::Chop,
                 value: Value::text("choppy"),
+            },
+            K::SetMoisture {
+                actor: Value::text(""),
+                value: op("Div", vec![number(1.0), number(4.0)]),
+            },
+            K::SetMoisture {
+                actor: Value::text("  basin "),
+                value: Value::text("wet"),
             },
             K::Move {
                 steps: op("Math", vec![Value::text("Sqrt"), number(2.0)]),
@@ -3333,6 +3353,47 @@ fn when_weather_becomes_starts_only_for_its_weather() {
                 },
                 vec![K::Say {
                     text: Value::text("any weather"),
+                }],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn when_an_actor_sprouts_starts_for_itself_by_id_or_by_name() {
+    assert_same_headed(
+        "sprouts",
+        vec![
+            (
+                K::WhenSprouts {
+                    actor: "".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("me"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "player".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("by name"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "a1".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("by id"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "seed".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("never"),
                 }],
             ),
         ],

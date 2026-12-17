@@ -93,6 +93,8 @@ pub(crate) fn effect_actor(effect: &Effect) -> Option<&String> {
         | Effect::FadeScreen { .. }
         | Effect::SetCloudLayer { .. }
         | Effect::SetWater { .. }
+        // `moisture` applies it on the next fixed tick.
+        | Effect::SetMoisture { .. }
         // The level's, applied by `tiles`.
         | Effect::PaintTile { .. }
         | Effect::SetParallax { .. }

@@ -68,6 +68,7 @@ pub mod lightning;
 pub mod linked;
 pub mod material;
 pub mod material_asset;
+pub mod material_flow;
 pub mod movers;
 pub mod nav;
 pub mod normalmap;

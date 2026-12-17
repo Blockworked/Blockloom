@@ -89,6 +89,8 @@ pub enum FieldId {
     LetterboxBars,
     FadeColor,
     WaterValue,
+    MoistureActor,
+    MoistureValue,
     TileMap,
     TileIndex,
     TileX,
@@ -231,6 +233,7 @@ impl FieldId {
                 | FieldId::SlotColor
                 | FieldId::IkConstraint
                 | FieldId::TileMap
+                | FieldId::MoistureActor
                 | FieldId::ParallaxLayer
                 | FieldId::SceneName
                 | FieldId::SceneTransition
@@ -328,6 +331,8 @@ impl std::fmt::Display for FieldId {
             FieldId::LetterboxBars => write!(f, "LetterboxBars"),
             FieldId::FadeColor => write!(f, "FadeColor"),
             FieldId::WaterValue => write!(f, "WaterValue"),
+            FieldId::MoistureActor => write!(f, "MoistureActor"),
+            FieldId::MoistureValue => write!(f, "MoistureValue"),
             FieldId::TileMap => write!(f, "TileMap"),
             FieldId::TileIndex => write!(f, "TileIndex"),
             FieldId::TileX => write!(f, "TileX"),
@@ -519,6 +524,8 @@ impl FromStr for FieldId {
             "LetterboxBars" => FieldId::LetterboxBars,
             "FadeColor" => FieldId::FadeColor,
             "WaterValue" => FieldId::WaterValue,
+            "MoistureActor" => FieldId::MoistureActor,
+            "MoistureValue" => FieldId::MoistureValue,
             "TileMap" => FieldId::TileMap,
             "TileIndex" => FieldId::TileIndex,
             "TileX" => FieldId::TileX,
@@ -712,6 +719,8 @@ pub fn value_slot_mut(kind: &mut InstructionKind, field: FieldId) -> Option<&mut
         (K::SetLetterbox { on }, F::LetterboxBars) => Some(on),
         (K::FadeScreen { color }, F::FadeColor) => Some(color),
         (K::SetWater { value, .. }, F::WaterValue) => Some(value),
+        (K::SetMoisture { actor, .. }, F::MoistureActor) => Some(actor),
+        (K::SetMoisture { value, .. }, F::MoistureValue) => Some(value),
         (K::PaintTile { map, .. }, F::TileMap) => Some(map),
         (K::PaintTile { tile, .. }, F::TileIndex) => Some(tile),
         (K::PaintTile { x, .. }, F::TileX) => Some(x),
@@ -983,6 +992,8 @@ mod tests {
             FieldId::LetterboxBars,
             FieldId::FadeColor,
             FieldId::WaterValue,
+            FieldId::MoistureActor,
+            FieldId::MoistureValue,
             FieldId::TileMap,
             FieldId::TileIndex,
             FieldId::TileX,

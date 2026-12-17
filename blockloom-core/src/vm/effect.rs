@@ -297,6 +297,11 @@ pub enum Effect {
         property: crate::water::WaterProperty,
         value: f32,
     },
+    /// Sets an actor's moisture, 0 dry to 1 full, by id: `set moisture of`.
+    SetMoisture {
+        actor: String,
+        value: f32,
+    },
     /// Paints one tilemap cell at a world point for the rest of the run
     /// (z only matters in 3D). `map` is as the block spelled it: empty for
     /// `actor` itself if it is a tilemap, else whichever map covers the

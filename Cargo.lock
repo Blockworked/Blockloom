@@ -2981,6 +2981,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-materials-probe"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "glam 0.32.1",
+]
+
+[[package]]
 name = "blockloom-net"
 version = "0.0.1"
 dependencies = [
