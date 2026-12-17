@@ -270,6 +270,8 @@ impl Records {
 
 impl Plugins {
     pub(super) fn load_data(&mut self, state: &Value, cx: &mut Context<Self>) {
+        // Unwritten board edits go into their forms before the forms reload.
+        self.flush_graphs(cx);
         if !matches!(self.page, Page::Data | Page::Panels) {
             return;
         }
@@ -352,6 +354,7 @@ impl Plugins {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_graphs(cx);
         let Some(card) = self.records.cards.get(index) else {
             return;
         };

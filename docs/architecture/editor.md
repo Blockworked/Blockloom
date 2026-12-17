@@ -108,6 +108,20 @@ the pending link and the keyboard cursor. A `CanvasDocument` owns the graph,
 validation and undo; `GraphDocument` edits a plugin `GraphDef` with its layout
 saved beside it. Its tests check culling and hits against brute force on 4,096
 cards and keep a single edit under one 60 Hz frame in release.
+In GPUI, `graph_canvas.rs` paints its culled `Frame` and passes keys and the
+pointer through; a plugin panel's `graph` item (`plugins/graphs.rs`) puts one
+over a resource field and writes the graph into the resource form once edits
+settle, so serializing a 4,096-card graph never lands in the edit's frame.
+
+The material node board stays as it is for now. Material graphs are capped at
+128 nodes, and its layout of a generated 4,096-node graph takes a few
+milliseconds, so scale gives no reason to move it. What it lacks is zoom, drag
+links and undo (`scene_tools/graph.rs` tests pin today's behaviour as the
+control). Moving it means a `CanvasDocument` over `ShaderGraph` whose card ids
+stay stable while removal reindexes nodes, with byte-identical WESL; that
+adapter is the next step when material adopts the canvas, not keyboard or zoom
+fixes to the old board. The world generation board (`node_canvas.rs` on its
+branch) should become a read-only adapter onto this canvas once both merge.
 
 ### Multiplayer blocks
 

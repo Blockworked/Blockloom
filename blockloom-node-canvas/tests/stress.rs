@@ -171,6 +171,7 @@ fn four_thousand_cards_cull_hit_and_edit_inside_a_frame() {
     // Single edits through the canvas, each followed to a fresh view.
     canvas.viewport.zoom = 1.;
     let mut edits = Vec::new();
+    let mut saves = Vec::new();
     let mut edit_bytes = 0;
     for k in 0..12 {
         let target = format!("k{}", 2000 + k);
@@ -217,6 +218,10 @@ fn four_thousand_cards_cull_hit_and_edit_inside_a_frame() {
             let t = Instant::now();
             canvas.apply(&mut doc, edit, after).unwrap();
             edits.push(t.elapsed());
+            // A plugin graph panel then writes the graph into its resource.
+            let saved = doc.to_json();
+            saves.push(t.elapsed());
+            assert!(saved["nodes"].is_array());
             edit_bytes = edit_bytes.max(ALLOCATED.load(Ordering::Relaxed) - bytes);
         }
         for (id, place) in others {
@@ -230,10 +235,11 @@ fn four_thousand_cards_cull_hit_and_edit_inside_a_frame() {
 
     let frame = p95(frames);
     let edit = p95(edits);
+    let save = p95(saves);
     println!(
         "{N} cards, {links} links: load {loaded:?}, place and build {laid_out:?}, \
          retained {} KiB; frame p95 {frame:?} (most {} KiB allocated); \
-         edit p95 {edit:?} (most {} KiB allocated)",
+         edit p95 {edit:?} (most {} KiB allocated); edit then save p95 {save:?} (the panel saves once edits settle)",
         retained / 1024,
         frame_bytes / 1024,
         edit_bytes / 1024
@@ -242,6 +248,7 @@ fn four_thousand_cards_cull_hit_and_edit_inside_a_frame() {
     // 16.7 ms budget is for release builds, printed above.
     assert!(frame < Duration::from_millis(50), "frame {frame:?}");
     assert!(edit < Duration::from_millis(400), "edit {edit:?}");
+    assert!(save < Duration::from_millis(600), "edit and save {save:?}");
 }
 
 /// The study's 64-card material-size fixture: what the canvas keeps for it.

@@ -148,6 +148,7 @@ impl Plugins {
     }
 
     fn run_panel(&mut self, i: usize, j: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_graphs(cx);
         let Some(draft) = self.panels.drafts.get(&(i, j)) else {
             return;
         };

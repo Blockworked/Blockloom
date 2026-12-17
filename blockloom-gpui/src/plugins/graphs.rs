@@ -3,13 +3,17 @@
 //! resource's form, so Save writes them like any other field.
 use super::{Plugins, rows, text};
 use crate::graph_canvas::{GraphCanvas, GraphEvent};
-use blockloom_node_canvas::{CanvasDocument, GraphDocument, NodeId};
+use blockloom_node_canvas::{CanvasDocument, GraphDocument, GraphView, NodeId};
 use blockloom_plugin_api::generation::NodeSchema;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
+
+/// How long the board waits after an edit before writing the graph into its
+/// resource form, so a run of edits serializes once. Saves flush first.
+const SETTLE: Duration = Duration::from_millis(120);
 
 /// Board height inside a panel.
 const HEIGHT: f32 = 360.;
@@ -25,6 +29,8 @@ pub(super) struct Graph {
     pub(super) params: Option<Entity<StitchPropertyForm>>,
     /// Where a node picked from the list goes, while the list is open.
     pub(super) adding: Option<(f32, f32)>,
+    /// A pending write of the graph into the resource form.
+    flush: Option<Task<()>>,
     _events: Subscription,
     _params: Option<Subscription>,
 }
@@ -39,9 +45,9 @@ fn schemas(nodes: &Value) -> Result<Vec<NodeSchema>, String> {
         .map_err(|e| format!("This plugin's nodes can't be read: {e}"))
 }
 
-/// A card's values with defaults filled in, as a form reads them.
-fn card_values(doc: &GraphDocument, id: &str) -> Option<(Vec<Value>, Value)> {
-    let view = doc.view();
+/// A card's values with defaults filled in, as a form reads them. Reads the
+/// canvas's own view, since rebuilding one costs milliseconds on big graphs.
+fn card_values(view: &GraphView, id: &str) -> Option<(Vec<Value>, Value)> {
     let card = view.card(id)?;
     let fields = card
         .schema
@@ -132,6 +138,7 @@ impl Plugins {
             written: value,
             params: None,
             adding: None,
+            flush: None,
             _events: events,
             _params: None,
         }))
@@ -152,17 +159,14 @@ impl Plugins {
     ) {
         match event {
             GraphEvent::Changed => {
-                let value = source.update(cx, |board, _| board.doc.to_json());
                 let Some(graph) = self.graph_of(&source) else {
                     return;
                 };
-                graph.written = value.clone();
-                let (resource, field) = (graph.resource.clone(), graph.field.clone());
-                if let Some((_, form)) = self.records.resource(&resource) {
-                    form.update(cx, |form, cx| {
-                        form.form.value[&field] = value;
-                        cx.notify();
-                    });
+                if graph.flush.is_none() {
+                    graph.flush = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SETTLE).await;
+                        let _ = this.update(cx, |this, cx| this.flush_graphs(cx));
+                    }));
                 }
                 self.graph_params(&source, cx);
             }
@@ -179,6 +183,31 @@ impl Plugins {
         cx.notify();
     }
 
+    /// Write every board with unwritten edits into its resource form.
+    /// Serializing a big graph takes milliseconds, so edits wait for this.
+    pub(super) fn flush_graphs(&mut self, cx: &mut Context<Self>) {
+        let mut writes = Vec::new();
+        for slot in self.panels.graphs.values_mut() {
+            let Slot::Ready(graph) = slot else {
+                continue;
+            };
+            if graph.flush.take().is_none() {
+                continue;
+            }
+            let value = graph.view.update(cx, |board, _| board.doc.to_json());
+            graph.written = value.clone();
+            writes.push((graph.resource.clone(), graph.field.clone(), value));
+        }
+        for (resource, field, value) in writes {
+            if let Some((_, form)) = self.records.resource(&resource) {
+                form.update(cx, |form, cx| {
+                    form.form.value[&field] = value;
+                    cx.notify();
+                });
+            }
+        }
+    }
+
     /// Show the selected card's values, rebuilding the form only when its
     /// fields or values differ from the card's.
     fn graph_params(
@@ -191,7 +220,7 @@ impl Plugins {
             .canvas
             .selected
             .clone()
-            .and_then(|id| card_values(&board.doc, &id).map(|v| (id, v)));
+            .and_then(|id| card_values(&board.canvas.view, &id).map(|v| (id, v)));
         let width = self.records.width - 28.;
         let picker = self.picker.clone();
         let kit = self.kit.clone();
@@ -222,7 +251,7 @@ impl Plugins {
             });
             let _ = board.update(cx, |board, cx| {
                 board.edit(cx, |canvas, doc| {
-                    let Some((_, before)) = card_values(&*doc, &id) else {
+                    let Some((_, before)) = card_values(&canvas.view, &id) else {
                         return Ok(());
                     };
                     for (name, value) in after.as_object().into_iter().flatten() {
@@ -335,7 +364,7 @@ pub(super) type Graphs = HashMap<(usize, usize), Slot>;
 
 #[cfg(test)]
 mod tests {
-    use super::{GraphDocument, card_values, schemas};
+    use super::{CanvasDocument, GraphDocument, card_values, schemas};
     use serde_json::json;
 
     #[test]
@@ -351,11 +380,12 @@ mod tests {
         }]);
         let graph = json!({"nodes": [{"id": "a", "node": "noise", "params": {"seed": 9}}]});
         let doc = GraphDocument::from_json(schemas(&nodes).unwrap(), &graph).unwrap();
-        let (fields, values) = card_values(&doc, "a").unwrap();
+        let view = doc.view();
+        let (fields, values) = card_values(&view, "a").unwrap();
         assert_eq!(fields.len(), 2);
         assert_eq!(fields[0]["name"], "scale");
         assert_eq!(values, json!({"scale": 4, "seed": 9}));
-        assert!(card_values(&doc, "b").is_none());
+        assert!(card_values(&view, "b").is_none());
     }
 
     #[test]
