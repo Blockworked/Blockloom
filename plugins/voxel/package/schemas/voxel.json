@@ -1305,6 +1305,15 @@
       }
     },
     {
+      "name": "worldgen_catalog",
+      "summary": "List the worldgen node types by family, with their typed ports and params, defaults and bounds.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "worldgen.catalog"
+      }
+    },
+    {
       "name": "outline_worldgen",
       "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
       "args": [

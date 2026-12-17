@@ -564,6 +564,29 @@ copies add (every import is its own copy, nested imports included); and
 `ignored`, the pointers of members that change no cell. When copies pass
 the cap, the refusal names the export being copied.
 
+The outline also answers `checks`: each problem the node catalog finds, as
+`{code, severity, path, message, fix}`. Codes are `unknown_node`, `arity`,
+`missing_input` (an input, parameter, constant or export that isn't
+there), `type_mismatch`, `limit_exceeded`, `unknown_block` and
+`unknown_field`. Errors are what parsing refuses; warnings (a value that is
+clamped, a field that changes no cell, a switch or choice the parser reads
+loosely) still generate. Fields named `note` or starting with `x_` are
+never flagged.
+
+`worldgen_catalog` (op `worldgen.catalog`) lists that catalog: every density
+node, material provider and part (layer, range, entry) with an id like
+`voxel:noise2d`, its ports (`family`, and `arity` one, optional, a count,
+or `variadic_ordered`) and its params (`type`, `default`, `min`, `max`,
+`open_min`, and `strict` when out of range is refused rather than clamped).
+Tests hold the catalog to the parser: it lists exactly the node names
+graphgen matches, each node parses with its defaults, and each strict
+bound parses at the edge and is refused past it.
+
+Graph jobs in the plugin host key their node cache by the plugin and its
+module hash as well as the node's name, version, params, inputs, tile and
+seed, so two plugins with a same-named node, or a reloaded module, never
+read each other's results.
+
 `set_worldgen_value` (op `worldgen.set`) takes a pointer to one number, word
 or switch and a new value (`64`, `true` or `"64"` as JSON; a bare word is a
 word) and answers the new text with its outline. Only that value's bytes

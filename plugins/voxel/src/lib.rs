@@ -19,6 +19,7 @@ mod entities;
 const MAX_BLOCK_LINES: usize = 4096;
 mod fracture;
 mod gpu_mesh;
+mod graph_catalog;
 mod graph_preview;
 mod graph_source;
 mod graphgen;
@@ -3173,6 +3174,7 @@ impl Plugin for Voxel {
                 let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
                 graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
             }
+            "worldgen.catalog" => Ok(graph_catalog::to_json()),
             "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
                 let built;
                 let world = match &self.world {
@@ -3204,6 +3206,10 @@ impl Plugin for Voxel {
                 // A draft may be half done: the outline still answers, with
                 // what stops it from generating.
                 let registry = &world.registry;
+                answer["checks"] = json!(
+                    graph_catalog::check(&text, &|name| registry.state_id(name).is_ok())
+                        .unwrap_or_default()
+                );
                 match graphgen::parse(&text, world.seed, &|name| registry.state_id(name)) {
                     Ok(graph) => {
                         answer["generator"] = json!(format!("{:016x}", graph.generator_id()));

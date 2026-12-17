@@ -236,7 +236,7 @@ pub struct WorldPlugins {
     diagnostics: Arc<Diagnostics>,
     jobs: Arc<Mutex<JobTable>>,
     /// The graph nodes each plugin computes.
-    nodes: BTreeMap<String, Vec<NodeSchema>>,
+    nodes: BTreeMap<String, (String, Vec<NodeSchema>)>,
     graph_runs: BTreeMap<u64, GraphRun>,
     graph_cache: GraphCache,
     /// What the modules were opened with, so a reloaded one gets the same.
@@ -302,7 +302,7 @@ impl WorldPlugins {
                             .capabilities()
                             .contains(&Capability::GpuCompute),
                     );
-                    world.set_nodes(&plugin.id, plugin.nodes.clone());
+                    world.set_nodes(&plugin.id, plugin.runtime.hash(), plugin.nodes.clone());
                     hooks.extend(plugin.hooks.iter().map(|h| (plugin.id.as_str(), h)));
                 }
                 Err(message) => world.error(&plugin.id, format!("could not load: {message}")),
@@ -374,9 +374,11 @@ impl WorldPlugins {
     }
 
     /// Tells the world which graph nodes `plugin`'s module computes.
-    pub fn set_nodes(&mut self, plugin: &str, nodes: Vec<NodeSchema>) {
+    /// `module` is its code hash, so a reload never reads the old cache.
+    pub fn set_nodes(&mut self, plugin: &str, module: &str, nodes: Vec<NodeSchema>) {
         if !nodes.is_empty() {
-            self.nodes.insert(plugin.to_string(), nodes);
+            self.nodes
+                .insert(plugin.to_string(), (format!("{plugin}@{module}"), nodes));
         }
     }
 
@@ -390,13 +392,13 @@ impl WorldPlugins {
         let mut run = match self.graph_runs.remove(&job.id) {
             Some(run) => run,
             None => {
-                let nodes = self
+                let (owner, nodes) = self
                     .nodes
                     .get(&job.plugin)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+                    .map(|(o, n)| (o.as_str(), n.as_slice()))
+                    .unwrap_or(("", &[]));
                 match GraphRun::new(nodes, &job.args) {
-                    Ok(run) => run,
+                    Ok(run) => run.owned_by(owner),
                     Err(e) => return (Vec::new(), Err(e)),
                 }
             }
@@ -669,7 +671,7 @@ impl WorldPlugins {
                             .contains(&Capability::GpuCompute),
                     );
                     self.nodes.remove(id);
-                    self.set_nodes(id, plugin.nodes.clone());
+                    self.set_nodes(id, plugin.runtime.hash(), plugin.nodes.clone());
                     let mut input = records(id);
                     if let Some(object) = input.as_object_mut() {
                         object.insert("plugin".to_string(), json!(id));
@@ -2016,7 +2018,7 @@ mod tests {
         ]))
         .unwrap();
         let mut world = counting_world();
-        world.set_nodes("a", nodes);
+        world.set_nodes("a", "m1", nodes);
         let table = world.job_table();
         let args = json!({
             "graph": {

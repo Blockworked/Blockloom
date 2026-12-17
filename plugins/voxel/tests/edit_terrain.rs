@@ -406,6 +406,32 @@ fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
         .find(|n| n["id"] == import["id"])
         .unwrap();
     assert_eq!(card["inputs"][0]["missing"], "gone");
+    // The catalog's checks name the field and how to fix it.
+    let errors = |o: &Value| {
+        o["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["severity"] == "error")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(errors(&outline).is_empty(), "{:?}", outline["checks"]);
+    let named = errors(&broken);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0]["code"], "missing_input");
+    assert_eq!(
+        named[0]["path"],
+        format!("{}/name", import["id"].as_str().unwrap())
+    );
+    let catalog = call(&editor, "worldgen.catalog", json!({}));
+    assert!(
+        catalog["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == "voxel:noise2d" && n["family"] == "density")
+    );
 
     // Only values are set: a card, or a place with nothing in it, is refused.
     let refuse = |path: &str| {

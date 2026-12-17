@@ -307,43 +307,6 @@ pub fn expose(text: &str, pointer: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-const DENSITY: &[&str] = &[
-    "constant",
-    "x",
-    "y",
-    "z",
-    "base_height",
-    "noise2d",
-    "noise3d",
-    "cell2d",
-    "sum",
-    "multiply",
-    "min",
-    "max",
-    "abs",
-    "pow",
-    "clamp",
-    "normalize",
-    "curve",
-    "select",
-    "less",
-    "greater",
-    "mix",
-    "scale",
-    "offset",
-    "y_override",
-    "warp",
-    "import",
-];
-const MATERIAL: &[&str] = &[
-    "constant",
-    "queue",
-    "solidity",
-    "depth",
-    "range",
-    "horizontal",
-    "weighted",
-];
 const PROP: &[&str] = &["cuboid", "sphere", "tree", "column", "weighted"];
 const POSITIONS: &[&str] = &["grid", "triangular", "list"];
 
@@ -370,6 +333,7 @@ fn density_port(fam: &str, key: &str) -> bool {
 /// positions, or a part of the graph's layout (biome, rule, layer, range).
 fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
     let typed = |list: &[&str]| kind.is_some_and(|k| list.contains(&k));
+    let cataloged = |fam| kind.is_some_and(|k| crate::graph_catalog::find(fam, k).is_some());
     match key {
         "biomes" => return "biome",
         "props" => return "rule",
@@ -396,9 +360,9 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         }
         _ => {}
     }
-    if parent == "exports" || typed(DENSITY) && !typed(MATERIAL) && !typed(PROP) {
+    if parent == "exports" || cataloged("density") && !cataloged("material") && !typed(PROP) {
         "density"
-    } else if typed(MATERIAL) && !typed(PROP) {
+    } else if cataloged("material") && !typed(PROP) {
         "material"
     } else if typed(PROP) {
         "prop"
