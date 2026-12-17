@@ -98,6 +98,10 @@ impl Scripts {
 
     fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_suggestions();
+        // Suggestions come from the Rust API and this project's Rust symbols.
+        if !self.language().is_rust() {
+            return;
+        }
         let cursor = self.selection(window, cx);
         let prefix = model::prefix(&self.source.read(cx).text().unwrap_or_default(), cursor);
         self.prefix = Some(cursor - prefix.len()..cursor);
@@ -373,13 +377,32 @@ impl Scripts {
                     })),
             );
         }
-        if !self.target.running {
-            bar = bar.child(
-                frame::button(kit, "New script", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.intent(Intent::New, cx))),
+        if self.target.running {
+            return bar;
+        }
+        if !self.picking {
+            return bar.child(
+                frame::button(kit, "New script", false).on_click(cx.listener(|this, _, _, cx| {
+                    this.picking = true;
+                    cx.notify();
+                })),
             );
         }
-        bar
+        bar = bar.child(div().text_color(kit.c("textDim")).child("New script in"));
+        for &language in Language::every() {
+            if language.is_prebuilt() {
+                continue;
+            }
+            bar = bar.child(frame::button(kit, language.name(), false).on_click(
+                cx.listener(move |this, _, _, cx| this.intent(Intent::New(language), cx)),
+            ));
+        }
+        bar.child(
+            frame::button(kit, "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                this.picking = false;
+                cx.notify();
+            })),
+        )
     }
 
     fn footer(&self, cx: &Context<Self>) -> Div {
@@ -444,6 +467,13 @@ impl Scripts {
             (Tool::Check, "Check"),
             (Tool::Save, "Save"),
         ] {
+            // Clippy reads Rust only, and Kotlin has no formatter here.
+            let language = self.language();
+            if tool == Tool::Lint && !language.is_rust()
+                || tool == Tool::Format && language == Language::Kotlin
+            {
+                continue;
+            }
             if loaded || tool == Tool::Ide && !self.target.paths.is_empty() {
                 footer = footer.child(
                     frame::button(kit, label, tool == Tool::Save)
@@ -499,7 +529,11 @@ impl Render for Scripts {
             let status = if self.dirty {
                 "Unsaved changes"
             } else {
-                "Ctrl+Space for suggestions"
+                if self.language().is_rust() {
+                    "Ctrl+Space for suggestions"
+                } else {
+                    ""
+                }
             };
             body = body
                 .child(
@@ -509,12 +543,11 @@ impl Render for Scripts {
                         .child(status)
                         .when(!locked, |row| row.child(self.search_buttons(cx)))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_right()
-                                .child(self.toolchain.clone()),
+                            div().flex_1().min_w_0().truncate().text_right().child(
+                                self.guest_toolchain
+                                    .clone()
+                                    .unwrap_or_else(|| self.toolchain.clone()),
+                            ),
                         ),
                 )
                 .when(!locked, |body| body.children(self.search_bar(cx)))
@@ -525,7 +558,7 @@ impl Render for Scripts {
                 if self.target.running {
                     "Stop the game before adding a script."
                 } else {
-                    "Create a Rust script for this actor. Scripts run alongside the actor’s blocks."
+                    "Create a script for this actor in Rust or another language. Scripts run alongside the actor’s blocks."
                 }
             } else {
                 ""

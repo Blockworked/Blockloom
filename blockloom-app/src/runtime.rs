@@ -581,6 +581,22 @@ mod script_status_tests {
             .to_string();
         assert_ne!(first, second);
         assert_eq!(scripts_of(&backend), vec![first.clone(), second.clone()]);
+        // A new file in another language starts from that language's template.
+        let python: String = backend
+            .dispatch("add_script", json!({"actorId": id, "language": "python"}))
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(python.ends_with(".py"), "{python}");
+        backend
+            .dispatch("remove_script", json!({"actorId": id, "path": python}))
+            .unwrap();
+        assert!(
+            backend
+                .dispatch("add_script", json!({"actorId": id, "language": "cobol"}))
+                .is_err()
+        );
         // Shared library code is not runnable.
         assert!(
             backend

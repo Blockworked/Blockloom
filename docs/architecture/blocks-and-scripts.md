@@ -183,14 +183,26 @@ under wasmtime and a core module under wasmi, so nothing about running one
 differs from a prebuilt `.wasm`. `create-script` takes a `language` (its name or
 its extension, Rust by default) and copies that language's
 `blockloom-script-guest/templates/minimal.<ext>`; the kit is
-`BLOCKLOOM_SCRIPT_GUEST`, else `script-guest/` beside the editor, else the
-repo's own folder. A runtime test builds `templates/minimal.c` through
+`BLOCKLOOM_SCRIPT_GUEST`, else `script-guest/` beside the editor (release
+packages copy it there, `scripts/package-release.py`), else the repo's own
+folder. A runtime test builds `templates/minimal.c` through
 `build_guest` and opens it through `ScriptBackend`, holding its effects to the
 WAT fixture's. `every_guest_language_builds_and_runs_its_template` does the same
 for each component language whose toolchain is on the machine (C# also needs
 wasi-sdk at `WASI_SDK_PATH`); the CI `guests` job installs every toolchain at a
 pinned version and sets `BLOCKLOOM_REQUIRE_GUESTS`, so a missing one fails
 instead of skipping.
+
+The script editor treats every language alike. `check_script` builds a guest
+through `build_guest` (rustc only for Rust), and `script_diagnostics` hands a
+guest to `guest_ide::diagnostics_for`, which pins its toolchain's errors to
+their lines: the `file:line:col` form (clang, TinyGo, esbuild), Kotlin's
+`e: file://...`, C#'s `file(line,col)` and a Python traceback, matching the
+script's own name or the copy its `build.sh` makes. `format_script` runs the
+language's formatter (rustfmt, gofmt, clang-format for C/C#/JS/TS, ruff or
+black for Python; Kotlin has none). Lint (clippy) and completion stay Rust
+only. `add-script` takes a `language` like `create-script`, and the GPUI
+script dialog asks which language a new script is in.
 
 ## Game systems
 

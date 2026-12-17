@@ -31,12 +31,12 @@ The backend validates every command and its arguments. A failed command names wh
 
 ## Scripts
 
-Scripts are real Rust files under `assets/scripts`, attached to an actor with a `Script` component. They compile with the machine's Rust toolchain when Play or `run_tests` runs; there is no Cargo for third-party crates, only `std` plus the generated `blockloom` API.
+Scripts are files under `assets/scripts`, attached to an actor with a `Script` component. A script's extension is its language: Rust (`.rs`) compiles with the machine's Rust toolchain when Play or `run_tests` runs, with no Cargo for third-party crates, only `std` plus the generated `blockloom` API. C, Python, TypeScript, JavaScript, Go, C# and Kotlin build to WASM with that language's own toolchain; a missing one is a run log line saying how to get it.
 
-- `create-script actorId=<actor_id>` creates the starter file and attaches it to the actor.
-- `add-script actorId=<actor_id> path=assets/scripts/shared/helper.rs` attaches another script.
+- `create-script actorId=<actor_id> language=python` creates the starter file in a language (Rust when left out) and attaches it to the actor.
+- `add-script actorId=<actor_id> path=assets/scripts/shared/helper.rs` attaches another script; `add-script actorId=<actor_id> language=go` makes a new one in a language.
 - `script_search` and `script_grep` locate files; `script_read` reads one with optional `start_line` / `end_line`.
 - `multi_edit` applies exact string replacements to one file atomically. Read the file first. Each `{old_string, new_string}` must match exactly; set `replace_all: true` to change every occurrence. If you create a new file, set `create: true` and start with an empty `old_string` to set the first content. If one edit fails, nothing is written.
-- `check-script actorId=<actor_id>` compiles through `run_commands` and reports errors in the run log; `get_problems` and `get_console_output` show the result.
+- `check-script actorId=<actor_id>` builds the script the way Play does through `run_commands` and reports errors in the run log; `get_problems` and `get_console_output` show the result.
 
 Do not rewrite a whole script from a guess and do not overwrite changes you have not read. Prefer a small exact edit and one verification step.

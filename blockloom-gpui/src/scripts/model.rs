@@ -39,7 +39,7 @@ fn check_path(root: &Path, relative: &str) -> Result<(), String> {
     let mut item = root.to_path_buf();
     for part in relative.split(['/', '\\']) {
         if part.is_empty() || part == "." || part == ".." || part.contains(':') {
-            return Err("Invalid script path. Choose a Rust file inside assets/scripts.".into());
+            return Err("Invalid script path. Choose a script inside assets/scripts.".into());
         }
         item.push(part);
         match fs::symlink_metadata(&item) {
@@ -67,10 +67,10 @@ pub(super) fn editable(source: &str) -> Result<(), String> {
 pub(crate) fn dispatch(backend: &Backend, name: &str, mut args: Value) -> Result<Value, String> {
     let object = args
         .as_object_mut()
-        .ok_or("Invalid script request. Reopen Rust scripts.")?;
+        .ok_or("Invalid script request. Reopen scripts.")?;
     let folder = object
         .remove("_folder")
-        .ok_or("No project folder. Reopen Rust scripts.")?;
+        .ok_or("No project folder. Reopen scripts.")?;
     let expected = object.remove("_expected");
     let root = Path::new(
         folder
@@ -85,7 +85,7 @@ pub(crate) fn dispatch(backend: &Backend, name: &str, mut args: Value) -> Result
         let actor =
             Target::selected(&state).ok_or("Select an actor before editing its scripts.")?;
         if actor.folder != folder || args["actorId"].as_str().is_some_and(|id| id != actor.id) {
-            return Err("The project or actor changed. Reopen Rust scripts.".into());
+            return Err("The project or actor changed. Reopen scripts.".into());
         }
         if matches!(
             name,
@@ -99,11 +99,11 @@ pub(crate) fn dispatch(backend: &Backend, name: &str, mut args: Value) -> Result
         }
         if let Some(path) = args["path"].as_str() {
             if !actor.paths.iter().any(|p| p == path) {
-                return Err("This script is no longer attached. Reopen Rust scripts.".into());
+                return Err("This script is no longer attached. Reopen scripts.".into());
             }
             if !matches!(name, "remove_script" | "move_script") {
-                if !script::is_script_entry(path) || !path.ends_with(".rs") {
-                    return Err("Choose a Rust script inside assets/scripts.".into());
+                if !script::is_script_entry(path) {
+                    return Err("Choose a script inside assets/scripts.".into());
                 }
                 check_path(root, path)?;
                 let file = script::source_path(root, path);
