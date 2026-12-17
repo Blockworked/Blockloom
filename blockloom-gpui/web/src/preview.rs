@@ -1326,8 +1326,9 @@ impl Preview {
     fn load_interface(&mut self) {
         let files = &self.files;
         let read = |path: &str| -> Result<String, String> {
+            let packed = format!("assets/{}", blockloom_core::ui_layers::packed_id(path));
             let bytes = files
-                .get(path)
+                .get(&packed)
                 .ok_or_else(|| format!("{path} wasn't packed with the game: export it again"))?;
             String::from_utf8(bytes.clone()).map_err(|_| format!("{path} isn't text"))
         };

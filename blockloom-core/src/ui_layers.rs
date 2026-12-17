@@ -59,6 +59,21 @@ pub fn is_screen(path: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(EXTENSION))
 }
 
+/// The Library id a Loom export packs an interface file under. A game
+/// carries no folder paths, so the export names each screen and stylesheet
+/// by its file name alone (blocks open a screen by that name anyway), and
+/// the browser player finds a file by the id of its name, whatever folder a
+/// screen's own stylesheet list still gives.
+pub fn packed_id(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let hash = format!("ui:{name}")
+        .bytes()
+        .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
+            (h ^ u128::from(b)).wrapping_mul(0x1000000000000000000013b)
+        });
+    format!("asset-{hash:032x}")
+}
+
 /// A project file's text by its project path, from a folder.
 fn folder(dir: &Path) -> impl Fn(&str) -> Result<String, String> + '_ {
     move |relative: &str| {

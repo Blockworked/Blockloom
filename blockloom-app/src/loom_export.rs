@@ -1,5 +1,6 @@
 //! A disposable Loom document with bounded, embedded assets.
 mod clouds;
+mod interface;
 mod models;
 mod plugins;
 mod scripts;
@@ -90,6 +91,8 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         Ok(systems) => copy["systems"] = Value::Array(systems),
         Err(reason) => errors.push(reason),
     }
+    interface::rename(&mut copy["settings"]);
+    let packed = interface::Packed::default();
     let mut sound_names = HashMap::new();
     let mut scene_ids = HashSet::new();
     let mut names = HashSet::new();
@@ -116,6 +119,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         {
             errors.push(format!("Invalid scene {name}: rename it to a unique filename of up to 100 characters and save it"));
         }
+        if let Err(reason) =
+            interface::pack(&scene.world, &project.settings, root, &mut images, &packed)
+        {
+            errors.push(format!("{name}: {reason}"));
+        }
+        interface::rename(&mut doc["world"]);
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
         for key in [
@@ -127,6 +136,15 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             "navigation",
         ] {
             expected[key] = doc["world"][key].clone();
+        }
+        // The interface travels as it is; its files are packed below.
+        for key in ["interface", "screens"] {
+            match doc["world"].get(key) {
+                Some(value) => expected[key] = value.clone(),
+                None => {
+                    expected.as_object_mut().map(|world| world.remove(key));
+                }
+            }
         }
         if let Err(reason) = web_navigation(&scene.world.navigation) {
             errors.push(format!("{name}: {reason}"));
@@ -1031,13 +1049,6 @@ fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
     // The browser picks its own render quality and output signal.
     for key in ["quality", "display"] {
         settings[key] = defaults[key].clone();
-    }
-    for key in ["style", "screens"] {
-        if settings.get(key).is_some() {
-            return Err(format!(
-                "Unsupported settings.{key}: Loom cannot show interface themes or screens yet"
-            ));
-        }
     }
     let sound = &settings["sound"];
     if ["master_volume", "music_volume", "sfx_volume"]

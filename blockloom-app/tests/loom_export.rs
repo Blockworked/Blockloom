@@ -2862,10 +2862,11 @@ fn names_settings_and_physics_loom_cannot_use() {
     assert!(web_copy(&loud, None).unwrap_err().contains("sound"));
     let mut themed = tuned();
     themed.settings.style = "assets/ui/main.blockstyle".into();
+    // A theme is a file, so it needs the project folder.
     assert!(
         web_copy(&themed, None)
             .unwrap_err()
-            .contains("settings.style")
+            .contains("Save the project before exporting its screens")
     );
     let mut sticky = tuned();
     if let blockloom_core::physics::material::MaterialBody::Three { material } =
@@ -2889,4 +2890,66 @@ fn names_settings_and_physics_loom_cannot_use() {
             .unwrap_err()
             .contains("Missing physics material")
     );
+}
+
+#[test]
+fn packs_the_screens_and_stylesheets_a_scene_draws() {
+    use blockloom_core::ui_layers::{UiLayer, packed_id, write};
+    use blockloom_core::ui_tree::{UiNode, UiScreen};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("assets/ui")).unwrap();
+    let mut sheet = blockloom_core::ui::UiStyleFile {
+        version: 1,
+        ..Default::default()
+    };
+    sheet.tokens.panel = Some("#112233".into());
+    let style = serde_json::to_string(&sheet).unwrap();
+    fs::write(dir.path().join("assets/ui/game.blockstyle"), &style).unwrap();
+    let pause = UiScreen {
+        nodes: vec![UiNode {
+            name: "pause-panel".into(),
+            ..UiNode::default()
+        }],
+        ..UiScreen::default()
+    };
+    write(dir.path(), "assets/ui/pause.blockui", &pause).unwrap();
+    let mut p = starter();
+    p.settings.style = "assets/ui/game.blockstyle".into();
+    p.active_scene_mut().world.screens.push(UiLayer {
+        open: false,
+        ..UiLayer::new("assets/ui/pause.blockui")
+    });
+    let copy = web_copy(&p, Some(dir.path())).unwrap();
+    // The game names its files without folders; blocks open a screen by
+    // that name.
+    assert_eq!(copy["world"]["screens"][0]["screen"], "pause.blockui");
+    assert_eq!(copy["settings"]["style"], "game.blockstyle");
+    let library = &copy["plugin_resources"][0]["payload"];
+    let sheet = &library[packed_id("assets/ui/game.blockstyle")];
+    assert_eq!(unhex(&sheet["data"]), style.as_bytes());
+    let screen = &library[packed_id("assets/ui/pause.blockui")];
+    assert_eq!(screen["name"], "pause.blockui");
+    let text = String::from_utf8(unhex(&screen["data"])).unwrap();
+    assert!(text.contains("pause-panel"));
+
+    // A screen that is gone is named, as on desktop.
+    let mut gone = p.clone();
+    gone.active_scene_mut()
+        .world
+        .screens
+        .push(UiLayer::new("assets/ui/missing.blockui"));
+    let error = web_copy(&gone, Some(dir.path())).unwrap_err();
+    assert!(error.contains("missing.blockui"), "{error}");
+
+    // Two files with one name would be one file in the game.
+    fs::create_dir_all(dir.path().join("assets/menus")).unwrap();
+    write(dir.path(), "assets/menus/pause.blockui", &pause).unwrap();
+    let mut twice = p.clone();
+    twice
+        .active_scene_mut()
+        .world
+        .screens
+        .push(UiLayer::new("assets/menus/pause.blockui"));
+    let error = web_copy(&twice, Some(dir.path())).unwrap_err();
+    assert!(error.contains("share a file name"), "{error}");
 }
