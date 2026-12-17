@@ -230,7 +230,11 @@ fn reference(door: Door, source: Vec3, ear: Vec3) -> Heard {
             if blocked[n] {
                 continue;
             }
-            let step = if di != 0 && dj != 0 { 1.4142 } else { 1.0 } * CELL;
+            let step = if di != 0 && dj != 0 {
+                std::f32::consts::SQRT_2
+            } else {
+                1.0
+            } * CELL;
             if dk + step < dist[n] {
                 dist[n] = dk + step;
                 prev[n] = k;
@@ -351,6 +355,9 @@ fn poses() -> Vec<(Vec3, Vec3)> {
         .collect()
 }
 
+/// A producer's answer for (source, listener), with the rays it cast.
+type Producer<'a> = dyn Fn(Vec3, Vec3) -> (Heard, u32) + 'a;
+
 #[test]
 fn the_shared_query_passes_the_corner_test() {
     let occ = on();
@@ -391,7 +398,7 @@ fn the_shared_query_passes_the_corner_test() {
     let mut fails = Vec::new();
     for door in [Door::Shut, Door::Half, Door::Open] {
         let truth: Vec<Heard> = poses.iter().map(|&(s, e)| reference(door, s, e)).collect();
-        let producers: [(&str, &dyn Fn(Vec3, Vec3) -> (Heard, u32)); 4] = [
+        let producers: [(&str, &Producer<'_>); 4] = [
             ("analytic", &|s, e| (analytic(s, e), 0)),
             ("native today", &|s, e| (native_today(door, s, e), 0)),
             ("shared query", &|s, e| {

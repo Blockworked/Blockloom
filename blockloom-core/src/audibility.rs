@@ -17,6 +17,9 @@ use crate::scene::PIXELS_PER_METRE;
 use crate::sound::{distance_gain, max_audible_distance};
 use crate::soundscape::Occlusion;
 
+/// The point type the query works in, for callers implementing [`Caster`].
+pub type Point = Vec3;
+
 /// The most rays one query casts, direct line included.
 pub const RAY_BUDGET: u32 = 12;
 
@@ -52,6 +55,8 @@ pub struct Audibility {
     pub direction: [f32; 3],
     /// Length of the loudest route, in world units.
     pub path_length: f32,
+    /// Where a bent route turns: the opening it goes through.
+    pub via: Option<[f32; 3]>,
     pub route: Route,
     /// Rays cast for this answer.
     pub rays: u32,
@@ -67,6 +72,7 @@ impl Audibility {
             muffle: 0.0,
             direction: span.normalize_or_zero().to_array(),
             path_length: length,
+            via: None,
             route: if length >= max_audible_distance(is_3d) {
                 Route::Silent
             } else {
@@ -192,6 +198,7 @@ pub fn hear_within(
         muffle,
         direction: first.normalize_or_zero().to_array(),
         path_length: length,
+        via: Some(via.to_array()),
         route: Route::Bent,
         rays,
     }
@@ -238,7 +245,8 @@ fn find_opening(
         let length = span.length().max(1e-4);
         observer + span * ((length + reach) / length)
     };
-    // 0 clear both ways, 1 blocked by this wall, 2 blocked by something else.
+    // 0 clear both ways, 1 blocked by this wall, 2 stopped near the wall's
+    // end (a gap may hide just before it), 3 stopped well short of the wall.
     let mut test = |offset: f32, rays: &mut u32| -> Option<u8> {
         if *rays >= budget {
             return None;
@@ -253,7 +261,7 @@ fn find_opening(
                 return Some(1);
             }
             if depth <= 0.0 {
-                return Some(2);
+                return Some(if depth > -reach { 2 } else { 3 });
             }
             // Through an opening and into something beyond it: stop short.
             point = observer + (point - observer).normalize() * (hit.distance - 0.05 * unit);
@@ -284,6 +292,7 @@ fn find_opening(
                     break 'slide;
                 }
                 1 => last[side] = offset,
+                3 => open[side] = false,
                 _ => {
                     open[side] = false;
                     // A gap narrower than a step can hide just before the
@@ -297,7 +306,8 @@ fn find_opening(
                                 break 'slide;
                             }
                             1 => on = mid,
-                            _ => off = mid,
+                            2 => off = mid,
+                            _ => break,
                         }
                     }
                 }
@@ -369,17 +379,18 @@ impl Caster for WorldCaster {
     }
 }
 
-/// [`hear`] through the installed query service.
+/// [`hear`] through the installed query service. Positions are arrays so
+/// callers on another `glam` need no conversion.
 pub fn hear_in_world(
-    source: Vec3,
-    observer: Vec3,
+    source: [f32; 3],
+    observer: [f32; 3],
     is_3d: bool,
     occlusion: &Occlusion,
 ) -> Audibility {
     hear(
         &mut WorldCaster::new(is_3d),
-        source,
-        observer,
+        Vec3::from_array(source),
+        Vec3::from_array(observer),
         is_3d,
         occlusion,
     )
@@ -514,6 +525,12 @@ mod tests {
         assert!(louder >= 3.0, "{louder} dB");
         assert!(turned >= 15.0, "{turned} degrees");
         assert!(open.muffle > 0.0 && open.muffle < shut.muffle);
+        // The opening is in the doorway.
+        let via = open.via.unwrap();
+        assert!(
+            (3.0..4.5).contains(&via[0]) && (3.0..4.0).contains(&via[2]),
+            "{via:?}"
+        );
     }
 
     #[test]
