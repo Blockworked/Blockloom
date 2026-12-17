@@ -46,13 +46,13 @@ license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
 # The GPUI renderer and its view model use the standalone GPUI revision.
-blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "10028e0b604268cc73577e654cec546e6d5b6b48" }
-blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "10028e0b604268cc73577e654cec546e6d5b6b48" }
+blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
+blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", features = ["wayland", "x11"] }
 # Keep the backend and both renderers together so Cargo can vendor a single core.
-blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "10028e0b604268cc73577e654cec546e6d5b6b48" }
-blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "10028e0b604268cc73577e654cec546e6d5b6b48" }
+blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
+blockstitch-qml = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
 bevy = "0.20.1"
 # The crates.io bindings for Bevy 0.20, on rapier 0.36.
 bevy_rapier2d = "0.37.0"
@@ -117,7 +117,7 @@ strip = "symbols"
 # Generated from pinned release archives and patches/ by
 # `just prepare-patched-deps`. See patches/README.md for the Mali workarounds.
 [patch.crates-io]
-accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", rev = "10028e0b604268cc73577e654cec546e6d5b6b48" }
+accesskit_atspi_common = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
 # Engine-tier plugins name the facade by version; it is always this tree's.
 blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }

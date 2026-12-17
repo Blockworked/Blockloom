@@ -6,7 +6,7 @@
 //! workload still produces byte-identical projects. Timings and heap:
 //! `cargo test --release -p blockloom-core --test history_cost -- --ignored --nocapture`
 
-use blockloom_core::blocks::{ActorGraph, Instruction, InstructionKind};
+use blockloom_core::blocks::{ActorGraph, Body, Instruction, InstructionKind};
 use blockloom_core::change::{self, Change};
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::scene::{Mode, Visual};
@@ -92,7 +92,7 @@ fn leaf(ids: &mut Ids, i: usize) -> Instruction {
 fn repeat(ids: &mut Ids, body: Vec<Instruction>) -> Instruction {
     ids.ins(InstructionKind::Repeat {
         count: Value::number(3.0),
-        body,
+        body: body.into(),
     })
 }
 
@@ -157,7 +157,7 @@ fn leaves(graph: &ActorGraph) -> Vec<(String, InstrPath, &'static str)> {
     fn walk(
         out: &mut Vec<(String, InstrPath, &'static str)>,
         strand: &str,
-        list: &[Instruction],
+        list: &Body,
         prefix: &InstrPath,
     ) {
         for (i, ins) in list.iter().enumerate() {

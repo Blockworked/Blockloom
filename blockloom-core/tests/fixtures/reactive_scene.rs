@@ -1,6 +1,6 @@
 //! The authored reactive project used by both the codegen and player tests.
 
-use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand, VariableDef};
+use blockloom_core::blocks::{Body, Instruction, InstructionKind as K, Strand, VariableDef};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::scene::{BodyKind, Mode, Physics, Visual};
@@ -16,7 +16,7 @@ fn op(name: &str, args: Vec<Value>) -> Value {
     Value::op(Op::from_name(name), args)
 }
 
-fn body(kinds: Vec<K>) -> Vec<Instruction> {
+fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 
@@ -145,7 +145,7 @@ pub fn project() -> Project {
                 std::iter::once(header)
                     .chain(body)
                     .map(Instruction::new)
-                    .collect(),
+                    .collect::<Vec<_>>(),
             )
         })
         .map(std::sync::Arc::new)

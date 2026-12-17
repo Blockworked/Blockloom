@@ -159,7 +159,11 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         args,
     };
     let strand = |x: i32, kinds: Vec<K>| {
-        Strand::with_instructions(x, 0, kinds.into_iter().map(Instruction::new).collect())
+        Strand::with_instructions(
+            x,
+            0,
+            kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+        )
     };
     actor.graph.strands = vec![
         strand(

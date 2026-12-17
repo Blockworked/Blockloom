@@ -4,17 +4,21 @@
 
 use super::presets::PlayerPreset;
 use super::spec::{BodyType, ColliderSpec, RigidbodySpec};
-use crate::blocks::{Instruction, InstructionKind as K, Strand, VariableDef};
+use crate::blocks::{Body, Instruction, InstructionKind as K, Strand, VariableDef};
 use crate::project::{Actor, Project, Scene};
 use crate::scene::{Mode, Visual};
 use crate::ui::UiAnchor;
 use crate::value::{Evaluated, Op, Value};
 
 fn strand(x: i32, kinds: Vec<K>) -> Strand {
-    Strand::with_instructions(x, 0, kinds.into_iter().map(Instruction::new).collect())
+    Strand::with_instructions(
+        x,
+        0,
+        kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+    )
 }
 
-fn body(kinds: Vec<K>) -> Vec<Instruction> {
+fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 

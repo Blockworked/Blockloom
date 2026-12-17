@@ -897,8 +897,10 @@ mod tests {
                         condition: Value::op(Op::from_name("KeyDown"), vec![Value::text("space")]),
                         body: vec![Instruction::new(InstructionKind::Move {
                             steps: Value::number(5.0),
-                        })],
-                    })],
+                        })]
+                        .into(),
+                    })]
+                    .into(),
                 }),
             ],
         )]

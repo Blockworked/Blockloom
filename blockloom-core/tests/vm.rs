@@ -188,7 +188,7 @@ fn a_strand_yields_at_the_dispatch_limit_and_resumes_on_the_next_tick() {
 fn a_repeat_loop_runs_one_iteration_per_frame_and_counts_once() {
     let project = project_with(vec![started(vec![InstructionKind::Repeat {
         count: Value::number(3.0),
-        body: vec![ins(move_by(1.0))],
+        body: vec![ins(move_by(1.0))].into(),
     }])]);
     let mut vm = Harness::started(&project);
     let after_one = vm.run(1);
@@ -204,7 +204,8 @@ fn a_forever_loop_keeps_going_one_step_at_a_time() {
         body: vec![ins(InstructionKind::ChangePosition {
             axis: Axis::X,
             by: Value::number(2.0),
-        })],
+        })]
+        .into(),
     }])]);
     let mut vm = Harness::started(&project);
     let effects = vm.run(4);
@@ -217,7 +218,7 @@ fn escape_loop_leaves_the_loop_and_continue_skips_the_rest_of_the_iteration() {
     let project = project_with(vec![started(vec![
         InstructionKind::Repeat {
             count: Value::number(5.0),
-            body: vec![ins(move_by(1.0)), ins(InstructionKind::EscapeLoop)],
+            body: vec![ins(move_by(1.0)), ins(InstructionKind::EscapeLoop)].into(),
         },
         say("done"),
     ])]);
@@ -833,7 +834,7 @@ fn a_wait_inside_a_reporter_suspends_its_caller() {
 fn stop_all_ends_every_script_including_the_one_that_asked() {
     let project = project_with(vec![
         started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }]),
         started(vec![
             InstructionKind::Wait {
@@ -1248,7 +1249,7 @@ fn a_clone_answers_to_its_templates_name_so_broadcasts_reach_it() {
 fn deleting_an_actor_stops_its_scripts_and_leaves_everyone_elses_alone() {
     let project = project_with_two(
         vec![started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }])],
         vec![started(vec![
             InstructionKind::Wait {
@@ -1472,7 +1473,7 @@ fn a_click_on_an_element_starts_the_strand_that_names_it_and_no_other() {
 fn pausing_freezes_a_world_strand_but_not_one_the_interface_started() {
     let project = project_with(vec![
         started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }]),
         ui_clicked("resume", vec![say("menu is alive")]),
     ]);

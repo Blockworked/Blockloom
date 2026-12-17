@@ -154,7 +154,7 @@ fn sprite(name: &str, x: f32, y: f32, radius: f32, action: K) -> Actor {
         vec![
             Instruction::new(K::WhenStarted),
             Instruction::new(K::Forever {
-                body: vec![Instruction::new(action)],
+                body: vec![Instruction::new(action)].into(),
             }),
         ],
     ));
@@ -182,7 +182,8 @@ pub fn stage(project: &Project, proposal: &serde_json::Value) -> Result<Project,
                 name: a.counter.into(),
                 value: Value::number(a.points.into()),
             }),
-        ],
+        ]
+        .into(),
     };
     let mut coin = sprite(a.name, a.x.into(), a.y.into(), 15.0, pickup);
     coin.variables.push(zero(PICKED));

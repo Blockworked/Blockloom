@@ -52,7 +52,7 @@ fn forever(body: Vec<Instruction>) -> Strand {
         0,
         vec![
             Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Forever { body }),
+            Instruction::new(InstructionKind::Forever { body: body.into() }),
         ],
     )
 }
@@ -130,7 +130,7 @@ fn actor(i: usize, strands: Vec<Strand>) -> Actor {
             size: [10.0, 10.0],
         },
     );
-    actor.graph.strands = strands;
+    actor.graph.strands = strands.into_iter().map(Into::into).collect();
     actor
 }
 
@@ -165,7 +165,8 @@ fn arithmetic() -> Project {
                     body: vec![Instruction::new(InstructionKind::ChangeVariable {
                         name: "hits".to_string(),
                         value: num(1.0),
-                    })],
+                    })]
+                    .into(),
                 }),
             ])],
         );

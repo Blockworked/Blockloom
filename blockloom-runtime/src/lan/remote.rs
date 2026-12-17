@@ -260,8 +260,10 @@ mod tests {
                         ),
                         body: vec![Instruction::new(InstructionKind::Move {
                             steps: Value::number(5.0),
-                        })],
-                    })],
+                        })]
+                        .into(),
+                    })]
+                    .into(),
                 }),
             ],
         )]

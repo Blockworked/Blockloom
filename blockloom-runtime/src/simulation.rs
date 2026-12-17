@@ -358,7 +358,8 @@ mod tests {
                 Instruction::new(InstructionKind::Forever {
                     body: vec![Instruction::new(InstructionKind::Move {
                         steps: Value::number(steps),
-                    })],
+                    })]
+                    .into(),
                 }),
             ],
         )]
@@ -561,7 +562,9 @@ mod tests {
             ),
         });
         std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]).instructions[1] =
-            Instruction::new(InstructionKind::Forever { body: vec![body] });
+            Instruction::new(InstructionKind::Forever {
+                body: vec![body].into(),
+            });
         let mut app = headless_with(project, Mode::TwoD, None);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
         app.init_resource::<Samples>();
@@ -607,7 +610,8 @@ mod tests {
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Move {
                     steps: Value::op(Op::from_name("Timer"), vec![]),
-                })],
+                })]
+                .into(),
             });
         let mut app = headless_with(project, Mode::TwoD, None);
         if paused {
@@ -977,7 +981,7 @@ mod tests {
             ]
             .into_iter()
             .map(Instruction::new)
-            .collect(),
+            .collect::<Vec<_>>(),
         ));
         let id = player.id.clone();
         let mut app = headless_built(project, Mode::ThreeD, native);
@@ -1078,7 +1082,7 @@ mod tests {
             ]
             .into_iter()
             .map(Instruction::new)
-            .collect(),
+            .collect::<Vec<_>>(),
         ));
         let mut app = headless_built(project, mode, None);
         for _ in 0..ticks {

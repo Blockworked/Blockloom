@@ -297,7 +297,7 @@ fn stop_all_applies_only_pre_stop_velocity_in_3d() {
         ]
         .into_iter()
         .map(Instruction::new)
-        .collect(),
+        .collect::<Vec<_>>(),
     ));
     project.actors = vec![actor];
 

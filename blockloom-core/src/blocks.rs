@@ -192,6 +192,8 @@ pub use blockstitch_core::graph::{
 /// One instruction on a canvas: a [`InstructionKind`] plus the stable id
 /// blockstitch tracks it by.
 pub type Instruction = blockstitch_core::graph::Instruction<InstructionKind>;
+/// A list of instructions: a strand or a nested body. Copies share what an edit leaves alone.
+pub type Body = blockstitch_core::graph::Body<InstructionKind>;
 /// One draggable stack of instructions.
 pub type Strand = blockstitch_core::graph::Strand<InstructionKind>;
 /// Everything on one actor's canvas - see [`crate::project::Actor`].
@@ -1237,23 +1239,23 @@ pub enum InstructionKind {
     },
     If {
         condition: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     IfElse {
         condition: Value,
-        then_body: Vec<Instruction>,
-        else_body: Vec<Instruction>,
+        then_body: Body,
+        else_body: Body,
     },
     Repeat {
         count: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     Forever {
-        body: Vec<Instruction>,
+        body: Body,
     },
     While {
         condition: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     /// Stops the nearest enclosing loop. A no-op outside one.
     EscapeLoop,
@@ -1383,7 +1385,7 @@ pub enum InstructionKind {
     BranchCallBlock {
         block_id: String,
         args: Vec<Value>,
-        branches: Vec<Vec<Instruction>>,
+        branches: Vec<Body>,
     },
     /// Inside a custom block's body: runs the body its caller put in the
     /// branch called `name`. Nothing happens for a branch nobody filled.
@@ -2011,7 +2013,7 @@ impl BlockKind for InstructionKind {
         )
     }
 
-    fn body(&self, slot: u8) -> Option<&Vec<Instruction>> {
+    fn body(&self, slot: u8) -> Option<&Body> {
         use InstructionKind as K;
         match (self, slot) {
             (K::If { body, .. }, 0) => Some(body),
@@ -2025,7 +2027,7 @@ impl BlockKind for InstructionKind {
         }
     }
 
-    fn body_mut(&mut self, slot: u8) -> Option<&mut Vec<Instruction>> {
+    fn body_mut(&mut self, slot: u8) -> Option<&mut Body> {
         use InstructionKind as K;
         match (self, slot) {
             (K::If { body, .. }, 0) => Some(body),
@@ -2065,7 +2067,7 @@ impl BlockKind for InstructionKind {
         }
     }
 
-    fn call_branches_mut(&mut self, block_id: &str) -> Option<&mut Vec<Vec<Instruction>>> {
+    fn call_branches_mut(&mut self, block_id: &str) -> Option<&mut Vec<Body>> {
         match self {
             InstructionKind::BranchCallBlock {
                 block_id: id,

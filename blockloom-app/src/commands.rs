@@ -7519,7 +7519,9 @@ mod branch_call_tests {
             0,
             vec![
                 Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever { body: vec![call] }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![call].into(),
+                }),
             ],
         ));
         let nested = |graph: &ActorGraph| match &graph.strands[0].instructions[1].kind {

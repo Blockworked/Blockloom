@@ -35,7 +35,8 @@ mod tests {
             condition: BlockValue::Bool,
             body: vec![Instruction::new(InstructionKind::Move {
                 steps: BlockValue::number(10.0),
-            })],
+            })]
+            .into(),
         })
     }
 

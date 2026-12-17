@@ -217,7 +217,11 @@ mod tests {
             name: name.to_string(),
         }];
         kinds.extend(body);
-        Strand::with_instructions(0, 0, kinds.into_iter().map(Instruction::new).collect())
+        Strand::with_instructions(
+            0,
+            0,
+            kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+        )
     }
 
     fn project() -> Project {
@@ -237,12 +241,13 @@ mod tests {
                     body: vec![Instruction::new(K::ChangeVariable {
                         name: "count".into(),
                         value: Value::number(1.0),
-                    })],
+                    })]
+                    .into(),
                 },
             ]
             .into_iter()
             .map(Instruction::new)
-            .collect(),
+            .collect::<Vec<_>>(),
         ));
         let count_over = |n: f64| {
             Value::op(

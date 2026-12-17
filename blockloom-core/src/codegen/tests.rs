@@ -260,7 +260,8 @@ fn a_repeat_counts_down_in_a_slot_of_its_own() {
         count: Value::number(3.0),
         body: vec![Instruction::new(K::Move {
             steps: Value::number(1.0),
-        })],
+        })]
+        .into(),
     })]);
     let source = compile(&project).expect("a repeat compiles");
 
@@ -279,7 +280,8 @@ fn a_loop_gives_the_frame_back_at_its_back_edge() {
     let project = started(vec![Instruction::new(K::Forever {
         body: vec![Instruction::new(K::Move {
             steps: Value::number(1.0),
-        })],
+        })]
+        .into(),
     })]);
     let source = compile(&project).expect("a forever compiles");
 
@@ -312,7 +314,8 @@ fn an_escape_jumps_past_the_loop_it_is_in_and_a_continue_at_its_back_edge() {
         body: vec![
             Instruction::new(K::EscapeLoop),
             Instruction::new(K::ContinueLoop),
-        ],
+        ]
+        .into(),
     })]);
     let source = compile(&project).expect("escape and continue compile");
 
