@@ -770,6 +770,13 @@ Height fog, volumetric fog and aerial perspective, 3D only.
 | `clouds.threshold` | number | `0.009999999776482582` |  |
 | `clouds.shape_volume` | text |  | Authored shape noise (a volume asset, red = Perlin-Worley), or empty to bake it from the cloud seed. |
 | `clouds.detail_volume` | text |  | Authored erosion noise (RGB = Worley octaves), or empty to bake it. |
+| `clouds.blockiness` | number 0 to 1 | `0.0` | 0-1: how far the shape snaps to a world-space lattice that rides with the clouds. 0 is smooth. |
+| `clouds.step_size` | number 1 to 5000 (m) | `8.0` | Lattice cell size, metres. The same at every quality. |
+| `clouds.edge_softness` | number 0 to 1 | `0.25` | 0-1: how wide each step's edge ramps, as a share of the cell. |
+| `clouds.top_tint` | color | `#FFF9F3` | Sky light tint at the top of the slab. |
+| `clouds.underside_tint` | color | `#D3E1FF` | Sky light tint at the base of the slab. |
+| `clouds.sun_light` | number 0 to 4 | `1.0` | Direct sun on the clouds, as a multiple. |
+| `clouds.reuse` | switch | `false` | **Temporal reuse** March one pixel of each 2x2 a frame and rebuild the rest from history. |
 
 ## cloud_layers
 

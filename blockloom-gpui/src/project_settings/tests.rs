@@ -160,3 +160,29 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     assert_eq!(saved["world"]["fixed_rate"], 90.);
     backend.shutdown();
 }
+
+#[test]
+fn soft_stepped_bank_drafts_only_the_dials_it_changes() {
+    let mut project = json!(Project::starter("Draft", Mode::ThreeD));
+    project["world"]["clouds"]["shape_volume"] = json!("assets/clouds/shape.vol");
+    let mut forms = pages(&project);
+    let page = forms
+        .iter_mut()
+        .find(|p| p.fields.iter().any(|f| f.key == "clouds.blockiness"))
+        .expect("clouds page");
+    assert!(super::model::soft_stepped_bank(page));
+    let draft = |key: &str| {
+        page.fields
+            .iter()
+            .find(|f| f.key == key)
+            .unwrap()
+            .draft
+            .clone()
+    };
+    assert_eq!(draft("clouds.blockiness"), "0.6");
+    assert_eq!(draft("clouds.enabled"), "true");
+    assert_eq!(draft("clouds.underside_tint"), "#8498B4");
+    assert_eq!(draft("clouds.shape_volume"), "assets/clouds/shape.vol");
+    let cmds = commands(page, &project, Path::new(".")).unwrap();
+    assert!(!cmds.is_empty());
+}

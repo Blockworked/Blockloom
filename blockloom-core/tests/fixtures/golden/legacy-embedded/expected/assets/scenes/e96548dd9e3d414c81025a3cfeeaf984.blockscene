@@ -421,7 +421,14 @@
         "shadow_range": 20000.0,
         "threshold": 0.01,
         "shape_volume": "",
-        "detail_volume": ""
+        "detail_volume": "",
+        "blockiness": 0.0,
+        "step_size": 8.0,
+        "edge_softness": 0.25,
+        "top_tint": "#FFF9F3",
+        "underside_tint": "#D3E1FF",
+        "sun_light": 1.0,
+        "reuse": false
       }
     },
     {

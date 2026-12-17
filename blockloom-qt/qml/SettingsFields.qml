@@ -662,6 +662,11 @@ Item {
                     SwitchField { value: !!cloudSection.c.enabled; onToggled: on => root.writeVolumetricClouds({ enabled: on }) } Item { Layout.fillWidth: true } }
                 InspectorRow { label: "Quality"; labelWidth: 110; Layout.fillWidth: true
                     ChoiceField { options: ["Low", "Medium", "High", "Ultra"].map(v => ({ value: v, label: v })); value: cloudSection.c.quality || "High"; onChosen: v => root.writeVolumetricClouds({ quality: v }) } }
+                InspectorRow { label: "Temporal reuse"; labelWidth: 110; Layout.fillWidth: true
+                    SwitchField { value: !!cloudSection.c.reuse; onToggled: on => root.writeVolumetricClouds({ reuse: on }) } Item { Layout.fillWidth: true } }
+                InspectorRow { label: "Style"; labelWidth: 110; Layout.fillWidth: true
+                    // Matches Clouds::soft_stepped_bank in blockloom-core.
+                    StitchButton { text: "Soft stepped bank"; implicitHeight: 28; onClicked: root.writeVolumetricClouds({ enabled: true, coverage: 0.55, density: 1.2, cloud_type: 0.8, bottom: 900, top: 2200, erosion: 0.25, powder: 0.8, bottom_occlusion: 0.55, blockiness: 0.6, step_size: 5, edge_softness: 0.5, top_tint: "#FFF8EC", underside_tint: "#8498B4", sun_light: 1.15 }) } Item { Layout.fillWidth: true } }
                 InspectorRow { label: "Coverage"; labelWidth: 110; Layout.fillWidth: true
                     NumberField { value: cloudSection.c.coverage; fallback: 0.5; onCommitted: n => root.writeVolumetricClouds({ coverage: n }) } }
                 InspectorRow { label: "Density"; labelWidth: 110; Layout.fillWidth: true
@@ -704,6 +709,17 @@ Item {
                     NumberField { value: cloudSection.c.ambient; fallback: 1; onCommitted: n => root.writeVolumetricClouds({ ambient: n }) } }
                 InspectorRow { label: "Belly occlusion"; labelWidth: 110; Layout.fillWidth: true
                     NumberField { value: cloudSection.c.bottom_occlusion; fallback: 0.65; onCommitted: n => root.writeVolumetricClouds({ bottom_occlusion: n }) } }
+                InspectorRow { label: "Blockiness"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { value: cloudSection.c.blockiness; fallback: 0; onCommitted: n => root.writeVolumetricClouds({ blockiness: n }) } }
+                InspectorRow { label: "Step size m"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { value: cloudSection.c.step_size; fallback: 8; onCommitted: n => root.writeVolumetricClouds({ step_size: n }) } }
+                InspectorRow { label: "Edge softness"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { value: cloudSection.c.edge_softness; fallback: 0.25; onCommitted: n => root.writeVolumetricClouds({ edge_softness: n }) } }
+                InspectorRow { label: "Top / underside"; labelWidth: 110; Layout.fillWidth: true
+                    ColorField { value: cloudSection.c.top_tint || "#FFF9F3"; onPicked: c => root.writeVolumetricClouds({ top_tint: c }) }
+                    ColorField { value: cloudSection.c.underside_tint || "#D3E1FF"; onPicked: c => root.writeVolumetricClouds({ underside_tint: c }) } }
+                InspectorRow { label: "Sun light"; labelWidth: 110; Layout.fillWidth: true
+                    NumberField { value: cloudSection.c.sun_light; fallback: 1; onCommitted: n => root.writeVolumetricClouds({ sun_light: n }) } }
                 InspectorRow { label: "Shadow strength"; labelWidth: 110; Layout.fillWidth: true
                     NumberField { value: cloudSection.c.shadow_strength; fallback: 0.7; onCommitted: n => root.writeVolumetricClouds({ shadow_strength: n }) } }
                 InspectorRow { label: "Shadow range m"; labelWidth: 110; Layout.fillWidth: true
@@ -725,7 +741,7 @@ Item {
                     IconButton { iconName: "x"; tip: "Bake from the seed"; enabled: !!cloudSection.c.detail_volume; onClicked: root.writeVolumetricClouds({ detail_volume: "" }) } }
                 InspectorRow { label: ""; labelWidth: 110; Layout.fillWidth: true
                     StitchButton { text: "Bake noise to assets"; enabled: root.activeScene; iconName: "download"; implicitHeight: 30; onClicked: root.invoke("bake_cloud_noise", {}) } Item { Layout.fillWidth: true } }
-                Note { text: "Thickness is top minus bottom, in metres. Clouds ride the Wind section's cloud drift and seed. Quality controls view and light march steps: Low 16/3, Medium 32/5, High 48/6, Ultra 64/8. Noise volumes are image strips of square slices (e.g. 16384x128) or .cube files: shape reads red as its Perlin-Worley base, erosion reads red, green and blue as Worley octaves. Bake noise to assets writes the seed's own noise into assets/clouds to edit or swap." }
+                Note { text: "Thickness is top minus bottom, in metres. Clouds ride the Wind section's cloud drift and seed. Quality controls view and light march steps: Low 16/3, Medium 32/5, High 48/6, Ultra 64/8. Noise volumes are image strips of square slices (e.g. 16384x128) or .cube files: shape reads red as its Perlin-Worley base, erosion reads red, green and blue as Worley octaves. Bake noise to assets writes the seed's own noise into assets/clouds to edit or swap. Blockiness snaps the shape to cells of the step size that drift with the clouds, the same at every quality; edge softness widens the ramp between cells. Top and underside tint the sky light from the slab's top to its base. Temporal reuse marches a quarter of the pixels each frame and rebuilds the rest from the last frames; it falls back to a full march after edits, cuts and jumps." }
             }
             Section {
                 id: layerSection

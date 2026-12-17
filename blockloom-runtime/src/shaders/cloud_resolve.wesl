@@ -18,19 +18,43 @@ fn world(uv:vec2<f32>,d:f32)->vec3<f32>{
     let at=vec2<i32>(pixel.xy);
     let middle=textureLoad(raw_depth,at,0);
     var out:Output; out.color=textureLoad(raw_color,at,0); out.depths=middle;
-    let distance=middle.x*1000.0;
-    // Neighbours that see the same scene depth, for the spread and the blur.
-    var sum=vec4<f32>(0.0); var square=vec4<f32>(0.0); var count=0.0;
+    // Under temporal reuse only one pixel of each 2x2 marched: gather the
+    // nine nearest marched ones (stride 2) instead of the 3x3 around us.
+    let sparse=c.style.w>0.5 && c.previous_camera.w>0.0;
+    let fresh=middle.z>=0.0;
+    var origin=at; var stride=1;
+    if sparse {
+        let phase=u32(c.camera.w)%4u;
+        let mine=vec2<i32>(vec2<u32>((phase^(phase>>1u))&1u,phase&1u));
+        origin=at-((at-mine)&vec2<i32>(1)); stride=2;
+    }
+    // Marched neighbours that see the same scene depth, for the spread and
+    // the blur. Any marched neighbour stands in when none match.
+    var sum=vec4<f32>(0.0); var square=vec4<f32>(0.0); var near=0.0; var count=0.0;
+    var any_sum=vec4<f32>(0.0); var any_square=vec4<f32>(0.0); var any_near=0.0; var any_count=0.0;
     for(var y=-1;y<=1;y++){ for(var x=-1;x<=1;x++){
-        let tap=clamp(at+vec2<i32>(x,y),vec2<i32>(0),size-vec2<i32>(1));
+        let tap=clamp(origin+vec2<i32>(x,y)*stride,vec2<i32>(0),size-vec2<i32>(1));
         let depths=textureLoad(raw_depth,tap,0);
+        if depths.z<0.0 { continue; }
+        let color=textureLoad(raw_color,tap,0);
+        any_sum+=color; any_square+=color*color; any_near+=depths.x; any_count+=1.0;
         if abs(depths.y-middle.y)<=max(0.01,middle.y*0.02) {
-            let color=textureLoad(raw_color,tap,0);
-            sum+=color; square+=color*color; count+=1.0;
+            sum+=color; square+=color*color; near+=depths.x; count+=1.0;
         }
     } }
+    if count<1.0 {
+        if any_count<1.0 { return out; }
+        sum=any_sum; square=any_square; near=any_near; count=any_count;
+    }
     let mean=sum/count;
     let spread=sqrt(max(square/count-mean*mean,vec4<f32>(0.0)));
+    var distance=middle.x*1000.0;
+    if !fresh {
+        // Not marched this frame: start from the neighbours, then history.
+        distance=near/count*1000.0;
+        out.color=mean;
+        out.depths=vec4<f32>(distance/1000.0,middle.y,0.0,0.0);
+    }
     // Far clouds are sparse in samples and slow in detail: let the blur in.
     let current=mix(out.color,mean,smoothstep(15000.0,80000.0,distance));
     out.color=current;
@@ -48,7 +72,9 @@ fn world(uv:vec2<f32>,d:f32)->vec3<f32>{
             if abs(old_d.x-expected)<max(150.0,distance*0.08) && abs(old_d.y-scene)<max(10.0,scene*0.02) {
                 let old=textureSampleLevel(history,linear,old_uv,0.0);
                 let clipped=clamp(old,mean-spread*1.5,mean+spread*1.5);
-                out.color=mix(current,clipped,mix(0.9,0.95,smoothstep(10000.0,60000.0,distance)));
+                // An unmarched pixel keeps only the clipped history.
+                let keep=select(1.0,mix(0.9,0.95,smoothstep(10000.0,60000.0,distance)),fresh);
+                out.color=mix(current,clipped,keep);
             }
         }
     }

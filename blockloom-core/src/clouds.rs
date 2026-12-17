@@ -58,6 +58,28 @@ pub struct Clouds {
     pub shape_volume: String,
     /// Authored erosion noise (RGB = Worley octaves), or empty to bake it.
     pub detail_volume: String,
+    /// 0-1: how far the shape snaps to a world-space lattice that rides
+    /// with the clouds. 0 is smooth.
+    #[schema(min = 0, max = 1, slider)]
+    pub blockiness: f32,
+    /// Lattice cell size, metres. The same at every quality.
+    #[schema(unit = "m", min = 1, max = 5000)]
+    pub step_size: f32,
+    /// 0-1: how wide each step's edge ramps, as a share of the cell.
+    #[schema(min = 0, max = 1, slider)]
+    pub edge_softness: f32,
+    /// Sky light tint at the top of the slab.
+    #[schema(color)]
+    pub top_tint: String,
+    /// Sky light tint at the base of the slab.
+    #[schema(color)]
+    pub underside_tint: String,
+    /// Direct sun on the clouds, as a multiple.
+    #[schema(min = 0, max = 4)]
+    pub sun_light: f32,
+    /// March one pixel of each 2x2 a frame and rebuild the rest from history.
+    #[schema(label = "Temporal reuse")]
+    pub reuse: bool,
 }
 impl Default for Clouds {
     fn default() -> Self {
@@ -94,10 +116,42 @@ impl Default for Clouds {
             threshold: 0.01,
             shape_volume: String::new(),
             detail_volume: String::new(),
+            blockiness: 0.0,
+            step_size: 8.0,
+            edge_softness: 0.25,
+            top_tint: DEFAULT_TOP_TINT.into(),
+            underside_tint: DEFAULT_UNDERSIDE_TINT.into(),
+            sun_light: 1.0,
+            reuse: false,
         }
     }
 }
+/// The sky light tints the march used before they were authored.
+pub const DEFAULT_TOP_TINT: &str = "#FFF9F3";
+pub const DEFAULT_UNDERSIDE_TINT: &str = "#D3E1FF";
 impl Clouds {
+    /// Soft Stepped Bank (study 044): a low, sculpted bank with stepped
+    /// silhouettes, a warm top and a cool underside. A starting point to edit.
+    pub fn soft_stepped_bank() -> Self {
+        Self {
+            enabled: true,
+            coverage: 0.55,
+            density: 1.2,
+            cloud_type: 0.8,
+            bottom: 900.0,
+            top: 2200.0,
+            erosion: 0.25,
+            powder: 0.8,
+            bottom_occlusion: 0.55,
+            blockiness: 0.6,
+            step_size: 5.0,
+            edge_softness: 0.5,
+            top_tint: "#FFF8EC".into(),
+            underside_tint: "#8498B4".into(),
+            sun_light: 1.15,
+            ..Self::default()
+        }
+    }
     pub fn normalize(&mut self) {
         fn clamp(v: &mut f32, default: f32, lo: f32, hi: f32) {
             *v = if v.is_finite() {
@@ -136,6 +190,10 @@ impl Clouds {
         c!(shadow_strength, 0.0, 1.0);
         c!(shadow_range, 100.0, 100000.0);
         c!(threshold, 0.001, 0.2);
+        c!(blockiness, 0.0, 1.0);
+        c!(step_size, 1.0, 5000.0);
+        c!(edge_softness, 0.0, 1.0);
+        c!(sun_light, 0.0, 4.0);
         for v in &mut self.shear {
             clamp(v, 0.0, -10000.0, 10000.0);
         }
@@ -363,6 +421,29 @@ mod tests {
             serde_json::from_str::<Clouds>(&serde_json::to_string(&c).unwrap()).unwrap(),
             c
         );
+    }
+    #[test]
+    fn style_dials_default_off_and_clamp() {
+        let old: Clouds = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.blockiness, 0.0);
+        assert!(!old.reuse);
+        assert_eq!(old.top_tint, DEFAULT_TOP_TINT);
+        let mut c = Clouds {
+            blockiness: 3.0,
+            step_size: 0.0,
+            edge_softness: f32::NAN,
+            sun_light: -1.0,
+            ..Default::default()
+        };
+        c.normalize();
+        assert_eq!(
+            (c.blockiness, c.step_size, c.edge_softness, c.sun_light),
+            (1.0, 1.0, 0.25, 0.0)
+        );
+        let mut bank = Clouds::soft_stepped_bank();
+        let before = bank.clone();
+        bank.normalize();
+        assert_eq!(bank, before, "the preset is already in range");
     }
     #[test]
     fn quality_budgets() {

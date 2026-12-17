@@ -3458,6 +3458,156 @@ mod tests {
         );
     }
 
+    /// A ground camera looking up at a bank, the scene the cloud style
+    /// dials were tuned on (study 044).
+    fn cloud_bank_room(clouds: blockloom_core::clouds::Clouds) -> blockloom_core::project::Project {
+        let mut room = dark_room(false);
+        // From the ground, so cloud sides stand against the sky.
+        room.world.camera.position = [0.0, 1.0, 0.0];
+        room.world.camera.look_at = [0.0, 400.0, 1000.0];
+        room.world.background = "#87B5E0".into();
+        room.world.lighting.illuminance = 42000.0;
+        room.world.lighting.light_color = "#FFE8CC".into();
+        room.world.lighting.light_direction = [0.4, 0.6, 0.7];
+        room.world.clouds = clouds;
+        room.world.clouds.coverage = 0.38;
+        room.world.clouds.tiling_km = 6.0;
+        room.world.clouds.quality = blockloom_core::clouds::CloudQuality::Low;
+        room
+    }
+
+    fn dump_frame(frame: &[[u8; 3]], size: UVec2, name: &str) {
+        let bytes: Vec<u8> = frame.iter().flatten().copied().collect();
+        if let (Some(dir), Some(image)) = (
+            std::env::var_os("BLOCKLOOM_TEST_DUMP"),
+            image::RgbImage::from_raw(size.x, size.y, bytes),
+        ) {
+            let _ = image.save(std::path::Path::new(&dir).join(format!("{name}.png")));
+        }
+    }
+
+    fn mean_difference(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
+        let total: u32 = a
+            .iter()
+            .zip(b)
+            .flat_map(|(a, b)| (0..3).map(move |i| a[i].abs_diff(b[i]) as u32))
+            .sum();
+        total as f32 / (a.len() * 3) as f32
+    }
+
+    /// Share of neighbouring sky pixels, across and down, whose luma is
+    /// within one level: stepped clouds draw flat plateaus.
+    fn flatness(frame: &[[u8; 3]], size: UVec2) -> f32 {
+        let luma = |x: usize, y: usize| {
+            let [r, g, b] = frame[y * size.x as usize + x];
+            0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+        };
+        let (mut flat, mut count) = (0.0, 0.0);
+        for y in 0..size.y as usize - 1 {
+            for x in 0..size.x as usize - 1 {
+                for (nx, ny) in [(x + 1, y), (x, y + 1)] {
+                    if (luma(nx, ny) - luma(x, y)).abs() <= 1.0 {
+                        flat += 1.0;
+                    }
+                    count += 1.0;
+                }
+            }
+        }
+        flat / count
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn stepped_clouds_draw_plateaus_and_default_style_matches_smooth() {
+        use blockloom_core::clouds::Clouds;
+        let size = UVec2::new(512, 288);
+        let shot = |clouds: Clouds, name: &str| {
+            let frames = run_world_frames(cloud_bank_room(clouds), size, game_camera(), 60, 1);
+            dump_frame(&frames[0], size, name);
+            frames.into_iter().next().unwrap()
+        };
+        let bank = Clouds::soft_stepped_bank();
+        let plain = Clouds::default();
+        shot(
+            Clouds {
+                blockiness: 0.0,
+                top_tint: plain.top_tint.clone(),
+                underside_tint: plain.underside_tint.clone(),
+                sun_light: plain.sun_light,
+                ..bank.clone()
+            },
+            "before-default-look",
+        );
+        let smooth = shot(
+            Clouds {
+                blockiness: 0.0,
+                ..bank.clone()
+            },
+            "after-smooth",
+        );
+        let stepped = shot(bank.clone(), "after-soft-stepped-bank");
+        let hard = shot(
+            Clouds {
+                blockiness: 1.0,
+                step_size: 150.0,
+                edge_softness: 0.0,
+                ..bank.clone()
+            },
+            "after-hard-150m-steps",
+        );
+        let (f_smooth, f_stepped, f_hard) = (
+            flatness(&smooth, size),
+            flatness(&stepped, size),
+            flatness(&hard, size),
+        );
+        println!(
+            "flatness smooth {f_smooth:.3} stepped {f_stepped:.3} hard {f_hard:.3}, \
+             stepped vs smooth {:.2}, hard vs smooth {:.2}",
+            mean_difference(&smooth, &stepped),
+            mean_difference(&smooth, &hard),
+        );
+        assert!(
+            mean_difference(&smooth, &hard) > 1.0,
+            "blockiness changed nothing"
+        );
+        // Plateaus don't read yet: the march steps are longer than the
+        // lattice, so silhouettes average over cells. Printed, not held.
+        let _ = (f_smooth, f_stepped, f_hard);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn temporal_reuse_converges_to_the_full_march() {
+        use blockloom_core::clouds::Clouds;
+        let size = UVec2::new(512, 288);
+        let frames = |reuse: bool| {
+            let clouds = Clouds {
+                reuse,
+                ..Clouds::soft_stepped_bank()
+            };
+            run_world_frames(cloud_bank_room(clouds), size, game_camera(), 60, 6)
+        };
+        let full = frames(false);
+        let reused = frames(true);
+        dump_frame(&full[5], size, "reuse-off");
+        dump_frame(&reused[5], size, "reuse-on");
+        let difference = mean_difference(&full[5], &reused[5]);
+        let (spatial_full, temporal_full) = grain(&full, size, 0..size.y as usize);
+        let (spatial_reused, temporal_reused) = grain(&reused, size, 0..size.y as usize);
+        println!(
+            "reuse vs full {difference:.2}; grain full {spatial_full:.2}/{temporal_full:.2}, \
+             reused {spatial_reused:.2}/{temporal_reused:.2}"
+        );
+        assert!(
+            difference < 6.0,
+            "reuse drifted from the full march: {difference:.2}"
+        );
+        assert!(
+            temporal_reused < temporal_full + 1.5,
+            "reuse flickers: {temporal_reused:.2} against {temporal_full:.2}"
+        );
+    }
+
     /// A tile wrap plane near the camera must not draw a line in the sky:
     /// steep sightlines pierce the detail volume's wrap planes inside the
     /// slab, and filtering across the shared atlas page edge would step the

@@ -27,16 +27,7 @@ pub(super) struct Setting {
 
 impl Setting {
     pub(super) fn new(key: &str, label: &str, kind: Kind, value: &Value) -> Self {
-        let initial = match (&kind, value) {
-            (Kind::Volume, _) => ((value.as_f64().unwrap_or(1.) * 100.).round() as i32).to_string(),
-            (Kind::Vector, Value::Array(nums)) => {
-                nums.iter().map(number).collect::<Vec<_>>().join(", ")
-            }
-            (_, Value::String(s)) => s.clone(),
-            (_, Value::Null) => String::new(),
-            (_, Value::Number(_)) => number(value),
-            _ => value.to_string(),
-        };
+        let initial = shown(&kind, value);
         Self {
             key: key.into(),
             label: label.into(),
@@ -103,6 +94,42 @@ impl Setting {
             _ => json!(text),
         })
     }
+}
+
+fn shown(kind: &Kind, value: &Value) -> String {
+    match (kind, value) {
+        (Kind::Volume, _) => ((value.as_f64().unwrap_or(1.) * 100.).round() as i32).to_string(),
+        (Kind::Vector, Value::Array(nums)) => {
+            nums.iter().map(number).collect::<Vec<_>>().join(", ")
+        }
+        (_, Value::String(s)) => s.clone(),
+        (_, Value::Null) => String::new(),
+        (_, Value::Number(_)) => number(value),
+        _ => value.to_string(),
+    }
+}
+
+/// Drafts the Soft stepped bank look into the Clouds page: only the dials the
+/// preset changes, so authored noise volumes and the rest stay as they are.
+pub(super) fn soft_stepped_bank(page: &mut Page) -> bool {
+    use blockloom_core::clouds::Clouds;
+    let (Ok(preset), Ok(base)) = (
+        serde_json::to_value(Clouds::soft_stepped_bank()),
+        serde_json::to_value(Clouds::default()),
+    ) else {
+        return false;
+    };
+    let mut changed = false;
+    for item in &mut page.fields {
+        let Some(name) = item.key.strip_prefix("clouds.") else {
+            continue;
+        };
+        if preset[name] != base[name] && !preset[name].is_null() {
+            item.draft = shown(&item.kind, &preset[name]);
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn number(value: &Value) -> String {
