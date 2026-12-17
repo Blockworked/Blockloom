@@ -176,7 +176,7 @@ impl Panels {
         self.drafts
             .values()
             .map(|draft| &draft.view)
-            .chain(self.boards.values().filter_map(|b| b.values()))
+            .chain(self.boards.values().flat_map(|b| b.values()))
     }
 
     /// An unsaved draft on a board of `plugin` other than `own`'s, which a

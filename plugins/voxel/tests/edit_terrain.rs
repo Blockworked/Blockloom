@@ -330,7 +330,7 @@ fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
     assert_eq!(outline["token"], 3);
     assert_eq!(
         outline["edit"],
-        json!({"command": "set_worldgen_value", "file": GRAPH})
+        json!({"command": "set_worldgen_value", "expose": "expose_worldgen_value", "file": GRAPH})
     );
     assert_eq!(outline["problem"], Value::Null);
     let shown = map(&editor, with(json!({})));
@@ -404,4 +404,54 @@ fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
     };
     assert!(refuse("/exports/hills"));
     assert!(refuse("/no/such/value"));
+
+    // Exposing the 6 as a parameter keeps the cells and the generator, and
+    // the parameter's card is wired into where the 6 was.
+    let expose = |text: &str, path: &str, name: &str| {
+        editor.call_json(
+            "worldgen.expose",
+            &with(json!({"text": text, "path": path, "name": name})),
+        )
+    };
+    let exposed = expose(&saved, path, "hill_height").unwrap();
+    assert_eq!(exposed["generator"], outline["generator"]);
+    assert_eq!(exposed["parameters"][0]["name"], "hill_height");
+    assert_eq!(exposed["parameters"][0]["value"], 6);
+    let text = exposed["text"].as_str().unwrap().to_string();
+    assert!(text.contains(r#"{"parameter": "hill_height"}"#));
+    let wired = exposed["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|n| n["inputs"].as_array().unwrap())
+        .any(|i| i["from"] == "/parameters/hill_height");
+    assert!(wired);
+    // Its value is the one number to tune: 12 there is the 12 set by hand.
+    let tuned = set(&text, "/parameters/hill_height/value", "12");
+    assert_eq!(tuned["generator"], taller["generator"]);
+    // A value outside the parameter's range says so and doesn't generate.
+    let ranged = text.replace(
+        r#""hill_height": {"value": 6}"#,
+        r#""hill_height": {"value": 6, "max": 10}"#,
+    );
+    assert_ne!(ranged, text);
+    let high = set(&ranged, "/parameters/hill_height/value", "12");
+    assert_eq!(high["generator"], Value::Null);
+    assert!(high["problem"].as_str().unwrap().contains("outside"));
+    // A name in use, a bad name or something that isn't a number is refused.
+    assert!(expose(&text, "/exports/hills/scale", "hill_height").is_err());
+    assert!(expose(&saved, "/exports/hills/scale", "2wide").is_err());
+    assert!(expose(&saved, "/exports/hills/type", "kind").is_err());
+
+    // A preview seed changes only the preview.
+    let other = map(&editor, with(json!({"seed": "99"})));
+    assert_eq!(other["seed"], 99);
+    assert_ne!(other["generator"], shown["generator"]);
+    let same_seed = map(&editor, with(json!({"seed": ""})));
+    assert_eq!(same_seed["generator"], shown["generator"]);
+    assert!(
+        editor
+            .call_json("worldgen.preview", &with(json!({"seed": "tall"})))
+            .is_err()
+    );
 }

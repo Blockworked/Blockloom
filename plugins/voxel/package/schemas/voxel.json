@@ -1257,6 +1257,14 @@
         {"name": "y0", "type": "int", "default": 0},
         {"name": "y1", "type": "int", "default": 64},
         {"name": "z", "type": "int", "default": 0},
+        {
+          "name": "seed",
+          "type": "text",
+          "default": "",
+          "max_len": 32,
+          "ui": {"label": "Preview seed"},
+          "description": "A seed to preview with instead of the world's. It changes only this preview, never the world or its saves."
+        },
         {"name": "token", "type": "int", "default": 0}
       ],
       "action": {
@@ -1326,6 +1334,45 @@
       "action": {
         "do": "module",
         "op": "worldgen.set"
+      }
+    },
+    {
+      "name": "expose_worldgen_value",
+      "summary": "Turn one number in a .blockgen draft into a named parameter with that number as its value, so it can be tuned without opening the graph. The cells and generator id stay the same.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the number, as the outline names it."
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "",
+          "max_len": 64,
+          "description": "The parameter's name: letters, digits and _, starting with a letter."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.expose"
       }
     },
     {

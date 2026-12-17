@@ -232,13 +232,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   hit-tests; `plugins/board.rs` draws): drag to pan, Ctrl or Cmd and scroll to
   zoom, Zoom in, Zoom out and Fit buttons, and the selected card listed below
   with Go buttons to the cards wired into it. A new answer keeps the view and
-  the selected card by id. An answer may add `edit` (`command`, `file`): the
+  the selected card by id. An answer may add `edit` (`command`, `file`, and optionally `expose`): the
   selected card's values become boxes, and Set values calls that command once
   per changed box with `text` (the draft so far), `file`, `path` and `value`.
   Its answers carry the new `text`, which the board keeps as an unsaved draft
   with Undo, Discard draft and Save draft (`write_text_asset` over `file`),
   and other items of the same plugin get the draft as their empty `text`
-  argument. The voxel plugin's World generation panel uses
+  argument. With `expose`, each number on the selected card has an Expose
+  button that calls that command with `path` and a fresh `name`; an answer's
+  `parameters` (`name`, `path`, `value`, `unit`) are boxes above the card
+  that Set parameters sets the same way. The voxel plugin's World generation panel uses
   these to draw a `.blockgen` preview and its graph.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`

@@ -2762,7 +2762,7 @@ impl Plugin for Voxel {
                 let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
                 graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
             }
-            "worldgen.outline" | "worldgen.set" => {
+            "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
                 let built;
                 let world = match &self.world {
                     Some(world) => world,
@@ -2783,6 +2783,11 @@ impl Plugin for Voxel {
                         .unwrap_or_else(|_| Value::String(spelled.to_string()));
                     text = graph_source::set(&text, path, &value).map_err(Error::bad_argument)?;
                 }
+                if op == "worldgen.expose" {
+                    let path = args["path"].as_str().unwrap_or("");
+                    let name = args["name"].as_str().unwrap_or("");
+                    text = graph_source::expose(&text, path, name).map_err(Error::bad_argument)?;
+                }
                 let source = graph_source::read(&text).map_err(Error::bad_argument)?;
                 let mut answer = graph_source::outline(&source);
                 // A draft may be half done: the outline still answers, with
@@ -2798,7 +2803,7 @@ impl Plugin for Voxel {
                         answer["problem"] = json!(problem);
                     }
                 }
-                if op == "worldgen.set" {
+                if op != "worldgen.outline" {
                     answer["text"] = json!(text);
                 }
                 // How the editor sets a value on a card, and where it saves.
@@ -2806,7 +2811,8 @@ impl Plugin for Voxel {
                     .as_str()
                     .filter(|f| !f.is_empty())
                     .unwrap_or(&world.settings.worldgen_file);
-                answer["edit"] = json!({"command": "set_worldgen_value", "file": file});
+                answer["edit"] = json!({"command": "set_worldgen_value",
+                    "expose": "expose_worldgen_value", "file": file});
                 answer["token"] = args["token"].clone();
                 Ok(answer)
             }

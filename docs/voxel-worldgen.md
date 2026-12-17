@@ -43,6 +43,11 @@ cells, since a cell depends only on its coordinates, the seed and the graph.
 ## World structure
 
 - `constants`: named numbers (`base_height` and `horizontal` read them).
+- `parameters`: numbers to tune without opening the graph, each
+  `{"value", "min", "max", "unit", "help"}` (all but `value` optional).
+  Anywhere a number goes, `{"parameter": "name"}` reads its value. A value
+  outside its own range, or a reference to a parameter that isn't listed,
+  stops the graph with a message naming it.
 - `exports`: named density trees; `{"type": "import", "name": ...}` copies one in.
 - `biome_map`: a density read at y 0 for each column.
 - `biomes`: each has `min`/`max` over the biome map, a `terrain`, `materials`
@@ -225,6 +230,9 @@ version, the graph's JSON with key order and whitespace ignored, the seed
 and the block each name resolved to. Moving a node's text around changes
 nothing; changing a number, the seed or the block palette changes the id,
 and undo returns the old one.
+Parameters are read in before the id is taken, so turning a number into a
+parameter with the same value keeps the id, and a parameter's unit, range
+and help never change it.
 
 A live view takes a fresh request token for every edit, undo or teleport,
 and installs a reply only if its token and generator id are the newest, so
@@ -255,6 +263,9 @@ column above its western neighbour shows brighter, and the slice in block
 colors with empty cells dark. In the editor no game is running, so the
 preview builds its bounds, seed and blocks from the project's world
 resource, which `plugin_call` passes as `$project`.
+The Preview seed box takes another whole number to preview with. It
+changes only that preview, never the world or its saves; left empty, the
+preview uses the world's seed.
 
 Saves and LAN guests are pinned to the graph by its generator id. A
 checkpoint records the id as `worldgen`, and a world whose graph has another
@@ -298,6 +309,13 @@ text and keeps it as an unsaved draft. Undo steps back through the drafts,
 Discard draft returns to the saved file, and Save draft writes the draft
 over the `.blockgen` file. Preview uses the unsaved draft while there is
 one, so the map and slice show the edit before it is saved.
+
+The board lists the graph's parameters above the selected card, as boxes
+named with their units, and Set parameters sets the ones that changed. Next
+to each number on the selected card, Expose (`expose_worldgen_value`) turns
+it into a parameter named after the card and field, such as `hills_scale`,
+with that number as its value: the number becomes a reference, the entry
+goes after the last parameter written, and the cells stay the same.
 
 ## Compared with Hytale's Worldgen V2
 

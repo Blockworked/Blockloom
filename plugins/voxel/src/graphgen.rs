@@ -19,6 +19,7 @@ mod cubic;
 mod caves;
 use caves::{Carve, Caves};
 
+pub mod parameters;
 // Not called yet: the editor's preview and the grid will ask through it.
 #[cfg_attr(not(test), allow(dead_code))]
 mod preview;
@@ -843,6 +844,7 @@ pub fn parse(
 ) -> Result<Graph, String> {
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
+    let doc = parameters::resolve(doc)?;
     let version = doc["version"].as_u64().unwrap_or(1);
     if !(1..=2).contains(&version) {
         return Err("this worldgen graph is a newer version".into());

@@ -20,14 +20,17 @@ const TALLEST: f32 = 420.;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Edit {
     pub(super) command: String,
+    /// The command that turns a number into a parameter, if the plugin has one.
+    pub(super) expose: Option<String>,
     pub(super) file: String,
 }
 
 /// The selected card's values as a form, and the pointer each field sets.
 struct Values {
-    card: usize,
+    card: Option<usize>,
     view: Entity<StitchPropertyForm>,
-    paths: Vec<(String, String)>,
+    /// Each box's name, the pointer it sets and the text it started with.
+    paths: Vec<(String, String, String)>,
     _edits: Subscription,
 }
 
@@ -47,6 +50,66 @@ pub(super) struct BoardState {
     /// Values still to set, one answer at a time.
     queue: Vec<(String, String)>,
     values: Option<Values>,
+    /// The answer's exposed parameters, and their boxes.
+    parameters: Vec<Value>,
+    knobs: Option<Values>,
+}
+
+/// A parameter's box: its name and unit, pointer and value.
+fn knob(p: &Value) -> (String, String, String) {
+    let name = p["name"].as_str().unwrap_or("");
+    let label = match p["unit"].as_str().filter(|u| !u.is_empty()) {
+        Some(unit) => format!("{name} ({unit})"),
+        None => name.to_string(),
+    };
+    let path = p["path"].as_str().unwrap_or("").to_string();
+    (label, path, spelled(&p["value"]))
+}
+
+/// The numbers on `card` that could become parameters: label and pointer.
+fn exposable(card: &node_canvas::Card) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for field in &card.fields {
+        if !field.path.is_empty() {
+            boxes(&field.name, &field.path, &field.value, &mut found);
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, path, text)| !path.starts_with("/parameters/") && text.parse::<f64>().is_ok())
+        .map(|(label, path, _)| (label, path))
+        .collect()
+}
+
+/// A parameter name from a card's title and a field, such as `hills_scale`
+/// or `multiply_inputs_1`, unlike any in `taken`.
+fn parameter_name(title: &str, field: &str, taken: &[&str]) -> String {
+    let mut base: String = format!("{title}_{field}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    base = base
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    if !base.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        base = format!("p_{base}");
+    }
+    base.truncate(56);
+    let mut name = base.clone();
+    let mut n = 2;
+    while taken.contains(&name.as_str()) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+    name
 }
 
 /// How a value reads in a text box: a word as itself unless it would read
@@ -67,6 +130,10 @@ impl BoardState {
             .filter(|c| !c.is_empty() && !c.contains('/'))
             .map(|command| Edit {
                 command: command.to_string(),
+                expose: answer["edit"]["expose"]
+                    .as_str()
+                    .filter(|c| !c.is_empty() && !c.contains('/'))
+                    .map(str::to_string),
                 file: answer["edit"]["file"].as_str().unwrap_or("").to_string(),
             });
         Self {
@@ -79,6 +146,8 @@ impl BoardState {
             history: Vec::new(),
             queue: Vec::new(),
             values: None,
+            parameters: answer["parameters"].as_array().cloned().unwrap_or_default(),
+            knobs: None,
         }
     }
 
@@ -109,8 +178,21 @@ impl BoardState {
         }
     }
 
-    pub(super) fn values(&self) -> Option<&Entity<StitchPropertyForm>> {
-        self.values.as_ref().map(|v| &v.view)
+    pub(super) fn values(&self) -> impl Iterator<Item = &Entity<StitchPropertyForm>> {
+        self.values.iter().chain(&self.knobs).map(|v| &v.view)
+    }
+
+    /// The call that makes the number at `path` a parameter called `name`.
+    fn expose_call(&self, path: &str, name: &str) -> Option<Call> {
+        let edit = self.edit.as_ref()?;
+        let (panel, index) = &self.origin;
+        Some(Call::edit(
+            panel,
+            *index,
+            edit.expose.as_deref()?,
+            json!({"text": self.draft.clone().unwrap_or_default(), "file": edit.file,
+                "path": path, "name": name}),
+        ))
     }
 
     /// The call that sets `path` to `value` on the current draft.
@@ -389,6 +471,26 @@ impl Plugins {
                     .child(zoom_button("Zoom out", Some(0.8)))
                     .child(zoom_button("Fit", None)),
             );
+        // The graph's parameters: the numbers to tune without opening it.
+        if let Some(knobs) = &state.knobs {
+            let set = key.clone();
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .child(heading("Parameters"))
+                    .child(knobs.view.clone())
+                    .child(div().flex().child(
+                        frame::button(kit, "Set parameters", true).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.set_values(set.clone(), true, window, cx)
+                            },
+                        )),
+                    )),
+            );
+        }
         // The selected card, as a list that names where each input comes from.
         if let Some(i) = board.selected {
             let card = &board.cards[i];
@@ -423,14 +525,34 @@ impl Plugins {
                 }
                 list = list.child(entry);
             }
-            match state.values.as_ref().filter(|v| v.card == i) {
+            match state.values.as_ref().filter(|v| v.card == Some(i)) {
                 Some(values) => {
                     let set = key.clone();
                     list = list.child(values.view.clone()).child(div().flex().child(
                         frame::button(kit, "Set values", true).on_click(cx.listener(
-                            move |this, _, window, cx| this.set_values(set.clone(), window, cx),
+                            move |this, _, window, cx| {
+                                this.set_values(set.clone(), false, window, cx)
+                            },
                         )),
                     ));
+                    // Numbers that could become parameters.
+                    if state.edit.as_ref().is_some_and(|e| e.expose.is_some()) {
+                        for (label, path) in exposable(card) {
+                            let (key, at, name) = (key.clone(), path.clone(), label.clone());
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().child(label))
+                                    .child(frame::button(kit, "Expose", false).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.expose(&key, &at, &name, cx)
+                                        }),
+                                    )),
+                            );
+                        }
+                    }
                 }
                 None => {
                     for field in &card.fields {
@@ -511,6 +633,7 @@ impl Plugins {
         let send = next.and_then(|(path, v)| state.set_call(&path, &v));
         self.panels.boards.insert(key.clone(), state);
         self.show_values(&key, cx);
+        self.show_knobs(&key, cx);
         if let Some(call) = send {
             self.send(Request::Panel(call), cx);
         }
@@ -546,24 +669,49 @@ impl Plugins {
     /// Build the selected card's value boxes, when its plugin says how to
     /// set them.
     fn show_values(&mut self, key: &str, cx: &mut Context<Self>) {
-        let width = self.records.width - 28.;
-        let (picker, kit) = (self.picker.clone(), self.kit.clone());
-        let Some(state) = self.panels.boards.get_mut(key) else {
+        let Some(state) = self.panels.boards.get(key) else {
             return;
         };
-        state.values = None;
-        let Some(i) = state.board.selected.filter(|_| state.edit.is_some()) else {
-            return;
-        };
+        let card = state.board.selected.filter(|_| state.edit.is_some());
         let mut found = Vec::new();
-        for field in &state.board.cards[i].fields {
+        for field in card.iter().flat_map(|&i| &state.board.cards[i].fields) {
             if !field.path.is_empty() {
                 boxes(&field.name, &field.path, &field.value, &mut found);
             }
         }
-        if found.is_empty() {
-            return;
+        let values = self.value_form(found, card, cx);
+        if let Some(state) = self.panels.boards.get_mut(key) {
+            state.values = values;
         }
+    }
+
+    /// Build the board's parameter boxes from its answer.
+    fn show_knobs(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(state) = self.panels.boards.get(key) else {
+            return;
+        };
+        let found = match state.edit {
+            Some(_) => state.parameters.iter().map(knob).collect(),
+            None => Vec::new(),
+        };
+        let knobs = self.value_form(found, None, cx);
+        if let Some(state) = self.panels.boards.get_mut(key) {
+            state.knobs = knobs;
+        }
+    }
+
+    /// A form of one text box per `(label, pointer, value)`.
+    fn value_form(
+        &mut self,
+        found: Vec<(String, String, String)>,
+        card: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Option<Values> {
+        if found.is_empty() {
+            return None;
+        }
+        let width = self.records.width - 28.;
+        let (picker, kit) = (self.picker.clone(), self.kit.clone());
         let mut fields = Vec::new();
         let mut value = json!({});
         let mut paths = Vec::new();
@@ -573,7 +721,7 @@ impl Plugins {
                 json!({"name": name, "type": "text", "max_len": 4096, "ui": {"label": label}}),
             );
             value[&name] = json!(text);
-            paths.push((name, path));
+            paths.push((name, path, text));
         }
         let view = cx.new(|_| picker::form(&picker, kit, PropertyForm::new(fields, value), width));
         let edits = cx.subscribe(&view, |_, source, event: &PropertyEvent, cx| {
@@ -583,16 +731,23 @@ impl Plugins {
                 cx.notify();
             });
         });
-        state.values = Some(Values {
-            card: i,
+        Some(Values {
+            card,
             view,
             paths,
             _edits: edits,
-        });
+        })
     }
 
-    /// Queue every value that differs from the card's and send the first.
-    fn set_values(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Queue every box of the card's values (or the parameters, with
+    /// `knobs`) that differs from the answer, and send the first.
+    fn set_values(
+        &mut self,
+        key: String,
+        knobs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Flush the active box before reading the values, as for panel runs.
         self.records.focus.focus(window, cx);
         let handle = cx.entity().downgrade();
@@ -604,36 +759,60 @@ impl Plugins {
                 let Some(state) = this.panels.boards.get_mut(&key) else {
                     return;
                 };
-                let Some(values) = &state.values else {
+                let form = if knobs { &state.knobs } else { &state.values };
+                let Some(values) = form else {
                     return;
                 };
                 let now = values.view.read(cx).form.value.clone();
-                let mut before = Vec::new();
-                for field in &state.board.cards[values.card].fields {
-                    boxes(&field.name, &field.path, &field.value, &mut before);
-                }
-                let mut changes = Vec::new();
-                for ((name, path), (_, _, old)) in values.paths.iter().zip(&before) {
-                    let text = now[name].as_str().unwrap_or("").to_string();
-                    if &text != old {
-                        changes.push((path.clone(), text));
-                    }
-                }
+                let changes: Vec<(String, String)> = values
+                    .paths
+                    .iter()
+                    .filter_map(|(name, path, before)| {
+                        let text = now[name].as_str().unwrap_or("").to_string();
+                        (&text != before).then(|| (path.clone(), text))
+                    })
+                    .collect();
                 this.error.clear();
-                if changes.is_empty() {
-                    this.message = "Nothing changed on this card.".into();
+                let Some(((path, value), rest)) = changes.split_first() else {
+                    this.message = "Nothing changed.".into();
                     cx.notify();
                     return;
-                }
+                };
                 this.message.clear();
-                let (path, value) = changes.remove(0);
-                state.queue = changes;
-                if let Some(call) = state.set_call(&path, &value) {
+                state.queue = rest.to_vec();
+                if let Some(call) = state.set_call(path, value) {
                     this.send(Request::Panel(call), cx);
                 }
                 cx.notify();
             });
         });
+    }
+
+    /// Turn the number at `path` into a parameter named after its card and
+    /// field.
+    fn expose(&mut self, key: &str, path: &str, label: &str, cx: &mut Context<Self>) {
+        if !self.pending.is_empty() {
+            return;
+        }
+        let Some(state) = self.panels.boards.get(key) else {
+            return;
+        };
+        let Some(i) = state.board.selected else {
+            return;
+        };
+        let card = &state.board.cards[i];
+        let taken: Vec<&str> = state
+            .parameters
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        let name = parameter_name(&card.title, label, &taken);
+        if let Some(call) = state.expose_call(path, &name) {
+            self.message.clear();
+            self.error.clear();
+            self.send(Request::Panel(call), cx);
+        }
+        cx.notify();
     }
 
     fn undo_draft(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -700,7 +879,7 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{BoardState, Edit, boxes, size, spelled};
+    use super::{BoardState, Edit, boxes, knob, parameter_name, size, spelled};
     use crate::node_canvas::Board;
     use crate::plugins::panels::Call;
     use serde_json::json;
@@ -760,6 +939,7 @@ mod tests {
         // The set call carries the draft and where it saves.
         fresh.edit = Some(Edit {
             command: "set".into(),
+            expose: Some("expose".into()),
             file: "assets/w.blockgen".into(),
         });
         fresh.draft = Some("three".into());
@@ -772,6 +952,30 @@ mod tests {
         );
         assert_eq!(fresh.outline_call(None).command().1["command"], "p/graph");
         assert!(edit.is_edit());
+    }
+
+    #[test]
+    fn exposed_numbers_get_readable_unused_names() {
+        assert_eq!(parameter_name("hills", "scale", &[]), "hills_scale");
+        assert_eq!(
+            parameter_name("multiply", "inputs.1", &[]),
+            "multiply_inputs_1"
+        );
+        assert_eq!(
+            parameter_name("hills", "scale", &["hills_scale", "hills_scale_2"]),
+            "hills_scale_3"
+        );
+        assert_eq!(parameter_name("", "0", &[]), "p_0");
+        assert_eq!(
+            knob(
+                &json!({"name": "width", "unit": "blocks", "path": "/parameters/width/value", "value": 64})
+            ),
+            (
+                "width (blocks)".into(),
+                "/parameters/width/value".into(),
+                "64".into()
+            )
+        );
     }
 
     #[test]

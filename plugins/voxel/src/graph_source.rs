@@ -4,6 +4,7 @@
 //! the file (order, spacing, unknown fields, how a seed is spelled) stays
 //! as the creator wrote it.
 
+use crate::graphgen::parameters;
 use blockloom_plugin_sdk::serde_json::{self, Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -203,6 +204,109 @@ pub fn set(text: &str, pointer: &str, value: &Value) -> Result<String, String> {
     ))
 }
 
+/// A parameter name: letters, digits and `_`, starting with a letter.
+fn parameter_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `text` with the number at `pointer` turned into a reference to a new
+/// parameter `name` whose value is that number, spelled as written. Only
+/// the number's bytes and the new entry change, and the graph generates the
+/// same cells, so its generator id stays the same.
+pub fn expose(text: &str, pointer: &str, name: &str) -> Result<String, String> {
+    if !parameter_name(name) {
+        return Err(format!(
+            "\"{name}\" can't name a parameter: use letters, digits and _, starting with a letter"
+        ));
+    }
+    let source = read(text)?;
+    if pointer == "/parameters" || pointer.starts_with("/parameters/") {
+        return Err("that is already a parameter's own value".into());
+    }
+    let span = source
+        .spans
+        .get(pointer)
+        .filter(|s| s.scalar && source.value.pointer(pointer).is_some_and(Value::is_number))
+        .ok_or_else(|| {
+            format!(
+                "{} is not a number in this graph: pick one to expose",
+                place(pointer)
+            )
+        })?;
+    let number = &text[span.start..span.end];
+    let entry = format!("{}: {{\"value\": {number}}}", Value::from(name));
+    let table = source.value.get("parameters");
+    if table.is_some_and(|t| t.get(name).is_some()) {
+        return Err(format!(
+            "a parameter called {name} already exists: pick another name"
+        ));
+    }
+    // Where the entry goes, and what goes there.
+    let (at, insert) = match (table, source.spans.get("/parameters")) {
+        (Some(Value::Object(members)), Some(table)) => match members
+            .keys()
+            .map(|k| source.spans[&format!("/parameters/{}", token(k))].end)
+            .max()
+        {
+            // After the member written last, whatever order keys sort in.
+            Some(end) => (end, format!(", {entry}")),
+            None => (table.start + 1, entry),
+        },
+        (None, _) => {
+            let root = source.spans[""];
+            if !source.value.is_object() {
+                return Err("a worldgen graph is an object".into());
+            }
+            let open = root.start + 1;
+            let rest = &text[open..root.end - 1];
+            let empty = rest.trim().is_empty();
+            let comma = if empty { "" } else { "," };
+            // Match the indent of the first member when it sits on its own line.
+            let line = rest
+                .strip_prefix('\n')
+                .or_else(|| rest.strip_prefix("\r\n"))
+                .filter(|_| !empty);
+            match line {
+                Some(after) => {
+                    let indent: String = after
+                        .chars()
+                        .take_while(|c| *c == ' ' || *c == '\t')
+                        .collect();
+                    let newline = if rest.starts_with("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    };
+                    (
+                        open,
+                        format!("{newline}{indent}\"parameters\": {{{entry}}}{comma}"),
+                    )
+                }
+                None => (
+                    open,
+                    format!(
+                        "\"parameters\": {{{entry}}}{comma}{}",
+                        if empty { "" } else { " " }
+                    ),
+                ),
+            }
+        }
+        _ => return Err("parameters is an object of named numbers".into()),
+    };
+    let reference = format!("{{\"parameter\": {}}}", Value::from(name));
+    // Splice the later edit first so the earlier offsets hold.
+    let mut out = text.to_string();
+    let mut edits = [(span.start, span.end, reference), (at, at, insert)];
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (start, end, with) in edits {
+        out.replace_range(start..end, &with);
+    }
+    read(&out)?;
+    Ok(out)
+}
+
 const DENSITY: &[&str] = &[
     "constant",
     "x",
@@ -310,6 +414,7 @@ fn plain(v: &Value) -> bool {
 
 struct Outline<'a> {
     exports: Option<&'a Map<String, Value>>,
+    parameters: Option<&'a Map<String, Value>>,
     nodes: Vec<Value>,
 }
 
@@ -336,6 +441,9 @@ impl Outline<'_> {
                     self.literal(&at);
                     inputs.push(json!({"port": key, "from": at}));
                 }
+                Value::Object(_) if parameters::reference(member).is_some() => {
+                    inputs.push(self.parameter(key, member));
+                }
                 Value::Object(o) => {
                     let f = child_family(o.get("type").and_then(Value::as_str));
                     self.card(&at, None, f, o);
@@ -346,6 +454,9 @@ impl Outline<'_> {
                         let at = format!("{at}/{n}");
                         let port = format!("{key}.{n}");
                         match item {
+                            Value::Object(_) if parameters::reference(item).is_some() => {
+                                inputs.push(self.parameter(&port, item));
+                            }
                             Value::Object(o) => {
                                 let f = child_family(o.get("type").and_then(Value::as_str));
                                 self.card(&at, None, f, o);
@@ -384,6 +495,16 @@ impl Outline<'_> {
         self.nodes.push(card);
     }
 
+    /// The input a parameter reference makes: wired from the parameter's card,
+    /// or naming the parameter that is missing.
+    fn parameter(&self, port: &str, member: &Value) -> Value {
+        let name = parameters::reference(member).unwrap_or("");
+        match self.parameters.filter(|p| p.contains_key(name)) {
+            Some(_) => json!({"port": port, "from": format!("/parameters/{}", token(name))}),
+            None => json!({"port": port, "missing": name}),
+        }
+    }
+
     /// A bare number standing in for a density: a constant card whose one
     /// field is the number itself.
     fn literal(&mut self, pointer: &str) {
@@ -406,10 +527,29 @@ pub fn outline(source: &Source) -> Value {
         return json!({"nodes": []});
     };
     let exports = root.get("exports").and_then(Value::as_object);
+    let table = root.get("parameters").and_then(Value::as_object);
     let mut out = Outline {
         exports,
+        parameters: table,
         nodes: Vec::new(),
     };
+    // Each parameter is a card of its own, labeled with its name.
+    let mut listed = Vec::new();
+    for (name, spec) in table.into_iter().flatten() {
+        let at = format!("/parameters/{}", token(name));
+        if let Value::Object(o) = spec {
+            out.card(&at, Some(name), "parameter", o);
+        }
+        listed.push(json!({
+            "name": name,
+            "path": format!("{at}/value"),
+            "value": spec["value"],
+            "min": spec["min"],
+            "max": spec["max"],
+            "unit": spec["unit"].as_str().unwrap_or(""),
+            "help": spec["help"].as_str().unwrap_or(""),
+        }));
+    }
     for (name, tree) in exports.into_iter().flatten() {
         let at = format!("/exports/{}", token(name));
         match tree {
@@ -420,6 +560,7 @@ pub fn outline(source: &Source) -> Value {
     }
     let mut top = root.clone();
     top.remove("exports");
+    top.remove("parameters");
     out.card("", None, "graph", &top);
     // Literal cards carry their number for display.
     for node in &mut out.nodes {
@@ -429,7 +570,7 @@ pub fn outline(source: &Source) -> Value {
                 source.value.pointer(&path).cloned().unwrap_or(Value::Null);
         }
     }
-    json!({"nodes": out.nodes})
+    json!({"nodes": out.nodes, "parameters": listed})
 }
 
 #[cfg(test)]
@@ -587,5 +728,65 @@ mod tests {
             node(&o, "/biomes/0/terrain")["inputs"][0]["missing"],
             "gone"
         );
+    }
+
+    #[test]
+    fn exposing_a_number_adds_a_parameter_and_keeps_the_rest() {
+        let text = "{\n  \"exports\": {\"h\": {\"type\": \"noise2d\", \"scale\": 40.0}},\n  \"biomes\": []\n}";
+        let out = expose(text, "/exports/h/scale", "width").unwrap();
+        assert_eq!(
+            out,
+            "{\n  \"parameters\": {\"width\": {\"value\": 40.0}},\n  \"exports\": {\"h\": {\"type\": \"noise2d\", \"scale\": {\"parameter\": \"width\"}}},\n  \"biomes\": []\n}"
+        );
+        // A second goes after the first, and the outline wires both.
+        let text = r#"{"parameters": {"a": {"value": 1}}, "c": {"type": "sum", "inputs": [2, 3]}}"#;
+        let two = expose(text, "/c/inputs/1", "b").unwrap();
+        assert_eq!(
+            two,
+            r#"{"parameters": {"a": {"value": 1}, "b": {"value": 3}}, "c": {"type": "sum", "inputs": [2, {"parameter": "b"}]}}"#
+        );
+        let o = outline(&read(&two).unwrap());
+        assert_eq!(node(&o, "/parameters/b")["label"], "b");
+        assert_eq!(node(&o, "/parameters/b")["family"], "parameter");
+        assert_eq!(
+            node(&o, "/c")["inputs"][1],
+            json!({"port": "inputs.1", "from": "/parameters/b"})
+        );
+        assert_eq!(o["parameters"][1]["path"], "/parameters/b/value");
+        // The root card doesn't list the parameters as its own values.
+        assert!(
+            node(&o, "")["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["port"] != "parameters")
+        );
+        // The entry goes after the member written last, not the last by name.
+        assert_eq!(
+            expose(
+                r#"{"parameters": {"z": {"value": 1}, "a": {"value": 2}}, "v": 5}"#,
+                "/v",
+                "m"
+            )
+            .unwrap(),
+            r#"{"parameters": {"z": {"value": 1}, "a": {"value": 2}, "m": {"value": 5}}, "v": {"parameter": "m"}}"#
+        );
+        // An empty table takes the entry too.
+        assert_eq!(
+            expose(r#"{"parameters": {}, "v": 5}"#, "/v", "v").unwrap(),
+            r#"{"parameters": {"v": {"value": 5}}, "v": {"parameter": "v"}}"#
+        );
+        // A reference to a missing parameter is named on its card.
+        let o =
+            outline(&read(r#"{"c": {"type": "abs", "input": {"parameter": "gone"}}}"#).unwrap());
+        assert_eq!(
+            node(&o, "/c")["inputs"][0],
+            json!({"port": "input", "missing": "gone"})
+        );
+        // Refusals: a parameter's own value, a word, a name in use, a bad name.
+        assert!(expose(&two, "/parameters/a/value", "z").is_err());
+        assert!(expose(&two, "/c/type", "z").is_err());
+        assert!(expose(&two, "/c/inputs/0", "a").is_err());
+        assert!(expose(&two, "/c/inputs/0", "_x").is_err());
     }
 }

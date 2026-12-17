@@ -61,9 +61,17 @@ fn scale(color: [u8; 3], by: f32) -> [u8; 3] {
 /// generator id and the caller's `token`, so a late answer to an older
 /// draft can be told apart.
 pub fn answer(world: &World, text: &str, args: &Value) -> Result<Value, String> {
+    // A preview seed changes only this answer, never the world.
     let seed = match &args["seed"] {
         Value::Null => world.seed,
-        v => v.as_i64().ok_or("seed must be a whole number")?,
+        Value::String(s) if s.trim().is_empty() => world.seed,
+        Value::String(s) => s
+            .trim()
+            .parse()
+            .map_err(|_| "the preview seed is a whole number, or empty for the world's")?,
+        v => v
+            .as_i64()
+            .ok_or("the preview seed is a whole number, or empty for the world's")?,
     };
     let registry = &world.registry;
     let graph = graphgen::parse(text, seed, &|name| registry.state_id(name))?;
