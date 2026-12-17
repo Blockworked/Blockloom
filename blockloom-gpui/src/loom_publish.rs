@@ -36,6 +36,9 @@ pub struct Release {
     pub id: String,
     pub revision: u64,
     pub state: String,
+    /// The reviewer's reason for a rejection or removal, if they gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// What Loom last said about the linked game. Releases are newest first.
@@ -80,6 +83,14 @@ impl Status {
             .iter()
             .find(|r| r.state != "withdrawn")
             .filter(|r| r.state == "rejected")
+    }
+
+    /// The reviewer's words for the rejection the summary describes.
+    pub fn reason(&self) -> Option<&str> {
+        let shown = self.removed() || self.app() && self.pending().is_none();
+        self.latest_rejected()
+            .filter(|_| shown)
+            .and_then(|r| r.note.as_deref())
     }
 
     pub fn removed(&self) -> bool {
@@ -310,6 +321,7 @@ fn remote_status(api: &impl Api, id: &str) -> Result<Status, String> {
             id: self::id(&r["id"])?.into(),
             revision: r["revision"].as_u64().ok_or(INVALID)?,
             state: state.into(),
+            note: note(&r["review_note"])?,
         });
     }
     releases.sort_by_key(|r| std::cmp::Reverse(r.revision));
@@ -322,6 +334,23 @@ fn remote_status(api: &impl Api, id: &str) -> Result<Status, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
     })
+}
+
+// Loom caps reasons at 500 characters; keep one line of plain text either way.
+fn note(value: &Value) -> Result<Option<String>, String> {
+    let Some(text) = value.as_str() else {
+        return value
+            .is_null()
+            .then_some(None)
+            .ok_or_else(|| INVALID.into());
+    };
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(500)
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok((!text.is_empty()).then_some(text))
 }
 
 // Best effort: a running upload holds the lock and writes its own state.

@@ -539,6 +539,11 @@ impl Launcher {
                 div()
                     .pt_2()
                     .child(summary)
+                    .children(
+                        data["loom"]["reason"]
+                            .as_str()
+                            .map(|reason| format!("Reviewer's note: {reason}")),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))

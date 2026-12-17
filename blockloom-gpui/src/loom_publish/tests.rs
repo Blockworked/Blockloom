@@ -528,3 +528,53 @@ fn loom_copy_rebuilds_the_draft_with_its_media_and_stays_outside_the_folder() {
     assert!(!outside(&root, &root.join("assets/Pond.blockloom")));
     assert!(!outside(&root, &dir.path().join("missing/Pond.blockloom")));
 }
+
+#[test]
+fn reviewer_reasons_show_only_for_the_rejection_the_summary_names() {
+    let noted = |kind: &str, note: Value, rows: &[(&str, u64, &str)]| {
+        let mut reply = row(kind, 3, rows);
+        reply[0]["releases"][0]["review_note"] = note;
+        let api = Fake::default();
+        api.reply(200, reply);
+        remote_status(&api, GAME)
+    };
+    let removed = noted(
+        "game",
+        json!("Uses someone\u{7}else's art.\n  Ask first."),
+        &[(V2, 2, "rejected"), (V1, 1, "rejected")],
+    )
+    .unwrap();
+    assert!(removed.removed());
+    assert_eq!(
+        removed.reason(),
+        Some("Uses someone else's art. Ask first.")
+    );
+    let app = noted(
+        "app",
+        json!("Menu does nothing."),
+        &[(V3, 3, "rejected"), (V1, 1, "approved")],
+    );
+    assert_eq!(app.unwrap().reason(), Some("Menu does nothing."));
+    // A newer review in progress replaces the old verdict.
+    let waiting = noted(
+        "app",
+        json!(null),
+        &[(V3, 3, "pending"), (V2, 2, "rejected")],
+    )
+    .unwrap();
+    assert_eq!(waiting.reason(), None);
+    let long = noted("app", json!("x".repeat(900)), &[(V3, 3, "rejected")]).unwrap();
+    assert_eq!(long.reason().unwrap().len(), 500);
+    assert!(
+        noted("app", json!("   "), &[(V3, 3, "rejected")])
+            .unwrap()
+            .reason()
+            .is_none()
+    );
+    assert!(noted("app", json!(5), &[(V3, 3, "rejected")]).is_err());
+    // Older journals and servers without reasons still read.
+    let status: Status = serde_json::from_value(json!({"draft":GAME,"kind":"game","revision":1,
+        "releases":[{"id":V1,"revision":1,"state":"approved"}],"checked_at":0}))
+    .unwrap();
+    assert_eq!(status.releases[0].note, None);
+}

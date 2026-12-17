@@ -18,7 +18,7 @@ pub(super) enum Screen {
 fn loom_status(path: &Path) -> Value {
     blockloom_gpui::loom_publish::known(path).map_or(
         Value::Null,
-        |s| json!({"summary": s.summary(), "url": s.live().map(|_| s.url())}),
+        |s| json!({"summary": s.summary(), "reason": s.reason(), "url": s.live().map(|_| s.url())}),
     )
 }
 

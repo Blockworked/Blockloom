@@ -695,6 +695,9 @@ impl Render for Form {
                 }
                 if let Some(loom) = self.loom.clone().filter(|_| !self.as_new) {
                     body = body.child(heading("On Loom")).child(loom.summary());
+                    if let Some(reason) = loom.reason() {
+                        body = body.child(format!("Reviewer's note: {reason}"));
+                    }
                     if let Some((_, prompt)) = &self.confirm {
                         body = body.child(prompt.clone()).child(
                             div()
@@ -879,6 +882,7 @@ mod tests {
                     id: format!("release-{revision}"),
                     revision: *revision,
                     state: (*state).into(),
+                    note: None,
                 })
                 .collect(),
             checked_at: 0,
