@@ -54,6 +54,21 @@ impl LightRules {
         self.is_clear(a) == self.is_clear(b) && self.emit.get(&a) == self.emit.get(&b)
     }
 
+    /// The block light a cell gives off: its block's, or the brightest part
+    /// set into it, such as a lamp in a carved wall.
+    fn emits(&self, grid: &Grid, cell: [i32; 3], id: Block) -> Option<u8> {
+        let own = self.emit.get(&id).copied();
+        let Some(contents) = grid.contents(cell) else {
+            return own;
+        };
+        contents
+            .parts
+            .iter()
+            .filter_map(|part| self.emit.get(&part.block).copied())
+            .chain(own)
+            .max()
+    }
+
     fn blocks(&self, grid: &Grid, cell: [i32; 3], id: Block) -> bool {
         !self.is_clear(id) && grid.shape_at(cell) == Shape::Cube
     }
@@ -184,7 +199,7 @@ impl LightField {
                         field.sky[i] = MAX;
                         queue.push_back(i);
                     }
-                    if let Some(&level) = rules.emit.get(&id) {
+                    if let Some(level) = rules.emits(grid, cell, id) {
                         field.block[i] = level;
                     }
                 }
@@ -541,6 +556,29 @@ mod tests {
         let roofed = LightField::compute(&grid, &rules, [492, 100, 492], [16, 16, 16]);
         assert_eq!(roofed.level([500, 110, 500], 1.0), MAX - 1);
         assert_eq!(roofed.level([501, 110, 500], 1.0), MAX);
+    }
+
+    #[test]
+    fn a_lamp_set_into_a_carved_wall_lights_the_room() {
+        let mut grid = Grid::new([32, 32, 32]);
+        for x in 0..32 {
+            for z in 0..32 {
+                grid.set([x, 10, z], 1);
+            }
+        }
+        // A wall cell with a lamp set flush into its face.
+        let face = crate::grid::Mask::block([3, 3, 0], [5, 5, 2]);
+        grid.set([16, 5, 16], 1);
+        grid.carve([16, 5, 16], face, None).unwrap();
+        let lamp = grid.place_part([16, 5, 16], 2, face, None).unwrap();
+        let rules = rules_with_lamp(2);
+        let field = LightField::compute(&grid, &rules, [0, 0, 0], [32, 32, 32]);
+        assert_eq!(field.level([16, 5, 16], 0.0), 14);
+        assert_eq!(field.level([16, 5, 15], 0.0), 13);
+        // Switched off, the wall gives no light.
+        grid.set_part_block([16, 5, 16], lamp, 3, None).unwrap();
+        let field = LightField::compute(&grid, &rules, [0, 0, 0], [32, 32, 32]);
+        assert_eq!(field.level([16, 5, 15], 0.0), 0);
     }
 
     #[test]

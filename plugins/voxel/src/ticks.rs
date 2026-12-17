@@ -10,6 +10,8 @@ use crate::registry::{Condition, Registry, RuleAct};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod flow;
+
 /// Steps a falling block waits before dropping a cell.
 const FALL_RATE: u32 = 2;
 /// Scheduled ticks a world may hold; past it new ones are dropped.
@@ -35,6 +37,8 @@ fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 struct Fluid {
     /// State id per level, 0 the source.
     levels: Vec<Block>,
+    /// The type's first state, which carved cells keep their water as.
+    base: Block,
     rate: u32,
     infinite: bool,
 }
@@ -59,6 +63,8 @@ struct Rule {
 pub struct TickRules {
     fluids: Vec<Fluid>,
     fluid_of: BTreeMap<Block, (usize, u8)>,
+    /// Each fluid type's first state, to its family.
+    base_of: BTreeMap<Block, usize>,
     falls: BTreeSet<Block>,
     random: BTreeMap<Block, Vec<Rule>>,
     replaceable: BTreeSet<Block>,
@@ -91,9 +97,12 @@ impl TickRules {
                     .find(|(p, _)| p == "level")
                     .and_then(|(_, v)| v.parse::<u8>().ok())
                     .ok_or_else(|| format!("fluid {} needs a numeric level", def.type_name))?;
+                let base = ty.base;
                 let family = *families.entry(def.type_name.clone()).or_insert_with(|| {
+                    rules.base_of.insert(base, rules.fluids.len());
                     rules.fluids.push(Fluid {
                         levels: Vec::new(),
+                        base,
                         rate: fluid.rate,
                         infinite: fluid.infinite,
                     });
@@ -229,6 +238,10 @@ pub struct Ticks {
     queue: BTreeSet<(u64, [i32; 3])>,
     #[serde(skip)]
     due: BTreeMap<[i32; 3], u64>,
+    /// Cells water ran into out of a carved cell, and the step it last
+    /// did: a stream there keeps going while it is fed.
+    #[serde(skip)]
+    spouts: BTreeMap<[i32; 3], u64>,
 }
 
 /// What one step changed.
@@ -284,6 +297,8 @@ impl Ticks {
             let n = add(cell, offset);
             if let Some(delay) = rules.scheduled(grid.get(n)) {
                 self.schedule(n, delay);
+            } else if let Some(delay) = flow::wakes(rules, grid, n) {
+                self.schedule(n, delay);
             }
         }
     }
@@ -332,6 +347,8 @@ impl Ticks {
                 for z in lo[2]..=hi[2] {
                     if let Some(delay) = rules.scheduled(grid.get([x, y, z])) {
                         self.schedule([x, y, z], delay);
+                    } else if let Some(delay) = flow::wakes(rules, grid, [x, y, z]) {
+                        self.schedule([x, y, z], delay);
                     }
                 }
             }
@@ -350,6 +367,8 @@ impl Ticks {
         budget: usize,
     ) -> Stepped {
         self.now += 1;
+        let now = self.now;
+        self.spouts.retain(|_, at| *at + 600 >= now);
         let mut out = Stepped::default();
         let mut set = |ticks: &mut Ticks, grid: &mut Grid, cell, block, out: &mut Stepped| {
             let old = (grid.get(cell), grid.shape_at(cell));
@@ -370,6 +389,12 @@ impl Ticks {
             self.queue.pop_first();
             self.due.remove(&cell);
             done += 1;
+            if !rules.fluid_of.is_empty()
+                && grid.carved_cells() > 0
+                && grid.contents(cell).is_some()
+            {
+                self.pockets(rules, grid, cell, &mut set, &mut out);
+            }
             let block = grid.get(cell);
             if let Some(&(family, level)) = rules.fluid_of.get(&block) {
                 self.flow(rules, grid, cell, family, level, &mut set, &mut out);
@@ -460,7 +485,20 @@ impl Ticks {
         };
         let below = add(cell, [0, -1, 0]);
         if level != 0 {
-            let fed = if of(grid, add(cell, [0, 1, 0])).is_some() {
+            // Water running out of a carved cell's pocket feeds like a
+            // source, though it never counts as one.
+            let spout = self
+                .spouts
+                .get(&cell)
+                .is_some_and(|&at| at + u64::from(fluid.rate) >= self.now);
+            if spout {
+                // Looks again until the hollow stops feeding it.
+                self.schedule(cell, fluid.rate);
+            }
+            let fed = if of(grid, add(cell, [0, 1, 0])).is_some()
+                || spout
+                || flow::feeds(rules, grid, cell, [0, 1, 0], family)
+            {
                 Some(1)
             } else {
                 let mut best: Option<u8> = None;
@@ -469,6 +507,8 @@ impl Ticks {
                     if let Some(l) = of(grid, add(cell, side)) {
                         sources += u8::from(l == 0);
                         best = Some(best.map_or(l + 1, |b| b.min(l + 1)));
+                    } else if flow::feeds(rules, grid, cell, side, family) {
+                        best = Some(1);
                     }
                 }
                 let grounded = grid.contains(below)

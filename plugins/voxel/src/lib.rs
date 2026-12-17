@@ -39,10 +39,12 @@ mod route;
 mod section;
 mod shape;
 mod smooth;
+mod subcell;
 mod terrain;
 mod ticks;
 mod visibility;
 mod walk;
+mod water;
 mod worldgen;
 
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
@@ -1239,6 +1241,25 @@ impl World {
         self.palette.id_of(value)
     }
 
+    /// Whether `part` may be set into a cell of `host`, by the part's embed
+    /// rule.
+    fn embed_allowed(
+        &self,
+        part: crate::grid::Block,
+        host: crate::grid::Block,
+    ) -> Result<(), String> {
+        let def = self.registry.get(part).ok_or("that block isn't defined")?;
+        let host = self
+            .registry
+            .get(host)
+            .ok_or("there's no block there to set it into")?;
+        match &def.embed {
+            None => Err(format!("{} can't be set into another block", def.name)),
+            Some(rule) if rule.allows(host) => Ok(()),
+            Some(_) => Err(format!("{} can't be set into {}", def.name, host.name)),
+        }
+    }
+
     /// Fills the box between two corners (any order), clipped to the world.
     fn fill_box(
         &mut self,
@@ -1660,6 +1681,7 @@ impl World {
             });
         }
         let rules = Some(light::LightRules::new(&self.registry, &self.palette));
+        let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
         let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
         let filters = self.registry.filters();
@@ -1743,6 +1765,7 @@ impl World {
                 family: Some(&family),
                 looks: looks.as_ref(),
                 sun: tint.as_ref(),
+                water: (!levels.is_empty()).then_some(&levels),
             };
             // Free the buffers of the tiles about to be redrawn; the rest
             // still draw.
@@ -2065,6 +2088,51 @@ fn cell(args: &Value) -> Result<[i32; 3], Error> {
     Ok([int(args, "x")?, int(args, "y")?, int(args, "z")?])
 }
 
+/// The box of subcells `x0..x1`, `y0..y1`, `z0..z1` in eighths of a cell
+/// (upper bounds left out), the whole cell when none are given.
+fn subcells(args: &Value) -> Result<grid::Mask, Error> {
+    if ["x0", "y0", "z0", "x1", "y1", "z1"]
+        .iter()
+        .all(|k| args[*k].is_null())
+    {
+        return Ok(grid::Mask::FULL);
+    }
+    let read = |k: &str, default: i32| -> Result<usize, Error> {
+        let v = if args[k].is_null() {
+            default
+        } else {
+            int(args, k)?
+        };
+        if !(0..=8).contains(&v) {
+            return Err(Error::bad_argument(format!(
+                "{k} is 0 to 8 eighths of a cell"
+            )));
+        }
+        Ok(v as usize)
+    };
+    let lo = [read("x0", 0)?, read("y0", 0)?, read("z0", 0)?];
+    let hi = [read("x1", 8)?, read("y1", 8)?, read("z1", 8)?];
+    if (0..3).any(|a| lo[a] >= hi[a]) {
+        return Err(Error::bad_argument(
+            "each subcell range runs from low to high",
+        ));
+    }
+    Ok(grid::Mask::block(lo, hi))
+}
+
+/// The revision an edit was picked at, when it says one; 0 skips the check.
+fn revision(args: &Value) -> Result<Option<u64>, Error> {
+    match &args["revision"] {
+        Value::Null => Ok(None),
+        v if v.as_f64() == Some(0.0) => Ok(None),
+        v => v
+            .as_f64()
+            .filter(|r| *r >= 0.0 && r.fract() == 0.0 && *r < 9e15)
+            .map(|r| Some(r as u64))
+            .ok_or_else(|| Error::bad_argument("revision must be a whole number")),
+    }
+}
+
 fn fragment_id(args: &Value) -> Result<u64, Error> {
     let id = number(args, "id")?;
     if !(1.0..1000000000.0).contains(&id) || id.fract() != 0.0 {
@@ -2090,6 +2158,17 @@ fn ray_reach(args: &Value) -> Result<f64, Error> {
     args.get("reach")
         .filter(|r| !r.is_null())
         .map_or(Ok(32.0), |_| number(args, "reach"))
+}
+
+/// Refuses an edit over carved cells holding water, which writing over
+/// them would destroy: drain the water first.
+fn dry(world: &World, lo: [i32; 3], hi: [i32; 3]) -> Result<(), Error> {
+    match world.grid.wet_in(lo, hi) {
+        Some([x, y, z]) => Err(Error::bad_argument(format!(
+            "the cell at {x} {y} {z} holds water that would spill; drain it first"
+        ))),
+        None => Ok(()),
+    }
 }
 
 fn number(args: &Value, key: &str) -> Result<f64, Error> {
@@ -2220,6 +2299,30 @@ impl Voxel {
     }
 
     fn edited(world: &mut World, changed: u64) -> Value {
+        // Water a carved cell held when something else overwrote the cell.
+        for (cell, pool) in world.grid.take_spilled() {
+            let [x, y, z] = cell;
+            let fluid = world
+                .registry
+                .get(pool.family)
+                .map_or_else(|| pool.family.to_string(), |d| d.type_name.clone());
+            world
+                .events
+                .push(json!({"effect":"event","name":"water_spilled",
+                "args":[fluid, x, y, z, pool.wet.count()]}));
+        }
+        // Parts whose host went away fall out as their block, once each.
+        for (cell, part) in world.grid.take_dropped() {
+            let [x, y, z] = cell;
+            let block = world.registry.get(part.block).map_or_else(
+                || part.block.to_string(),
+                |d| registry::state_name(&d.type_name, &d.state),
+            );
+            world
+                .events
+                .push(json!({"effect":"event","name":"part_dropped",
+                "args":[block, x, y, z, part.id]}));
+        }
         let mut effects = std::mem::take(&mut world.events);
         effects.extend(world.flush());
         if changed > 0 {
@@ -2234,6 +2337,7 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        dry(world, at, at)?;
         let changed = u64::from(world.grid.set(at, material));
         world.touch(at, at);
         Ok(Voxel::edited(world, changed))
@@ -2248,6 +2352,11 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        dry(
+            world,
+            [0, 1, 2].map(|i| a[i].min(b[i])),
+            [0, 1, 2].map(|i| a[i].max(b[i])),
+        )?;
         let changed = world
             .fill_box(a, b, material)
             .map_err(Error::bad_argument)?;
@@ -2265,6 +2374,178 @@ impl Voxel {
         Ok(Voxel::edited(world, changed))
     }
 
+    /// Cuts subcells out of a solid cell, or gives them back with `fill`.
+    fn carve(&mut self, args: &Value, fill: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let region = subcells(args)?;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let changed = if fill {
+            world.grid.fill(at, region, expected)
+        } else {
+            world.grid.carve(at, region, expected)
+        }
+        .map_err(Error::bad_argument)?;
+        world.touch(at, at);
+        let mut answer = Voxel::edited(world, u64::from(changed));
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// Sets a block into carved room in a cell, where its embed rule lets
+    /// it sit in the cell's block.
+    fn embed(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let region = subcells(args)?;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let block = world
+            .material_id(&args["material"])
+            .map_err(Error::bad_argument)?;
+        world
+            .embed_allowed(block, world.grid.get(at))
+            .map_err(Error::bad_argument)?;
+        let id = world
+            .grid
+            .place_part(at, block, region, expected)
+            .map_err(Error::bad_argument)?;
+        world.touch(at, at);
+        let mut answer = Voxel::edited(world, 1);
+        answer["part"] = json!(id);
+        answer["value"] = json!(id);
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// Takes a part out of its cell, or with `material` changes its block
+    /// or state in place (a lamp switched on).
+    fn part(&mut self, args: &Value, remove: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let id = args["part"]
+            .as_f64()
+            .filter(|id| *id >= 1.0 && id.fract() == 0.0 && *id < 9e15)
+            .ok_or_else(|| Error::bad_argument("part must be a part id"))? as u64;
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let (changed, block) = if remove {
+            let part = world
+                .grid
+                .remove_part(at, id, expected)
+                .map_err(Error::bad_argument)?;
+            (true, part.block)
+        } else {
+            let block = world
+                .material_id(&args["material"])
+                .map_err(Error::bad_argument)?;
+            world
+                .embed_allowed(block, world.grid.get(at))
+                .map_err(Error::bad_argument)?;
+            let changed = world
+                .grid
+                .set_part_block(at, id, block, expected)
+                .map_err(Error::bad_argument)?;
+            (changed, block)
+        };
+        world.touch(at, at);
+        let name = world.registry.get(block).map_or_else(
+            || block.to_string(),
+            |d| registry::state_name(&d.type_name, &d.state),
+        );
+        let mut answer = Voxel::edited(world, u64::from(changed));
+        answer["block"] = json!(name);
+        answer["value"] = json!(name);
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    /// What a cell holds: its block and, when carved, which subcells the
+    /// block keeps and each part in it, with the revision a later edit
+    /// passes back to say what it picked.
+    /// Pours fluid into the pocket of a carved cell's free room around one
+    /// subcell, or with `drain` takes the pocket's water out.
+    fn pour(&mut self, args: &Value, drain: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let sub = [int(args, "sx")?, int(args, "sy")?, int(args, "sz")?];
+        if sub.iter().any(|c| !(0..8).contains(c)) {
+            return Err(Error::bad_argument("sx, sy and sz are 0 to 7"));
+        }
+        let sub = sub.map(|c| c as u8);
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let mut answer = if drain {
+            let (family, volume) = world
+                .grid
+                .drain(at, sub, expected)
+                .map_err(Error::bad_argument)?;
+            world.touch(at, at);
+            let mut answer = Voxel::edited(world, 1);
+            answer["fluid"] = json!(world.registry.get(family).map(|d| d.type_name.clone()));
+            answer["volume"] = json!(volume);
+            answer["value"] = json!(volume);
+            answer
+        } else {
+            let fluid = world
+                .material_id(&args["fluid"])
+                .map_err(Error::bad_argument)?;
+            let family = water::Levels::new(&world.registry)
+                .family(fluid)
+                .ok_or_else(|| Error::bad_argument("that block isn't a fluid"))?;
+            let amount = if args["amount"].is_null() {
+                64
+            } else {
+                int(args, "amount")?
+            };
+            if !(1..=512).contains(&amount) {
+                return Err(Error::bad_argument("amount is 1 to 512 subcells"));
+            }
+            let volume = world
+                .grid
+                .pour(at, sub, family, amount as u32, expected)
+                .map_err(Error::bad_argument)?;
+            world.touch(at, at);
+            let mut answer = Voxel::edited(world, 1);
+            answer["volume"] = json!(volume);
+            answer["value"] = json!(volume);
+            answer
+        };
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
+    fn contents(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let world = self.world()?;
+        let name = |block: crate::grid::Block| {
+            world.registry.get(block).map_or_else(
+                || block.to_string(),
+                |d| registry::state_name(&d.type_name, &d.state),
+            )
+        };
+        let block = world.grid.get(at);
+        let mask = |mask: &grid::Mask| {
+            mask.0
+                .iter()
+                .map(|w| format!("{w:016x}"))
+                .collect::<Vec<_>>()
+        };
+        Ok(match world.grid.contents(at) {
+            None => json!({"block": if block == 0 { "air".to_string() } else { name(block) },
+                "carved": false, "revision": 0, "parts": [],
+                "filled": world.grid.filled_fraction(at)}),
+            Some(contents) => json!({"block": name(block), "carved": true,
+                "revision": contents.revision, "host": mask(&contents.host),
+                "filled": contents.filled().fraction(),
+                "parts": contents.parts.iter().map(|p| json!({"part": p.id,
+                    "block": name(p.block), "subcells": mask(&p.mask)})).collect::<Vec<_>>(),
+                "water": contents.water.map(|pool| json!({"fluid": name(pool.family),
+                    "volume": pool.wet.count(), "subcells": mask(&pool.wet)})),
+                "pockets": contents.free().pieces().iter().map(|pocket| json!({
+                    "room": pocket.count(),
+                    "water": contents.water.map_or(0, |pool| pool.wet.and(*pocket).count())}))
+                    .collect::<Vec<_>>()}),
+        })
+    }
+
     fn sphere(&mut self, args: &Value) -> Result<Value, Error> {
         let centre = cell(args)?;
         let radius = args["radius"]
@@ -2275,10 +2556,11 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        let r = radius.ceil() as i32;
+        dry(world, centre.map(|c| c - r), centre.map(|c| c + r))?;
         let changed = world
             .fill_sphere(centre, radius, material)
             .map_err(Error::bad_argument)?;
-        let r = radius.ceil() as i32;
         world.touch(centre.map(|c| c - r), centre.map(|c| c + r));
         Ok(Voxel::edited(world, changed))
     }
@@ -2348,9 +2630,100 @@ impl Voxel {
                     "material": world.grid.get(hit.cell),
                     "distance": distance,
                     "value": distance,
+                    // In a carved cell: the subcell hit, the part there (or
+                    // null for the block itself) and the revision an edit
+                    // passes back.
+                    "subcell": hit.sub,
+                    "part": hit.sub.zip(world.grid.contents(hit.cell)).and_then(|(s, c)| c.at(s).flatten()),
+                    "revision": world.grid.contents(hit.cell).map_or(0, |c| c.revision),
                 })
             }
         })
+    }
+
+    /// Where a ray first meets water, before any solid cell: through the
+    /// surface at its level's height, or at the side it enters through.
+    fn water_cast(&mut self, args: &Value) -> Result<Value, Error> {
+        let origin = triple(args, ["x", "y", "z"])?;
+        let dir = triple(args, ["dx", "dy", "dz"])?;
+        let reach = args
+            .get("reach")
+            .filter(|r| !r.is_null())
+            .map_or(Ok(32.0), |_| number(args, "reach"))?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells = [0, 1, 2].map(|a| ((origin[a] - f64::from(world.origin[a])) / voxel) as f32);
+        let dir = dir.map(|d| d as f32);
+        let Some(hit) = ray::water(&world.grid, &levels, cells, dir, (reach / voxel) as f32) else {
+            return Ok(json!({"hit": false, "distance": -1.0, "value": -1.0}));
+        };
+        let len = dir.iter().map(|d| d * d).sum::<f32>().sqrt();
+        let point = [0, 1, 2].map(|a| {
+            round(world.origin[a] + (cells[a] + dir[a] / len * hit.distance) * world.voxel)
+        });
+        let water = levels.at(&world.grid, hit.cell);
+        let distance = round(hit.distance * world.voxel);
+        Ok(json!({
+            "hit": true,
+            "cell": hit.cell,
+            "normal": hit.normal,
+            "point": point,
+            "material": world.grid.get(hit.cell),
+            "level": water.map(|w| w.level),
+            "surface": water.map(|w| round(world.origin[1] + (hit.cell[1] as f32 + w.height) * world.voxel)),
+            "distance": distance,
+            "value": distance,
+        }))
+    }
+
+    /// The water at a point, if the point is under its surface: its level
+    /// and the height of the surface above it.
+    fn water_at(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = triple(args, ["x", "y", "z"])?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells = [0, 1, 2].map(|a| ((at[a] - f64::from(world.origin[a])) / voxel) as f32);
+        Ok(match levels.under(&world.grid, cells) {
+            None => json!({"water": false, "depth": -1.0, "value": -1.0}),
+            Some(water) => {
+                let cell = cells.map(|c| c.floor() as i32);
+                let surface = world.origin[1] + (cell[1] as f32 + water.height) * world.voxel;
+                let depth = round(surface - at[1] as f32);
+                json!({
+                    "water": true,
+                    "cell": cell,
+                    "material": world.grid.get(cell),
+                    "level": water.level,
+                    "surface": round(surface),
+                    "depth": depth,
+                    "value": depth,
+                })
+            }
+        })
+    }
+
+    /// How much of a box is under water, 0 to 1, and the highest surface it
+    /// reaches: enough for a body to float, wade or swim.
+    fn submerged(&mut self, args: &Value) -> Result<Value, Error> {
+        let lo = triple(args, ["x", "y", "z"])?;
+        let size = triple(args, ["sx", "sy", "sz"])?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells =
+            |p: [f64; 3]| [0, 1, 2].map(|a| ((p[a] - f64::from(world.origin[a])) / voxel) as f32);
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let (fraction, surface) = levels
+            .submerged(&world.grid, cells(lo), cells(hi))
+            .map_err(Error::bad_argument)?;
+        let fraction = f64::from(fraction);
+        Ok(json!({
+            "fraction": fraction,
+            "surface": surface.map(|s| round(world.origin[1] + s * world.voxel)),
+            "value": fraction,
+        }))
     }
 
     /// Breaks the first solid cell along a ray, or builds on the empty one
@@ -2391,13 +2764,31 @@ impl Voxel {
                 && world.tick_rules.replaceable(world.grid.get(hit.before())))
             .then(|| hit.before()),
         });
-        let changed = target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0))));
+        // Breaking aims at what the ray hit: a part set in a carved cell
+        // comes out alone, leaving the block that holds it.
+        let part = hit.filter(|_| material.is_none()).and_then(|hit| {
+            let sub = hit.sub?;
+            world.grid.contents(hit.cell)?.at(sub)?
+        });
+        let changed = match (part, target) {
+            (Some(id), Some(at)) => {
+                world.grid.break_part(at, id, None).map_err(Error::new)?;
+                1
+            }
+            _ => {
+                if let Some(at) = target {
+                    dry(world, at, at)?;
+                }
+                target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0))))
+            }
+        };
         if let Some(at) = target {
             world.touch(at, at);
         }
         let mut answer = Voxel::edited(world, changed);
         answer["hit"] = json!(hit.is_some());
         answer["cell"] = json!(target);
+        answer["part"] = json!(part);
         Ok(answer)
     }
 
@@ -2731,10 +3122,11 @@ impl Plugin for Voxel {
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (grid, fragments, seed, (ticks, entities), assemblies) =
+                let (mut grid, fragments, seed, (ticks, entities), assemblies) =
                     decode_checkpoint(world, args["state"].clone())?;
                 let mut effects = world.replace_fragments(fragments)?;
                 effects.extend(world.replace_assemblies(assemblies)?);
+                grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;
@@ -2764,11 +3156,12 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
-                let (grid, fragments, seed, (ticks, entities), assemblies) =
+                let (mut grid, fragments, seed, (ticks, entities), assemblies) =
                     read_checkpoint(host, world, slot)?
                         .ok_or_else(|| Error::new("no voxel save in this slot"))?;
                 let mut effects = world.replace_fragments(fragments)?;
                 effects.extend(world.replace_assemblies(assemblies)?);
+                grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;
@@ -3022,6 +3415,14 @@ impl Plugin for Voxel {
             "fill" => self.fill(&args),
             "sphere" => self.sphere(&args),
             "shape" => self.shape(&args),
+            "carve" => self.carve(&args, false),
+            "uncarve" => self.carve(&args, true),
+            "embed" => self.embed(&args),
+            "remove_part" => self.part(&args, true),
+            "set_part" => self.part(&args, false),
+            "contents" => self.contents(&args),
+            "pour" => self.pour(&args, false),
+            "drain" => self.pour(&args, true),
             "generate" => self.regenerate(&args),
             "get" => {
                 let at = cell(&args)?;
@@ -3162,6 +3563,9 @@ impl Plugin for Voxel {
                 Ok(self.world()?.walk_step(&actor, from, to, height))
             }
             "cast" => self.cast(&args),
+            "water_cast" => self.water_cast(&args),
+            "water_at" => self.water_at(&args),
+            "submerged" => self.submerged(&args),
             "break" => self.dig(&args, false),
             "place" => self.dig(&args, true),
             "count" => {
@@ -3324,6 +3728,11 @@ impl Plugin for Voxel {
                 | "fill"
                 | "sphere"
                 | "shape"
+                | "carve"
+                | "uncarve"
+                | "embed"
+                | "remove_part"
+                | "set_part"
                 | "generate"
                 | "break"
                 | "place"

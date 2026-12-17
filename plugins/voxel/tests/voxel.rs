@@ -916,3 +916,80 @@ fn the_tick_hook_flows_water_and_a_broken_chest_says_what_it_held() {
         "air holds nothing"
     );
 }
+
+/// Drawing, picking and swimming agree on where a pool's surface is: the
+/// mesh's top, a water ray, a point query and a wading box all put the
+/// level 3 cell's surface five ninths up its cell.
+#[test]
+fn water_is_drawn_picked_and_waded_at_one_surface() {
+    let native = module();
+    let start = json!({"resources":[{"type_id":"world","payload":{"size":[32,16,32],"preset":"flat",
+        "voxel_size":0.5,"origin":[10,0,-4],
+        "blocks":[r##"{"name":"water","id":20,"layer":"translucent","fluid":{"rate":1}}"##]}}]});
+    native.call_json("world.start", &start).unwrap();
+    let top = native.call_json("height", &json!({"x":5,"z":5})).unwrap()["value"]
+        .as_i64()
+        .unwrap() as i32;
+    let y = top + 1;
+    let placed = native
+        .call_json("set", &json!({"x":5,"y":y,"z":5,"material":23}))
+        .unwrap();
+    let voxel = 0.5;
+    let world = |cell: f64| cell * voxel;
+    let surface = world(f64::from(y) + 5.0 / 9.0);
+    let close = |a: &Value, b: f64| (a.as_f64().unwrap() - b).abs() < 1e-3;
+
+    // The mesh: the water's highest upward face is its surface.
+    let mut highest = f64::MIN;
+    for effect in placed["effects"].as_array().unwrap() {
+        if effect["effect"] != "mesh" || !effect["name"].as_str().unwrap().contains("glow23") {
+            continue;
+        }
+        let mesh: blockloom_plugin_api::mesh::MeshData =
+            serde_json::from_value(effect.clone()).unwrap();
+        for v in 0..mesh.positions.len() / 3 {
+            if mesh.normals[v * 3 + 1] == 1.0 {
+                highest = highest.max(f64::from(mesh.positions[v * 3 + 1]));
+            }
+        }
+    }
+    assert!((highest - surface).abs() < 1e-3, "{highest} {surface}");
+
+    let (x, z) = (10.0 + world(5.5), -4.0 + world(5.5));
+    // A point just under the surface is in water, one just over it is not.
+    let under = native
+        .call_json("water_at", &json!({"x":x,"y":surface - 0.01,"z":z}))
+        .unwrap();
+    assert_eq!(under["water"], true);
+    assert_eq!(under["level"], 3);
+    assert!(close(&under["surface"], surface));
+    let over = native
+        .call_json("water_at", &json!({"x":x,"y":surface + 0.01,"z":z}))
+        .unwrap();
+    assert_eq!(over["water"], false);
+
+    // A ray asked for water stops at the surface; the solid cast still
+    // looks through it to the floor.
+    let ray = json!({"x":x,"y":world(f64::from(y) + 4.0),"z":z,"dx":0,"dy":-1,"dz":0,"reach":20});
+    let wet = native.call_json("water_cast", &ray).unwrap();
+    assert_eq!(wet["hit"], true);
+    assert_eq!(wet["cell"], json!([5, y, 5]));
+    assert_eq!(wet["normal"], json!([0, 1, 0]));
+    assert!(close(&wet["point"][1], surface));
+    assert!(close(&wet["distance"], world(f64::from(y) + 4.0) - surface));
+    let dry = native.call_json("cast", &ray).unwrap();
+    assert_eq!(dry["cell"], json!([5, top, 5]));
+    // Sideways at a height over the surface, the ray misses the water.
+    let skim = json!({"x":x - 2.0,"y":surface + 0.05,"z":z,"dx":1,"dy":0,"dz":0,"reach":4});
+    assert_eq!(native.call_json("water_cast", &skim).unwrap()["hit"], false);
+
+    // A box standing on the floor two cells tall is wet to the surface.
+    let wade =
+        json!({"x":x - 0.1,"y":world(f64::from(y)),"z":z - 0.1,"sx":0.2,"sy":world(2.0),"sz":0.2});
+    let wading = native.call_json("submerged", &wade).unwrap();
+    assert!(close(&wading["fraction"], 5.0 / 18.0), "{wading}");
+    assert!(close(&wading["surface"], surface));
+    let mut bad = wade.clone();
+    bad["sy"] = json!(0);
+    assert!(native.call_json("submerged", &bad).is_err());
+}

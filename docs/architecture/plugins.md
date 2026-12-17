@@ -426,6 +426,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   edits schedule (`World::touch`), so generated water rests. A fluid has no
   collider, rays pass it (`Grid::set_passable`) and placing replaces it; see-
   through states of one type hide shared faces (`Registry::families`).
+  `water.rs` answers where a fluid ends, once for everything: a level stands
+  `(spread + 1 - level) / (spread + 2)` of its cell and fills it under the
+  same fluid. The mesher draws that top and only the side strips that show
+  (down to a lower neighbour's surface), a solid's face beside water is drawn,
+  `ray::water` stops at the surface or a submerged side before any solid, and
+  the `water_cast`, `water_at` and `submerged` ops (`water_distance`,
+  `water_depth`, `submerged_fraction`) answer a ray, a point's depth and how
+  much of a box is under. LOD tiles still draw fluids as full cubes.
   `entities.rs` keeps block entities (`entity: {kind, slots, stack}`): made on
   first use, dropped when their block changes with an `entity_broken` event
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
@@ -475,6 +483,62 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (ten blocks now), `shape X Y Z name` a saved edit line (`stair west`, `ramp north`). Writing a cube or air
   takes a shape away; cube-world rays treat a shaped cell as the whole cell,
   while smooth-world rays intersect its actual faces.
+  A solid cell can also be carved (`Shape::Carved`): its block keeps an
+  8x8x8 mask of subcells (`subcell.rs`) and up to 8 parts, each a block with
+  its own mask and an id the world never reuses (`grid::Contents`). `carve`
+  and `uncarve` cut subcells out or give them back, `embed` sets a block into
+  free room where that block's `embed` rule (`into` and `except`, block
+  types or tags, `*` for any, a deny winning) lets it sit in the host,
+  `remove_part` and `set_part` take one out or change its state (a lamp
+  switched on), and `contents` answers the masks and parts with the cell's
+  revision, which an edit passes back to be refused when the cell changed
+  since it was picked. A carved cell that ends with no parts and a shape's
+  exact mask goes back to that shape. Writing over the cell drops its parts,
+  each once, as a `part_dropped` event. The host and each part mesh from
+  their subcell faces, hiding faces against each other where the materials
+  hide each other. A neighbour's face against a carved cell's side is left
+  out when that side is closed by subcells that hide it, and drawn when a
+  hole or a see-through part leaves it showing. Checkpoints save the masks, parts and next part id, and
+  multiplayer section records carry them, so a guest's copy holds the same
+  parts under the same ids without dropping anything itself. Rays walk a
+  carved cell subcell by subcell (smooth-world rays intersect its subcell
+  faces), so they pass through holes, and `cast` answers the `subcell`, the
+  `part` there and the cell's `revision`; `break` aimed at a part takes out
+  just that part. A part's block light shines from its cell, so a lamp set
+  into a wall lights the room. Collision follows the drawn faces. Carved
+  cells are kept apart from the pages, so a streamed world can evict and
+  reload a page without losing them. `world.restore` and `load` carry the
+  grid's revision on past the one they replace, so a pick made before an
+  undo is refused rather than landing on the restored cell by chance.
+  A carved cell that breaks off in a fracture keeps its carving and parts
+  in the fragment, under the same ids, and nothing drops; editing it away
+  in the fragment drops each part once as a `fragment_part_dropped` event
+  (block, fragment id, world position, part id).
+  A carved cell's free room splits into pockets (pieces joined face to
+  face), and it can hold fluid (`grid::Pool`) counted in whole subcells:
+  `pour` fills the pocket around a subcell, refusing more than it holds or a
+  second fluid, and `drain` empties it. Each pocket's water rests in its
+  lowest subcells. Every edit that changes the room lays it out again with
+  no subcell lost: water an edit fills over moves to the room left in the
+  pocket it was in (lowest pocket first), pockets an edit joins pool their
+  water, and an edit that leaves water nowhere to go, or cuts the whole
+  block away from under it, is refused. `set`, `fill`, `sphere`, `break`
+  and `place` over a cell holding water are refused until it is drained;
+  anything else that writes over one reports a `water_spilled` event
+  (fluid, cell, subcells). Pocket water saves, syncs and breaks off with
+  the cell, draws from its subcell faces, and `water.rs`, `ray::water` and
+  `submerged` count it like any other water. With ticks on, it flows
+  between cells (`ticks/flow.rs`): pockets that meet through open subcells
+  across a cell face form one body (up to 256 cells), whose water rests in
+  its lowest subcells world-wide with none lost, whatever the tick budget.
+  A source or falling column beside a body, or water pouring onto an open
+  top, fills it to that water's surface. Water standing at an opening into
+  air or flowing water runs out a subcell per face subcell a tick, down to
+  the opening's lowest edge, and feeds a stream there that dries up once it
+  stops; a full body overflows at its lowest open brim. Water that leaves
+  for ordinary flow isn't counted, since flowing water carries no amount,
+  and flowing water from the side doesn't fill a body. A body holding two
+  fluids stays as it is. Water moving doesn't bump the pick revision.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees
