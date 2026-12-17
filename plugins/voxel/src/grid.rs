@@ -1047,6 +1047,37 @@ impl Grid {
 }
 
 impl Grid {
+    /// For a graph world, the first height from `from` up to the world's top
+    /// where generation or an edit might put a block into columns `lo..=hi`
+    /// (x and z), or one past the top when nothing can. `None` for any other
+    /// world.
+    pub fn graph_air_until(&self, lo: [i32; 2], hi: [i32; 2], from: i32) -> Option<i32> {
+        let graph = self.graph.as_ref()?;
+        if self
+            .generator
+            .as_ref()
+            .is_none_or(|(preset, _)| preset != "graph")
+        {
+            return None;
+        }
+        let top = self.max()[1] - 1;
+        let generated = graph.air_until(lo, hi, i64::from(from), i64::from(top));
+        let edited = self
+            .edits
+            .range([lo[0], i32::MIN, i32::MIN]..=[hi[0], i32::MAX, i32::MAX])
+            .filter(|(c, m)| **m != 0 && (lo[1]..=hi[1]).contains(&c[2]) && c[1] >= from)
+            .map(|(c, _)| i64::from(c[1]))
+            .min()
+            .unwrap_or(i64::MAX);
+        Some(generated.min(edited).min(i64::from(top) + 1) as i32)
+    }
+
+    /// Graph pages made and kept so far, for tests that count them.
+    #[cfg(test)]
+    pub(crate) fn cached_graph_pages(&self) -> Vec<SectionAddress> {
+        self.graph_pages.lock().unwrap().keys().copied().collect()
+    }
+
     /// `height_at` for a graph world: a page at a time down from the top,
     /// looking no further than `GROUND_SEARCH` cells under it.
     fn graph_height_at(&self, x: i32, z: i32) -> Option<i32> {

@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 #[cfg_attr(not(test), allow(dead_code))]
 mod cubic;
 
+mod bounds;
 mod caves;
 mod network;
 use caves::{Carve, Caves, Piece};

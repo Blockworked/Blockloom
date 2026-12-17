@@ -312,8 +312,9 @@ multiple of 32 on each axis within 16777216 of 0, for `size` cells, so
 runs from 4096 cells under height 0 to 2048 above it and is centred on
 x and z 0. Cell coordinates are the graph's own, below zero too, and a
 page loads alone, so a cave far down costs what the surface does. The
-ground height that lighting and `ground_height` read looks at most 2048
-cells under the world's top, so keep the top that close to the ground.
+ground height `ground_height` reads looks at most 2048 cells under the
+world's top, so keep the top that close to the ground. Lighting doesn't
+use it: see sky light below.
 
 Only graph and empty worlds move `min_cell`; the other presets start at
 cell 0. A world's identity includes `min_cell`, so a save made for other
@@ -324,6 +325,33 @@ refused when the world loads.
 Saves are checkpoint version 3: each holds its world's `min_cell`, and
 saves from before signed cells don't load. A `.blockworld` header carries
 `min` too.
+
+## Sky light
+
+A light field over part of a graph world needs to know whether anything
+opaque stands above it, up to the world's top, without generating the
+pages between. `graphgen/bounds.rs` works out a range for every density
+node over a box of cells: noise stays within its octaves' amplitude, `y`
+runs to infinity, a `less` or `greater` whose inputs can't cross is 0 or 1,
+a warp widens x and z by its strength, and ends that rounding could move
+are pushed one step outward. The ranges are loose but never miss a value
+a node can take.
+
+Cells are proven air when no domain's biome can be solid in a box around
+them, widened sideways by the farthest prop and down by the tallest one,
+and when no material of the lowest domain or its overlays can fill air
+there (a sea under its level fills air, so it is not open). Above the
+field the light reads cells only where the proof fails, a page at a time,
+and asks the proof again after each page of air. Edits count where they
+stand. A column whose cells stay unproven for 2048 cells is taken as
+shaded, never as open sky nobody has seen.
+
+So a field 300 cells under a floating island is dark without the pages
+between them being made, and a field under open sky is lit without any
+page above it. A graph whose terrain is bounded in y, such as
+`base_height` plus noise, proves open sky from its highest possible land
+plus its tallest prop. Other presets still scan down from their own
+height bound.
 
 ## Preview and identity
 

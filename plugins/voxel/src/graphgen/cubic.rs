@@ -151,7 +151,7 @@ impl Graph {
     }
 
     /// Lowest and highest cell any of this graph's props writes.
-    fn props_span(&self) -> (i64, i64) {
+    pub(super) fn props_span(&self) -> (i64, i64) {
         self.biomes
             .iter()
             .flat_map(|b| &b.props)
