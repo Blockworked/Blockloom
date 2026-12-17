@@ -452,7 +452,7 @@ pub fn fill_infinite_page_cached(
                     let index = ((z - cz * 32 + 2) * 36 + x - cx * 32 + 2) as usize;
                     *tops.borrow_mut()[index].get_or_insert_with(|| wg.column_height(seed, x, z))
                 });
-                if columns.len() == 4096 {
+                if columns.len() >= COLUMN_CACHE {
                     columns.pop_first();
                 }
                 columns.insert(address, column);
@@ -464,6 +464,12 @@ pub fn fill_infinite_page_cached(
         }
     }
 }
+
+/// How many columns the streaming caches keep, about 5 MB. Meshing a page
+/// reads one cell past each edge, so neighbouring pages share columns; at
+/// 4096 the cache churned and the mesher rebuilt them, a third of a page's
+/// cost (docs/voxel-distant-terrain.md).
+pub const COLUMN_CACHE: usize = 65536;
 
 /// Procedural strata and features for one column, reused at every height.
 #[derive(Clone, Copy)]

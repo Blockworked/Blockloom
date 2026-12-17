@@ -263,6 +263,99 @@ impl Grid {
         })
     }
 
+    /// The blocks of the box from `lo` spanning `size` cells, x fastest:
+    /// what `get` gives each cell, read one section at a time rather than
+    /// with a map lookup per cell.
+    pub fn gather(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let width = size.map(|n| n.max(0) as usize);
+        let mut out = vec![0 as Block; width.iter().product()];
+        let index = |c: [i32; 3]| {
+            let at = [0, 1, 2].map(|a| (c[a] - lo[a]) as usize);
+            (at[2] * width[1] + at[1]) * width[0] + at[0]
+        };
+        // Only cells inside the bounds hold anything.
+        let clip_lo = [0, 1, 2].map(|a| lo[a].max(self.min[a]));
+        let clip_hi = [0, 1, 2].map(|a| hi[a].min(self.min[a] + self.size[a]));
+        if (0..3).any(|a| clip_lo[a] >= clip_hi[a]) {
+            return out;
+        }
+        let first = clip_lo.map(|c| c.div_euclid(SECTION));
+        let last = clip_hi.map(|c| (c - 1).div_euclid(SECTION));
+        for sz in first[2]..=last[2] {
+            for sy in first[1]..=last[1] {
+                for sx in first[0]..=last[0] {
+                    let chunk = [sx, sy, sz];
+                    let a = [0, 1, 2].map(|i| clip_lo[i].max(chunk[i] * SECTION));
+                    let b = [0, 1, 2].map(|i| clip_hi[i].min(chunk[i] * SECTION + SECTION));
+                    let cells = self.section(chunk);
+                    if cells.is_none() && self.resident.contains(&chunk) {
+                        continue;
+                    }
+                    for z in a[2]..b[2] {
+                        for y in a[1]..b[1] {
+                            let row = index([a[0], y, z]);
+                            for x in a[0]..b[0] {
+                                let cell = [x, y, z];
+                                out[row + (x - a[0]) as usize] = match cells {
+                                    Some(cells) => cells.get(local(cell)),
+                                    None => self.base(cell),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for x in clip_lo[0]..clip_hi[0] {
+            for (&cell, &block) in self
+                .edits
+                .range([x, clip_lo[1], i32::MIN]..[x, clip_hi[1], i32::MIN])
+            {
+                if (clip_lo[2]..clip_hi[2]).contains(&cell[2]) {
+                    out[index(cell)] = block;
+                }
+            }
+        }
+        out
+    }
+
+    /// `gather`, keeping only cells that draw as whole cubes: each holds its
+    /// block where `get` is solid and `shape_at` is a cube, else air.
+    pub fn gather_cubes(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        let mut out = self.gather(lo, size);
+        if !self.block_shapes.is_empty() {
+            for block in &mut out {
+                if *block != 0
+                    && self.block_shapes.get(block).copied().unwrap_or_default() != Shape::Cube
+                {
+                    *block = 0;
+                }
+            }
+        }
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let width = size.map(|n| n.max(0) as usize);
+        for x in lo[0]..hi[0] {
+            for (&cell, &shape) in self
+                .shapes
+                .range([x, lo[1], i32::MIN]..[x, hi[1], i32::MIN])
+            {
+                if !(lo[2]..hi[2]).contains(&cell[2]) {
+                    continue;
+                }
+                let at = [0, 1, 2].map(|a| (cell[a] - lo[a]) as usize);
+                let i = (at[2] * width[1] + at[1]) * width[0] + at[0];
+                if shape != Shape::Cube {
+                    out[i] = 0;
+                } else if out[i] == 0 && self.contains(cell) {
+                    // A cube shape set on a block whose model is not a cube.
+                    out[i] = self.get(cell);
+                }
+            }
+        }
+        out
+    }
+
     /// A loaded tile lies inside one section; air pages have no cell buffer.
     pub fn loaded_region_has_solid(&self, base: [i32; 3], extent: [i32; 3]) -> bool {
         let Some(cells) = self.section(base.map(|c| c.div_euclid(SECTION))) else {
@@ -529,7 +622,7 @@ impl Grid {
                         &|x, z| wg.column_height(seed, x, z),
                     );
                     let mut columns = self.columns.lock().unwrap();
-                    if columns.len() == 4096 {
+                    if columns.len() >= crate::worldgen::COLUMN_CACHE {
                         columns.pop_first();
                     }
                     columns.insert(address, column);
@@ -1197,6 +1290,47 @@ mod tests {
             Grid::restore(bad, 4).is_err(),
             "a corner off the section grid"
         );
+    }
+
+    #[test]
+    fn gather_reads_what_get_and_shape_at_read() {
+        let mut grid = Grid::with_bounds([-32, 0, -32], [80, 64, 96]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        // Resident pages, one of them likely all air; the rest stay generated.
+        for chunk in [[-1, 0, -1], [0, 0, 0], [0, 1, 0], [1, 0, 1]] {
+            grid.load_page(chunk);
+        }
+        let solid = (0..64)
+            .map(|y| [3, y, 3])
+            .find(|&c| grid.get(c) != 0)
+            .expect("solid ground");
+        let stair = grid.get(solid);
+        assert!(grid.set([5, 10, 5], 9), "an edit in a resident page");
+        assert!(grid.set([40, 20, 40], 9), "an edit in a generated page");
+        assert!(grid.set_shaped([6, 10, 5], 9, Shape::Slab));
+        grid.set_block_shapes(std::sync::Arc::new(BTreeMap::from([(stair, Shape::Slab)])));
+        let lo = [-40, -2, -36];
+        let size = [130, 70, 99];
+        let blocks = grid.gather(lo, size);
+        let cubes = grid.gather_cubes(lo, size);
+        let mut i = 0;
+        for z in lo[2]..lo[2] + size[2] {
+            for y in lo[1]..lo[1] + size[1] {
+                for x in lo[0]..lo[0] + size[0] {
+                    let cell = [x, y, z];
+                    let block = grid.get(cell);
+                    assert_eq!(blocks[i], block, "block at {cell:?}");
+                    let cube = if block != 0 && grid.shape_at(cell) == Shape::Cube {
+                        block
+                    } else {
+                        0
+                    };
+                    assert_eq!(cubes[i], cube, "cube at {cell:?}");
+                    i += 1;
+                }
+            }
+        }
     }
 
     #[test]

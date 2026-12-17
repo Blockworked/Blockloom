@@ -266,29 +266,10 @@ pub(crate) fn mesh_region_with(
     extent: [i32; 3],
     voxel: f32,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
-    // Sample the tile and its face halo once, instead of looking up each
-    // voxel repeatedly for all six face directions.
+    // Sample the tile and its face halo once, a section slice at a time,
+    // instead of looking up each voxel for all six face directions.
     let width = extent.map(|n| (n + 2) as usize);
-    let mut cells = Vec::with_capacity(width.iter().product());
-    for z in 0..width[2] {
-        for y in 0..width[1] {
-            for x in 0..width[0] {
-                let cell = [
-                    base[0] + x as i32 - 1,
-                    base[1] + y as i32 - 1,
-                    base[2] + z as i32 - 1,
-                ];
-                let material = grid.get(cell);
-                cells.push(
-                    if material != 0 && grid.shape_at(cell) == crate::shape::Shape::Cube {
-                        material
-                    } else {
-                        0
-                    },
-                );
-            }
-        }
-    }
+    let cells = grid.gather_cubes(base.map(|c| c - 1), extent.map(|n| n + 2));
     let mut groups = mesh_cubes_with(palette, registry, shading, base, extent, voxel, |cell| {
         let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
         cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
@@ -307,13 +288,16 @@ pub(crate) fn mesh_region_with(
     // Custom mesh models draw over their cell's cube faces.
     if let Some(reg) = registry {
         emit_custom_models(
-            grid,
             palette,
             reg,
             shading,
             base,
             extent,
             voxel,
+            |cell| {
+                let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
+                cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
+            },
             &mut groups,
         );
     }
@@ -628,14 +612,15 @@ pub(crate) fn mesh_shapes_textured(
 /// Shaped cells keep their shape path above; only whole cubes with a
 /// `mesh` model land here.
 #[allow(clippy::too_many_arguments)]
+/// `cube` gives a cell's block where it draws as a whole cube, else air.
 pub(crate) fn emit_custom_models(
-    grid: &Grid,
     palette: &Palette,
     registry: &crate::registry::Registry,
     shading: Shading,
     base: [i32; 3],
     extent: [i32; 3],
     voxel: f32,
+    cube: impl Fn([i32; 3]) -> crate::grid::Block,
     groups: &mut BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
 ) {
     use crate::registry::BlockModel;
@@ -643,8 +628,8 @@ pub(crate) fn emit_custom_models(
         for y in 0..extent[1] {
             for x in 0..extent[0] {
                 let cell = [base[0] + x, base[1] + y, base[2] + z];
-                let id = grid.get(cell);
-                if id == 0 || grid.shape_at(cell) != crate::grid::Shape::Cube {
+                let id = cube(cell);
+                if id == 0 {
                     continue;
                 }
                 let (model, color, emission, texture) = match registry.get(id) {
