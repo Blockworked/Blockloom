@@ -234,6 +234,8 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       assert.equal(post.exposure_ev, 3);
       assert.ok(fog.height.enabled && Math.abs(fog.height.distance - 20) < 1e-3, JSON.stringify(fog.height));
       assert.equal(director[6], 12);
+      const lamp = frame.find((a) => a.name === "Lamp").components.find((c) => c.component === "Light").light;
+      assert.deepEqual([lamp.shadows, lamp.intensity], [true, 1234]);
       step(["KeyH"]);
       const held = Number(step()[0].say);
       for (let i = 0; i < 20; i++) frame = step();

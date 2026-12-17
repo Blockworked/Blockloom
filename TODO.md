@@ -236,12 +236,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 - [x] Export the world setting blocks the browser already runs: exposure,
       fog density, wind, light intensity, glow, time of day, advance time,
       blend weather and its hat, clouds, cloud layers, ray tracing and its
-      bounces and samples, set parent, time scale and hitstop. The web
+      bounces and samples, light shadows (the page casts them from two
+      lights at most), set parent, time scale and hitstop. The web
       now clamps time scale to 0 to 2 as desktop does, holds the world for
       a hitstop's frames, and lets a 2D world's wind blow its particles.
       Still refused: set precipitation (the web draws no rain or snow, and
-      blended weather shows its sky, fog and wind without them), cloud
-      drift and light shadows.
+      blended weather shows its sky, fog and wind without them) and
+      cloud drift.
 
 ### End-to-end checks
 

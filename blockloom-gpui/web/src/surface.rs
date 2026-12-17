@@ -31,7 +31,7 @@ pub(super) fn apply(project: &mut Project, effect: &Effect) -> bool {
         SetCameraView { actor, .. } | SetCameraFov { actor, .. } | SetCameraPitch { actor, .. } => {
             (actor, "Camera")
         }
-        SetLightIntensity { actor, .. } => (actor, "Light"),
+        SetLightIntensity { actor, .. } | SetLightShadows { actor, .. } => (actor, "Light"),
         SetEmissiveStrength { actor, .. } => (actor, "Material"),
         _ => return false,
     };
@@ -50,6 +50,7 @@ pub(super) fn apply(project: &mut Project, effect: &Effect) -> bool {
             (C::Light { light }, SetLightIntensity { intensity, .. }) => {
                 light.intensity = intensity.clamp(0., 1e6)
             }
+            (C::Light { light }, SetLightShadows { enabled, .. }) => light.shadows = *enabled,
             (C::Material { material, .. }, SetEmissiveStrength { strength, .. }) => {
                 material.emissive_energy = strength.clamp(0., 100.)
             }

@@ -843,7 +843,7 @@ fn tweener() -> Project {
 /// A 3D actor that brightens the camera, thickens the fog, raises the wind
 /// and halves time, saying the timer; the h key holds the world still.
 fn weatherman() -> Project {
-    use blockloom_core::wind::WindProperty;
+    use blockloom_core::{components::LightSpec, project::Actor, wind::WindProperty};
     let mut p = Project::starter("Weather", Mode::ThreeD);
     let actor = &mut p.actors[0];
     actor.name = "Weatherman".into();
@@ -884,6 +884,23 @@ fn weatherman() -> Project {
             ],
         ),
     ]);
+    // A lamp that turns its shadows on and brightens.
+    let mut lamp = Actor::blank("Lamp", Mode::ThreeD);
+    lamp.components.insert(ActorComponent::Light {
+        light: LightSpec::default(),
+    });
+    lamp.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetLightShadows { enabled: true }),
+            Instruction::new(InstructionKind::SetLightIntensity {
+                intensity: Slot::number(1234.),
+            }),
+        ],
+    ));
+    p.actors.push(lamp);
     p
 }
 

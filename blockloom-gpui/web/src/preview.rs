@@ -1097,6 +1097,7 @@ impl Preview {
                     | Effect::SetCameraPitch { .. }
                     | Effect::SetEmissiveStrength { .. }
                     | Effect::SetLightIntensity { .. }
+                    | Effect::SetLightShadows { .. }
             ) {
                 self.environment_changed = true;
             }
