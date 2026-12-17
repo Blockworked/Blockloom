@@ -46,7 +46,9 @@ impl Session {
     /// Starts sharing `project`. Others join from [`Session::snapshot`].
     pub fn host(project: &Project, peer: u64) -> Self {
         let replica = Replica::new(project, peer);
-        let (shadow, _) = replica.project(project);
+        // What the document reads back: the project with repeated ids renamed.
+        let mut shadow = project.clone();
+        crate::unique_ids(&mut shadow);
         let sent = replica.version();
         let undo = undo_for(&replica);
         Self {

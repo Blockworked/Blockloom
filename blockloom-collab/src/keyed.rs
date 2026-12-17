@@ -22,6 +22,40 @@ pub(crate) fn set_str(map: &LoroMap, key: &str, value: &str) {
     }
 }
 
+/// Every string register of `map` in one read, for reading many fields.
+pub(crate) fn strings(map: &LoroMap) -> Fields {
+    match map.get_value() {
+        LoroValue::Map(m) => Fields(
+            m.iter()
+                .filter_map(|(k, v)| match v {
+                    LoroValue::String(s) => Some((k.clone(), s.to_string())),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => Fields::default(),
+    }
+}
+
+/// A map's registers as read by [`strings`].
+#[derive(Default)]
+pub(crate) struct Fields(pub(crate) std::collections::HashMap<String, String>);
+
+impl Fields {
+    pub(crate) fn str(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+    pub(crate) fn json<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        serde_json::from_str(self.str(key)?).ok()
+    }
+    /// Keys starting with `prefix`, cut, with their raw values.
+    pub(crate) fn with<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.0
+            .iter()
+            .filter_map(move |(k, v)| Some((k.strip_prefix(prefix)?, v.as_str())))
+    }
+}
+
 pub(crate) fn set_json<T: Serialize + ?Sized>(map: &LoroMap, key: &str, value: &T) {
     set_str(
         map,

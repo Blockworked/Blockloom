@@ -8,7 +8,7 @@
 
 use crate::Report;
 use crate::graph::{self, Names};
-use crate::keyed::{get_json, get_str, keys_with, read_order, set_json, set_str, write_order};
+use crate::keyed::{get_json, keys_with, read_order, set_json, set_str, strings, write_order};
 use blockloom_core::change::Change;
 use blockloom_core::components::{ActorComponent, Components};
 use blockloom_core::project::{Actor, Project, Scene};
@@ -312,13 +312,11 @@ fn read_scene(
 }
 
 fn read_world(doc: &LoroDoc, id: &str) -> blockloom_core::scene::World {
-    let map = doc.get_map(format!("scene:{id}:world"));
+    let map = strings(&doc.get_map(format!("scene:{id}:world")));
     let mut object = serde_json::Map::new();
-    for key in keys_with(&map, "") {
-        if let Some(raw) = get_str(&map, &key)
-            && let Ok(value) = serde_json::from_str(&raw)
-        {
-            object.insert(key, value);
+    for (key, raw) in map.with("") {
+        if let Ok(value) = serde_json::from_str(raw) {
+            object.insert(key.to_string(), value);
         }
     }
     serde_json::from_value(serde_json::Value::Object(object)).unwrap_or_default()
@@ -361,12 +359,11 @@ fn read_actor(
     let map = doc.get_map(scope.to_string());
     let mut components = Vec::new();
     for name in read_order(&doc.get_movable_list(format!("{scope}:components"))) {
-        let fields = doc.get_map(format!("{scope}:c:{name}"));
+        let fields = strings(&doc.get_map(format!("{scope}:c:{name}")));
         let mut object = serde_json::Map::new();
-        for key in keys_with(&fields, "") {
-            if let Some(v) = get_str(&fields, &key).and_then(|raw| serde_json::from_str(&raw).ok())
-            {
-                object.insert(key, v);
+        for (key, raw) in fields.with("") {
+            if let Ok(v) = serde_json::from_str(raw) {
+                object.insert(key.to_string(), v);
             }
         }
         match serde_json::from_value::<ActorComponent>(serde_json::Value::Object(object)) {
@@ -412,6 +409,8 @@ fn registers(doc: &LoroDoc) -> HashMap<String, String> {
     };
     for (name, value) in roots.iter() {
         match value {
+            // A tree's node registers are read with the tree, by block id.
+            loro::LoroValue::Map(_) if name.ends_with(":nodes") => {}
             loro::LoroValue::Map(map) => {
                 for (k, v) in map.iter() {
                     if let loro::LoroValue::String(s) = v {
@@ -420,7 +419,18 @@ fn registers(doc: &LoroDoc) -> HashMap<String, String> {
                 }
             }
             loro::LoroValue::List(nodes) if name.ends_with(":tree") => {
-                collect_tree(name, nodes, "", &mut out);
+                let scope = name.trim_end_matches(":tree");
+                let mut metas: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
+                if let Some(loro::LoroValue::Map(m)) = roots.get(&format!("{scope}:nodes")) {
+                    for (k, v) in m.iter() {
+                        if let (Some((node, key)), loro::LoroValue::String(s)) =
+                            (k.split_once('.'), v)
+                        {
+                            metas.entry(node).or_default().insert(key, s.as_str());
+                        }
+                    }
+                }
+                collect_tree(name, nodes, "", &metas, &mut out);
             }
             _ => {}
         }
@@ -432,30 +442,28 @@ fn collect_tree(
     name: &str,
     nodes: &[loro::LoroValue],
     parent: &str,
+    metas: &HashMap<&str, HashMap<&str, &str>>,
     out: &mut HashMap<String, String>,
 ) {
+    let none = HashMap::new();
     for node in nodes {
         let loro::LoroValue::Map(node) = node else {
             continue;
         };
-        let Some(loro::LoroValue::Map(meta)) = node.get("meta") else {
+        let Some(loro::LoroValue::String(id)) = node.get("id") else {
             continue;
         };
-        let text = |key: &str| match meta.get(key) {
-            Some(loro::LoroValue::String(s)) => s.to_string(),
-            _ => String::new(),
-        };
+        let meta = metas.get(id.as_str()).unwrap_or(&none);
+        let text = |key: &str| meta.get(key).copied().unwrap_or_default().to_string();
         // Where a block sits is a register too, so two moves of one block show.
         let here = match text("k").as_str() {
             "s" => format!("strand {}", text("id")),
             "i" => {
                 let id = text("id");
                 out.insert(format!("{name} block {id} @"), parent.to_string());
-                for (k, v) in meta.iter() {
-                    if let loro::LoroValue::String(s) = v
-                        && let Some(field) = k.strip_prefix("f:")
-                    {
-                        out.insert(format!("{name} block {id} {field}"), s.to_string());
+                for (k, v) in meta {
+                    if let Some(field) = k.strip_prefix("f:") {
+                        out.insert(format!("{name} block {id} {field}"), v.to_string());
                     }
                 }
                 id
@@ -463,7 +471,7 @@ fn collect_tree(
             _ => format!("{parent}#{}", text("slot")),
         };
         if let Some(loro::LoroValue::List(children)) = node.get("children") {
-            collect_tree(name, children, &here, out);
+            collect_tree(name, children, &here, metas, out);
         }
     }
 }

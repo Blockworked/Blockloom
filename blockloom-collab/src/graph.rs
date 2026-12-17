@@ -5,7 +5,9 @@
 //! node holds that branch's instructions. Nodes carry blockstitch's own ids,
 //! so a drag is a tree move, not a delete plus an insert. Each instruction's
 //! fields (bodies left out) are one register per field, so two people editing
-//! different inputs of one block both keep their edit.
+//! different inputs of one block both keep their edit. A node's registers sit
+//! in one map per actor under `<node>.<key>`, not in per-node containers,
+//! which halves reading a big project.
 //!
 //! Variables, lists and dicts get a stable key, and blocks store that key in
 //! place of the name. A rename is then one register, and every block that
@@ -13,10 +15,13 @@
 
 use crate::Report;
 use crate::keyed::{
-    get_json, get_str, keys_with, longest_increasing, read_order, set_json, set_str, write_order,
+    Fields, get_json, get_str, keys_with, longest_increasing, read_order, set_json, set_str,
+    write_order,
 };
 use blockstitch_core::graph::{BlockGraph, BlockKind, Comment, FloatingValue, Instruction, Strand};
-use loro::{Frontiers, LoroDoc, LoroMap, LoroTree, TreeID, TreeParentId};
+use loro::{
+    Frontiers, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId, ValueOrContainer,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
@@ -333,12 +338,65 @@ fn tree(doc: &LoroDoc, scope: &str) -> LoroTree {
     tree
 }
 
+fn node_map(doc: &LoroDoc, scope: &str) -> LoroMap {
+    doc.get_map(format!("{scope}:nodes"))
+}
+
+/// Every node's registers in one read, by node.
+#[derive(Default)]
+struct Metas(HashMap<String, Fields>);
+
+impl Metas {
+    fn read(map: &LoroMap) -> Metas {
+        let mut out: HashMap<String, Fields> = HashMap::new();
+        map.for_each(|k, v| {
+            if let (Some((node, key)), ValueOrContainer::Value(LoroValue::String(s))) =
+                (k.split_once('.'), v)
+            {
+                let fields = match out.get_mut(node) {
+                    Some(f) => f,
+                    None => out.entry(node.to_string()).or_default(),
+                };
+                fields.0.insert(key.to_string(), s.to_string());
+            }
+        });
+        Metas(out)
+    }
+
+    fn of(&self, node: TreeID) -> &Fields {
+        static EMPTY: std::sync::LazyLock<Fields> = std::sync::LazyLock::new(Fields::default);
+        self.0.get(&node.to_string()).unwrap_or(&EMPTY)
+    }
+}
+
+/// Writes one node register if it differs from `old`, the node's registers
+/// before this write.
+fn put(map: &LoroMap, node: TreeID, old: &Fields, key: &str, value: &str) {
+    if old.str(key) != Some(value) {
+        map.insert(&format!("{node}.{key}"), value)
+            .expect("map insert");
+    }
+}
+
+fn put_json<T: Serialize>(map: &LoroMap, node: TreeID, old: &Fields, key: &str, value: &T) {
+    put(
+        map,
+        node,
+        old,
+        key,
+        &serde_json::to_string(value).expect("serializable"),
+    );
+}
+
 /// The live nodes of a tree, found by blockstitch id.
 struct Index {
     strands: HashMap<String, TreeID>,
     instrs: HashMap<String, TreeID>,
     /// (instruction node, slot) -> its body nodes.
     bodies: HashMap<(TreeID, u8), TreeID>,
+    /// Node registers as they were before this write.
+    metas: Metas,
+    map: LoroMap,
 }
 
 /// Which nodes reach the root: a deleted node's whole subtree is gone.
@@ -370,31 +428,32 @@ fn live_nodes(tree: &LoroTree) -> HashSet<TreeID> {
 }
 
 impl Index {
-    fn build(tree: &LoroTree) -> Index {
+    fn build(doc: &LoroDoc, scope: &str, tree: &LoroTree) -> Index {
+        let map = node_map(doc, scope);
         let mut index = Index {
             strands: HashMap::new(),
             instrs: HashMap::new(),
             bodies: HashMap::new(),
+            metas: Metas::read(&map),
+            map,
         };
+        let live = live_nodes(tree);
         for node in tree.get_nodes(true) {
-            if !live_nodes_contains(tree, node.id) {
+            if !live.contains(&node.id) {
                 continue;
             }
-            let meta = tree.get_meta(node.id).unwrap();
-            match get_str(&meta, KIND).as_deref() {
+            let meta = index.metas.of(node.id);
+            let id = meta.str("id").unwrap_or_default().to_string();
+            match meta.str(KIND) {
                 Some(STRAND) => {
-                    index
-                        .strands
-                        .insert(get_str(&meta, "id").unwrap_or_default(), node.id);
+                    index.strands.insert(id, node.id);
                 }
                 Some(INSTR) => {
-                    index
-                        .instrs
-                        .insert(get_str(&meta, "id").unwrap_or_default(), node.id);
+                    index.instrs.insert(id, node.id);
                 }
                 Some(BODY) => {
                     if let (TreeParentId::Node(parent), Some(slot)) =
-                        (node.parent, get_json::<u8>(&meta, "slot"))
+                        (node.parent, meta.json::<u8>("slot"))
                     {
                         index.bodies.entry((parent, slot)).or_insert(node.id);
                     }
@@ -403,6 +462,22 @@ impl Index {
             }
         }
         index
+    }
+
+    /// A new node under `parent` with its kind and id set.
+    fn create(
+        &mut self,
+        tree: &LoroTree,
+        parent: TreeParentId,
+        kind: &str,
+        key: &str,
+        value: &str,
+    ) -> TreeID {
+        let n = tree.create(parent).unwrap();
+        let none = Fields::default();
+        put(&self.map, n, &none, KIND, kind);
+        put(&self.map, n, &none, key, value);
+        n
     }
 }
 
@@ -420,24 +495,21 @@ fn live_nodes_contains(tree: &LoroTree, id: TreeID) -> bool {
 
 fn write_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, strands: &[Strand<K>], names: &Names) {
     let tree = tree(doc, scope);
-    let mut index = Index::build(&tree);
+    let mut index = Index::build(doc, scope, &tree);
     let mut kept = HashSet::new();
     let mut desired = Vec::new();
     for strand in strands {
         let node = match index.strands.get(&strand.id) {
             Some(&n) => n,
             None => {
-                let n = tree.create(TreeParentId::Root).unwrap();
-                let meta = tree.get_meta(n).unwrap();
-                meta.insert(KIND, STRAND).unwrap();
-                meta.insert("id", strand.id.as_str()).unwrap();
+                let n = index.create(&tree, TreeParentId::Root, STRAND, "id", &strand.id);
                 index.strands.insert(strand.id.clone(), n);
                 n
             }
         };
-        let meta = tree.get_meta(node).unwrap();
-        set_json(&meta, "x", &strand.x);
-        set_json(&meta, "y", &strand.y);
+        let old = index.metas.of(node);
+        put_json(&index.map, node, old, "x", &strand.x);
+        put_json(&index.map, node, old, "y", &strand.y);
         write_list(
             &tree,
             &mut index,
@@ -451,6 +523,7 @@ fn write_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, strands: &[Strand<K>], n
     arrange(&tree, TreeParentId::Root, &desired);
     // Strand nodes stay when emptied: a drag empties one while a concurrent
     // drag may still be moving blocks into it. Empty strands don't read.
+    // A deleted node's registers stay too: orphans() reads them.
     for (id, node) in &index.instrs {
         if !kept.contains(id) && live_nodes_contains(&tree, *node) {
             tree.delete(*node).unwrap();
@@ -472,15 +545,12 @@ fn write_list<K: BlockKind>(
         let node = match index.instrs.get(&ins.id) {
             Some(&n) => n,
             None => {
-                let n = tree.create(TreeParentId::Node(parent)).unwrap();
-                let meta = tree.get_meta(n).unwrap();
-                meta.insert(KIND, INSTR).unwrap();
-                meta.insert("id", ins.id.as_str()).unwrap();
+                let n = index.create(tree, TreeParentId::Node(parent), INSTR, "id", &ins.id);
                 index.instrs.insert(ins.id.clone(), n);
                 n
             }
         };
-        write_fields(&tree.get_meta(node).unwrap(), &ins.kind, names);
+        write_fields(&index.map, node, index.metas.of(node), &ins.kind, names);
         for slot in 0..K::BODY_SLOTS {
             let Some(body) = ins.kind.body(slot) else {
                 continue;
@@ -488,10 +558,13 @@ fn write_list<K: BlockKind>(
             let body_node = match index.bodies.get(&(node, slot)) {
                 Some(&b) => b,
                 None => {
-                    let b = tree.create(TreeParentId::Node(node)).unwrap();
-                    let meta = tree.get_meta(b).unwrap();
-                    meta.insert(KIND, BODY).unwrap();
-                    set_json(&meta, "slot", &slot);
+                    let b = index.create(
+                        tree,
+                        TreeParentId::Node(node),
+                        BODY,
+                        "slot",
+                        &slot.to_string(),
+                    );
                     index.bodies.insert((node, slot), b);
                     b
                 }
@@ -504,7 +577,7 @@ fn write_list<K: BlockKind>(
 }
 
 /// One register per field of the kind, bodies emptied and names tokenized.
-fn write_fields<K: BlockKind>(meta: &LoroMap, kind: &K, names: &Names) {
+fn write_fields<K: BlockKind>(map: &LoroMap, node: TreeID, old: &Fields, kind: &K, names: &Names) {
     let mut ins = Instruction {
         id: String::new(),
         kind: kind.clone(),
@@ -521,20 +594,22 @@ fn write_fields<K: BlockKind>(meta: &LoroMap, kind: &K, names: &Names) {
         other => [("".to_string(), other)].into_iter().collect(),
     };
     for (key, v) in &fields {
-        set_str(meta, &format!("f:{key}"), &v.to_string());
+        put(map, node, old, &format!("f:{key}"), &v.to_string());
     }
-    for key in keys_with(meta, "f:") {
-        if !fields.contains_key(&key) {
-            meta.delete(&format!("f:{key}")).unwrap();
+    for (key, _) in old.with("f:") {
+        if !fields.contains_key(key) {
+            map.delete(&format!("{node}.f:{key}")).unwrap();
         }
     }
 }
 
-fn read_fields<K: BlockKind>(meta: &LoroMap) -> Result<K, String> {
+fn read_fields<K: BlockKind>(meta: &Fields) -> Result<K, String> {
     let mut object = serde_json::Map::new();
-    for key in keys_with(meta, "f:") {
-        let raw = get_str(meta, &format!("f:{key}")).unwrap_or_default();
-        object.insert(key, serde_json::from_str(&raw).map_err(|e| e.to_string())?);
+    for (key, raw) in meta.with("f:") {
+        object.insert(
+            key.to_string(),
+            serde_json::from_str(raw).map_err(|e| e.to_string())?,
+        );
     }
     let value = match object.remove("") {
         Some(bare) if object.is_empty() => bare,
@@ -542,7 +617,6 @@ fn read_fields<K: BlockKind>(meta: &LoroMap) -> Result<K, String> {
     };
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
-
 /// Puts `desired` under `parent` in that order with as few moves as it can.
 /// Other children of `parent` (empty strands, body nodes) are left alone.
 fn arrange(tree: &LoroTree, parent: TreeParentId, desired: &[TreeID]) {
@@ -586,21 +660,22 @@ fn arrange(tree: &LoroTree, parent: TreeParentId, desired: &[TreeID]) {
 
 fn read_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, report: &mut Report) -> Vec<Strand<K>> {
     let tree = tree(doc, scope);
+    let metas = Metas::read(&node_map(doc, scope));
     let mut seen = HashSet::new();
     let mut strands = Vec::new();
     for node in tree.children(TreeParentId::Root).unwrap_or_default() {
-        let meta = tree.get_meta(node).unwrap();
-        if get_str(&meta, KIND).as_deref() != Some(STRAND) {
+        let meta = metas.of(node);
+        if meta.str(KIND) != Some(STRAND) {
             continue;
         }
-        let instructions = read_list::<K>(&tree, node, scope, &mut seen, report);
+        let instructions = read_list::<K>(&tree, &metas, node, scope, &mut seen, report);
         if instructions.is_empty() {
             continue;
         }
         strands.push(Strand {
-            id: get_str(&meta, "id").unwrap_or_default(),
-            x: get_json(&meta, "x").unwrap_or(0),
-            y: get_json(&meta, "y").unwrap_or(0),
+            id: meta.str("id").unwrap_or_default().to_string(),
+            x: meta.json("x").unwrap_or(0),
+            y: meta.json("y").unwrap_or(0),
             instructions,
         });
     }
@@ -609,6 +684,7 @@ fn read_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, report: &mut Report) -> V
 
 fn read_list<K: BlockKind>(
     tree: &LoroTree,
+    metas: &Metas,
     parent: TreeID,
     scope: &str,
     seen: &mut HashSet<String>,
@@ -619,16 +695,16 @@ fn read_list<K: BlockKind>(
         .children(TreeParentId::Node(parent))
         .unwrap_or_default()
     {
-        let meta = tree.get_meta(node).unwrap();
-        if get_str(&meta, KIND).as_deref() != Some(INSTR) {
+        let meta = metas.of(node);
+        if meta.str(KIND) != Some(INSTR) {
             continue;
         }
-        let id = get_str(&meta, "id").unwrap_or_default();
+        let id = meta.str("id").unwrap_or_default().to_string();
         if !seen.insert(id.clone()) {
             report.duplicates.push(id);
             continue;
         }
-        let mut kind = match read_fields::<K>(&meta) {
+        let mut kind = match read_fields::<K>(meta) {
             Ok(kind) => kind,
             Err(e) => {
                 report.invalid.push(format!("{scope} block {id}: {e}"));
@@ -636,12 +712,12 @@ fn read_list<K: BlockKind>(
             }
         };
         for child in tree.children(TreeParentId::Node(node)).unwrap_or_default() {
-            let cmeta = tree.get_meta(child).unwrap();
-            if get_str(&cmeta, KIND).as_deref() != Some(BODY) {
+            let cmeta = metas.of(child);
+            if cmeta.str(KIND) != Some(BODY) {
                 continue;
             }
-            let slot: u8 = get_json(&cmeta, "slot").unwrap_or(0);
-            let list = read_list::<K>(tree, child, scope, seen, report);
+            let slot: u8 = cmeta.json("slot").unwrap_or(0);
+            let list = read_list::<K>(tree, metas, child, scope, seen, report);
             match kind.body_mut(slot) {
                 Some(body) => body.extend(list),
                 None => report.orphaned.extend(list.into_iter().map(|i| i.id)),
@@ -665,12 +741,16 @@ pub(crate) fn orphans(doc: &LoroDoc, scope: &str) -> Vec<String> {
         .collect();
     let live = live_nodes(&tree);
     let mut found = Vec::new();
+    if live.len() == nodes.len() {
+        return found;
+    }
+    let metas = Metas::read(&node_map(doc, scope));
     for node in nodes.values() {
         if live.contains(&node.id) || !matches!(node.parent, TreeParentId::Node(_)) {
             continue;
         }
-        let meta = tree.get_meta(node.id).unwrap();
-        if get_str(&meta, KIND).as_deref() != Some(INSTR) {
+        let meta = metas.of(node.id);
+        if meta.str(KIND) != Some(INSTR) {
             continue;
         }
         // Walk up to the node whose own delete took this one with it.
@@ -697,7 +777,7 @@ pub(crate) fn orphans(doc: &LoroDoc, scope: &str) -> Vec<String> {
             continue;
         };
         if !seen.includes_id(moved) {
-            found.push(get_str(&meta, "id").unwrap_or_default());
+            found.push(meta.str("id").unwrap_or_default().to_string());
         }
     }
     found.sort();

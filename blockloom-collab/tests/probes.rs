@@ -52,18 +52,23 @@ fn load(p: &Project, label: &str) -> f64 {
     let runs = 5;
     let mut plain = f64::MAX;
     let mut loro = f64::MAX;
+    let (mut import, mut read) = (f64::MAX, f64::MAX);
     for _ in 0..runs {
         let t = Instant::now();
         let parsed: Project = serde_json::from_str(&json).unwrap();
         plain = plain.min(t.elapsed().as_secs_f64() * 1000.0);
         let t = Instant::now();
         let replica = Replica::from_snapshot(&snapshot, 2).unwrap();
+        let imported = t.elapsed().as_secs_f64() * 1000.0;
         let (back, _) = replica.project(&parsed);
-        loro = loro.min(t.elapsed().as_secs_f64() * 1000.0);
+        let total = t.elapsed().as_secs_f64() * 1000.0;
+        loro = loro.min(total);
+        import = import.min(imported);
+        read = read.min(total - imported);
         assert_eq!(back.scenes.len(), p.scenes.len());
     }
     println!(
-        "{label}: JSON {} parses in {plain:.2} ms; Loro snapshot {} loads and reads in {loro:.2} ms (+{:.2} ms)",
+        "{label}: JSON {} parses in {plain:.2} ms; Loro snapshot {} loads and reads in {loro:.2} ms (+{:.2} ms; import {import:.2}, read {read:.2})",
         kib(json.len()),
         kib(snapshot.len()),
         loro - plain
@@ -98,8 +103,18 @@ fn snapshot_load_time() {
         big.active_scene_mut().actors.push(actor);
     }
     load(&big, "kitchen-2d + 300 actors, 24,000 blocks");
-    // One block added to one actor, recorded through the editor's diff.
+    // Sharing: write the document, then export the snapshot a guest gets.
+    let t = Instant::now();
     let mut session = blockloom_collab::Session::host(&big, 1);
+    let hosted = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let snapshot = session.snapshot();
+    println!(
+        "24,000 blocks: shared in {hosted:.2} ms, snapshot of {} exported in {:.2} ms",
+        kib(snapshot.len()),
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    // One block added to one actor, recorded through the editor's diff.
     let mut edited = big.clone();
     let mut best = f64::MAX;
     for n in 0..5 {

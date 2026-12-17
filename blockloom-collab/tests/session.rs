@@ -219,3 +219,19 @@ fn keystrokes_join_one_step() {
     assert_eq!(a.project.scenes[0].world.background, "#123456");
     assert!(!a.session.can_undo());
 }
+
+/// Hosting skips reading the document back: what it keeps must be what a
+/// read would give.
+#[test]
+fn host_keeps_what_the_document_reads() {
+    let mut p = kitchen();
+    let dup = first_actor(&mut p).graph.strands[0].instructions[0].clone();
+    first_actor(&mut p).graph.strands[0].instructions.push(dup);
+    let session = Session::host(&p, 1);
+    let (read, report) = blockloom_collab::Replica::new(&p, 2).project(&p);
+    assert!(report.is_clean(), "{report:?}");
+    assert_eq!(
+        serde_json::to_string(session.project()).unwrap(),
+        serde_json::to_string(&read).unwrap()
+    );
+}
