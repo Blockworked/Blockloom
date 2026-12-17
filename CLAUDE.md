@@ -229,10 +229,11 @@ and installs only the bridge beside the editor.
   theme palette, `src/input.rs` the hit test, pointer, D-pad and
   activation rules, `src/frame.rs` the draw list every target paints from,
   `src/a11y.rs` the AccessKit tree and its actions,
+  `src/edit.rs` typing into the focused input and the wheel,
   `src/anim.rs` keyed animations and transitions,
   `src/bind.rs` the dirty-driven binding table the player's `ui_systems::bindings` runs on,
   `src/play.rs` the core's own player for the browser and Loom (paint and
-  access tree as JSON for a page). The player places its widget nodes at the core's layout (`blockloom-runtime/src/ui_core.rs`). `blockloom-runtime/src/ui_parity.rs` holds it to
+  access tree as JSON for a page). The player places its widget nodes at the core's layout (`blockloom-runtime/src/ui_core.rs`) and tells screen readers what the core says of them (`blockloom-runtime/src/ui_access.rs`). `blockloom-runtime/src/ui_parity.rs` holds it to
   the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No

@@ -270,8 +270,22 @@ topmost modal marked modal, and focus on the typing or D-pad focus.
 `Screen::act` turns an AccessKit request back into the same `Fired` list:
 click activates, focus moves the D-pad focus, increment and decrement step a
 slider (a twentieth of its range with no step), set value types or slides.
-Node ids are FNV-1a of the widget's name, so they survive a relayout. The
-player doesn't hand the tree to a platform adapter yet (stage 6).
+Node ids are FNV-1a of the widget's name, so they survive a relayout.
+`describe` is one widget's node without bounds or children, so the Bevy
+player and the core say the same thing. A widget's `access` (`UiAccess`, the
+designer's Screen reader section) is what its author wants heard over what
+its kind says: a spoken name of one line up to 200 characters, and a role
+(heading, button, link, image, text, group, status, alert, or decoration,
+which hides it and what it holds).
+
+The Bevy player hands each widget entity an `AccessibilityNode` from
+`describe` (`ui_access::describe_widgets`, `PostUpdate` after
+`AccessibilityUiSystems`, only once a screen reader has asked), with bounds
+and a transform placed as `bevy_ui` places its own, and points `InputFocus`
+at the typing or D-pad focus; `bevy_winit` sends the tree to the system's
+screen reader. A widget's own parts that Bevy describes (an image's picture)
+are hidden. `ui_access::act_on_requests` does the same as `Screen::act` for
+the requests that come back.
 `anim.rs` is motion. `Screen::play_animation`, `step_animations` and
 `sample_animation` run the document's keyed animations through `set`, as
 `UiManager` does. A widget's `transition` is a pass over the draw list:
@@ -319,7 +333,14 @@ wants every fixture widget within 1 px with equal line counts (100% when
 added). The anchor's self-shift and the rotation stay in each node's
 `UiTransform`, as before. A widget with a running `UiTween` keeps the size its
 tween writes, since the core doesn't tween sizes. Scroll offsets are still
-`bevy_ui`'s `ScrollPosition` on the list, applied over the placed rows.
+`bevy_ui`'s `ScrollPosition` on the list, applied over the placed rows, so
+the widgets it hands the core scroll by 0. In the core, a list's `scroll`
+moves its children up in `Interface::placed`.
+
+Text size follows the person: `Screen::set_text_scale` and
+`UiManager::set_text_scale` multiply every widget's text size by 1 to 2. Loom
+takes it from the browser's own font size over 16px; the desktop player reads
+`BLOCKLOOM_TEXT_SCALE` until players have a settings screen.
 
 `play.rs` is the core's player for a target with no `UiManager` of its own.
 `Player` loads a scene's screens (`ui_layers::scene_interface_from`), follows
@@ -346,5 +367,19 @@ to file names; two files with one name are refused. Loom's page
 (`apps/loom/public/interface-paint.js` in blockworked.com) paints the list on
 a canvas over the game and keeps an invisible copy of the access tree in the
 page, positioned at each node's bounds, for screen readers. Images are still
-a tinted stand-in there, component bindings read nothing on the web yet, and
-the wheel and typed text wait for stage 6.
+a tinted stand-in there, and component bindings read nothing on the web yet.
+
+`edit.rs` is typing and the wheel. `Screen::edit` applies `TextEdit`s (insert,
+delete either way, caret steps with or without selecting, home, end, select
+all, an input method's preedit and commit, release) to the focused input with
+the player's caret rules, and fires a change when its text moved. Control
+characters are never typed. `Screen::wheel` scrolls the list under a point
+by that many pixels, stopping at its ends, and fires a `scroll` event. A
+page sends them as `uiWheel(x, y, dy)` and `uiEdit(json)` (`play::edit_json`:
+an array of `["insert", text]`, `["backspace"]`, `["step", delta, shift]` and
+the rest, 256 at most), and the paint carries `typing`, the focused input's
+box in CSS pixels or null. Loom puts a hidden text field over that box, so
+keys, pasting and input methods (and a phone's keyboard, as it is focused
+inside the tap) go to the core. The page mirror for screen readers is built
+only after the person turns it on with the first button a screen reader
+reaches, and stays on for them; `setUiTextScale` takes their text size.

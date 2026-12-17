@@ -14,8 +14,8 @@
 use bevy::prelude::*;
 use blockloom_core::sense::UiSense;
 use blockloom_core::ui::{
-    TextCaret, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind, UiLayout,
-    UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiWidget,
+    TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind,
+    UiLayout, UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiWidget,
 };
 use blockloom_core::value::Evaluated;
 use std::collections::HashMap;
@@ -129,6 +129,8 @@ pub struct UiNode {
     pub fx: UiFx,
     /// The rotation still has to reach the entity's transform.
     pub fx_dirty: bool,
+    /// The spoken name and role its author gave it for screen readers.
+    pub access: UiAccess,
 }
 
 impl UiNode {
@@ -186,9 +188,35 @@ pub struct UiManager {
     pub document: UiDocument,
     pub canvas_scale: f32,
     pub canvas_origin: Vec2,
+    /// How much bigger the person wants text, 1 to 2. Zero means 1.
+    text_scale: f32,
 }
 
 impl UiManager {
+    /// How much bigger the person wants text.
+    pub fn text_scale(&self) -> f32 {
+        if self.text_scale > 0. {
+            self.text_scale
+        } else {
+            1.
+        }
+    }
+    /// Sets how much bigger text is drawn, clamped to 1 to 2, and redraws
+    /// every element when it changed.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() {
+            scale.clamp(1., 2.)
+        } else {
+            1.
+        };
+        if scale == self.text_scale() {
+            return;
+        }
+        self.text_scale = scale;
+        for node in self.nodes.values_mut() {
+            node.dirty = true;
+        }
+    }
     pub fn ids(&self) -> &[String] {
         &self.order
     }
@@ -363,6 +391,7 @@ impl UiManager {
             n.transition = widget.transition.max(0.);
             n.fx = widget.fx;
             n.fx_dirty = true;
+            n.access = widget.access;
         }
     }
     pub fn bubble(&self, id: &str) -> Vec<String> {
@@ -399,6 +428,10 @@ impl UiManager {
         paint.text_color = node.style.text_color.clone().or(paint.text_color);
         paint.text_size = node.style.text_size.or(paint.text_size);
         paint.radius = node.style.corner_radius.or(paint.radius);
+        let scale = self.text_scale();
+        if scale != 1. {
+            paint.text_size = Some(paint.text_size.unwrap_or(text_size()) * scale);
+        }
         paint
     }
 
@@ -574,6 +607,7 @@ impl UiManager {
                         variant: None,
                         fx: UiFx::default(),
                         fx_dirty: true,
+                        access: UiAccess::default(),
                     },
                 );
                 if let Some(style) = self.deferred_styles.remove(&id)

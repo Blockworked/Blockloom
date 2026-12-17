@@ -34,6 +34,8 @@ pub(crate) fn widgets(manager: &UiManager) -> Vec<Widget> {
                 rotation: node.fx.rotation,
                 text: crate::ui::display_text(node, *id == focused),
                 text_size: paint.text_size.unwrap_or(crate::ui::text_size()),
+                // Bevy's `ScrollPosition` scrolls a list's children here.
+                scroll: 0.,
             })
         })
         .collect()

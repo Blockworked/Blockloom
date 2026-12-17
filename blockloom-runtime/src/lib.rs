@@ -138,6 +138,7 @@ mod tiles;
 mod traced;
 mod transition;
 mod ui;
+mod ui_access;
 mod ui_core;
 mod ui_design;
 #[cfg(test)]
@@ -715,6 +716,27 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             PostUpdate,
             ui_core::place_from_core.before(bevy::ui::UiSystems::Prepare),
         );
+        // Screen readers hear the core's description of every widget, and
+        // what they ask for does what a click or the D-pad would.
+        app.init_resource::<bevy::input_focus::InputFocus>()
+            .add_message::<bevy::a11y::ActionRequest>()
+            .add_systems(
+                PostUpdate,
+                ui_access::describe_widgets
+                    .after(bevy::ui::AccessibilityUiSystems)
+                    .before(bevy::a11y::AccessibilitySystems::Update),
+            )
+            .add_systems(Update, ui_access::act_on_requests);
+        // Bigger text for people who need it, until players have a settings
+        // screen of their own: 1 to 2, from the environment.
+        if let Some(scale) = std::env::var("BLOCKLOOM_TEXT_SCALE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+        {
+            app.world_mut()
+                .resource_mut::<ui::UiManager>()
+                .set_text_scale(scale);
+        }
         // The fixed step's simulation is `simulation::add_simulation`; these
         // are the presentation systems that ran inside it, each ordered
         // between the `SimStep`s it used to sit between.

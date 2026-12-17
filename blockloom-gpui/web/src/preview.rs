@@ -405,6 +405,13 @@ impl Preview {
         }
     }
 
+    /// How much bigger the person wants text, 1 to 2, from their browser's
+    /// font size.
+    #[wasm_bindgen(js_name = setUiTextScale)]
+    pub fn set_ui_text_scale(&mut self, scale: f32) {
+        self.ui.set_text_scale(scale);
+    }
+
     /// Keys and an input method's text for the focused input, as
     /// `blockloom_ui::play::edit_json` reads them.
     #[wasm_bindgen(js_name = uiEdit)]
