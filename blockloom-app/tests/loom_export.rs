@@ -185,6 +185,7 @@ fn loom_worker_and_preview() {
         web_copy(&saver(), None).unwrap(),
         web_copy(&gazer(), None).unwrap(),
         web_copy(&jumper(), None).unwrap(),
+        web_copy(&runner(), None).unwrap(),
     ];
     child
         .stdin
@@ -939,6 +940,105 @@ fn jumper() -> Project {
                 Instruction::new(InstructionKind::WhenStarted),
                 Instruction::new(InstructionKind::Forever {
                     body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+                }),
+            ],
+        ),
+    ]);
+    p
+}
+
+/// The first-person sample without its pickups. The player says whether
+/// its motor stands on the ground, its vertical speed, what a ball at the
+/// near wall overlaps and what one high in the air overlaps. J jumps.
+fn runner() -> Project {
+    use blockloom_core::physics::{
+        controller::ControllerProperty,
+        motor::{MotorAction, MotorEvent, MotorProperty},
+    };
+    let mut p =
+        blockloom_core::physics::sample::build("first-person", "Runner", Mode::ThreeD).unwrap();
+    p.actors.retain(|a| !a.name.starts_with("Orb"));
+    let player = p
+        .actors
+        .iter_mut()
+        .find(|a| a.components.character_motor().is_some())
+        .unwrap();
+    player.name = "Runner".into();
+    player.graph.create_variable("hops").unwrap();
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let space = |a: Slot, b: Slot| op("Join", vec![a, op("Join", vec![Slot::text("|"), b])]);
+    let ball = |at: [f64; 3], radius: f64| {
+        op(
+            "CircleHit",
+            at.into_iter().chain([radius]).map(Slot::number).collect(),
+        )
+    };
+    let shown = space(
+        op("MotorNumber", vec![Slot::text("grounded")]),
+        space(
+            op("MotorNumber", vec![Slot::text("vertical speed")]),
+            space(
+                ball([0., 1.5, 11.5], 1.),
+                space(
+                    ball([0., 50., 0.], 1.),
+                    space(
+                        Slot::Var {
+                            name: "hops".into(),
+                        },
+                        space(
+                            op("MotorNumber", vec![Slot::text("jumps left")]),
+                            op(
+                                "ControllerNumber",
+                                vec![Slot::number(1.), Slot::text("grounded")],
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    );
+    player.strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetMotor {
+                    property: MotorProperty::MaxJumps,
+                    value: Slot::number(3.),
+                }),
+                Instruction::new(InstructionKind::SetController {
+                    property: ControllerProperty::StepOffset,
+                    value: Slot::number(0.4),
+                }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenMotor {
+                    event: MotorEvent::Jump,
+                }),
+                Instruction::new(InstructionKind::ChangeVariable {
+                    name: "hops".into(),
+                    value: Slot::number(1.),
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenKeyPressed { key: "j".into() }),
+                Instruction::new(InstructionKind::MotorAct {
+                    action: MotorAction::Jump,
+                    x: Slot::number(0.),
+                    y: Slot::number(0.),
+                    z: Slot::number(0.),
                 }),
             ],
         ),

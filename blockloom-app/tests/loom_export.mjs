@@ -84,6 +84,28 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors.some((a) => a.name === "Runner")) {
+    // The motor's readings and a jump, and ball queries that hit the near
+    // wall or nothing, as on desktop.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const at = project.actors.findIndex((a) => a.name === "Runner");
+      const say = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)))[at].say.split("|");
+      let now;
+      for (let i = 0; i < 90; i++) now = say();
+      assert.deepEqual(now, ["1", "0", "Wall", "", "0", "3", "1"]);
+      say(["KeyJ"]);
+      now = say();
+      assert.equal(now[0], "0", "the jump leaves the ground");
+      assert.ok(Number(now[1]) > 1, "and rises: " + now);
+      // The motor reports its jump after the step, so the hat runs on the next.
+      now = say();
+      assert.deepEqual(now.slice(4), ["1", "2", "0"], "one jump spent of three, off the ground");
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Saver") {
     // Saves leave through takeSaves and come back through loadSaves, as
     // the page keeps them across reloads.

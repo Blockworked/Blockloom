@@ -169,9 +169,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       never fired on the web before). `mouse down` and `mouse button down`
       read real buttons, and the right button no longer opens the page's
       menu over a game.
-- [ ] Support `MotorAct` and `MotorNumber` for the player controller.
+- [x] Support `MotorAct` and `MotorNumber` for the player controller.
       Match desktop `CircleHit` results for the nearest overlapping body
-      and for an empty query.
+      and for an empty query. Exports now take the motor and controller
+      blocks (`MotorAct`, `SetMotor`, `WhenMotor`, `SetController`) and
+      their readings; the web already ran them through the shared motor
+      and query code, and the export test checks jumps, motor events and
+      ball queries against a wall and empty air.
 - [ ] Package `plugin_resources` and the Player's `Plugin` component.
       Provide browser implementations for the `PluginBlock` calls and
       `PluginRead` queries used across Player, World and MainMenu. Identify
