@@ -347,8 +347,9 @@ Each joint follows its target on a damped spring stepped exactly for the
 tick's length, so 30, 60 and 144 Hz and a 200 ms hitch all land within 10%
 of each other. Like the planter it advances once per fixed tick. `tail_wag`
 is how hard it wags until the `wag_tail` block sets `ik3d::TailWag` on the
-tick; 0 lets it hang. Hosted Loom refuses the block, and the web player
-ignores it, since neither runs clipless motion yet. Each
+tick; 0 lets it hang. Loom plays clips only, so a Loom copy refuses the
+block and any `ik.tail`, `ik.gait`, `ik.flight` or wing bones rather than
+dropping them, and the web player ignores the block. Each
 frame the tail bones go back to the pose they had before the sway if nothing
 animated them, so a clipless tail swings about its bind pose instead of
 winding round, and a clip that does move the tail still gets the sway laid

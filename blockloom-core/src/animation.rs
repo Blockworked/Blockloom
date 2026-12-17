@@ -1186,6 +1186,17 @@ fn default_gait_trot() -> f32 {
     1.6
 }
 
+impl Default for GaitSpec {
+    fn default() -> Self {
+        GaitSpec {
+            stride: default_gait_stride(),
+            lift: default_gait_lift(),
+            walk_speed: default_gait_walk(),
+            trot_speed: default_gait_trot(),
+        }
+    }
+}
+
 impl GaitSpec {
     pub fn normalize(&mut self) {
         let clean = |v: f32, default: f32, min: f32, max: f32| {
