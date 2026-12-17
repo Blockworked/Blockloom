@@ -372,6 +372,12 @@ Every bone the IK names goes back each frame to the pose it had before the
 fixes when nothing animated it since, so the feet, hips, head and tail of a
 model with no clip don't wind further every frame.
 
+Who decides what is split three ways. A game system decides when a pet
+appears and leaves (`create_clone` from a system's tick; the runtime's
+`a_companion_system_brings_one_pet_when_the_game_wants_one` test is the
+pattern), the pet's own blocks set its intent (where it walks through its
+motor, how hard it wags with `wag_tail`), and the engine keeps every joint.
+
 The `ragdoll` field lists the bones `go_limp` hands to physics
 (`ragdoll::apply_ragdoll_verbs`, on the tick, 3D only). Each bone gets a
 dynamic body at its world pose, shaped as a capsule to its first named child

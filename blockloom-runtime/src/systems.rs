@@ -813,4 +813,85 @@ blockloom::export_system!(tick = tick);
         assert_eq!(waves, [60, 120], "the new helper is in the build");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The companion's first demonstration: a game system, not the pet,
+    /// decides when the pet appears. It brings one pet when the game wants
+    /// it, never a second, and says when it leaves; the pet's own blocks
+    /// then set how it moves (`wag my tail`), never its joints.
+    #[test]
+    fn a_companion_system_brings_one_pet_when_the_game_wants_one() {
+        use blockloom_core::script::{
+            WEB_TARGET, compile_for, target_installed, toolchain_version,
+        };
+        if toolchain_version().is_err() || target_installed(WEB_TARGET).is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("blockloom-companion-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = "assets/scripts/systems/companion.rs";
+        std::fs::create_dir_all(dir.join("assets/scripts/systems")).unwrap();
+        std::fs::write(
+            dir.join(path),
+            r#"use blockloom::*;
+
+fn tick(game: &System, _dt: f32) {
+    let wanted = game.variable("pet wanted") > 0.0;
+    let out = game.data("out") > 0.0;
+    if wanted && !out {
+        game.create_clone("Pet");
+        game.set_data("out", 1.0);
+        game.broadcast("pet arrived");
+    } else if !wanted && out {
+        game.set_data("out", 0.0);
+        game.broadcast("pet leaves");
+    }
+}
+
+blockloom::export_system!(tick = tick);
+"#,
+        )
+        .unwrap();
+        compile_for(&dir, path, Some(WEB_TARGET)).expect("the system compiles");
+
+        let mut engine = engine();
+        engine.project.actors.clear();
+        engine.project.create_global("pet wanted").unwrap();
+        let project = engine.project.clone();
+        engine.variables.load(&project);
+        engine.project_dir = Some(dir.clone());
+        engine.project.systems = vec![list::GameSystem::new("companion", path)];
+        let project = engine.project.clone();
+        open_systems(&mut engine, &project);
+        assert_eq!(engine.systems.len(), 1);
+        let mut seen = Vec::new();
+        for n in 1..=90 {
+            let wanted = (30..60).contains(&n);
+            engine.variables.write(
+                "",
+                "pet wanted",
+                Evaluated::Number(f64::from(u8::from(wanted))),
+            );
+            let asked = tick(&mut engine);
+            assert!(errors(&asked).is_empty(), "{:?}", errors(&asked));
+            if !asked.clones.is_empty() {
+                seen.push((n, "clone"));
+            }
+            for message in &asked.messages {
+                seen.push((
+                    n,
+                    if message == "pet arrived" {
+                        "arrived"
+                    } else {
+                        "leaves"
+                    },
+                ));
+            }
+        }
+        assert_eq!(
+            seen,
+            [(30, "clone"), (30, "arrived"), (60, "leaves")],
+            "one pet, brought when wanted and sent off once"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
