@@ -259,6 +259,40 @@ fn third_person_exports_a_portable_copy_only() {
     assert_eq!(fs::read(file).unwrap(), blockloom_core::human::GLB);
 }
 
+#[test]
+fn refuses_clipless_creature_motion_it_cannot_play() {
+    use blockloom_core::physics::sample;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(sample::FIGURE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, blockloom_core::human::GLB).unwrap();
+    let with = |change: &dyn Fn(&mut blockloom_core::animation::ModelIk)| {
+        let mut p = sample::build("third-person", "Runner", Mode::ThreeD).unwrap();
+        let actor = p
+            .actors
+            .iter_mut()
+            .find(|a| a.components.animation().is_some_and(|s| s.ik.is_some()))
+            .unwrap();
+        let mut spec = actor.components.animation().unwrap().clone();
+        change(spec.ik.as_mut().unwrap());
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        web_copy(&p, Some(root.path()))
+    };
+    assert!(with(&|_| {}).is_ok());
+    for change in [
+        &(|ik: &mut blockloom_core::animation::ModelIk| ik.tail = vec!["Tail".into()])
+            as &dyn Fn(&mut blockloom_core::animation::ModelIk),
+        &|ik| ik.gait = Some(Default::default()),
+        &|ik| ik.flight = Some(Default::default()),
+        &|ik| ik.left_wing = vec!["Wing".into()],
+        &|ik| ik.lean = 10.0,
+    ] {
+        assert!(with(change).unwrap_err().contains("no clip"));
+    }
+}
+
 fn custom_figure(root: &Path) -> Value {
     use blockloom_core::{animation::RagdollSpec, figure, pipeline::ModelClip};
     let mut p =
