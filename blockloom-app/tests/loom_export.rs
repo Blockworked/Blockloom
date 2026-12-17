@@ -92,7 +92,7 @@ fn refuses_unsupported_and_private_content() {
     p.active_scene_mut().world.fixed_rate = 12.;
     assert!(web_copy(&p, None).unwrap_err().contains("fixed_rate"));
     let mut p = starter();
-    p.actors[0].strands.push(Strand::with_instructions(
+    p.actors[0].push_strand(Strand::with_instructions(
         0,
         0,
         vec![Instruction::new(InstructionKind::NavigateTo {
@@ -146,7 +146,7 @@ fn loom_worker_and_preview() {
         .spawn()
         .unwrap();
     let mut playable = starter();
-    playable.actors[0].strands.push(Strand::with_instructions(
+    playable.actors[0].push_strand(Strand::with_instructions(
         10,
         20,
         vec![
@@ -215,16 +215,14 @@ fn image_limits_and_formats() {
 fn preview_stack_limit_is_per_scene() {
     let mut project = starter();
     for i in 0..256 {
-        project.actors[i % 2]
-            .strands
-            .push(Strand::with_instructions(
-                0,
-                0,
-                vec![Instruction::new(InstructionKind::WhenStarted)],
-            ));
+        project.actors[i % 2].push_strand(Strand::with_instructions(
+            0,
+            0,
+            vec![Instruction::new(InstructionKind::WhenStarted)],
+        ));
     }
     web_copy(&project, None).unwrap();
-    project.actors[1].strands.push(Strand::with_instructions(
+    project.actors[1].push_strand(Strand::with_instructions(
         0,
         0,
         vec![Instruction::new(InstructionKind::WhenStarted)],

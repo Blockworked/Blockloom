@@ -1778,7 +1778,10 @@ fn click_harness(cursor: Vec2) -> App {
             },
             "moved",
         ),
-    ];
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::TwoD);
@@ -2075,7 +2078,10 @@ fn a_drawn_menu_button_answers_a_click_on_its_own_box() {
                 text: Value::text("ui"),
             }),
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::TwoD);
@@ -2240,7 +2246,10 @@ fn typing_harness(rules: impl FnOnce(&mut crate::ui::UiManager)) -> App {
                 text: blockloom_core::value::Value::text("typed"),
             }),
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::TwoD);
@@ -2458,7 +2467,10 @@ fn back_harness() -> App {
                 text: blockloom_core::value::Value::text("went-back"),
             }),
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, Mode::TwoD);

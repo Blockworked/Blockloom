@@ -2267,7 +2267,7 @@ pub(crate) fn duplicate_actor(
         .ok_or("That actor isn't in this scene: pick one from the actor list")?;
     copy.id = uuid::Uuid::new_v4().simple().to_string();
     // Fresh ids for everything on the canvas, so the copy's blocks are its own.
-    for strand in &mut copy.graph.strands {
+    for strand in copy.graph.strands_mut() {
         strand.id = uuid::Uuid::new_v4().simple().to_string();
         for instruction in &mut strand.instructions {
             instruction.walk_mut(&mut |ins| {
@@ -7514,7 +7514,7 @@ mod branch_call_tests {
             block_id: "b".to_string(),
             args: Vec::new(),
         });
-        graph.strands.push(Strand::with_instructions(
+        graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![

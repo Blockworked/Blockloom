@@ -203,7 +203,7 @@ pub type Fragment = blockstitch_core::graph::Fragment<InstructionKind>;
 /// with a body per branch, or a plain one. Bodies are matched up afterwards
 /// by `update_block`.
 pub fn match_call_kind(graph: &mut ActorGraph, block_id: &str, branched: bool) {
-    for strand in &mut graph.strands {
+    for strand in graph.strands_mut() {
         for instruction in &mut strand.instructions {
             instruction.walk_mut(&mut |ins| {
                 let kind = match &mut ins.kind {

@@ -1810,6 +1810,7 @@ fn project_with_headers(
             instructions.extend(body.into_iter().map(Instruction::new));
             Strand::with_instructions(0, index as i32 * 400, instructions)
         })
+        .map(std::sync::Arc::new)
         .collect();
 
     // A custom block is a prototype plus a strand headed by it: that header
@@ -1819,7 +1820,7 @@ fn project_with_headers(
             block_id: block.id.to_string(),
         })];
         instructions.extend(block.body.into_iter().map(Instruction::new));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             600,
             index as i32 * 400,
             instructions,

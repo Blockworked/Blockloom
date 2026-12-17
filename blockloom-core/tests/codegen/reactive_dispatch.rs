@@ -101,6 +101,7 @@ fn ordering_project(order: [&str; 2]) -> Project {
             .into_iter()
             .enumerate()
             .map(|(i, kinds)| Strand::with_instructions(0, i as i32 * 400, body(kinds)))
+            .map(std::sync::Arc::new)
             .collect();
             actor
         })

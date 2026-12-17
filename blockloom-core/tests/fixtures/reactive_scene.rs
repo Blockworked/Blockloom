@@ -148,10 +148,11 @@ pub fn project() -> Project {
                     .collect(),
             )
         })
+        .map(std::sync::Arc::new)
         .collect();
     let mut watcher = Actor::new("Watcher", rect());
     watcher.id = "watcher".into();
-    watcher.graph.strands.push(Strand::with_instructions(
+    watcher.graph.push_strand(Strand::with_instructions(
         0,
         0,
         body(vec![

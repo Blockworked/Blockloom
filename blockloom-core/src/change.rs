@@ -7,8 +7,11 @@
 //! [`diff`] derives one from two documents, so no command has to describe
 //! its own edit.
 
+use crate::blocks::InstructionKind;
 use crate::project::{Actor, Project, Scene};
+use blockstitch_core::graph::Strand;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// One part before and after an edit.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -300,17 +303,24 @@ pub fn same_actor(a: &Actor, b: &Actor) -> bool {
     if a != b {
         return false;
     }
-    instruction_ids(a) == instruction_ids(b)
+    // Equal graphs have as many strands; a shared one has the same ids.
+    a.graph
+        .strands
+        .iter()
+        .zip(&b.graph.strands)
+        .all(|(x, y)| Arc::ptr_eq(x, y) || instruction_ids(x) == instruction_ids(y))
 }
 
-fn instruction_ids(actor: &Actor) -> u64 {
-    // FNV-1a: this runs over every instruction of every actor per commit.
+fn instruction_ids(strand: &Strand<InstructionKind>) -> u64 {
+    // FNV-1a over the ids, in order.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    actor.graph.walk_instructions(&mut |i| {
-        for byte in i.id.bytes().chain(std::iter::once(0)) {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    });
+    for ins in &strand.instructions {
+        ins.walk(&mut |i| {
+            for byte in i.id.bytes().chain(std::iter::once(0)) {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        });
+    }
     hash
 }
 

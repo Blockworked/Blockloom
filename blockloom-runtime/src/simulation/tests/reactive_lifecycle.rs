@@ -281,7 +281,7 @@ fn stop_all_applies_only_pre_stop_velocity_in_3d() {
             ..Default::default()
         },
     });
-    actor.graph.strands.push(Strand::with_instructions(
+    actor.graph.push_strand(Strand::with_instructions(
         0,
         0,
         [

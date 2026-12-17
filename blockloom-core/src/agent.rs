@@ -148,7 +148,7 @@ fn sprite(name: &str, x: f32, y: f32, radius: f32, action: K) -> Actor {
     );
     actor.components.placement_mut().position = [x, y, 0.0];
     actor.components.set_layer(12);
-    actor.strands.push(Strand::with_instructions(
+    actor.push_strand(Strand::with_instructions(
         48,
         36,
         vec![

@@ -182,7 +182,10 @@ pub(super) fn platformer(name: &str, mode: Mode) -> Result<Project, String> {
             },
             [x, y, 0.0],
         );
-        coin.graph.strands = vec![pickup_strand("coins", Vec::new())];
+        coin.graph.strands = vec![pickup_strand("coins", Vec::new())]
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
         place(scene, &library, coin, None, true)?;
     }
     let mut flag = actor_at("Flag", rect("#06D6A0", 20.0, 80.0), [1300.0, -160.0, 0.0]);
@@ -208,7 +211,10 @@ pub(super) fn platformer(name: &str, mode: Mode) -> Result<Project, String> {
                 ),
             },
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
     place(scene, &library, flag, None, true)?;
     Ok(finish(project, library))
 }
@@ -273,7 +279,10 @@ pub(super) fn top_down(name: &str, mode: Mode) -> Result<Project, String> {
                     name: "all gems".to_string(),
                 }]),
             }],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         place(scene, &library, gem, None, true)?;
     }
     let mut guard = actor_at("Guard", rect("#EF476F", 40.0, 40.0), [0.0, 200.0, 0.0]);
@@ -305,11 +314,14 @@ pub(super) fn top_down(name: &str, mode: Mode) -> Result<Project, String> {
                 },
             ],
         ),
-    ];
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
     place(scene, &library, guard, Some(BodyType::Kinematic), true)?;
     // Caught: back to the start, one life fewer.
     let actor = scene.actor_mut(&player).ok_or("the player went missing")?;
-    actor.graph.strands.push(strand(
+    actor.graph.push_strand(strand(
         0,
         vec![
             K::WhenCollision {
@@ -413,7 +425,10 @@ pub(super) fn first_person(name: &str, mode: Mode) -> Result<Project, String> {
                     name: "open".to_string(),
                 }]),
             }],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         place(scene, &library, orb, None, true)?;
     }
     let mut door = actor_at(
@@ -435,7 +450,10 @@ pub(super) fn first_person(name: &str, mode: Mode) -> Result<Project, String> {
                 easing: Default::default(),
             },
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
     place(scene, &library, door, Some(BodyType::Kinematic), false)?;
     let mut exit = actor_at(
         "Exit",
@@ -458,7 +476,10 @@ pub(super) fn first_person(name: &str, mode: Mode) -> Result<Project, String> {
                 text: Value::text("You escaped!"),
             },
         ],
-    )];
+    )]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
     place(scene, &library, exit, None, true)?;
     Ok(finish(project, library))
 }
@@ -596,7 +617,7 @@ pub(super) fn ui_puzzle(name: &str, mode: Mode) -> Result<Project, String> {
         rect("#2B2D42", 300.0, 300.0)
     };
     let mut board = Actor::new("Board", backdrop);
-    board.graph.strands = strands;
+    board.graph.strands = strands.into_iter().map(std::sync::Arc::new).collect();
     scene.add_actor(board);
     for (i, &on) in lights.iter().enumerate() {
         global(&mut project, &light(i), on);
@@ -729,7 +750,10 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
                     K::SetVisible { visible: false },
                 ],
             ),
-        ];
+        ]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         names.push(guest.name.clone());
         scene.add_actor(guest);
     }
@@ -794,6 +818,7 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
                 }
                 s
             })
+            .map(std::sync::Arc::new)
             .collect();
         place(scene, &library, gem, None, true)?;
     }
@@ -868,7 +893,10 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
                 },
             ],
         ),
-    ];
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
     scene.add_actor(lobby);
     Ok(finish(project, library))
 }

@@ -361,7 +361,10 @@ mod tests {
                     })],
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let mut project = Project::starter("headless", mode);
         project.actors = vec![actor];
         project
@@ -557,7 +560,7 @@ mod tests {
                 ],
             ),
         });
-        project.actors[0].graph.strands[0].instructions[1] =
+        std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]).instructions[1] =
             Instruction::new(InstructionKind::Forever { body: vec![body] });
         let mut app = headless_with(project, Mode::TwoD, None);
         app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
@@ -600,7 +603,7 @@ mod tests {
 
     fn run_samples(frame: Duration, frames: usize, paused: bool) -> RunSamples {
         let mut project = mover(Mode::TwoD, 1.0);
-        project.actors[0].graph.strands[0].instructions[1] =
+        std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]).instructions[1] =
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Move {
                     steps: Value::op(Op::from_name("Timer"), vec![]),
@@ -961,7 +964,7 @@ mod tests {
         let wait = |seconds: f64| K::Wait {
             duration: Value::number(seconds),
         };
-        player.graph.strands.push(Strand::with_instructions(
+        player.graph.push_strand(Strand::with_instructions(
             960,
             0,
             [
@@ -1061,7 +1064,7 @@ mod tests {
         player
             .components
             .insert(ActorComponent::CharacterMotor { motor });
-        player.graph.strands.push(Strand::with_instructions(
+        player.graph.push_strand(Strand::with_instructions(
             960,
             0,
             [
@@ -1266,7 +1269,7 @@ mod tests {
             },
         );
         match trigger {
-            SwitchTrigger::Message => title_flow.graph.strands.push(Strand::with_instructions(
+            SwitchTrigger::Message => title_flow.graph.push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -1277,7 +1280,7 @@ mod tests {
                     }),
                 ],
             )),
-            SwitchTrigger::UiClick => title_flow.graph.strands.push(Strand::with_instructions(
+            SwitchTrigger::UiClick => title_flow.graph.push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -1308,7 +1311,7 @@ mod tests {
                 size: [1., 1.],
             },
         );
-        arena_flow.graph.strands.push(Strand::with_instructions(
+        arena_flow.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![

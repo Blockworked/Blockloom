@@ -25,7 +25,7 @@ fn rect() -> Visual {
 /// A project with one actor whose canvas is `strands`.
 fn project_with(strands: Vec<Strand>) -> Project {
     let mut actor = Actor::new("Player", rect());
-    actor.graph.strands = strands;
+    actor.graph.strands = strands.into_iter().map(std::sync::Arc::new).collect();
     let scene = Scene {
         id: "s1".to_string(),
         name: "Scene 1".to_string(),
@@ -1082,10 +1082,10 @@ fn setting_a_camera_view_names_the_actor_asking() {
 fn project_with_two(first: Vec<Strand>, second: Vec<Strand>) -> Project {
     let mut player = Actor::new("Player", rect());
     player.id = "a1".to_string();
-    player.graph.strands = first;
+    player.graph.strands = first.into_iter().map(std::sync::Arc::new).collect();
     let mut friend = Actor::new("Friend", rect());
     friend.id = "a2".to_string();
-    friend.graph.strands = second;
+    friend.graph.strands = second.into_iter().map(std::sync::Arc::new).collect();
     let scene = Scene {
         id: "s1".to_string(),
         name: "Scene 1".to_string(),

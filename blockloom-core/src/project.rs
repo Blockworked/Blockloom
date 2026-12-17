@@ -1854,7 +1854,7 @@ impl Project {
                 if actor.graph.variables.iter().any(|v| v.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_var(old, &trimmed);
                     }
@@ -1939,7 +1939,7 @@ impl Project {
                 if actor.graph.lists.iter().any(|list| list.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_list(old, &trimmed);
                     }
@@ -2013,7 +2013,7 @@ impl Project {
                 if actor.graph.dicts.iter().any(|dict| dict.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_dict(old, &trimmed);
                     }
@@ -3295,8 +3295,7 @@ mod tests {
         let ground = project.actors[1].id.clone();
         project.actors[0]
             .graph
-            .strands
-            .push(crate::blocks::Strand::with_instructions(
+            .push_strand(crate::blocks::Strand::with_instructions(
                 0,
                 0,
                 vec![Instruction::new(InstructionKind::PointTowards {
@@ -3356,8 +3355,7 @@ mod tests {
             };
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![Instruction::new(InstructionKind::Say { text: read })],
@@ -3756,8 +3754,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![adds, reads],
@@ -3813,8 +3810,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(0, 0, vec![repeat]));
+                .push_strand(crate::blocks::Strand::with_instructions(0, 0, vec![repeat]));
         }
         project.rename_global("score", "points").unwrap();
 
@@ -3879,8 +3875,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![sets, reads],
@@ -3913,8 +3908,7 @@ mod tests {
         project.create_input_action("Dash").unwrap();
         project.actors[0]
             .graph
-            .strands
-            .push(crate::blocks::Strand::with_instructions(
+            .push_strand(crate::blocks::Strand::with_instructions(
                 0,
                 0,
                 vec![

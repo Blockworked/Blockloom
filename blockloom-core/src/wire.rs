@@ -64,8 +64,7 @@ mod tests {
         let mut before = crate::project::Project::starter("p", crate::scene::Mode::ThreeD);
         before.actors[0]
             .graph
-            .strands
-            .push(crate::blocks::Strand::with_instructions(
+            .push_strand(crate::blocks::Strand::with_instructions(
                 10,
                 20,
                 vec![Instruction::new(InstructionKind::WhenStarted), nested()],

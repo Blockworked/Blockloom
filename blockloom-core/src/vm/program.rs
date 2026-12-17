@@ -2888,9 +2888,7 @@ mod tests {
 
     fn graph_with(instructions: Vec<Instruction>) -> ActorGraph {
         let mut graph = ActorGraph::new();
-        graph
-            .strands
-            .push(Strand::with_instructions(0, 0, instructions));
+        graph.push_strand(Strand::with_instructions(0, 0, instructions));
         graph
     }
 
