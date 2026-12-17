@@ -168,6 +168,23 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Follower") {
+    // The 2D view follows the camera actor with its offset, at the zoom its
+    // view height gives, held inside the bounds: 1000 less half of 800.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.setViewport(800, 450);
+      const frame = JSON.parse(vm.step(0, "[]"));
+      const [, y] = frame[0].components.find((c) => c.component === "Place").placement.position;
+      const [vx, vy, zoom] = JSON.parse(vm.view2d());
+      assert.equal(vx, 600);
+      assert.ok(Math.abs(vy - (y + 50)) < 1e-3, "lifted by the offset: " + vy + " " + y);
+      assert.equal(zoom, 1);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.name === "Playground") {
     // Rigidbodies, colliders and constraints run: something dynamic falls.
     const vm = new Preview(JSON.stringify(pack.manifest));

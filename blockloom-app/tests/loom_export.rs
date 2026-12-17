@@ -205,6 +205,7 @@ fn loom_worker_and_preview() {
         web_copy(&playground(Mode::ThreeD), None).unwrap(),
         web_copy(&playground(Mode::TwoD), None).unwrap(),
         web_copy(&cloudy(dir.path()), Some(dir.path())).unwrap(),
+        web_copy(&follower(), None).unwrap(),
     ];
     let mut cases = cases.to_vec();
     if builds_web_scripts() {
@@ -599,6 +600,48 @@ fn playground(mode: Mode) -> Project {
         }
     }
     p
+}
+
+/// A 2D actor the camera follows, at x 900 with a 50 unit lift, in a view
+/// 450 units tall that stays within 1000 of the origin.
+fn follower() -> Project {
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Follower".into();
+    actor.components.placement_mut().position[0] = 900.;
+    actor.components.insert(ActorComponent::Camera {
+        camera: blockloom_core::components::CameraAttach {
+            offset: [0., 50., 0.],
+            ..Default::default()
+        },
+    });
+    let rules = &mut p.active_scene_mut().world.camera2d;
+    rules.zoom_height = 450.;
+    rules.bounds = Some(blockloom_core::camera2d::Bounds {
+        min: [-1000., -1000.],
+        max: [1000., 1000.],
+    });
+    p
+}
+
+#[test]
+fn keeps_2d_camera_rules() {
+    let p = follower();
+    let doc = web_copy(&p, None).unwrap();
+    let world = &doc["scenes"][0]["world"];
+    assert_eq!(world["camera2d"]["zoom_height"], 450.);
+    assert_eq!(world["camera2d"]["bounds"]["max"][0], 1000.);
+    assert!(
+        doc["scenes"][0]["actors"][0]["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["component"] == "Camera")
+    );
+    let mut turned = follower();
+    turned.active_scene_mut().world.camera2d.rotation = 15.;
+    let error = web_copy(&turned, None).unwrap_err();
+    assert!(error.contains("rotation to 0"), "{error}");
 }
 
 /// Authored cloud weather and two cloud layers, one painted from an image.

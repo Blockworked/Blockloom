@@ -127,6 +127,11 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 Ok(()) => doc["world"]["cloud_layers"] = expected["cloud_layers"].clone(),
                 Err(reason) => errors.push(format!("{name}: {reason}")),
             }
+        } else {
+            match web_camera_2d(&doc["world"], &mut expected) {
+                Ok(()) => doc["world"]["camera2d"] = expected["camera2d"].clone(),
+                Err(reason) => errors.push(format!("{name}: {reason}")),
+            }
         }
         let mut off = Vec::new();
         differences(&doc["world"], &expected, "", &mut off);
@@ -201,14 +206,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 .iter()
                 .filter_map(|part| part["component"].as_str())
                 .filter(|kind| {
-                    !(three
-                        && matches!(
-                            *kind,
-                            "Camera" | "PlayerCamera" | "Material" | "Light" | "Emitter" | "Plugin"
-                        ))
+                    !(three && matches!(*kind, "Material" | "Light" | "Emitter" | "Plugin"))
                         && !matches!(
                             *kind,
-                            "Rigidbody"
+                            "Camera"
+                                | "PlayerCamera"
+                                | "Rigidbody"
                                 | "Collider"
                                 | "CharacterController"
                                 | "CharacterMotor"
@@ -394,6 +397,37 @@ const WEB_ENVIRONMENT: &[(&str, Setting)] = &[
 
 fn pointer(path: &str) -> String {
     format!("/{}", path.replace('.', "/"))
+}
+
+// The 2D view's zoom and rules, which Loom's player frames as desktop does.
+fn web_camera_2d(world: &Value, expected: &mut Value) -> Result<(), String> {
+    let zoom = &world["camera"]["zoom"];
+    if !within(zoom, 0.01, 100.) {
+        return Err("Invalid world camera: use a zoom of 0.01 to 100".into());
+    }
+    expected["camera"]["zoom"] = zoom.clone();
+    let rules = &world["camera2d"];
+    let Ok(mut settings) =
+        serde_json::from_value::<blockloom_core::camera2d::Camera2dSettings>(rules.clone())
+    else {
+        return Err("Invalid 2D camera: save the project again".into());
+    };
+    settings.normalize();
+    if settings.rotation != 0. {
+        return Err("Loom cannot turn the 2D view yet: set the 2D camera rotation to 0".into());
+    }
+    if settings.bounds.as_ref().is_some_and(|b| {
+        b.min.iter().chain(&b.max).any(|v| !(v.abs() <= 1e6))
+            || b.min[0] > b.max[0]
+            || b.min[1] > b.max[1]
+    }) {
+        return Err("Invalid 2D camera bounds: keep min below max within 1000000".into());
+    }
+    if settings.soft_edge > 1e6 || settings.zoom_height > 1e6 {
+        return Err("Invalid 2D camera: keep the soft edge and view height within 1000000".into());
+    }
+    expected["camera2d"] = serde_json::to_value(&settings).unwrap();
+    Ok(())
 }
 
 // Copy the 3D world settings Loom validates and renders onto the expected world.
@@ -675,7 +709,8 @@ fn convert_actor(
             "Material" if three => web_material(part, root, images)?,
             "Light" if three => web_light(part)?,
             "Emitter" if three => web_emitter(part)?,
-            "Camera" | "PlayerCamera" | "Plugin" if three => {}
+            "Plugin" if three => {}
+            "Camera" | "PlayerCamera" => {}
             // Loom checks the shapes, bodies, controllers and joint targets itself.
             "Rigidbody"
             | "Collider"

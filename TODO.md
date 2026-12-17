@@ -77,8 +77,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       Exporter keeps the world camera and any valid Player camera. The
       browser turns, zooms, smooths, turns the body and pulls in from walls.
       The right stick turns the view, and a first-person eye that follows
-      the stance drops with a crouch. Still to do: checking Arena's camera
-      and the scene switch.
+      the stance drops with a crouch. In 2D the browser follows the Camera
+      actor with its offset and PlayerCamera easing, and applies the world
+      zoom and 2D camera rules (view height, zoom, axis locks, bounds and
+      pixel snap). Loom refuses a turned 2D view by name; shake and the 2D
+      look blocks are still desktop only, and room guests keep the fitted
+      view. Still to do: checking Arena's camera and the scene switch.
 
 ### Models and components
 

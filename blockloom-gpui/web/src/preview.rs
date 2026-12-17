@@ -50,6 +50,8 @@ mod surface;
 mod tilemap;
 #[path = "view.rs"]
 mod view;
+#[path = "view2d.rs"]
+mod view2d;
 
 const DT: f64 = 1. / 60.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
@@ -188,6 +190,10 @@ pub struct Preview {
     /// Each clone's authored actor, for the parts the page keeps.
     clone_of: HashMap<String, String>,
     removed: usize,
+    /// The 2D camera, framed as desktop Play frames it.
+    view2d: view2d::View2d,
+    /// The last drawn frame's 2D view: centre and pixels per world unit.
+    view: Option<[f32; 3]>,
     /// The fixed colliders of solid plugin meshes, by plugin and mesh name.
     solids: std::collections::BTreeMap<(String, String), rapier3d::prelude::ColliderHandle>,
     time: f64,
@@ -277,6 +283,8 @@ impl Preview {
             gone: Default::default(),
             clone_of: Default::default(),
             removed: 0,
+            view2d: Default::default(),
+            view: None,
             solids: Default::default(),
             time: 0.,
             wall: 0.,
@@ -288,6 +296,19 @@ impl Preview {
         hosted::set_files(preview.files.clone());
         preview.hosted = hosted::Hosted::open(&preview.project, &mut preview.vm);
         Ok(preview)
+    }
+
+    /// The canvas size in CSS pixels, which the 2D view's zoom and bounds read.
+    #[wasm_bindgen(js_name = setViewport)]
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        self.view2d.set_viewport(width, height);
+    }
+
+    /// The last frame's 2D view as JSON `[x, y, zoom]`, zoom in pixels per
+    /// world unit, or nothing when the page frames the scene itself.
+    #[wasm_bindgen(js_name = view2d)]
+    pub fn view_2d(&self) -> Option<String> {
+        self.view.and_then(|v| serde_json::to_string(&v).ok())
     }
 
     /// Plugin mesh changes since the last call, as JSON: `put` adds or
@@ -659,6 +680,7 @@ impl Preview {
             self.hosted
                 .stage(stage, seconds, paused, &self.project, &mut self.vm);
         }
+        self.view = self.view2d.frame(&self.project, seconds.clamp(0., 0.1) as f32);
         let frame: Vec<_> = self
             .project
             .actors
@@ -1006,6 +1028,7 @@ impl Preview {
         self.original = Some(self.project.active_scene().clone());
         self.gone.clear();
         self.clone_of.clear();
+        self.view2d.reset();
         self.cloud_layers
             .apply(&mut self.project.world.cloud_layers);
         self.director = director::Clock::new(&self.project.world);
