@@ -102,6 +102,13 @@ actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
 overrides for supported actions. See the [GPUI guide](../../blockloom-gpui/README.md)
 and [Game view study](gpui-game-view.md) for interaction and runtime details.
 
+`blockloom-node-canvas/` is the generic typed node canvas from study 048. It
+has no GPUI dependency. It owns the viewport, placement, culling, hit tests,
+the pending link and the keyboard cursor. A `CanvasDocument` owns the graph,
+validation and undo; `GraphDocument` edits a plugin `GraphDef` with its layout
+saved beside it. Its tests check culling and hits against brute force on 4,096
+cards and keep a single edit under one 60 Hz frame in release.
+
 ### Multiplayer blocks
 
 The browser lists **Multiplayer** under Events, after Input. This is

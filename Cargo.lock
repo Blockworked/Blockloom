@@ -2987,6 +2987,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-node-canvas"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "blockloom-physics-probes"
 version = "0.0.1"
 dependencies = [
