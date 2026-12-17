@@ -191,27 +191,27 @@ whole whichever page loads first. In a cubic world a prop reaches at most
 
 ## Deep worlds
 
-A streamed graph world with `graph_floor` set fills its grid from cubic
-pages instead of whole columns. Cell y 0 samples graph y `graph_floor`, a
+A streamed graph world with `deep` on fills its grid from cubic pages
+instead of whole columns. Cell y 0 samples graph y `graph_floor`, a
 multiple of 32 within 16777216 of 0, and the world runs as high as its
 `size` allows (up to 1048576 cells when streamed), so
 
 ```json
 {"preset": "graph", "worldgen_file": "assets/karst.blockgen", "streamed": true,
- "size": [65536, 8192, 65536], "graph_floor": -4096, "origin": [0, -4096, 0]}
+ "size": [65536, 6144, 65536], "deep": true, "graph_floor": -4096, "origin": [0, -4096, 0]}
 ```
 
 puts graph y 0 at cell 4096: 4096 cells of caves under the surface and
-4096 of sky above it. A page loads alone, so a cave far down costs what
+2048 of sky above it. A page loads alone, so a cave far down costs what
 the surface does. An `origin` y of `graph_floor` times `voxel_size`, as
-here, keeps graph y 0 at world y 0. The ground height a script reads with `height`
-looks at most 2048 cells under the world's top, so keep the top that
-close to the ground.
+here, keeps graph y 0 at world y 0. The ground height that lighting and
+`ground_height` read looks at most 2048 cells under the world's top, so
+keep the top that close to the ground.
 
-Worlds without `graph_floor` fill from columns as before, and their saves
-and LAN identity are unchanged. A deep world's identity includes its
-floor, so a save made with one floor won't load into another. Setting a
-floor checks the graph can make pages, so a prop taller than 64 cells or
+Worlds without `deep` fill from columns as before, and their saves and
+LAN identity are unchanged. A deep world's identity includes its floor,
+so a save made with one floor won't load into another. A deep world
+checks its graph can make pages, so a prop taller than 64 cells or
 a depth stack reading past 1024 cells is refused when the world loads.
 
 ## Preview and identity
