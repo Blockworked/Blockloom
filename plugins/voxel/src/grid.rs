@@ -266,7 +266,17 @@ impl Grid {
     /// The blocks of the box from `lo` spanning `size` cells, x fastest:
     /// what `get` gives each cell, read one section at a time rather than
     /// with a map lookup per cell.
+    /// Tests hold `halo_cubes` to it.
+    #[cfg(test)]
     pub fn gather(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        self.gather_with(lo, size, false)
+    }
+
+    /// `gather`, leaving air in any section the box meets only along its
+    /// outer edges and corners. A mesh halo reads its neighbours across
+    /// faces only, so a page beside the tile on a diagonal need not be
+    /// generated just to answer cells nobody reads.
+    fn gather_with(&self, lo: [i32; 3], size: [i32; 3], faces_only: bool) -> Vec<Block> {
         let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
         let width = size.map(|n| n.max(0) as usize);
         let mut out = vec![0 as Block; width.iter().product()];
@@ -288,8 +298,23 @@ impl Grid {
                     let chunk = [sx, sy, sz];
                     let a = [0, 1, 2].map(|i| clip_lo[i].max(chunk[i] * SECTION));
                     let b = [0, 1, 2].map(|i| clip_hi[i].min(chunk[i] * SECTION + SECTION));
+                    let rims = (0..3)
+                        .filter(|&i| b[i] - a[i] == 1 && (a[i] == lo[i] || b[i] == hi[i]))
+                        .count();
+                    if faces_only && rims >= 2 && (0..3).all(|i| size[i] > 2) {
+                        continue;
+                    }
                     let cells = self.section(chunk);
                     if cells.is_none() && self.resident.contains(&chunk) {
+                        continue;
+                    }
+                    // A graph page proven to be air past here needs no
+                    // generating; edits land below either way.
+                    if cells.is_none()
+                        && self
+                            .graph_air_until([a[0], a[2]], [b[0] - 1, b[2] - 1], a[1])
+                            .is_some_and(|air| air >= b[1])
+                    {
                         continue;
                     }
                     for z in a[2]..b[2] {
@@ -322,8 +347,21 @@ impl Grid {
 
     /// `gather`, keeping only cells that draw as whole cubes: each holds its
     /// block where `get` is solid and `shape_at` is a cube, else air.
+    #[cfg(test)]
     pub fn gather_cubes(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
-        let mut out = self.gather(lo, size);
+        self.cubes_of(self.gather(lo, size), lo, size)
+    }
+
+    /// The cube blocks of a tile from `base` spanning `extent`, with a
+    /// one-cell halo read across the tile's faces: the box from `base - 1`
+    /// spanning `extent + 2`, as `gather_cubes` gives it, except that cells
+    /// on the box's edges and corners may read as air.
+    pub fn halo_cubes(&self, base: [i32; 3], extent: [i32; 3]) -> Vec<Block> {
+        let (lo, size) = (base.map(|c| c - 1), extent.map(|n| n + 2));
+        self.cubes_of(self.gather_with(lo, size, true), lo, size)
+    }
+
+    fn cubes_of(&self, mut out: Vec<Block>, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
         if !self.block_shapes.is_empty() {
             for block in &mut out {
                 if *block != 0
@@ -1329,6 +1367,92 @@ mod tests {
                     assert_eq!(cubes[i], cube, "cube at {cell:?}");
                     i += 1;
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mesh_halo_reads_face_neighbours_and_skips_diagonal_pages() {
+        let mut grid = Grid::with_bounds([-64, 0, -64], [128, 64, 128]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        grid.load_page([0, 0, 0]);
+        for (base, extent) in [
+            ([0, 0, 0], [16; 3]),
+            ([16, 16, 16], [16; 3]),
+            ([0, 8, 0], [32; 3]),
+        ] {
+            let halo = grid.halo_cubes(base, extent);
+            let lo = base.map(|c| c - 1);
+            let size = extent.map(|n| n + 2);
+            let full = grid.gather_cubes(lo, size);
+            let mut i = 0;
+            for z in 0..size[2] {
+                for y in 0..size[1] {
+                    for x in 0..size[0] {
+                        let outside = [x, y, z]
+                            .iter()
+                            .zip(size)
+                            .filter(|(c, n)| **c == 0 || **c == n - 1)
+                            .count();
+                        if outside <= 1 {
+                            assert_eq!(halo[i], full[i], "cell {:?}", [x, y, z]);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        }
+        // The tile at the page's corner reads three neighbour pages across its
+        // faces; the four on its diagonals stay ungenerated.
+        let before = grid.columns.lock().unwrap().len();
+        grid.columns.lock().unwrap().clear();
+        let _ = grid.halo_cubes([0, 0, 0], [16; 3]);
+        let columns = grid.columns.lock().unwrap();
+        assert!(
+            columns.keys().all(|[x, z]| *x >= 0 || *z >= 0),
+            "no column at -x -z"
+        );
+        // One 17-cell row per face page: the face and its far edge.
+        assert_eq!(columns.len(), 2 * 17, "of {before} columns before");
+    }
+
+    #[test]
+    fn a_mesh_halo_never_generates_a_graph_page_proven_to_be_air() {
+        const LAND: &str = r#"{"version": 2, "domains": [{"name": "ground",
+          "priority": 0, "transition": 0, "climate": {"temperature": 0, "moisture": 0},
+          "biomes": [{"name": "flat",
+            "terrain": {"type": "less", "inputs": [{"type": "y"}, 56]},
+            "materials": {"type": "solidity", "solid": "stone"}}]}]}"#;
+        let graph = crate::graphgen::parse(LAND, 5, &|_| Ok(1)).expect("the graph parses");
+        let mut grid = Grid::with_bounds([-256, 0, -256], [512, 256, 512]);
+        grid.stream("graph", 5);
+        grid.set_graph(std::sync::Arc::new(graph));
+        grid.load_page([0, 1, 0]);
+        // The tile's top face looks into the page above, which is all sky.
+        let (base, extent) = ([0, 48, 0], [16; 3]);
+        let halo = grid.halo_cubes(base, extent);
+        let pages = grid.cached_graph_pages();
+        assert!(
+            !pages.contains(&[0, 2, 0]),
+            "the sky page is never made: {pages:?}"
+        );
+        assert!(
+            pages.contains(&[-1, 1, 0]),
+            "the ground beside it is: {pages:?}"
+        );
+        let full = grid.gather_cubes(base.map(|c| c - 1), extent.map(|n| n + 2));
+        let w = 18;
+        for z in 1..17 {
+            for x in 1..17 {
+                let top = (z * w + 17) * w + x;
+                assert_eq!(halo[top], full[top]);
+            }
+        }
+        for y in 1..17 {
+            for z in 1..17 {
+                let side = (z * w + y) * w;
+                assert_eq!(halo[side], full[side]);
             }
         }
     }

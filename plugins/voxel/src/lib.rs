@@ -1660,6 +1660,13 @@ impl World {
                                 continue;
                             }
                             meshed = true;
+                        } else if self.settings.streamed
+                            && self.surface == Surface::Cubes
+                            && !self.grid.loaded_region_has_solid(base, extent)
+                        {
+                            // An empty tile draws nothing, so its halo, which
+                            // can mean generating the next page, goes unread.
+                            continue;
                         }
                         let tile_field = lit.filter(|_| tiles != grid::ALL_TILES).map(|rules| {
                             light::LightField::compute(&self.grid, rules, base, extent)

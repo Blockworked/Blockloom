@@ -35,8 +35,29 @@ cache evicted columns before the neighbouring page came back for them.
 
 Mesh counts are unchanged (713 infinite, 648 graph).
 
+## Second slice: the slow graph pages
+
+The pages that still took 12 to 30 ms were not slow to mesh. Each one's
+halo read cells in pages not generated yet, and every such read made a
+whole page: 18 for the first page, 6 for each page after it along an axis.
+
+- An empty tile in a streamed cube world draws nothing, so it is skipped
+  before its halo is read. Air pages above the ground cost almost nothing.
+- Cube faces only look across faces, so the halo leaves air in pages it
+  touches only along an edge or corner. Diagonal pages go unmade.
+- A graph page the generator proves is air (as sky light already does) is
+  not generated to answer a halo read.
+
+| preset   | whole page p50 | p95    | max     |
+|----------|----------------|--------|---------|
+| infinite | 1.07 ms        | 3.8 ms | 5.2 ms  |
+| graph    | 1.38 ms        | 7.0 ms | 11.8 ms |
+
+Mesh counts are unchanged. The slowest graph pages now make two to five
+pages each, all of them face neighbours the window loads next anyway.
+
 ## Next
 
-- `graph` still has slow outliers (p95 12.5 ms); find which pages.
-- Study 045 experiment 2: generate pages ahead of the mesher, off the
-  frame, and cancel pages that leave the window.
+- Study 045 experiment 2: generate those pages ahead of the mesher, a
+  page per frame and off the meshing path, and cancel pages that leave the
+  window, so no single frame pays for several.

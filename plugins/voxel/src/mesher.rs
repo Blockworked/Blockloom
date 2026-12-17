@@ -267,9 +267,10 @@ pub(crate) fn mesh_region_with(
     voxel: f32,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
     // Sample the tile and its face halo once, a section slice at a time,
-    // instead of looking up each voxel for all six face directions.
+    // instead of looking up each voxel for all six face directions. Faces
+    // read only face neighbours, so the halo's edges and corners go unread.
     let width = extent.map(|n| (n + 2) as usize);
-    let cells = grid.gather_cubes(base.map(|c| c - 1), extent.map(|n| n + 2));
+    let cells = grid.halo_cubes(base, extent);
     let mut groups = mesh_cubes_with(palette, registry, shading, base, extent, voxel, |cell| {
         let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
         cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
