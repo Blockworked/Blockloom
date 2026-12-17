@@ -1,7 +1,9 @@
 //! Replays the third-person sample's walk through today's foot IK, a
 //! phase-gated follower and support-local locks, on the bundled human's
 //! own foot curves. Same ticks and ground for each, so the comparison shows
-//! whether timing, foot placement or the body is behind a slide.
+//! whether timing, foot placement or the body is behind a slide. The
+//! generated blocky figure, with its own bone names, proportions and clip
+//! lengths, runs the same replay as a second rig.
 //! `cargo test -p blockloom-core --test foot_plant_replay -- --nocapture`
 //! prints the table.
 
@@ -10,7 +12,8 @@ use blockloom_core::foot_plant::{
     ClipTrace, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Release, StanceBand,
     Support, find_stance, stance_direction, stance_speed, trace_bone,
 };
-use blockloom_core::human;
+use blockloom_core::pipeline::ModelClip;
+use blockloom_core::{figure, human};
 use glam::{Affine3A, Quat, Vec3};
 
 const DT: f32 = 1.0 / 60.0;
@@ -36,6 +39,9 @@ struct Clip {
 }
 
 struct Rig {
+    glb: Vec<u8>,
+    feet: [&'static str; 2],
+    model_clips: Vec<ModelClip>,
     clips: Vec<Clip>,
     /// Model-space direction the body walks.
     forward: Vec3,
@@ -43,13 +49,27 @@ struct Rig {
     stand: f32,
 }
 
+/// The template's human.
 fn rig() -> &'static Rig {
     static RIG: std::sync::OnceLock<Rig> = std::sync::OnceLock::new();
-    RIG.get_or_init(|| {
+    RIG.get_or_init(|| load(human::GLB.to_vec(), human::FEET))
+}
+
+/// The generated blocky figure: other bone names, proportions and clip lengths.
+fn figure_rig() -> &'static Rig {
+    static RIG: std::sync::OnceLock<Rig> = std::sync::OnceLock::new();
+    RIG.get_or_init(|| load(figure::glb(), figure::FEET))
+}
+
+fn load(glb: Vec<u8>, feet: [&'static str; 2]) -> Rig {
+    {
+        let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+        let model_clips = blockloom_core::pipeline::model_clips(&json);
         let clips: Vec<Clip> = ["Idle", "Walk", "Run"]
             .iter()
             .map(|&name| {
-                let feet = human::FEET.map(|bone| trace_bone(human::GLB, name, bone, 240).unwrap());
+                let feet = feet.map(|bone| trace_bone(&glb, name, bone, 240).unwrap());
                 let bands = [0, 1].map(|i| find_stance(&feet[i], Vec3::Y, 0.035).unwrap());
                 let speed = (stance_speed(&feet[0], bands[0], Vec3::Y)
                     + stance_speed(&feet[1], bands[1], Vec3::Y))
@@ -71,19 +91,22 @@ fn rig() -> &'static Rig {
             .map(|p| p.y)
             .fold(f32::INFINITY, f32::min);
         Rig {
+            glb,
+            feet,
+            model_clips,
             forward,
             stand: FOOT_HEIGHT - low,
             clips,
         }
-    })
+    }
 }
 
-fn locomotion(cadence: Cadence) -> AnimationSpec {
+fn locomotion(rig: &Rig, cadence: Cadence) -> AnimationSpec {
     let mut spec = AnimationSpec::default();
-    spec.add_model_clips(&human::clips());
+    spec.add_model_clips(&rig.model_clips);
     spec.add_locomotion(WALK, SPRINT);
     if cadence == Cadence::Matched {
-        spec.measure_strides(human::GLB, &human::FEET).unwrap();
+        spec.measure_strides(&rig.glb, &rig.feet).unwrap();
     }
     spec
 }
@@ -95,7 +118,7 @@ fn space(spec: &AnimationSpec) -> &blockloom_core::animation::BlendSpace {
 }
 
 /// Each clip's blend weight at `speed`, the way the sample's state reads it.
-fn weights(spec: &AnimationSpec, speed: f32) -> Vec<(usize, f32)> {
+fn weights(rig: &Rig, spec: &AnimationSpec, speed: f32) -> Vec<(usize, f32)> {
     let space = spec
         .find_state(LOCOMOTION)
         .and_then(|s| s.blend.as_ref())
@@ -105,7 +128,7 @@ fn weights(spec: &AnimationSpec, speed: f32) -> Vec<(usize, f32)> {
         .into_iter()
         .map(|(i, w)| {
             let clip = &space.points[i].clip;
-            (rig().clips.iter().position(|c| &c.name == clip).unwrap(), w)
+            (rig.clips.iter().position(|c| &c.name == clip).unwrap(), w)
         })
         .collect()
 }
@@ -235,9 +258,8 @@ fn p95(values: &[f32]) -> f32 {
 
 const HELD: f32 = 0.02;
 
-fn replay(scenario: &Scenario, mode: PlantMode, render_hz: f32) -> Stats {
-    let rig = rig();
-    let spec = locomotion(scenario.cadence);
+fn replay(rig: &Rig, scenario: &Scenario, mode: PlantMode, render_hz: f32) -> Stats {
+    let spec = locomotion(rig, scenario.cadence);
     let space = space(&spec);
     let mut clock = 0.0f32;
     let settings = PlantSettings {
@@ -304,7 +326,7 @@ fn replay(scenario: &Scenario, mode: PlantMode, render_hz: f32) -> Stats {
 
         // The animation: blend weights and one shared phase; under matched
         // cadence Idle reads its own clock instead.
-        let blend = weights(&spec, speed.abs());
+        let blend = weights(rig, &spec, speed.abs());
         let own = |i: usize| scenario.cadence == Cadence::Matched && rig.clips[i].name == "Idle";
         let cycle = match scenario.cadence {
             Cadence::Today => blend.iter().map(|&(i, w)| rig.clips[i].duration * w).sum(),
@@ -569,8 +591,8 @@ fn the_human_clips_plant_each_foot_for_part_of_the_cycle() {
 
 #[test]
 fn idle_stretches_the_step_cycle_at_half_walk_speed() {
-    let spec = locomotion(Cadence::Today);
-    let w = weights(&spec, WALK / 2.0);
+    let spec = locomotion(rig(), Cadence::Today);
+    let w = weights(rig(), &spec, WALK / 2.0);
     let cycle: f32 = w.iter().map(|&(i, w)| rig().clips[i].duration * w).sum();
     // 50% of a 10 s Idle and 50% of a 1 s Walk.
     assert!((cycle - 5.5).abs() < 0.05, "cycle {cycle}");
@@ -583,7 +605,10 @@ fn replaying_the_sample_compares_today_with_gated_and_locked_feet() {
         "\nscenario                        mode        held  p95 cm  mean cm  stretch  missed  swing  flight  slips\n",
     );
     for scenario in scenarios() {
-        let runs: Vec<Stats> = MODES.iter().map(|&m| replay(&scenario, m, 60.0)).collect();
+        let runs: Vec<Stats> = MODES
+            .iter()
+            .map(|&m| replay(rig(), &scenario, m, 60.0))
+            .collect();
         for (mode, s) in MODES.iter().zip(&runs) {
             table += &format!(
                 "{:<31} {:<10} {:>4.0}%  {:>6.1}  {:>7.1}  {:>7.1}  {:>3}/{:<3} {:>5}  {:>6}  {:>5}\n",
@@ -645,7 +670,7 @@ fn render_rate_never_changes_the_contact_state() {
     for scenario in scenarios() {
         let runs: Vec<Stats> = [30.0, 60.0, 120.0]
             .iter()
-            .map(|&hz| replay(&scenario, PlantMode::Locked, hz))
+            .map(|&hz| replay(rig(), &scenario, PlantMode::Locked, hz))
             .collect();
         let strip = |s: &Stats| Stats {
             render_frames: 0,
@@ -655,4 +680,77 @@ fn render_rate_never_changes_the_contact_state() {
         assert_eq!(strip(&runs[1]), strip(&runs[2]), "{}", scenario.name);
         assert!(runs[2].render_frames > runs[0].render_frames * 3);
     }
+}
+
+#[test]
+fn a_second_rig_plants_its_feet_as_well() {
+    let rig = figure_rig();
+    // Its own bones, lengths and gait: a shorter run and a still Idle.
+    assert_ne!(rig.feet, human::FEET);
+    assert_eq!(rig.clips[0].bands[0], StanceBand::ALWAYS, "Idle stands");
+    for clip in &rig.clips[1..] {
+        for band in clip.bands {
+            assert!(
+                (0.1..0.8).contains(&band.length()),
+                "{} stance {band:?}",
+                clip.name
+            );
+        }
+    }
+    let mut failures = Vec::new();
+    let mut table =
+        String::from("\nfigure scenario                 held  p95 cm  stretch  flight\n");
+    for scenario in scenarios()
+        .into_iter()
+        .filter(|s| s.cadence == Cadence::Matched)
+    {
+        let locked = replay(rig, &scenario, PlantMode::Locked, 60.0);
+        table += &format!(
+            "{:<31} {:>4.0}%  {:>6.1}  {:>7.1}  {:>6}\n",
+            scenario.name,
+            locked.held_share() * 100.0,
+            locked.p95() * 100.0,
+            locked.stretch() * 100.0,
+            locked.flight_holds,
+        );
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                failures.push(format!("{}: {what}", scenario.name));
+            }
+        };
+        check(locked.stance_ticks > 0, "never stood".into());
+        check(
+            locked.flight_holds == 0,
+            format!("{} flight holds", locked.flight_holds),
+        );
+        check(
+            locked.held_share() >= 0.95,
+            format!("held {}", locked.held_share()),
+        );
+        check(locked.p95() < 0.02, format!("p95 {}", locked.p95()));
+        // Its walk swings the thigh on a sine, so the planted foot doesn't
+        // travel at one speed and the leg takes up about 10 cm, three
+        // times the human's.
+        check(
+            locked.stretch() < 0.15,
+            format!("stretch {}", locked.stretch()),
+        );
+        let rates: Vec<Stats> = [30.0, 120.0]
+            .iter()
+            .map(|&hz| Stats {
+                render_frames: 0,
+                ..replay(rig, &scenario, PlantMode::Locked, hz)
+            })
+            .collect();
+        let at_60 = Stats {
+            render_frames: 0,
+            ..locked
+        };
+        check(
+            rates.iter().all(|s| *s == at_60),
+            "contacts change with the render rate".into(),
+        );
+    }
+    println!("{table}");
+    assert!(failures.is_empty(), "{failures:#?}");
 }
