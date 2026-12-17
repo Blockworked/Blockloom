@@ -11,6 +11,7 @@
 pub mod engine;
 #[cfg(feature = "engine")]
 pub use engine::blockloom_module;
+mod assembly;
 mod blockworld;
 mod entities;
 
@@ -241,6 +242,8 @@ struct World {
     serial: u64,
     fragments: BTreeMap<u64, fracture::Fragment>,
     next_fragment: u64,
+    assemblies: BTreeMap<u64, assembly::Assembly>,
+    next_assembly: u64,
     gpu_buffers: BTreeMap<[i32; 3], Vec<(Option<String>, u32)>>,
     /// The mesh names each chunk has drawn, so a remesh can retire the ones
     /// it no longer makes.
@@ -349,6 +352,7 @@ impl World {
 
     fn checkpoint(&self) -> Value {
         json!({"version":2,"settings":self.settings,"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+            "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
     }
 
@@ -365,12 +369,14 @@ impl World {
     }
 }
 
-/// Grid, fragments, active seed, then pending ticks and block entities.
+/// Grid, fragments, active seed, pending ticks and block entities, then
+/// assemblies.
 type Checkpoint = (
     Grid,
     BTreeMap<u64, fracture::Fragment>,
     i64,
     (ticks::Ticks, entities::Entities),
+    BTreeMap<u64, assembly::Assembly>,
 );
 
 fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
@@ -449,6 +455,7 @@ fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
             .and_then(Value::as_i64)
             .unwrap_or(settings.seed),
         (ticks, entities),
+        assembly::decode(world, &value)?,
     ))
 }
 
@@ -668,6 +675,8 @@ impl World {
             serial: 0,
             fragments: BTreeMap::new(),
             next_fragment: 1,
+            assemblies: BTreeMap::new(),
+            next_assembly: 1,
             gpu_buffers: BTreeMap::new(),
             visible: BTreeSet::new(),
             invocation: None,
@@ -1697,6 +1706,23 @@ fn fragment_id(args: &Value) -> Result<u64, Error> {
     Ok(id as u64)
 }
 
+fn assembly_id(args: &Value) -> Result<u64, Error> {
+    let id = number(args, "id")?;
+    if !(1.0..1000000000.0).contains(&id) || id.fract() != 0.0 {
+        return Err(Error::bad_argument(
+            "assembly id must be a positive integer: assemble returns one",
+        ));
+    }
+    Ok(id as u64)
+}
+
+/// A ray's reach in metres: 32 unless the args say otherwise.
+fn ray_reach(args: &Value) -> Result<f64, Error> {
+    args.get("reach")
+        .filter(|r| !r.is_null())
+        .map_or(Ok(32.0), |_| number(args, "reach"))
+}
+
 fn number(args: &Value, key: &str) -> Result<f64, Error> {
     args[key]
         .as_f64()
@@ -1796,7 +1822,7 @@ impl Voxel {
             .unwrap_or_default();
         if settings.persistent && !world.preview {
             match read_checkpoint(host, &world, &settings.save_slot) {
-                Ok(Some((grid, fragments, seed, (ticks, entities)))) => {
+                Ok(Some((grid, fragments, seed, (ticks, entities), assemblies))) => {
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
                     world.sync.reset();
@@ -1809,6 +1835,8 @@ impl Voxel {
                     world.fragments = fragments;
                     world.next_fragment =
                         world.fragments.keys().next_back().copied().unwrap_or(0) + 1;
+                    world.next_assembly = assemblies.keys().next_back().copied().unwrap_or(0) + 1;
+                    world.assemblies = assemblies;
                 }
                 Ok(None) => {}
                 Err(why) => {
@@ -1833,6 +1861,9 @@ impl Voxel {
             effects.extend(world.flush());
             for fragment in world.fragments.values() {
                 effects.push(fragment.mesh(&world)?);
+            }
+            for assembly in world.assemblies.values() {
+                effects.push(assembly.mesh(&world)?);
             }
         }
         effects.extend(problems);
@@ -1913,13 +1944,26 @@ impl Voxel {
     }
 
     /// Casts the ray an op's arguments describe, in world units.
+    /// The nearest assembly a ray hits before the world does.
+    fn deck_ray(&mut self, args: &Value) -> Result<Option<(u64, ray::Hit, Value)>, Error> {
+        let (world_hit, voxel) = self.cast_ray(args)?;
+        let origin = triple(args, ["x", "y", "z"])?;
+        let dir = triple(args, ["dx", "dy", "dz"])?;
+        let mut reach = ray_reach(args)?;
+        if let Some(hit) = world_hit {
+            reach = reach.min(f64::from(hit.distance * voxel));
+        }
+        let world = self.world()?;
+        if world.assemblies.is_empty() {
+            return Ok(None);
+        }
+        assembly::nearest(world, origin, dir, reach)
+    }
+
     fn cast_ray(&mut self, args: &Value) -> Result<(Option<ray::Hit>, f32), Error> {
         let origin = triple(args, ["x", "y", "z"])?;
         let dir = triple(args, ["dx", "dy", "dz"])?;
-        let reach = args
-            .get("reach")
-            .filter(|r| !r.is_null())
-            .map_or(Ok(32.0), |_| number(args, "reach"))?;
+        let reach = ray_reach(args)?;
         let world = self.world()?;
         let voxel = f64::from(world.voxel);
         let cells = [0, 1, 2].map(|a| ((origin[a] - f64::from(world.origin[a])) / voxel) as f32);
@@ -1938,6 +1982,9 @@ impl Voxel {
     }
 
     fn cast(&mut self, args: &Value) -> Result<Value, Error> {
+        if let Some((_, _, answer)) = self.deck_ray(args)? {
+            return Ok(answer);
+        }
         let (hit, voxel) = self.cast_ray(args)?;
         let world = self.world()?;
         Ok(match hit {
@@ -1979,6 +2026,22 @@ impl Voxel {
         } else {
             None
         };
+        if let Some((id, hit, _)) = self.deck_ray(args)? {
+            let world = self.world()?;
+            let target = match material {
+                None => Some(hit.cell),
+                Some(_) => (hit.normal != [0; 3] && assembly::open_at(world, id, hit.before())?)
+                    .then(|| hit.before()),
+            };
+            let mut answer = match target {
+                Some(at) => assembly::set(world, id, at, material.unwrap_or(0), None)?,
+                None => json!({"changed":0,"effects":[]}),
+            };
+            answer["hit"] = json!(true);
+            answer["assembly"] = json!(id);
+            answer["cell"] = json!(target);
+            return Ok(answer);
+        }
         let (hit, _) = self.cast_ray(args)?;
         let world = self.world()?;
         let target = hit.and_then(|hit| match material {
@@ -2188,13 +2251,61 @@ impl Plugin for Voxel {
                 let world = self.world()?;
                 if world.settings.persistent
                     && !world.preview
-                    && !world.fragments.is_empty()
+                    && !(world.fragments.is_empty() && world.assemblies.is_empty())
                     && args["tick"].as_u64().is_some_and(|tick| tick % 300 == 0)
                 {
                     world.save(host, &world.settings.save_slot)?;
                 }
                 Ok(Value::Null)
             }
+            "assemble" => {
+                let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
+                let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];
+                let label = args["label"].as_str().unwrap_or("").to_string();
+                assembly::assemble(self.world()?, a, b, &label)
+            }
+            "assembly_motion" => {
+                let id = assembly_id(&args)?;
+                let velocity = triple(&args, ["vx", "vy", "vz"])?.map(|v| v as f32);
+                let turn = args["turn"].as_f64().unwrap_or(0.0) as f32;
+                if !turn.is_finite() {
+                    return Err(Error::bad_argument("turn must be a number"));
+                }
+                assembly::motion(self.world()?, id, velocity, turn)
+            }
+            "assembly_place" => {
+                let id = assembly_id(&args)?;
+                let at = triple(&args, ["x", "y", "z"])?.map(|v| v as f32);
+                let yaw = number(&args, "yaw").unwrap_or(0.0) as f32;
+                assembly::place(self.world()?, id, at, yaw)
+            }
+            "assembly_set" => {
+                let id = assembly_id(&args)?;
+                let cell = cell(&args)?;
+                let world = self.world()?;
+                let material = world
+                    .material_id(&args["material"])
+                    .map_err(Error::bad_argument)?;
+                let shape = args["shape"]
+                    .as_str()
+                    .map(Shape::from_name)
+                    .transpose()
+                    .map_err(Error::bad_argument)?;
+                assembly::set(world, id, cell, material, shape)
+            }
+            "assembly_cast" => {
+                let id = assembly_id(&args)?;
+                let origin = triple(&args, ["x", "y", "z"])?;
+                let direction = triple(&args, ["dx", "dy", "dz"])?;
+                let reach = number(&args, "reach")?;
+                Ok(assembly::cast(self.world()?, id, origin, direction, reach)?
+                    .map_or(json!({"hit":false,"value":-1}), |(_, answer)| answer))
+            }
+            "dock" => {
+                let id = assembly_id(&args)?;
+                assembly::dock(self.world()?, id)
+            }
+            "assemblies" => Ok(assembly::list(self.world()?)),
             "fragments" => {
                 let world = self.world()?;
                 Ok(
@@ -2222,9 +2333,10 @@ impl Plugin for Voxel {
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (grid, fragments, seed, (ticks, entities)) =
+                let (grid, fragments, seed, (ticks, entities), assemblies) =
                     decode_checkpoint(world, args["state"].clone())?;
                 let mut effects = world.replace_fragments(fragments)?;
+                effects.extend(world.replace_assemblies(assemblies)?);
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;
@@ -2253,10 +2365,11 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
-                let (grid, fragments, seed, (ticks, entities)) =
+                let (grid, fragments, seed, (ticks, entities), assemblies) =
                     read_checkpoint(host, world, slot)?
                         .ok_or_else(|| Error::new("no voxel save in this slot"))?;
                 let mut effects = world.replace_fragments(fragments)?;
+                effects.extend(world.replace_assemblies(assemblies)?);
                 world.grid = grid;
                 world.ticks = ticks;
                 world.entities = entities;
@@ -2378,6 +2491,9 @@ impl Plugin for Voxel {
                     for id in world.fragments.keys() {
                         effects.push(json!({"effect":"remove_mesh","name":fracture::name(*id)}));
                     }
+                    for id in world.assemblies.keys() {
+                        effects.push(json!({"effect":"remove_mesh","name":assembly::name(*id)}));
+                    }
                     for (buffer, _) in world.gpu_buffers.values().flatten() {
                         if let Some(buffer) = buffer {
                             effects.push(blockloom_plugin_sdk::gpu::free(buffer));
@@ -2416,7 +2532,13 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Ok(json!({"effects":[]}));
                 }
-                Ok(json!({"effects":world.tick()}))
+                let dt = args["dt"]
+                    .as_f64()
+                    .filter(|dt| dt.is_finite() && *dt > 0.0 && *dt < 1.0)
+                    .unwrap_or(1.0 / 60.0) as f32;
+                let mut effects = assembly::tick(world, dt);
+                effects.extend(world.tick());
+                Ok(json!({"effects":effects}))
             }
             "ticks" => {
                 let world = self.world()?;
@@ -2694,6 +2816,9 @@ impl Plugin for Voxel {
                 | "fragment_set"
                 | "fragment_shape"
                 | "fragment_sphere"
+                | "assemble"
+                | "assembly_set"
+                | "dock"
         ) && let Some(world) = &self.world
             && world.settings.persistent
             && !world.preview
@@ -2901,7 +3026,7 @@ mod tick_tests {
         world.grid.set([20, 1, 20], 20);
         world.touch([20, 1, 20], [20, 1, 20]);
         let state = world.checkpoint();
-        let (_, _, _, (ticks, entities)) = decode_checkpoint(&world, state).unwrap();
+        let (_, _, _, (ticks, entities), _) = decode_checkpoint(&world, state).unwrap();
         assert_eq!(ticks.len(), 1);
         assert_eq!(entities.len(), 2);
         world.grid.set([3, 1, 3], 0);
