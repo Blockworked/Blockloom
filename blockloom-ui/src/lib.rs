@@ -5,6 +5,7 @@
 pub mod a11y;
 pub mod anim;
 pub mod bind;
+pub mod edit;
 pub mod frame;
 pub mod input;
 pub mod layout;
@@ -18,6 +19,7 @@ pub mod widget;
 pub use accesskit;
 pub use anim::Motion;
 pub use bind::{Bindings, Bound};
+pub use edit::TextEdit;
 pub use frame::{Draw, DrawList, Look, Shadow, Span};
 pub use input::{Boxes, Button, Fired, Pointer};
 pub use layout::{Frame, Interface, Local, Part, Parts, Placed, Viewport, aabb};

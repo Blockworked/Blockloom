@@ -506,6 +506,12 @@ impl Interface {
                 Some(&p) => at[p].unwrap(),
                 None => (root_size, root, true),
             };
+            // A scrolling list moves what it holds up by its scroll, in
+            // whole physical pixels as Bevy's scroll position does.
+            let scrolled = self
+                .index
+                .get(&entry.widget.parent)
+                .map_or(0., |&p| round(self.entries[p].widget.scroll * sf));
             let in_canvas = entry.parent_kind == Some(UiKind::Canvas);
             let (size, local) = self.local(
                 &rounded[&entry.node],
@@ -518,6 +524,8 @@ impl Interface {
                 },
                 1.,
             );
+            let mut local = local;
+            local[5] -= scrolled;
             at[i] = Some((size, mul(parent, local), parent_shown && entry.widget.shown));
         }
         let mut placed = Vec::with_capacity(self.entries.len());

@@ -34,6 +34,8 @@ pub struct Widget {
     pub rotation: f32,
     pub text: String,
     pub text_size: f32,
+    /// How far a scrolling list's content is moved up, in logical pixels.
+    pub scroll: f32,
 }
 
 impl Default for Widget {
@@ -55,6 +57,7 @@ impl Default for Widget {
             rotation: 0.,
             text: String::new(),
             text_size: TEXT_SIZE,
+            scroll: 0.,
         }
     }
 }

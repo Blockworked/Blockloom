@@ -3,6 +3,7 @@
 //! and drawn on demand. Loom's browser player keeps one beside its VM; the
 //! host only feeds it effects and input and paints the draw list it gives.
 
+use crate::edit::TextEdit;
 use crate::input::{Boxes, Button, Fired, Pointer};
 use crate::layout::{Frame, Interface, Viewport};
 use crate::{Bindings, Bound, DrawList, Motion, Screen};
@@ -286,6 +287,35 @@ impl Player {
         let fired = self.screen.confirm();
         self.stale |= !fired.is_empty();
         self.fired(fired);
+    }
+
+    /// A wheel over the window at a logical point, `dy` logical pixels down.
+    pub fn wheel(&mut self, point: [f32; 2], dy: f32) {
+        let Some(laid) = &self.laid else {
+            return;
+        };
+        let fired = self.screen.wheel(point, dy, &laid.boxes);
+        self.stale |= !fired.is_empty();
+        self.fired(fired);
+    }
+
+    /// Keys and an input method's text for the input that holds the
+    /// keyboard.
+    pub fn edit(&mut self, edits: &[TextEdit]) {
+        if self.screen.focus().is_none() || edits.is_empty() {
+            return;
+        }
+        let fired = self.screen.edit(edits);
+        self.stale = true;
+        self.fired(fired);
+    }
+
+    /// The focused input's box in logical window pixels, while one holds
+    /// the keyboard, so a page can put its text field there for an input
+    /// method and keep the game's keys off it.
+    pub fn typing(&self) -> Option<[f32; 4]> {
+        let id = self.screen.focus()?;
+        self.laid.as_ref()?.boxes.rect(id)
     }
 
     /// What a screen reader asked of the mirror.
@@ -623,4 +653,62 @@ pub fn action_json(text: &str) -> Option<accesskit::ActionRequest> {
         value["targetTree"] = serde_json::to_value(accesskit::TreeId::ROOT).ok()?;
     }
     serde_json::from_value(value).ok()
+}
+
+/// A page's keys and input-method text for the focused input: an array of
+/// `["insert", text]`, `["backspace"]`, `["delete"]`, `["step", delta,
+/// shift]`, `["home", shift]`, `["end", shift]`, `["selectAll"]`,
+/// `["release"]`, `["preedit", text]` or `["commit", text]`. Answers
+/// nothing for anything malformed or too long.
+pub fn edit_json(text: &str) -> Option<Vec<TextEdit>> {
+    const MOST: usize = 256;
+    const LONGEST: usize = 4096;
+    if text.len() > MOST * LONGEST {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let edits = value.as_array()?;
+    if edits.len() > MOST {
+        return None;
+    }
+    let words = |edit: &[serde_json::Value]| {
+        edit.get(1)?
+            .as_str()
+            .filter(|t| t.chars().count() <= LONGEST)
+            .map(str::to_string)
+    };
+    let shift = |edit: &[serde_json::Value], at: usize| match edit.get(at) {
+        None => Some(false),
+        Some(v) => v.as_bool(),
+    };
+    edits
+        .iter()
+        .map(|edit| {
+            let edit = edit.as_array()?;
+            Some(match edit.first()?.as_str()? {
+                "insert" => TextEdit::Insert(words(edit)?),
+                "backspace" => TextEdit::Backspace,
+                "delete" => TextEdit::Delete,
+                "step" => TextEdit::Step {
+                    delta: edit
+                        .get(1)?
+                        .as_i64()?
+                        .clamp(-(LONGEST as i64), LONGEST as i64)
+                        as isize,
+                    extend: shift(edit, 2)?,
+                },
+                "home" => TextEdit::Home {
+                    extend: shift(edit, 1)?,
+                },
+                "end" => TextEdit::End {
+                    extend: shift(edit, 1)?,
+                },
+                "selectAll" => TextEdit::SelectAll,
+                "release" => TextEdit::Release,
+                "preedit" => TextEdit::Preedit(words(edit)?),
+                "commit" => TextEdit::Commit(words(edit)?),
+                _ => return None,
+            })
+        })
+        .collect()
 }

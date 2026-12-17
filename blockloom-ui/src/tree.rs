@@ -858,6 +858,11 @@ impl Screen {
                     rotation: node.fx.rotation,
                     text: node.display_text(id == focused),
                     text_size: paint.text_size.unwrap_or(TEXT_SIZE),
+                    scroll: if node.kind.scrollable() {
+                        node.scroll
+                    } else {
+                        0.
+                    },
                 }
             })
             .collect()

@@ -45,6 +45,11 @@ impl Boxes {
         }
     }
 
+    /// How much a screen that scales with the window is scaled.
+    pub fn scale(&self) -> f32 {
+        if self.scale > 0. { self.scale } else { 1. }
+    }
+
     pub fn rect(&self, id: &str) -> Option<[f32; 4]> {
         self.rects.get(id).copied()
     }
