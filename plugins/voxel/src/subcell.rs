@@ -163,6 +163,32 @@ impl Mask {
         out
     }
 
+    /// The layer of subcells at `at` along `axis`.
+    pub fn layer(axis: usize, at: usize) -> Mask {
+        let mut lo = [0; 3];
+        let mut hi = [N; 3];
+        lo[axis] = at;
+        hi[axis] = at + 1;
+        Mask::block(lo, hi)
+    }
+
+    /// Mirrored along `axis`, so a cell's face layer lands where the
+    /// neighbour across that face keeps its own.
+    pub fn flipped(&self, axis: usize) -> Mask {
+        let mut out = Mask::EMPTY;
+        for [x, y, z] in self.cells() {
+            let mut p = [x, y, z];
+            p[axis] = N - 1 - p[axis];
+            out.insert(p[0], p[1], p[2]);
+        }
+        out
+    }
+
+    /// Its subcells, bottom layer first.
+    pub fn cells(&self) -> impl Iterator<Item = [usize; 3]> + '_ {
+        Mask::low_order().filter(|&[x, y, z]| self.get(x, y, z))
+    }
+
     fn single(p: [usize; 3]) -> Mask {
         let mut m = Mask::EMPTY;
         m.insert(p[0], p[1], p[2]);

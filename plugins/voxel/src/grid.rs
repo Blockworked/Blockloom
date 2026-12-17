@@ -633,7 +633,31 @@ impl Grid {
 
     /// Writes a carved cell's contents, or turns it back into a plain cell
     /// when nothing is carved and nothing sits in it.
-    fn store_contents(&mut self, cell: [i32; 3], mut contents: Contents) {
+    fn store_contents(&mut self, cell: [i32; 3], contents: Contents) {
+        self.store_contents_at(cell, contents, true);
+    }
+
+    /// Lays water into a carved cell as it moves between cells. The
+    /// cell's revision stays, so a pick made before still holds: its host
+    /// and parts didn't change.
+    pub fn set_water(&mut self, cell: [i32; 3], water: Option<Pool>) {
+        let Some(mut contents) = self.contents.get(&cell).cloned() else {
+            return;
+        };
+        debug_assert!(water.is_none_or(|pool| !pool.wet.overlaps(&contents.filled())));
+        if contents.water == water {
+            return;
+        }
+        contents.water = water;
+        self.store_contents_at(cell, contents, false);
+    }
+
+    /// How many cells are carved.
+    pub fn carved_cells(&self) -> usize {
+        self.contents.len()
+    }
+
+    fn store_contents_at(&mut self, cell: [i32; 3], mut contents: Contents, bump: bool) {
         self.dirty_sample(cell);
         if contents.parts.is_empty()
             && contents.water.is_none()
@@ -657,7 +681,9 @@ impl Grid {
             }
             return;
         }
-        contents.revision = self.revision;
+        if bump {
+            contents.revision = self.revision;
+        }
         self.contents.insert(cell, contents);
         self.shapes.insert(cell, Shape::Carved);
     }

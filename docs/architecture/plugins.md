@@ -474,8 +474,18 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   anything else that writes over one reports a `water_spilled` event
   (fluid, cell, subcells). Pocket water saves, syncs and breaks off with
   the cell, draws from its subcell faces, and `water.rs`, `ray::water` and
-  `submerged` count it like any other water. It doesn't flow between cells
-  yet.
+  `submerged` count it like any other water. With ticks on, it flows
+  between cells (`ticks/flow.rs`): pockets that meet through open subcells
+  across a cell face form one body (up to 256 cells), whose water rests in
+  its lowest subcells world-wide with none lost, whatever the tick budget.
+  A source or falling column beside a body, or water pouring onto an open
+  top, fills it to that water's surface. Water standing at an opening into
+  air or flowing water runs out a subcell per face subcell a tick, down to
+  the opening's lowest edge, and feeds a stream there that dries up once it
+  stops; a full body overflows at its lowest open brim. Water that leaves
+  for ordinary flow isn't counted, since flowing water carries no amount,
+  and flowing water from the side doesn't fill a body. A body holding two
+  fluids stays as it is. Water moving doesn't bump the pick revision.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees

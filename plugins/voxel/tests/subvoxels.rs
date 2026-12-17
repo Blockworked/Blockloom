@@ -404,3 +404,83 @@ fn water_in_a_carved_channel_splits_and_joins_without_loss() {
     assert_eq!(drained["fluid"], "water");
     call(&m, "set", at(json!({"material":"air"})));
 }
+
+#[test]
+fn water_flows_between_carved_cells_and_out_into_the_world() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    call(&m, "set", json!({"x":5,"y":4,"z":4,"material":"stone"}));
+    let in_cell = |x: i64, extra: Value| {
+        let mut args = json!({"x":x,"y":4,"z":4});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    // A channel in each cell, with a wall of stone between them.
+    call(
+        &m,
+        "carve",
+        in_cell(4, json!({"x0":1,"y0":1,"z0":3,"x1":7,"y1":5,"z1":5})),
+    );
+    call(
+        &m,
+        "carve",
+        in_cell(5, json!({"x0":0,"y0":1,"z0":3,"x1":7,"y1":5,"z1":5})),
+    );
+    call(
+        &m,
+        "pour",
+        in_cell(4, json!({"sx":2,"sy":1,"sz":3,"fluid":"water","amount":24})),
+    );
+    let water = |m: &NativeModule, x: i64| -> u64 {
+        call(m, "contents", in_cell(x, json!({})))["pockets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["water"].as_u64().unwrap())
+            .sum()
+    };
+    let tick = |m: &NativeModule, n: usize| -> bool {
+        let mut meshed = false;
+        for _ in 0..n {
+            let out = call(m, "hook.tick", json!({}));
+            meshed |= out.to_string().contains("\"mesh\"");
+        }
+        meshed
+    };
+    tick(&m, 40);
+    assert_eq!((water(&m, 4), water(&m, 5)), (24, 0), "the wall holds");
+
+    // Cutting through the wall joins the channels, and they share it.
+    call(
+        &m,
+        "carve",
+        in_cell(4, json!({"x0":7,"y0":1,"z0":3,"x1":8,"y1":5,"z1":5})),
+    );
+    assert!(tick(&m, 40), "the moved water draws again");
+    let (a, b) = (water(&m, 4), water(&m, 5));
+    assert_eq!(a + b, 24, "none lost");
+    assert!(a > 0 && b > 0, "{a} {b}");
+
+    // Opening the far end lets it run out into the air as a stream.
+    call(
+        &m,
+        "carve",
+        in_cell(5, json!({"x0":7,"y0":1,"z0":3,"x1":8,"y1":5,"z1":5})),
+    );
+    let mut ran = false;
+    for _ in 0..40 {
+        tick(&m, 1);
+        ran |= call(&m, "get", json!({"x":6,"y":4,"z":4}))["material"] != 0;
+    }
+    assert!(ran, "a stream starts beside the opening");
+    tick(&m, 600);
+    assert_eq!(water(&m, 4) + water(&m, 5), 0, "the channels empty");
+    assert_eq!(
+        call(&m, "ticks", json!({}))["queued"],
+        0,
+        "and it all settles"
+    );
+}
