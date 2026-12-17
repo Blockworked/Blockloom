@@ -82,6 +82,9 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       and material assignments across desktop export and web import. Check
       all 17 Arena pieces (four FortTowers, FortWall E/W/N 1-3 and S 1-2,
       and FortGateS1/S2).
+      Exporter and web import keep up to 8 base color textures per model as
+      layers picked per vertex, with a white layer for untextured parts and
+      repeating UVs intact. Still to do: check the Arena pieces.
 - [ ] Diagnose Title / BowserTitle in `loom_export/models.rs` and Loom's
       `model-import.js`. The generic error covers self-contained triangle
       GLB/OBJ requirements and limits of 8 MiB, 16,000 vertices and 24,000

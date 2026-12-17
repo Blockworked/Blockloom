@@ -34,6 +34,10 @@ bodies on scenery. The sample’s collision triggers a baked fall and recovery.
 Full skeletal ragdoll simulation and arbitrary desktop models remain desktop
 features. Test the web copy privately before publishing.
 
+A model with several base color textures exports them as layers of one
+texture, up to 8 plus a white layer for untextured parts, with a layer index
+per vertex. The layers share a 256 by 256 pixel budget.
+
 `blockloom-app/src/loom_export.rs` keeps a 3D world's camera, sun, Director
 and the settings in its `WEB_ENVIRONMENT` table, which mirrors Loom's
 `environmentFields`. Keep the two lists together. Any other world setting

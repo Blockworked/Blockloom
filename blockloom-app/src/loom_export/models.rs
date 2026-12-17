@@ -219,7 +219,7 @@ impl Channel {
         }
     }
 }
-fn texture(view: &[u8], uv: Vec<[f32; 2]>) -> Result<Value> {
+fn decode(view: &[u8]) -> Result<image::RgbaImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(view))
         .with_guessed_format()
         .map_err(|_| BAD)?;
@@ -228,23 +228,62 @@ fn texture(view: &[u8], uv: Vec<[f32; 2]>) -> Result<Value> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let img = reader.decode().map_err(|_| BAD)?;
-    let pixels = if img.width() > 256 || img.height() > 256 {
+    let img = reader
+        .decode()
+        .map_err(|_| "Embed each base color texture as a PNG or JPEG of 4096 pixels or smaller")?;
+    Ok(if img.width() > 256 || img.height() > 256 {
         img.thumbnail(256, 256)
     } else {
         img
     }
-    .to_rgba8();
+    .to_rgba8())
+}
+
+/// One base color texture, or up to 8 resized to a shared size and stacked as
+/// layers with each vertex's layer. `None` is a white layer for untextured parts.
+fn texture(views: &[Option<&[u8]>], uv: Vec<[f32; 2]>, layer: Vec<u8>) -> Result<Value> {
+    let images = views
+        .iter()
+        .map(|v| match v {
+            Some(view) => decode(view),
+            None => Ok(image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (mut w, mut h) = images
+        .iter()
+        .zip(views)
+        .filter(|(_, v)| v.is_some())
+        .fold((1, 1), |(w, h), (i, _)| {
+            (w.max(i.width()), h.max(i.height()))
+        });
+    // All layers together stay within one 256 x 256 texture.
+    let n = images.len() as f64;
+    let fit = (65536. / (n * w as f64 * h as f64)).sqrt();
+    if fit < 1. {
+        w = ((w as f64 * fit).floor() as u32).max(1);
+        h = ((h as f64 * fit).floor() as u32).max(1);
+    }
+    let mut pixels = Vec::with_capacity(images.len() * (w * h * 4) as usize);
+    for img in images {
+        let img = if img.dimensions() == (w, h) {
+            img
+        } else {
+            image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle)
+        };
+        pixels.extend(img.into_raw());
+    }
     if uv
         .iter()
         .flatten()
         .any(|v| !v.is_finite() || v.abs() >= 16.)
     {
-        return Err(BAD);
+        return Err("Keep texture coordinates within -16 to 16");
     }
-    Ok(
-        json!({"width":pixels.width(),"height":pixels.height(),"pixels":pack(pixels.into_raw()),"uv":pack(uv.into_iter().flatten().flat_map(|x|((x*2047.).round() as i16).to_le_bytes()))}),
-    )
+    let mut out = json!({"width":w,"height":h,"pixels":pack(pixels),"uv":pack(uv.into_iter().flatten().flat_map(|x|((x*2047.).round() as i16).to_le_bytes()))});
+    if views.len() > 1 {
+        out["layer"] = pack(layer);
+    }
+    Ok(out)
 }
 
 fn glb(bytes: &[u8]) -> Result<Value> {
@@ -307,7 +346,9 @@ fn glb(bytes: &[u8]) -> Result<Value> {
     let mut weights = vec![];
     let mut owners = vec![];
     let mut skin = None;
-    let mut texture_view = None;
+    // Each primitive's base color image (None when it has none) and its vertices' layer.
+    let mut views: Vec<Option<usize>> = vec![];
+    let mut layer = vec![];
     let mut uv = vec![];
     let mut metallic = 0.;
     let mut roughness = 0.;
@@ -368,21 +409,37 @@ fn glb(bytes: &[u8]) -> Result<Value> {
             } else {
                 colors.extend(std::iter::repeat_n(color.to_array().map(byte), n).flatten());
             }
-            if let Some(tex) = material.base_color_texture() {
-                let gltf::image::Source::View { view, .. } = tex.texture().source().source() else {
-                    return Err(BAD);
-                };
-                if texture_view.is_some_and(|old| old != view.index()) {
-                    return Err("Use one embedded texture atlas per model");
-                }
-                texture_view = Some(view.index());
-                uv.extend(
-                    reader
+            let image = match material.base_color_texture() {
+                Some(tex) => {
+                    let gltf::image::Source::View { view, .. } = tex.texture().source().source()
+                    else {
+                        return Err("Embed each base color texture in the GLB");
+                    };
+                    let coords: Vec<_> = reader
                         .read_tex_coords(tex.tex_coord())
-                        .ok_or(BAD)?
-                        .into_f32(),
-                );
-            }
+                        .ok_or("Give each textured part texture coordinates")?
+                        .into_f32()
+                        .collect();
+                    if coords.len() != n {
+                        return Err(BAD);
+                    }
+                    uv.extend(coords);
+                    Some(view.index())
+                }
+                None => {
+                    uv.extend(std::iter::repeat_n([0.; 2], n));
+                    None
+                }
+            };
+            let slot = match views.iter().position(|v| *v == image) {
+                Some(i) => i,
+                None if views.len() < 9 => {
+                    views.push(image);
+                    views.len() - 1
+                }
+                None => return Err("Use up to 8 base color textures per model"),
+            };
+            layer.extend(std::iter::repeat_n(slot as u8, n));
             if skin.is_some() {
                 joints.extend(reader.read_joints(0).ok_or(BAD)?.into_u16());
                 weights.extend(reader.read_weights(0).ok_or(BAD)?.into_f32());
@@ -491,12 +548,37 @@ fn glb(bytes: &[u8]) -> Result<Value> {
     let model = &mut out["model"];
     model["metalness"] = json!(byte(metallic / v.len() as f32));
     model["roughness"] = json!(byte(roughness / v.len() as f32));
-    if let Some(index) = texture_view {
+    if views.iter().any(Option::is_some) {
         if uv.len() != v.len() {
             return Err(BAD);
         }
-        let view = doc.views().nth(index).ok_or(BAD)?;
-        model["texture"] = texture(&data[view.offset()..view.offset() + view.length()], uv)?;
+        // Untextured parts keep a white layer only when they exist.
+        let mut slots = views.clone();
+        if let Some(blank) = views.iter().position(Option::is_none) {
+            slots.remove(blank);
+            slots.insert(0, None);
+            for l in &mut layer {
+                *l = match (*l as usize).cmp(&blank) {
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Less => *l + 1,
+                    std::cmp::Ordering::Greater => *l,
+                };
+            }
+        }
+        if slots.iter().flatten().count() > 8 {
+            return Err("Use up to 8 base color textures per model");
+        }
+        let images = slots
+            .iter()
+            .map(|slot| {
+                slot.map(|index| {
+                    let view = doc.views().nth(index).ok_or(BAD)?;
+                    Ok(&data[view.offset()..view.offset() + view.length()])
+                })
+                .transpose()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        model["texture"] = texture(&images, uv, layer)?;
     }
     let normalize = |points: Vec<Vec3>| {
         points

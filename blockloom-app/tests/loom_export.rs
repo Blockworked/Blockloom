@@ -314,6 +314,142 @@ fn custom_obj(root: &Path) -> Value {
     assert!(web_copy(&p, Some(root)).is_err());
     copy
 }
+/// Three triangles in one mesh: two with their own PNG base color, one untextured.
+fn textured_glb() -> Vec<u8> {
+    let png = |rgb: [u8; 3], size: u32| {
+        let mut out = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(size, size, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    let mut bin = vec![];
+    for k in 0..3 {
+        for p in [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]] {
+            for v in p {
+                bin.extend((v + k as f32).to_le_bytes());
+            }
+        }
+    }
+    for _ in 0..3 {
+        for uv in [[0f32, 0.], [2., 0.], [0., 2.]] {
+            for v in uv {
+                bin.extend(v.to_le_bytes());
+            }
+        }
+    }
+    let red = png([255, 0, 0], 64);
+    let blue = png([0, 0, 255], 32);
+    let red_at = bin.len();
+    bin.extend(&red);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let blue_at = bin.len();
+    bin.extend(&blue);
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let position = |k: usize| {
+        let k = k as f32;
+        serde_json::json!({"bufferView":0,"byteOffset":(k as usize)*36,"componentType":5126,"count":3,"type":"VEC3","min":[k,k,k],"max":[k+1.,k+1.,k]})
+    };
+    let uv = |k: usize| serde_json::json!({"bufferView":1,"byteOffset":k*24,"componentType":5126,"count":3,"type":"VEC2"});
+    let prim = |k: usize, material: usize| serde_json::json!({"attributes":{"POSITION":k,"TEXCOORD_0":3+k},"material":material});
+    let doc = serde_json::json!({
+        "asset":{"version":"2.0"},
+        "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[prim(0,0),prim(1,1),prim(2,2)]}],
+        "materials":[
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}},
+            {"pbrMetallicRoughness":{}}
+        ],
+        "textures":[{"source":0},{"source":1}],
+        "images":[{"bufferView":2,"mimeType":"image/png"},{"bufferView":3,"mimeType":"image/png"}],
+        "accessors":[position(0),position(1),position(2),uv(0),uv(1),uv(2)],
+        "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":108},
+            {"buffer":0,"byteOffset":108,"byteLength":72},
+            {"buffer":0,"byteOffset":red_at,"byteLength":red.len()},
+            {"buffer":0,"byteOffset":blue_at,"byteLength":blue.len()}
+        ],
+        "buffers":[{"byteLength":bin.len()}]
+    });
+    let mut json = serde_json::to_vec(&doc).unwrap();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut glb = vec![];
+    glb.extend(b"glTF");
+    glb.extend(2u32.to_le_bytes());
+    glb.extend(((12 + 8 + json.len() + 8 + bin.len()) as u32).to_le_bytes());
+    glb.extend((json.len() as u32).to_le_bytes());
+    glb.extend(b"JSON");
+    glb.extend(json);
+    glb.extend((bin.len() as u32).to_le_bytes());
+    glb.extend(b"BIN\0");
+    glb.extend(bin);
+    glb
+}
+
+fn unhex(chunks: &Value) -> Vec<u8> {
+    let text: String = chunks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn keeps_several_model_textures_as_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("assets/models")).unwrap();
+    let path = "assets/models/fort.glb";
+    fs::write(dir.path().join(path), textured_glb()).unwrap();
+    let mut p = Project::starter("Fort", Mode::ThreeD);
+    p.actors[0].components.set_visual(Visual::Model {
+        path: path.into(),
+        tint: "#FFFFFF".into(),
+        scale: [1.; 3],
+        animation: String::new(),
+    });
+    let out = web_copy(&p, Some(dir.path())).unwrap();
+    let meshes = out["plugin_resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type_id"] == "Meshes")
+        .unwrap();
+    let texture = &meshes["payload"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["texture"];
+    // The untextured part reads a white first layer; each part keeps its own texture.
+    assert_eq!(unhex(&texture["layer"]), [1, 1, 1, 2, 2, 2, 0, 0, 0]);
+    let (w, h) = (
+        texture["width"].as_u64().unwrap(),
+        texture["height"].as_u64().unwrap(),
+    );
+    assert_eq!((w, h), (64, 64));
+    let pixels = unhex(&texture["pixels"]);
+    let layer = (w * h * 4) as usize;
+    assert_eq!(pixels.len(), 3 * layer);
+    assert_eq!(pixels[..4], [255; 4]);
+    assert_eq!(pixels[layer..layer + 4], [255, 0, 0, 255]);
+    assert_eq!(pixels[2 * layer..2 * layer + 4], [0, 0, 255, 255]);
+    // Tiling coordinates survive: 2.0 stays 2.0 (4094 in 1/2047 steps).
+    let uv = unhex(&texture["uv"]);
+    assert_eq!(i16::from_le_bytes([uv[4], uv[5]]), 4094);
+}
+
 #[test]
 fn embeds_custom_models() {
     let dir = tempfile::tempdir().unwrap();
