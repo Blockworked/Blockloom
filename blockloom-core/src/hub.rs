@@ -26,6 +26,32 @@ struct Installed {
     id: String,
 }
 
+/// The folder under the Hub's root that holds the optional script-language
+/// toolchains every installation shares.
+pub const SCRIPT_TOOLS_DIR: &str = "script-tools";
+
+/// Where the Hub keeps its installations, logs, backups and shared tools.
+/// `BLOCKLOOM_HUB_DIR` overrides it.
+pub fn hub_root() -> PathBuf {
+    if let Some(over) = std::env::var_os("BLOCKLOOM_HUB_DIR") {
+        let path = PathBuf::from(over);
+        return std::fs::canonicalize(&path).unwrap_or(path);
+    }
+    if cfg!(windows) {
+        return dirs::data_local_dir()
+            .unwrap_or_default()
+            .join("Blockloom")
+            .join("Hub");
+    }
+    if cfg!(target_os = "macos") {
+        return dirs::data_dir()
+            .unwrap_or_default()
+            .join("Blockloom")
+            .join("Hub");
+    }
+    dirs::data_dir().unwrap_or_default().join("blockloom-hub")
+}
+
 /// The installation this editor was installed as, when the Hub manages it.
 pub fn running_installation() -> Option<String> {
     if let Ok(id) = std::env::var(INSTALLATION_ENV) {

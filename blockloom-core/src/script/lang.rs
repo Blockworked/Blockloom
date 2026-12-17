@@ -151,22 +151,30 @@ impl Language {
         }
     }
 
-    /// How to get the toolchain, shown when a program is missing.
+    /// How to get the toolchain, shown when a program is missing. Blockloom
+    /// Hub downloads every one but Rust's (which ships with Blockloom) on
+    /// Linux and macOS, at the versions CI builds with.
     pub fn install_hint(self) -> &'static str {
         match self {
             Self::Rust => "a Rust toolchain ships with Blockloom",
             Self::Prebuilt => "nothing to install: the file is already built",
-            Self::C => "install clang (the LLVM toolchain) and make sure it is on PATH",
-            Self::Python => "pip install componentize-py",
-            Self::TypeScript | Self::JavaScript => {
-                "install Node.js; componentize-js is fetched by npx on first use"
+            Self::C => {
+                "add C in Blockloom Hub's Script languages, or install clang (the LLVM toolchain) on PATH"
             }
-            Self::Go => "install Go, TinyGo and wasm-tools (cargo install wasm-tools)",
+            Self::Python => {
+                "add Python in Blockloom Hub's Script languages, or pip install componentize-py"
+            }
+            Self::TypeScript | Self::JavaScript => {
+                "add JavaScript and TypeScript in Blockloom Hub's Script languages, or install Node.js (componentize-js is fetched by npx on first use)"
+            }
+            Self::Go => {
+                "add Go in Blockloom Hub's Script languages, or install Go, TinyGo and wasm-tools (cargo install wasm-tools)"
+            }
             Self::CSharp => {
-                "install the .NET 10 SDK with `dotnet workload install wasi-experimental`, wit-bindgen 0.40 and wasi-sdk 25 (WASI_SDK_PATH, default /opt/wasi-sdk)"
+                "add C# in Blockloom Hub's Script languages, or install the .NET 10 SDK with `dotnet workload install wasi-experimental`, wit-bindgen 0.40 and wasi-sdk 25 (WASI_SDK_PATH, default /opt/wasi-sdk)"
             }
             Self::Kotlin => {
-                "install Gradle on JDK 17 or newer and wasm-tools (cargo install wasm-tools)"
+                "add Kotlin in Blockloom Hub's Script languages, or install Gradle on JDK 17 or newer and wasm-tools (cargo install wasm-tools)"
             }
         }
     }
@@ -196,21 +204,101 @@ impl Language {
     }
 }
 
-/// Where the C# build looks for wasi-sdk, as `csharp/build.sh` does.
+/// Names the folder of script toolchains to use in place of the Hub's.
+pub const TOOLS_ENV: &str = "BLOCKLOOM_SCRIPT_TOOLS";
+
+/// The folders under [`tools_root`] that hold a toolchain's programs, in
+/// the order a build searches them. Blockloom Hub installs each toolchain
+/// into the folder named before its first slash.
+pub const TOOL_BIN_DIRS: &[&str] = &[
+    "wasi-sdk/bin",
+    "wasm-tools",
+    "wit-bindgen",
+    "tinygo/bin",
+    "go/bin",
+    "node/bin",
+    "python/bin",
+    "dotnet",
+    "java/bin",
+    "gradle/bin",
+];
+
+/// Where the script toolchains Blockloom Hub downloads live: the folder
+/// [`TOOLS_ENV`] names, else `script-tools/` in the Hub's own folder,
+/// shared by every installation.
+pub fn tools_root() -> PathBuf {
+    match std::env::var_os(TOOLS_ENV) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => crate::hub::hub_root().join(crate::hub::SCRIPT_TOOLS_DIR),
+    }
+}
+
+/// The Hub's toolchain folders this machine has, searched before PATH.
+fn hub_bin_dirs(root: &Path) -> Vec<PathBuf> {
+    TOOL_BIN_DIRS
+        .iter()
+        .map(|dir| root.join(dir))
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
+/// A command for one of a toolchain's programs. It finds the Hub's copy
+/// first and sees the variables the kit's build scripts read
+/// (`WASI_SDK_PATH`, `JAVA_HOME`, `DOTNET_ROOT`) when the machine doesn't
+/// set them itself.
+pub fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    command_in(&tools_root(), program)
+}
+
+fn command_in(root: &Path, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    let hub = hub_bin_dirs(root);
+    if hub.is_empty() {
+        return command;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(joined) = std::env::join_paths(hub.into_iter().chain(std::env::split_paths(&path))) {
+        command.env("PATH", joined);
+    }
+    for (variable, folder) in [
+        ("WASI_SDK_PATH", "wasi-sdk"),
+        ("JAVA_HOME", "java"),
+        ("DOTNET_ROOT", "dotnet"),
+    ] {
+        let dir = root.join(folder);
+        if std::env::var_os(variable).is_none() && dir.is_dir() {
+            command.env(variable, dir);
+        }
+    }
+    command
+}
+
+/// Where the C# build looks for wasi-sdk, as `csharp/build.sh` does, with
+/// the Hub's copy ahead of the default.
 fn wasi_sdk() -> PathBuf {
-    std::env::var_os("WASI_SDK_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/opt/wasi-sdk"))
+    if let Some(dir) = std::env::var_os("WASI_SDK_PATH") {
+        return PathBuf::from(dir);
+    }
+    let hub = tools_root().join("wasi-sdk");
+    if hub.is_dir() {
+        return hub;
+    }
+    PathBuf::from("/opt/wasi-sdk")
 }
 
 fn on_path(program: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(program);
-        candidate.is_file() || candidate.with_extension("exe").is_file()
-    })
+    on_path_in(&tools_root(), program)
+}
+
+fn on_path_in(root: &Path, program: &str) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    hub_bin_dirs(root)
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .any(|dir| {
+            let candidate = dir.join(program);
+            candidate.is_file() || candidate.with_extension("exe").is_file()
+        })
 }
 
 /// The guest kit: the per-language build scripts, bindings and templates of
@@ -326,7 +414,7 @@ fn run_guest_build(
 ) -> Result<(), String> {
     let mut command = match language {
         Language::C => {
-            let mut clang = Command::new("clang");
+            let mut clang = tool_command("clang");
             clang
                 .arg("--target=wasm32")
                 .arg("-O2")
@@ -349,7 +437,7 @@ fn run_guest_build(
                     script.display()
                 ));
             }
-            let mut shell = Command::new("bash");
+            let mut shell = tool_command("bash");
             shell.arg(&script).arg(source).arg(out);
             shell
         }
@@ -382,6 +470,32 @@ fn script_folder(language: Language) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_toolchain_the_hub_installed_is_found_ahead_of_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("blockloom-hub-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("tools");
+        let bin = root.join("go/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("blockloom-hub-only-tool");
+        std::fs::write(&program, "#!/bin/sh\necho from the hub\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(on_path_in(&root, "blockloom-hub-only-tool"));
+        assert!(!on_path_in(&root, "blockloom-tool-nobody-has"));
+        let output = command_in(&root, "blockloom-hub-only-tool")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "from the hub\n");
+        assert!(
+            command_in(&base.join("none"), "blockloom-hub-only-tool")
+                .output()
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_language_answers_to_its_name_or_its_extension() {

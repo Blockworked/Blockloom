@@ -258,7 +258,7 @@ pub fn format_source(language: Language, source: &str) -> Result<String, String>
     };
     let mut missing = Vec::new();
     for (program, args) in tries {
-        let mut command = Command::new(program);
+        let mut command = lang::tool_command(program);
         command.args(*args);
         if *program == "clang-format" {
             command.arg(&assume);

@@ -17,6 +17,7 @@ pub mod oplock;
 pub mod process;
 pub mod projects;
 pub mod run;
+pub mod script_tools;
 pub mod stage;
 pub mod toolchain;
 pub mod tools;
@@ -86,23 +87,7 @@ pub const CANCEL_FILE_ENV: &str = "BLOCKLOOM_HUB_CANCEL_FILE";
 
 /// Where the Hub keeps its installations, logs and backups.
 pub fn hub_root() -> PathBuf {
-    if let Some(over) = std::env::var_os("BLOCKLOOM_HUB_DIR") {
-        let path = PathBuf::from(over);
-        return std::fs::canonicalize(&path).unwrap_or(path);
-    }
-    if cfg!(windows) {
-        return dirs::data_local_dir()
-            .unwrap_or_default()
-            .join("Blockloom")
-            .join("Hub");
-    }
-    if cfg!(target_os = "macos") {
-        return dirs::data_dir()
-            .unwrap_or_default()
-            .join("Blockloom")
-            .join("Hub");
-    }
-    dirs::data_dir().unwrap_or_default().join("blockloom-hub")
+    blockloom_core::hub::hub_root()
 }
 
 /// The editor's own project list, shared with the Hub.

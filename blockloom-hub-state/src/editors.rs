@@ -173,6 +173,10 @@ impl Hub {
         let mut command = Command::new(directory.join(installs::editor_name()));
         command.args(arguments).current_dir(&directory);
         command.env("BLOCKLOOM_INSTALLATION", identity);
+        command.env(
+            blockloom_core::script::lang::TOOLS_ENV,
+            self.script_tools_dir(),
+        );
         let rust = tool("rust");
         let mut bins = vec![rust.join("bin")];
         command.env("RUSTUP_TOOLCHAIN", &rust);

@@ -44,6 +44,7 @@ impl Screen {
                 json!({
                     "editor": editor, "usage": store.installation_usage(id)?,
                     "modules": store.modules(Some(id))?["modules"],
+                    "script_languages": store.script_languages()?,
                     "path": store.slot(id)?, "pending": pending,
                 })
             }
@@ -76,6 +77,8 @@ pub(super) enum Job {
     Register(PathBuf),
     Download(String, String),
     AddModule(String, String),
+    /// Adds a script language's toolchain, then shows this editor again.
+    AddLanguage(String, String),
     Build(String),
     InstallBuild(String, String),
     Remove(String),
@@ -96,6 +99,7 @@ impl Job {
             Self::Import(_) | Self::InstallBuild(..) => "Installing editor…",
             Self::Download(..) => "Downloading and installing the release…",
             Self::AddModule(..) => "Installing module…",
+            Self::AddLanguage(..) => "Downloading the language's toolchain…",
             Self::Build(_) => "Building the development editor…",
             Self::Remove(_) => "Removing installation…",
         }
@@ -208,6 +212,10 @@ impl Job {
                     store.add_tools(&id, &[module], false)?;
                 }
                 (Editor(id), "Module installed.")
+            }
+            Self::AddLanguage(id, language) => {
+                store.add_script_language(&language)?;
+                (Editor(id), "Script language added.")
             }
             Self::Build(id) => {
                 store.prepare_dev(&id, Some(2))?;

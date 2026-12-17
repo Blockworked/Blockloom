@@ -467,6 +467,32 @@ impl Launcher {
                 }
                 view = view.child(row);
             }
+            let languages = &data["script_languages"];
+            if languages["supported"].as_bool() == Some(true) {
+                view = view.child(div().pt_5().child(heading("Script languages")));
+                view = view.child(
+                    div().py_2().text_color(self.kit.c("textDim")).child(
+                        "Rust scripts build with the toolchain Blockloom ships. Add another language's toolchain here; every editor shares it.",
+                    ),
+                );
+                for language in rows(&languages["languages"]) {
+                    let key = text(&language["id"]);
+                    let label = text(&language["label"]);
+                    let size = format!("About {} MiB", language["approx_mib"]);
+                    let mut row = self.hub_row(key, label, &size);
+                    if language["installed"].as_bool() == Some(true) {
+                        row = row.child("Installed");
+                    } else {
+                        row = row.child(self.confirm_hub(
+                            "Add language",
+                            format!("Download and install {label}? {size} at most."),
+                            Job::AddLanguage(id.into(), key.into()),
+                            cx,
+                        ));
+                    }
+                    view = view.child(row);
+                }
+            }
         }
         view
     }
