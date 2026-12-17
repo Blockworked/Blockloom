@@ -26,7 +26,10 @@ mod cubic;
 mod bounds;
 mod caves;
 mod network;
+mod structures;
 use caves::{Carve, Caves, Piece};
+pub use structures::Chest;
+use structures::Structures;
 
 pub mod parameters;
 // Not called yet: the editor's preview and the grid will ask through it.
@@ -233,6 +236,7 @@ pub struct Graph {
     /// Highest priority first, then by name.
     domains: Vec<Domain>,
     caves: Caves,
+    structures: Structures,
     id: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
@@ -1052,6 +1056,11 @@ pub fn parse(
         Some(_) if !chart => return Err("cave networks are version 2: set version to 2".into()),
         Some(list) => caves.add_networks(list, &|v| b.seed_of(v), &|v| b.block(v))?,
     }
+    let structures = match doc.get("structures") {
+        None | Some(Value::Null) => Structures::default(),
+        Some(_) if !chart => return Err("structures are version 2: set version to 2".into()),
+        Some(list) => Structures::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
+    };
     let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
     let id = preview::digest(&doc, seed, &b.used.borrow());
     Ok(Graph {
@@ -1063,6 +1072,7 @@ pub fn parse(
         biomes,
         domains,
         caves,
+        structures,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),
     })

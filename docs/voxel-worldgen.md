@@ -353,6 +353,48 @@ page above it. A graph whose terrain is bounded in y, such as
 plus its tallest prop. Other presets still scan down from their own
 height bound.
 
+## Structures (version 2)
+
+Towers, ruins and dungeons are too big for a prop, so a version 2 graph
+lists up to 8 of them under `structures`. Each is a list of pieces, boxes
+and chests, up to 256 cells a side, placed either at fixed `points` or once
+per square region `spacing` cells across (32 to 4096):
+
+```json
+"structures": [
+  {"name": "tower", "seed": "towers", "spacing": 256, "chance": 0.5,
+   "floor": [-40, 120], "rotate": true, "priority": 1,
+   "pieces": [
+     {"type": "box", "from": [-2, 0, -2], "to": [2, 20, 2], "material": "basalt", "hollow": true},
+     {"type": "box", "from": [0, 1, -2], "to": [0, 2, -2], "material": "air"},
+     {"type": "chest", "at": [0, 1, 0], "material": "wood"}]}
+]
+```
+
+`y` puts a structure's anchor anywhere in a range; `floor` puts it one
+above the highest floor (a solid cell under air) in that range of the
+anchor's column, searching at most 512 cells, and places nothing where
+there is none. `rotate` turns each plan a random number of quarter turns.
+Pieces write in order, so a later box (here the door of air) cuts an
+earlier one. With `replace` false a structure only fills air, so a ruin
+can sit in a hillside without carving it out.
+
+Every plan comes from the world seed and its own region alone, so a page
+finds each plan whose box meets it and stamps its part without making any
+page around it: a dungeon across 18 pages comes out whole whichever page
+loads first. Where two plans overlap, each cell goes to the higher
+`priority`, then the structure listed first, then the anchor with the
+lower x, y and z in that order, never to whichever page or worker came
+first. Props don't grow into a structure's cells.
+
+Each chest is reported on its page with its owner: the plan and the
+chest's place in that plan's list. Two pages that both see a chest name the
+same owner, so inventories and loot can key off it later. The sky light
+proof counts a structure as possibly anywhere in its range (a `floor`
+range counts whole), so open sky stops at the highest cell a structure
+could reach. Structures come out in cubic pages only, so the v1 `column`
+path and old-style previews don't show them.
+
 ## Preview and identity
 
 Every compiled graph has a generator id: a stable hash of the evaluator

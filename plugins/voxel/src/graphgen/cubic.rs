@@ -5,7 +5,7 @@
 //! cube plus the reach its depth providers and props need. Props stand on
 //! every floor (a solid cell under air), not just a column's highest one.
 
-use super::{Cache, Graph, Here, M, P, hash, name_seed, unit};
+use super::{Cache, Chest, Graph, Here, M, P, hash, name_seed, unit};
 use crate::grid::{Block, SECTION, SECTION_CELLS};
 
 /// The farthest a page may read past its own cells, in cells.
@@ -49,6 +49,8 @@ pub struct Page {
     pub blocks: Vec<Block>,
     /// Terrain density samples taken, the cube's own included.
     pub samples: u64,
+    /// Chests that structures placed in this page, each with its owner.
+    pub chests: Vec<Chest>,
 }
 
 impl Page {
@@ -208,13 +210,27 @@ impl Graph {
                 }
             }
         }
+        // Structures stamp over terrain; props then keep out of their cells.
+        let mut claimed = vec![false; SECTION_CELLS];
+        let chests = if self.structures.is_empty() {
+            Vec::new()
+        } else {
+            self.stamp_structures(
+                [ox, oy, oz],
+                SECTION,
+                &mut blocks,
+                &mut claimed,
+                &|[x, y, z]| index(x, y, z),
+            )
+        };
         if b.with_props {
-            self.page_props(seed, [ox, oy, oz], b, &mut blocks, &mut samples);
+            self.page_props(seed, [ox, oy, oz], b, &mut blocks, &claimed, &mut samples);
         }
         Ok(Page {
             page,
             blocks,
             samples,
+            chests,
         })
     }
 
@@ -265,6 +281,7 @@ impl Graph {
         [ox, oy, oz]: [i32; 3],
         b: Bounds,
         blocks: &mut [Block],
+        claimed: &[bool],
         samples: &mut u64,
     ) {
         let rules: Vec<_> = self.biomes.iter().flat_map(|b| &b.props).collect();
@@ -279,7 +296,7 @@ impl Graph {
             let l = [cell[0] - ox, cell[1] - oy, cell[2] - oz];
             if l.iter().all(|c| (0..SECTION).contains(c)) {
                 let at = index(l[0], l[1], l[2]);
-                if blocks[at] == 0 {
+                if blocks[at] == 0 && !claimed[at] {
                     blocks[at] = block;
                 }
             }

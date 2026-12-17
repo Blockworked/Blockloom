@@ -294,6 +294,13 @@ impl Graph {
     /// `z0..=z1`, from `y0` up to `y1`, as air: no domain is solid there, no
     /// prop can reach it, and no material fills the air.
     pub fn proven_air(&self, [x0, z0]: [i32; 2], [x1, z1]: [i32; 2], y0: f64, y1: f64) -> bool {
+        // Structures write wherever their plans stand.
+        let edge = |y: f64| y.clamp(-1e12, 1e12) as i64;
+        let lo = [i64::from(x0), edge(y0), i64::from(z0)];
+        let hi = [i64::from(x1), edge(y1), i64::from(z1)];
+        if self.structures_may_reach(lo, hi) {
+            return false;
+        }
         let mut spans = Spans {
             g: self,
             memo: HashMap::new(),
