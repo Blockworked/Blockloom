@@ -57,12 +57,6 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
     }
-    // Hosted Loom has no system host, so a game whose rules live in systems
-    // would publish without them.
-    if let Err(reason) = blockloom_core::systems::check_target(project, "Loom", false) {
-        errors.push(reason);
-    }
-    copy.as_object_mut().unwrap().remove("systems");
     if let Err(reason) = web_settings(&mut copy["settings"], &defaults["settings"]) {
         errors.push(reason);
     }
@@ -80,6 +74,15 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         audit_blocks(&copy[field], field, &mut errors);
     }
     let mut images = Images::default();
+    // Game systems run in Loom's player like scripts, so each travels as its
+    // web build.
+    match scripts::systems(project, root, &mut images) {
+        Ok(systems) if systems.is_empty() => {
+            copy.as_object_mut().unwrap().remove("systems");
+        }
+        Ok(systems) => copy["systems"] = Value::Array(systems),
+        Err(reason) => errors.push(reason),
+    }
     let mut sound_names = HashMap::new();
     let mut scene_ids = HashSet::new();
     let mut names = HashSet::new();

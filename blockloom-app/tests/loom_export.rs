@@ -111,8 +111,12 @@ fn refuses_unsupported_and_private_content() {
         "waves",
         "assets/scripts/systems/waves.rs",
     )];
+    // Systems build from the project folder, like scripts.
     let refused = web_copy(&p, None).unwrap_err();
-    assert!(refused.contains("Loom can't run"), "{refused}");
+    assert!(
+        refused.contains("Save the project before exporting its scripts"),
+        "{refused}"
+    );
     p.systems[0].enabled = false;
     assert!(web_copy(&p, None).unwrap()["systems"].is_null());
 }
@@ -201,6 +205,7 @@ fn loom_worker_and_preview() {
     let mut cases = cases.to_vec();
     if builds_web_scripts() {
         cases.push(web_copy(&scripter(dir.path()), Some(dir.path())).unwrap());
+        cases.push(web_copy(&ruler(dir.path()), Some(dir.path())).unwrap());
     }
     child
         .stdin
@@ -1315,6 +1320,115 @@ fn packs_each_script_as_its_web_build() {
         error.contains("Script assets/scripts/bot.rs didn't build for Loom"),
         "{error}"
     );
+}
+
+/// Two game systems. "rules" answers the blocks' "hello" broadcast with
+/// "ready", which a block then says. "breaker" broadcasts "broken" and then
+/// panics on "hello", so its broadcast must never reach the blocks. A third,
+/// disabled, stays out of the export.
+fn ruler(root: &Path) -> Project {
+    fs::create_dir_all(root.join("assets/scripts/systems")).unwrap();
+    let write = |name: &str, body: &str| {
+        fs::write(
+            root.join(format!("assets/scripts/systems/{name}.rs")),
+            format!("use blockloom::*;\n\n{body}\n"),
+        )
+        .unwrap();
+    };
+    write(
+        "rules",
+        r#"fn event(game: &System, event: &Event) {
+    if let Event::Message(message) = event
+        && message == "hello"
+    {
+        game.broadcast("ready");
+    }
+}
+
+blockloom::export_system!(event = event);"#,
+    );
+    write(
+        "breaker",
+        r#"fn event(game: &System, event: &Event) {
+    if let Event::Message(message) = event
+        && message == "hello"
+    {
+        game.broadcast("broken");
+        panic!("on purpose");
+    }
+}
+
+blockloom::export_system!(event = event);"#,
+    );
+    let mut p = starter();
+    p.actors[0].name = "Ruled".into();
+    let said = |heard: &str| {
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenMessage { name: heard.into() }),
+                Instruction::new(InstructionKind::Say {
+                    text: Slot::text(heard),
+                }),
+            ],
+        )
+    };
+    p.actors[0].strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Broadcast {
+                    name: "hello".into(),
+                }),
+            ],
+        ),
+        said("ready"),
+        said("broken"),
+    ]);
+    let system = |id: &str| {
+        blockloom_core::systems::GameSystem::new(id, &format!("assets/scripts/systems/{id}.rs"))
+    };
+    let mut off = system("rules");
+    off.id = "off".into();
+    off.enabled = false;
+    p.systems = vec![system("rules"), system("breaker"), off];
+    p
+}
+
+#[test]
+fn packs_enabled_systems_as_their_web_builds() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = ruler(dir.path());
+    if !builds_web_scripts() {
+        return;
+    }
+    let copy = web_copy(&p, Some(dir.path())).unwrap();
+    let systems = copy["systems"].as_array().unwrap();
+    assert_eq!(systems.len(), 2, "the disabled system stays behind");
+    assert_eq!(systems[0]["id"], "rules");
+    let id = systems[0]["path"].as_str().unwrap();
+    assert!(id.starts_with("asset-") && id.len() == 38, "{id}");
+    let library = &copy["plugin_resources"][0]["payload"];
+    assert_eq!(library[id]["name"], "rules.rs");
+    assert!(unhex(&library[id]["data"]).starts_with(b"\0asm"));
+
+    // A list the desktop would refuse is refused here too.
+    let mut twice = p.clone();
+    twice.systems[1].id = "rules".into();
+    assert!(web_copy(&twice, Some(dir.path())).is_err());
+    let mut many = p.clone();
+    many.systems = (0..17)
+        .map(|n| {
+            let mut s = p.systems[0].clone();
+            s.id = format!("rules{n}");
+            s
+        })
+        .collect();
+    let error = web_copy(&many, Some(dir.path())).unwrap_err();
+    assert!(error.contains("Use up to 16 game systems"), "{error}");
 }
 
 /// Keeps a volume setting. S saves 7 to the default slot, K saves 3 to

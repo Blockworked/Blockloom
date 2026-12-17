@@ -104,6 +104,30 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors.some((a) => a.name === "Ruled")) {
+    // Game systems run in the player: one answers the blocks' broadcast, and
+    // one that panics loses what it asked for that step and stops.
+    for (const [id, bytes] of assetFiles(project)) addFile(id, bytes);
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const at = project.actors.findIndex((a) => a.name === "Ruled");
+      let me;
+      let log = [];
+      for (let i = 0; i < 10; i++) {
+        me = JSON.parse(vm.step(1 / 60, "[]"))[at];
+        const lines = vm.takeLog();
+        if (lines) log.push(...JSON.parse(lines));
+      }
+      assert.equal(me.say, "ready", "the system answered hello: " + log);
+      assert.ok(
+        log.some((line) => line.startsWith('System "breaker" stopped')),
+        "the panicking system was stopped: " + log,
+      );
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors.some((a) => a.name === "Digger")) {
     // The voxel plugin runs inside the player: its reporters and statements
     // reach it, its chunks come out as meshes, and the player stands on them.
