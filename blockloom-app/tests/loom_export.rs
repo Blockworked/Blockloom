@@ -173,6 +173,7 @@ fn loom_worker_and_preview() {
         web_copy(&Project::starter("3D", Mode::ThreeD), None).unwrap(),
         web_copy(&snapshot, None).unwrap(),
         web_copy(&starter(), None).unwrap(),
+        web_copy(&lit(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
@@ -315,4 +316,164 @@ fn embeds_custom_models() {
     fs::create_dir_all(dir.path().join("assets/models")).unwrap();
     custom_figure(dir.path());
     custom_obj(dir.path());
+}
+
+#[test]
+fn keeps_web_world_settings() {
+    use blockloom_core::sky::SkyKind;
+    let mut p = Project::starter("Lit", Mode::ThreeD);
+    let world = &mut p.active_scene_mut().world;
+    world.camera.position = [3., 4., 5.];
+    world.camera.zoom = 2.;
+    world.lighting.illuminance = 32000.;
+    world.lighting.light_color = "#FFCC88".into();
+    world.sky.kind = SkyKind::Gradient;
+    world.fog.height.enabled = true;
+    world.fog.height.distance = 80.;
+    world.post.bloom_enabled = true;
+    world.post.exposure_ev = 1.5;
+    world.wind.speed = 6.;
+    let out = web_copy(&p, None).unwrap();
+    let native: Value = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert_eq!(out["world"], native["scenes"][0]["world"]);
+    assert_eq!(out["world"]["camera"]["zoom"], 2.0);
+    assert_eq!(out["world"]["sky"]["kind"], "Gradient");
+    assert_eq!(out["world"]["fog"]["height"]["enabled"], true);
+}
+
+#[test]
+fn names_world_settings_loom_cannot_play() {
+    use blockloom_core::sky::SkyKind;
+    let mut p = Project::starter("Lit", Mode::ThreeD);
+    let world = &mut p.active_scene_mut().world;
+    world.lighting.shadows.distance = 40.;
+    world.sky.kind = SkyKind::Physical;
+    let error = web_copy(&p, None).unwrap_err();
+    assert!(error.contains("sky.kind"), "{error}");
+    let mut p = Project::starter("Lit", Mode::ThreeD);
+    p.active_scene_mut().world.lighting.shadows.distance = 40.;
+    let error = web_copy(&p, None).unwrap_err();
+    assert!(error.contains("lighting.shadows.distance"), "{error}");
+    let mut p = Project::starter("Lit", Mode::ThreeD);
+    let camera = &mut p.active_scene_mut().world.camera;
+    camera.look_at = camera.position;
+    assert!(web_copy(&p, None).unwrap_err().contains("camera"));
+    // 2D worlds still take only the background and gravity.
+    let mut p = starter();
+    p.active_scene_mut().world.wind.speed = 6.;
+    assert!(web_copy(&p, None).unwrap_err().contains("wind.speed"));
+}
+
+fn lit() -> Project {
+    use blockloom_core::components::{LightKind, LightSpec};
+    use blockloom_core::material::{EffectMode, GraphEffect, SurfaceMaterial};
+    let mut p = Project::starter("Lit", Mode::ThreeD);
+    let world = &mut p.active_scene_mut().world;
+    world.camera.position = [3., 4., 5.];
+    world.lighting.illuminance = 32000.;
+    world.sky.kind = blockloom_core::sky::SkyKind::Gradient;
+    world.fog.height.enabled = true;
+    world.post.bloom_enabled = true;
+    world.wind.speed = 6.;
+    let material = SurfaceMaterial {
+        metallic: 0.4,
+        emissive: "#FF8800".into(),
+        emissive_energy: 3.,
+        double_sided: true,
+        shader: Some(GraphEffect {
+            mode: EffectMode::Wave,
+            speed: 2.,
+            strength: 0.5,
+            color: "#00FFAA".into(),
+            source: String::new(),
+        }),
+        ..SurfaceMaterial::default()
+    };
+    let light = LightSpec {
+        kind: LightKind::Spot,
+        intensity: 1600.,
+        shadows: true,
+        ..LightSpec::default()
+    };
+    let parts = &mut p.actors[0].components;
+    parts.insert(ActorComponent::Material {
+        material,
+        source: None,
+    });
+    parts.insert(ActorComponent::Light { light });
+    p
+}
+
+#[test]
+fn keeps_web_materials_and_lights() {
+    let p = lit();
+    let out = web_copy(&p, None).unwrap();
+    let native: Value = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    let parts = &out["actors"][0]["components"];
+    assert_eq!(parts, &native["scenes"][0]["actors"][0]["components"]);
+    let kinds: Vec<_> = parts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["component"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"Material") && kinds.contains(&"Light"));
+}
+
+#[test]
+fn names_material_and_light_settings_loom_cannot_play() {
+    use blockloom_core::components::LightKind;
+    let refuse = |change: &dyn Fn(&mut ActorComponent), needle: &str| {
+        let mut p = lit();
+        for part in p.actors[0].components.iter_mut() {
+            change(part);
+        }
+        let err = web_copy(&p, None).unwrap_err();
+        assert!(err.contains(needle), "{needle}: {err}");
+    };
+    refuse(
+        &|c| {
+            if let ActorComponent::Light { light } = c {
+                light.kind = LightKind::Rect;
+            }
+        },
+        "light kind",
+    );
+    refuse(
+        &|c| {
+            if let ActorComponent::Light { light } = c {
+                light.radius = 0.5;
+            }
+        },
+        "light radius",
+    );
+    refuse(
+        &|c| {
+            if let ActorComponent::Material { material, .. } = c {
+                material.tiling = [2., 2.];
+            }
+        },
+        "material tiling",
+    );
+    refuse(
+        &|c| {
+            if let ActorComponent::Material { material, .. } = c {
+                material.shader.as_mut().unwrap().source = "fx.wesl".into();
+            }
+        },
+        "fx.wesl",
+    );
+    let mut crowded = lit();
+    let first = crowded.actors[0].clone();
+    crowded.actors.extend(std::iter::repeat_n(first, 8));
+    assert!(web_copy(&crowded, None).unwrap_err().contains("8 lights"));
+    let mut flat = starter();
+    flat.actors[0].components.insert(ActorComponent::Light {
+        light: Default::default(),
+    });
+    assert!(
+        web_copy(&flat, None)
+            .unwrap_err()
+            .contains("unsupported components Light")
+    );
 }

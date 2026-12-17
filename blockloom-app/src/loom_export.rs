@@ -1,7 +1,9 @@
 //! A disposable Loom document with bounded, embedded assets.
 mod models;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use blockloom_core::{assets, project::Project, scene::Mode};
+use blockloom_core::{
+    assets, components::LightSpec, material::SurfaceMaterial, project::Project, scene::Mode,
+};
 use image::{ImageFormat, ImageReader};
 use serde_json::{Value, json};
 use std::{
@@ -101,12 +103,21 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         for key in ["mode", "background", "gravity"] {
             expected[key] = doc["world"][key].clone();
         }
-        for (key, value) in doc["world"].as_object().unwrap() {
-            if expected.get(key) != Some(value) {
-                errors.push(format!(
-                    "{name}, world {key}: use the starter world without custom screens or effects"
-                ));
+        if three && let Err(reason) = web_world(&doc["world"], &mut expected) {
+            errors.push(format!("{name}: {reason}"));
+        }
+        let mut off = Vec::new();
+        differences(&doc["world"], &expected, "", &mut off);
+        if !off.is_empty() {
+            let more = off.len().saturating_sub(12);
+            off.truncate(12);
+            if more > 0 {
+                off.push(format!("{more} more"));
             }
+            errors.push(format!(
+                "{name}: Loom cannot play world {} yet: reset them to the starter values for the web",
+                off.join(", ")
+            ));
         }
         if !color(&scene.world.background)
             || scene.world.gravity.iter().any(|v| !(v.abs() <= 100_000.))
@@ -123,6 +134,19 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
         let mut cells = 0;
+        let count = |kind: &str| {
+            scene
+                .actors
+                .iter()
+                .flat_map(|a| a.components.iter())
+                .filter(|c| c.name() == kind)
+                .count()
+        };
+        if count("Light") > 8 || count("Camera") > 1 {
+            errors.push(format!(
+                "{name}: use up to 8 lights and one camera per scene for the web"
+            ));
+        }
         for (actor, data) in scene
             .actors
             .iter()
@@ -148,6 +172,8 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                             *kind,
                             "Camera"
                                 | "PlayerCamera"
+                                | "Material"
+                                | "Light"
                                 | "Rigidbody"
                                 | "Collider"
                                 | "CharacterController"
@@ -239,6 +265,176 @@ fn valid_name(s: &str) -> bool {
 }
 fn color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+enum Setting {
+    Choice(&'static [&'static str]),
+    Flag,
+    Color,
+    Range(f64, f64),
+    Count(f64, f64),
+}
+
+// Loom's environmentFields (public/environment.js): what the web renderer applies.
+const WEB_ENVIRONMENT: &[(&str, Setting)] = &[
+    ("sky.kind", Setting::Choice(&["Flat", "Gradient"])),
+    ("sky.gradient.top", Setting::Color),
+    ("sky.gradient.middle", Setting::Color),
+    ("sky.gradient.bottom", Setting::Color),
+    ("sky.gradient.warm_color", Setting::Color),
+    ("sky.gradient.horizon_offset", Setting::Range(-1., 1.)),
+    ("sky.gradient.softness", Setting::Range(0.001, 1.)),
+    ("sky.gradient.warmth", Setting::Range(0., 1.)),
+    ("sky.gradient.brightness", Setting::Range(0., 1e6)),
+    ("sky.exposure", Setting::Range(-16., 16.)),
+    ("sky.ambient_dimmer", Setting::Range(0., 10.)),
+    ("sky.gradient.dither", Setting::Flag),
+    ("sky.background", Setting::Flag),
+    ("sky.lighting", Setting::Flag),
+    ("sky.reflections", Setting::Flag),
+    ("lighting.ray_tracing.enabled", Setting::Flag),
+    ("lighting.ray_tracing.bounces", Setting::Count(1., 8.)),
+    ("lighting.ray_tracing.samples", Setting::Count(1., 32.)),
+    (
+        "lighting.ray_tracing.denoiser",
+        Setting::Choice(&["Auto", "Filter", "None"]),
+    ),
+    (
+        "lighting.ray_tracing.gi_distance",
+        Setting::Range(1., 10000.),
+    ),
+    ("wind.speed", Setting::Range(0., 100.)),
+    ("wind.direction", Setting::Range(0., 360.)),
+    ("post.exposure_ev", Setting::Range(-10., 30.)),
+    (
+        "post.tonemapping",
+        Setting::Choice(&[
+            "TonyMcMapface",
+            "None",
+            "Reinhard",
+            "ReinhardLuminance",
+            "AcesFitted",
+            "Filmic",
+            "AgX",
+            "Neutral",
+        ]),
+    ),
+    ("post.grading.saturation", Setting::Range(0., 4.)),
+    ("post.grading.contrast", Setting::Range(0., 4.)),
+    ("post.vignette_strength", Setting::Range(0., 1.)),
+    ("post.bloom_enabled", Setting::Flag),
+    ("post.bloom_intensity", Setting::Range(0., 10.)),
+    ("post.bloom_threshold", Setting::Range(0., 100.)),
+    ("post.bloom_knee", Setting::Range(0., 1.)),
+    ("post.bloom_scatter", Setting::Range(0., 1.)),
+    ("fog.height.enabled", Setting::Flag),
+    ("fog.height.day_color", Setting::Color),
+    ("fog.height.base_height", Setting::Range(-1e6, 1e6)),
+    ("fog.height.falloff", Setting::Range(0., 10.)),
+    ("fog.height.distance", Setting::Range(0.1, 1e7)),
+    ("fog.height.start", Setting::Range(0., 1e7)),
+];
+
+fn pointer(path: &str) -> String {
+    format!("/{}", path.replace('.', "/"))
+}
+
+// Copy the 3D world settings Loom validates and renders onto the expected world.
+fn web_world(world: &Value, expected: &mut Value) -> Result<(), String> {
+    let camera = &world["camera"];
+    let point = |v: &Value, max: f64| {
+        v.as_array()
+            .is_some_and(|p| p.len() == 3 && p.iter().all(|n| within(n, -max, max)))
+    };
+    let gap = camera["position"]
+        .as_array()
+        .zip(camera["look_at"].as_array())
+        .map(|(a, b)| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a.as_f64().unwrap_or(0.) - b.as_f64().unwrap_or(0.)).powi(2))
+                .sum::<f64>()
+                .sqrt()
+        });
+    if camera.as_object().is_none_or(|c| c.len() != 3)
+        || !point(&camera["position"], 1e6)
+        || !point(&camera["look_at"], 1e6)
+        || gap.is_none_or(|d| d < 0.01)
+        || !within(&camera["zoom"], 0.01, 100.)
+    {
+        return Err(
+            "Invalid world camera: keep it apart from its target with a zoom of 0.01 to 100".into(),
+        );
+    }
+    expected["camera"] = camera.clone();
+    let light = &world["lighting"];
+    let direction = &light["light_direction"];
+    if !point(direction, 1e6)
+        || direction
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n.as_f64() == Some(0.))
+        || !color(light["light_color"].as_str().unwrap_or_default())
+        || !color(light["ambient_color"].as_str().unwrap_or_default())
+        || !within(&light["illuminance"], 0., 100000.)
+        || !within(&light["ambient_brightness"], 0., 1000.)
+    {
+        return Err("Invalid sun: use a nonzero direction, #RRGGBB colors, illuminance up to 100000 and ambient brightness up to 1000".into());
+    }
+    for key in [
+        "light_direction",
+        "light_color",
+        "ambient_color",
+        "illuminance",
+        "ambient_brightness",
+    ] {
+        expected["lighting"][key] = light[key].clone();
+    }
+    for (path, setting) in WEB_ENVIRONMENT {
+        let at = pointer(path);
+        let value = world
+            .pointer(&at)
+            .ok_or(format!("Missing world {path}: save the project again"))?;
+        let ok = match setting {
+            Setting::Choice(options) => value.as_str().is_some_and(|v| options.contains(&v)),
+            Setting::Flag => value.is_boolean(),
+            Setting::Color => color(value.as_str().unwrap_or_default()),
+            Setting::Range(min, max) => within(value, *min, *max),
+            Setting::Count(min, max) => value.is_u64() && within(value, *min, *max),
+        };
+        if !ok {
+            return Err(format!("Invalid world {path}: use a value Loom supports"));
+        }
+        *expected.pointer_mut(&at).unwrap() = value.clone();
+    }
+    // Loom validates the Director's keys, tracks and weather presets itself.
+    expected["director"] = world["director"].clone();
+    Ok(())
+}
+
+// Name each world setting that differs from what Loom accepts.
+fn differences(actual: &Value, expected: &Value, at: &str, out: &mut Vec<String>) {
+    let join = |key: &str| {
+        if at.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{at}.{key}")
+        }
+    };
+    match (actual, expected) {
+        (Value::Object(a), Value::Object(e)) => {
+            for (key, value) in a {
+                match e.get(key) {
+                    Some(other) => differences(value, other, &join(key), out),
+                    None => out.push(join(key)),
+                }
+            }
+            out.extend(e.keys().filter(|k| !a.contains_key(*k)).map(|k| join(k)));
+        }
+        _ if actual != expected => out.push(at.to_owned()),
+        _ => {}
+    }
 }
 
 const HUMAN: &str = "mesh-2f931d7c703e485885e1116dcc333ce0";
@@ -383,6 +579,8 @@ fn convert_actor(
                     );
                 }
             }
+            "Material" if three => web_material(part, root, images)?,
+            "Light" if three => web_light(part)?,
             "Camera"
             | "PlayerCamera"
             | "Rigidbody"
@@ -571,6 +769,102 @@ fn convert_actor(
         }
     }
     Ok(())
+}
+
+/// Keeps a Material that Loom's `validateSurface` plays: its dials, normal map and built-in effect.
+fn web_material(part: &mut Value, root: Option<&Path>, images: &mut Images) -> Result<(), String> {
+    // An instance already holds its file's values, and Loom cannot follow the link.
+    part.as_object_mut().unwrap().remove("source");
+    let m = &mut part["material"];
+    if !within(&m["metallic"], 0., 1.)
+        || !within(&m["roughness"], 0., 1.)
+        || !within(&m["emissive_energy"], 0., 100.)
+        || !color(m["emissive"].as_str().unwrap_or_default())
+    {
+        return Err("Invalid material: keep metallic and roughness within 0 to 1, emission within 0 to 100 and its color #RRGGBB".into());
+    }
+    let normal = m["normal_texture"].as_str().unwrap_or_default().to_owned();
+    if !normal.is_empty() {
+        m["normal_texture"] = json!(images.embed(&normal, root)?.id);
+    }
+    let effect = &m["shader"];
+    if !effect.is_null() {
+        if !within(&effect["speed"], 0., 100.)
+            || !within(&effect["strength"], 0., 1.)
+            || !color(effect["color"].as_str().unwrap_or_default())
+        {
+            return Err("Invalid material effect: keep the speed within 0 to 100, the amount within 0 to 1 and the color #RRGGBB".into());
+        }
+        if effect["source"] != "" {
+            return Err(format!(
+                "Unsupported shader {}: clear the effect's shader file for the web",
+                effect["source"]
+            ));
+        }
+    }
+    let mut expected = native(&SurfaceMaterial::default());
+    for key in [
+        "metallic",
+        "roughness",
+        "emissive",
+        "emissive_energy",
+        "double_sided",
+        "normal_texture",
+        "shader",
+    ] {
+        expected[key] = m[key].clone();
+    }
+    unplayable("material", m, &expected)
+}
+
+/// Keeps a point or spot Light with the dials Loom's `validateSurface` plays.
+fn web_light(part: &Value) -> Result<(), String> {
+    let l = &part["light"];
+    if !matches!(l["kind"].as_str(), Some("Point" | "Spot")) {
+        return Err(format!(
+            "Unsupported light kind {}: use a point or spot light for the web",
+            l["kind"]
+        ));
+    }
+    if !within(&l["intensity"], 0., 1e6)
+        || !within(&l["range"], 0.01, 1e4)
+        || !within(&l["inner_angle"], 0., 89.)
+        || !within(&l["outer_angle"], 1., 89.)
+        || l["inner_angle"].as_f64() > l["outer_angle"].as_f64()
+        || !color(l["color"].as_str().unwrap_or_default())
+    {
+        return Err("Invalid light: keep the power within 1000000, the range within 0.01 to 10000, the cone within 89 degrees and the color #RRGGBB".into());
+    }
+    let mut expected = native(&LightSpec::default());
+    for key in [
+        "kind",
+        "intensity",
+        "color",
+        "range",
+        "inner_angle",
+        "outer_angle",
+        "shadows",
+    ] {
+        expected[key] = l[key].clone();
+    }
+    unplayable("light", l, &expected)
+}
+
+/// JSON as the project file writes it, so `f32` dials compare as their shortest text.
+fn native(value: &impl serde::Serialize) -> Value {
+    serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap()
+}
+
+fn unplayable(what: &str, actual: &Value, expected: &Value) -> Result<(), String> {
+    let mut off = Vec::new();
+    differences(actual, expected, "", &mut off);
+    if off.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Loom cannot play {what} {} yet: reset them for the web",
+        off.join(", ")
+    ))
 }
 
 fn integer(v: &Value, key: &str) -> u64 {

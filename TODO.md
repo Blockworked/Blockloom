@@ -63,8 +63,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       them at startup beyond the starter and third-person presets.
 - [ ] Preserve each world's `lighting`, `post`, `sky`, `fog` and `wind` in
       Arena, Title and Scene 1, plus `clouds` in Scene 1.
+      Exporter keeps what Loom's `environmentFields` plays and names other
+      paths. Still to do: clouds and the settings Loom lacks.
 - [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
       custom camera. Check the view when switching scenes.
+      Exporter keeps the world camera. Still to do: the custom Player camera
+      and the scene switch check.
 
 ### Models and components
 
@@ -79,6 +83,8 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       during export, and report the specific reason for invalid inputs.
 - [ ] Render `Material` on ArenaFloor and Title's FloorTitle, BackWall,
       BackWallBase, BackWallTrim and Crenel1-9.
+      Exporter keeps 3D materials Loom's `validateSurface` takes and names
+      other settings. Still to do: check these actors' materials fit.
 - [ ] Reproduce `Emitter` and `Light` pairs on all four Arena braziers,
       both Title torches and the Title fire pit.
 - [ ] Resolve `Parent` transforms so the Scene 1 Player Lantern's `Light`

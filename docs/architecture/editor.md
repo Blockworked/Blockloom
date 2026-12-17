@@ -34,6 +34,14 @@ bodies on scenery. The sample’s collision triggers a baked fall and recovery.
 Full skeletal ragdoll simulation and arbitrary desktop models remain desktop
 features. Test the web copy privately before publishing.
 
+`blockloom-app/src/loom_export.rs` keeps a 3D world's camera, sun, Director
+and the settings in its `WEB_ENVIRONMENT` table, which mirrors Loom's
+`environmentFields`. Keep the two lists together. Any other world setting
+that differs from the starter is named by its path in the preflight error.
+It also keeps 3D `Material` and point or spot `Light` components with the
+dials Loom's `validateSurface` accepts, up to 8 lights and one camera per
+scene, and names any other setting that differs from the native default.
+
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to
 named axes. The worker checks the project, scene, selected actor and
