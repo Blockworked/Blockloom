@@ -69,6 +69,7 @@ Date: 2026-10-02.
 | 38 | Interpolation and pose ownership (5.2) | Design | Existing `PhysicsPose` / `PrevPose` stay; the `PhysicsOwnership` table decides who writes a pose. No probe needed beyond rows 4 to 7. | - |
 | 39 | Joints (9) | Proved, adapter | `GenericJoint` covers every kind: locked axes, limits, force-based motors (velocity and position), spring via position motor, rope via a limited coupled linear axis. Break force is adapter code: `ImpulseJointImpulses` over the step's `dt`, joint despawned past the threshold. One `ImpulseJoint` per entity, so extra constraints hang on child entities. A pendulum holds its radius, a rope stops a fall at its length, a limited hinge stops at its limit, a motor turns a hinge and a statement changes it, and an overloaded joint lets go. | `constraints.rs` |
 | 40 | Mesh cooking, convex decomposition, terrain heightfield (4.1) | Proved, adapter | Hull, V-HACD style decomposition and trimesh colliders are built from cooked data (`physics/cook`), cached per model and carried in builds; terrain is one rapier heightfield with holes and tilemaps collide as merged rects. | `physics_install.rs`, `cook/` |
+| 41 | Voxel world colliders (VOXEL floors, research study 087) | Proved, flags | Keep VOXEL's greedy trimesh per section and material group; build it with `FIX_INTERNAL_EDGES \| MERGE_DUPLICATE_VERTICES`. A ball rolling over the glowing row hops 3 cm and turns 0.5 degrees on today's trimesh and rolls clean with the flags. A character and a sliding crate see nothing a single cuboid plane does not already show. Parry `Voxels` per section is rejected: the controller's overlap recovery is skipped silently against it, and a ball on it trips a Rapier debug check. See "Voxel floor colliders" below. | `voxel_floor.rs` |
 
 ## CCD matrix (row 24)
 
@@ -99,6 +100,42 @@ Mapping as shipped in Phase 2 (`physics_install.rs`, test `continuous_modes_hold
 Continuous = Rapier's automatic fixed sweep, Continuous Dynamic = `ccd_enabled`,
 Continuous Speculative = `soft_ccd_prediction`. Where Unity promises a case a mode does
 not hold (rows above), the adapter documents the restriction.
+
+## Voxel floor colliders (row 41)
+
+Date: 2026-12-17. Raw Rapier 0.36.1 and parry 0.31.1, debug build, fixed 60 Hz.
+Fixture: a 96 by 96 one-cell floor in 3 by 3 sections of 32, a glowing row at
+z = 48 meshed on its own (as `chunk_name` splits glow groups) and one removable
+cell. Arms: a single cuboid plane (baseline), today's greedy trimesh per section
+and group, the same with edge flags, one `Voxels` per section with neighbour
+states combined, and one `Voxels` for the whole floor.
+
+| Measure | Plane | Today | Flags | Voxels per section | One `Voxels` |
+| --- | --- | --- | --- | --- | --- |
+| Walk 2 m/s, stalled ticks / tilted normals | 104 / 103 | 130 / 11 | 130 / 11 | 46 / 1778 | 43 / 1785 |
+| Sprint 8 m/s, stalled ticks / height spread | 22 / 4.7 cm | 18 / 3.3 cm | 18 / 3.3 cm | 12 / 5.0 cm | 6 / 3.8 cm |
+| Crate pushed at 3 m/s over a seam | 20.2 m, no ghost | same | same | same, 0.14 deg tilt | same |
+| Ball at 5 m/s over two seams and the glow row | clean | hops 3 cm at the glow row, turns 0.53 deg | clean | Rapier debug check fails | Rapier debug check fails |
+| Crate falls after its cell is cleared | - | 2 ticks | 2 ticks | 2 ticks | 2 ticks |
+| Collider update per edit | - | 0.014 ms | 0.028 ms | 0.005 ms | 0.003 ms |
+| Capsule 5 cm into the floor, four zero moves | - | rises 13 cm | rises 13 cm | stays | stays |
+| Memory, flat / solid 32-cubed section | - | 864 B / 1.5 KB | - | 10 KB / 41 KB | - |
+
+- The character controller stalls now and then and reports normals tilted about
+  6 degrees even on one cuboid, so stalls and tilted normals on the trimesh arms
+  are the controller's own behaviour, not seams. Stalls are spread along the whole
+  path, not at x or z = 32, 48 or 64.
+- `contact(capsule, voxels)` returns `Unsupported` in parry 0.31.1, and Rapier's
+  `check_and_fix_penetrations` skips the error, so `overlap_recovery` does
+  nothing against a voxel shape. A ball on voxels trips Rapier's `debug_assert`
+  that the incremental solver contact graph matches a full selection; release
+  builds run on unchecked.
+- Rebuilding a merged section trimesh costs a few hundredths of a millisecond in
+  Rapier, so per-edit collider cost is no reason to switch shapes. A dug hole
+  still waits for VOXEL's remesh in the engine; that delay is in the meshing
+  queue (`partial_mesh`, `lod_publish.rs`), which this probe does not run.
+- Next: pass the edge flags for VOXEL's trimeshes only (other plugins keep
+  theirs), then measure the edit-to-collider delay in the running engine.
 
 ## Pinned-source audit
 
