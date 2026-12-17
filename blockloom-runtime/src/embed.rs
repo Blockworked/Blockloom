@@ -77,6 +77,8 @@ use crate::preview::{MAX_SIZE, MIN_SIZE, SIZE};
 /// The longest a world waits for the display: a hidden view presents
 /// nothing, and the world still has to keep hearing the editor.
 const PACE_TIMEOUT: Duration = Duration::from_millis(50);
+/// How long a recording world waits for its viewer to read a frame.
+const RECORD_TIMEOUT: Duration = Duration::from_secs(60);
 /// `DRM_FORMAT_XBGR8888`: RGBA bytes in memory, alpha ignored.
 const FOURCC_XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
 /// `DRM_FORMAT_MOD_LINEAR`.
@@ -155,6 +157,9 @@ pub fn run(embedded: Embedded) {
     );
     crate::add_world(&mut app, mode, Engine::new(incoming, mode));
     add_surface(&mut app, frames.clone());
+    if let Some(frame) = frames.lockstep() {
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(frame));
+    }
     app.set_runner(move |app| paced(app, &frames));
     app.run();
 }
@@ -213,7 +218,13 @@ fn paced(mut app: App, frames: &FrameExchange) -> AppExit {
             return exit;
         }
         let wait_start = std::time::Instant::now();
-        seen = frames.wait_presented(seen, PACE_TIMEOUT);
+        // A recording waits for every frame, however long it takes to draw.
+        let timeout = if frames.lockstep().is_some() {
+            RECORD_TIMEOUT
+        } else {
+            PACE_TIMEOUT
+        };
+        seen = frames.wait_presented(seen, timeout);
         let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0;
         if let Some(mut pace) = app
             .world_mut()
@@ -293,6 +304,9 @@ pub struct FrameExchange {
     hdr_live: AtomicBool,
     #[cfg(target_os = "windows")]
     sharing: AtomicBool,
+    /// A recording viewer's fixed time a frame: the world steps exactly this
+    /// much each frame and waits for every frame to be read.
+    lockstep: Mutex<Option<Duration>>,
     /// In a child world: the editor's exchange, which the ring really lives in.
     #[cfg(target_os = "linux")]
     remote: std::sync::OnceLock<Arc<remote::Link>>,
@@ -339,6 +353,7 @@ impl FrameExchange {
             hdr_live: AtomicBool::new(false),
             #[cfg(target_os = "windows")]
             sharing: AtomicBool::new(false),
+            lockstep: Mutex::new(None),
             #[cfg(target_os = "linux")]
             remote: std::sync::OnceLock::new(),
             #[cfg(target_os = "linux")]
@@ -455,6 +470,19 @@ impl FrameExchange {
         self.shown.notify_all();
         #[cfg(target_os = "linux")]
         self.notify(remote::ViewEvent::Presented);
+    }
+
+    /// Asks the next world to step `frame` of game time a frame and draw
+    /// every one, waiting for each to be read: frame by frame recording, as
+    /// smooth however slowly the frames render.
+    pub fn record_at(&self, frame: Option<Duration>) {
+        if let Ok(mut lockstep) = self.lockstep.lock() {
+            *lockstep = frame;
+        }
+    }
+
+    fn lockstep(&self) -> Option<Duration> {
+        self.lockstep.lock().ok().and_then(|lockstep| *lockstep)
     }
 
     fn presented_count(&self) -> u64 {
@@ -5192,9 +5220,21 @@ mod tests {
 
     /// Reads a whole frame out of a linear dma-buf, row by row.
     fn frame_pixels(image: &SharedImage, width: usize, height: usize) -> Vec<[u8; 3]> {
+        frame_pixels_from(image, width, height, 0)
+    }
+
+    /// `frame_pixels` for a driver that puts the image `lead` bytes further
+    /// into the buffer than its layout says.
+    fn frame_pixels_from(
+        image: &SharedImage,
+        width: usize,
+        height: usize,
+        lead: usize,
+    ) -> Vec<[u8; 3]> {
         use std::os::fd::AsRawFd;
         assert!(image.stride as usize >= width * 4);
-        let length = image.offset as usize + image.stride as usize * height;
+        let start = image.offset as usize + lead;
+        let length = start + image.stride as usize * height;
         // SAFETY: as `middle_pixel`.
         unsafe {
             let mapped = libc::mmap(
@@ -5210,7 +5250,7 @@ mod tests {
             let frame = (0..height)
                 .flat_map(|y| (0..width).map(move |x| (x, y)))
                 .map(|(x, y)| {
-                    let at = image.offset as usize + image.stride as usize * y + x * 4;
+                    let at = start + image.stride as usize * y + x * 4;
                     [bytes[at], bytes[at + 1], bytes[at + 2]]
                 })
                 .collect();
@@ -5242,6 +5282,147 @@ mod tests {
             libc::munmap(mapped, length);
             pixel
         }
+    }
+
+    /// Records each animation demo frame by frame as PNGs under
+    /// `BLOCKLOOM_DEMO_DIR` (default `target/demos`), one folder a demo, at
+    /// 30 fps of game time however slowly the frames draw.
+    /// `BLOCKLOOM_DEMO` picks one by name. On lavapipe:
+    /// `BLOCKLOOM_TEST_OPAQUE_FD=1 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    /// cargo test -p blockloom-runtime --lib record_animation_demos -- --ignored --nocapture`
+    #[test]
+    #[ignore = "records demo videos; needs Vulkan (lavapipe works)"]
+    fn record_animation_demos() {
+        const FPS: f64 = 30.0;
+        let size = UVec2::new(
+            env_number("BLOCKLOOM_DEMO_WIDTH").unwrap_or(640),
+            env_number("BLOCKLOOM_DEMO_HEIGHT").unwrap_or(360),
+        );
+        let out = std::path::PathBuf::from(
+            std::env::var("BLOCKLOOM_DEMO_DIR").unwrap_or_else(|_| "target/demos".into()),
+        );
+        let only = std::env::var("BLOCKLOOM_DEMO").ok();
+        // The game runs in the recording world itself, on the recording's
+        // clock: an integrated server would pace its ticks by the wall clock,
+        // and drawing a frame here takes far longer than a frame.
+        // SAFETY: set before the world's thread starts, and nothing else in
+        // this ignored test reads the environment concurrently.
+        unsafe { std::env::set_var("BLOCKLOOM_SERVER", "direct") };
+        for demo in blockloom_core::animation_demos::all().unwrap() {
+            if only.as_deref().is_some_and(|only| only != demo.name) {
+                continue;
+            }
+            let folder = out.join(demo.name);
+            let project_dir = folder.join("project");
+            let frames_dir = folder.join("frames");
+            let _ = std::fs::remove_dir_all(&frames_dir);
+            std::fs::create_dir_all(&frames_dir).unwrap();
+            for (path, bytes) in blockloom_core::animation_demos::files() {
+                let file = project_dir.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, bytes).unwrap();
+            }
+            let count = (demo.seconds as f64 * FPS).ceil() as usize;
+            let started = std::time::Instant::now();
+            let saved = record_frames(demo.project, &project_dir, size, FPS, count, &frames_dir);
+            println!(
+                "{}: {saved} frames in {:.0} s to {}",
+                demo.name,
+                started.elapsed().as_secs_f32(),
+                frames_dir.display()
+            );
+            assert_eq!(saved, count, "{} stopped early", demo.name);
+        }
+    }
+
+    fn env_number(name: &str) -> Option<u32> {
+        std::env::var(name).ok()?.parse().ok()
+    }
+
+    /// Plays a project from the green flag, stepping `1 / fps` of game time
+    /// a frame, and writes `count` frames as numbered PNGs into `out`.
+    fn record_frames(
+        project: blockloom_core::project::Project,
+        dir: &std::path::Path,
+        size: UVec2,
+        fps: f64,
+        count: usize,
+        out: &std::path::Path,
+    ) -> usize {
+        blockloom_core::init();
+        let (to_world, incoming) = std::sync::mpsc::channel();
+        let (outgoing, reports) = std::sync::mpsc::channel();
+        let exchange = FrameExchange::new(|| {});
+        exchange.resize(size.x, size.y, 1.0);
+        exchange.record_at(Some(Duration::from_secs_f64(1.0 / fps)));
+        let frames = exchange.clone();
+        let project_mode = project.world.mode;
+        let world = std::thread::spawn(move || {
+            run(Embedded {
+                mode: project_mode,
+                incoming,
+                outgoing,
+                frames,
+            })
+        });
+        to_world
+            .send(EditorMessage::SceneView(game_camera()))
+            .unwrap();
+        to_world
+            .send(EditorMessage::Load {
+                project: Box::new(project),
+                dir: Some(dir.to_string_lossy().into_owned()),
+            })
+            .unwrap();
+        to_world.send(EditorMessage::Start).unwrap();
+        // Lavapipe's exported dma-buf holds the image a page in, though its
+        // layout says offset 0: `BLOCKLOOM_DEMO_LEAD_BYTES=4096` there.
+        let lead = env_number("BLOCKLOOM_DEMO_LEAD_BYTES").unwrap_or(0) as usize;
+        let (mut last_frame, mut saved) = (None, 0);
+        let started = std::time::Instant::now();
+        while saved < count && started.elapsed() < Duration::from_secs(4 * 3600) {
+            if let (Some(set), Some((generation, index))) = (exchange.slots(), exchange.latest())
+                && set.width == size.x
+                && set.generation == generation
+                && last_frame != Some((generation, index))
+            {
+                last_frame = Some((generation, index));
+                exchange.hold(generation, index);
+                assert_eq!(set.modifier, MODIFIER_LINEAR, "needs a linear ring");
+                let pixels: Vec<u8> =
+                    frame_pixels_from(&set.images[index], size.x as usize, size.y as usize, lead)
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                exchange.presented();
+                // The first frames come before the scene has loaded.
+                if saved == 0 && pixels.iter().all(|&byte| byte == 0) {
+                    continue;
+                }
+                image::save_buffer(
+                    out.join(format!("{saved:05}.png")),
+                    &pixels,
+                    size.x,
+                    size.y,
+                    image::ColorType::Rgb8,
+                )
+                .unwrap();
+                saved += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        to_world.send(EditorMessage::Shutdown).unwrap();
+        drop(to_world);
+        world.join().unwrap();
+        for report in reports.try_iter() {
+            if matches!(
+                report,
+                RuntimeMessage::Error { .. } | RuntimeMessage::Fatal { .. }
+            ) {
+                println!("{report:?}");
+            }
+        }
+        saved
     }
 }
 

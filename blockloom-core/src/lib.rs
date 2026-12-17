@@ -40,6 +40,7 @@ pub mod agent;
 pub mod ai;
 pub mod android;
 pub mod animation;
+pub mod animation_demos;
 pub mod assets;
 pub mod blocks;
 pub mod build;
