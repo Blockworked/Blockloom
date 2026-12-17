@@ -109,10 +109,22 @@ A panic inside a script is caught by `export!` and
 logged rather than being allowed to cross the C boundary, which would abort
 the whole game window.
 
+## The shared script host
+
+What a script reads and asks for lives in `blockloom-script-host`, a crate with
+no Bevy in it: the `number_for`/`text_for`/`act_for` answers over the `sense`
+snapshot, `Asked` and `ScriptEvent`, per-actor script storage, the native
+`HostApi` table (`call_native`) and the wasmi sandbox (`sandbox::WasmScript`,
+which builds for every target, a browser included). A player sets where run-log
+messages go with `set_messenger`, opens scripts its own way and applies what
+comes back. `blockloom-runtime/src/script.rs` keeps only the loaders (native
+libraries and the page's compiled modules) and re-exports the rest, so Loom's
+browser player can host scripts and game systems with the same crate.
+
 ## Script sandbox and guest languages
 
 Besides the native `cdylib`, a script can run as a core wasm module under
-wasmi (`blockloom-runtime/src/script_wasm.rs`, the shape web builds already
+wasmi (`blockloom-script-host/src/sandbox.rs`, the shape web builds already
 ship): only the three `blockloom.read_number/read_text/act` imports (WASI and
 anything else is refused at load), a 64 MiB ceiling, fuel per call, and a trap
 or empty tank stops that script with an error effect, not the run. Play builds

@@ -147,6 +147,7 @@ impl ScriptBackend {
     /// artifact loads. When both fail the primary error is reported, so a
     /// broken native build doesn't surface as a confusing wasm complaint.
     pub fn load(project_dir: &std::path::Path, relative: &str) -> Result<ScriptBackend, String> {
+        crate::script::install_host();
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         if is_prebuilt(relative) || is_guest(relative) {
             return load_prebuilt(project_dir, relative);
@@ -667,6 +668,7 @@ impl Engine {
     }
 
     pub fn new(incoming: Receiver<EditorMessage>, mode: Mode) -> Self {
+        crate::script::install_host();
         let variables = Variables::default();
         let lists = Lists::default();
         let dicts = Dicts::default();

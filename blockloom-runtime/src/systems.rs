@@ -54,6 +54,7 @@ impl SystemModule for crate::script::LoadedScript {
 /// Opens one system's module: sandboxed under wasmi on a desktop, the page's
 /// compiled module in a browser.
 fn load_module(engine: &Engine, path: &str) -> Result<Box<dyn SystemModule>, String> {
+    crate::script::install_host();
     #[cfg(target_arch = "wasm32")]
     {
         let _ = engine;

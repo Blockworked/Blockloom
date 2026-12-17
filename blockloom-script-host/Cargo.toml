@@ -1,0 +1,15 @@
+[package]
+name = "blockloom-script-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The script host every Blockloom player shares: world reads, effects, script storage and the WebAssembly sandbox, with no Bevy."
+
+[dependencies]
+blockloom-core = { path = "../blockloom-core" }
+blockloom-protocol = { path = "../blockloom-protocol" }
+blockloom-plugin-api = { path = "../blockloom-plugin-api" }
+serde_json.workspace = true
+# The sandbox runs on every target, a browser included, so Loom's player
+# can host scripts and systems without the runtime.
+wasmi.workspace = true

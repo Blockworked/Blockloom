@@ -44,7 +44,7 @@ use blockloom_core::codegen::{
 };
 use blockloom_core::components::CameraView;
 use blockloom_core::project::Project;
-use blockloom_core::scene::{Axis, BodyKind};
+use blockloom_core::scene::Axis;
 use blockloom_core::sense;
 use blockloom_core::sound::SoundBus;
 use blockloom_core::ui::{UiAnchor, UiElement, UiKind, UiProp, UiTheme};
@@ -1305,14 +1305,7 @@ fn axis_of(value: f64) -> Axis {
     }
 }
 
-pub(crate) fn body_of(value: &str) -> BodyKind {
-    match value {
-        "Static" => BodyKind::Static,
-        "Dynamic" => BodyKind::Dynamic,
-        "Kinematic" => BodyKind::Kinematic,
-        _ => BodyKind::None,
-    }
-}
+pub(crate) use blockloom_script_host::body_of;
 
 fn view_of(value: &str) -> CameraView {
     match value {
