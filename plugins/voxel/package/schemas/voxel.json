@@ -1264,6 +1264,118 @@
       }
     },
     {
+      "name": "water_distance",
+      "summary": "Answer how far along a ray the first water surface is, before any solid cube, or -1.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "min": 0,
+          "max": 100000,
+          "default": 8
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "water_cast"
+      }
+    },
+    {
+      "name": "water_depth",
+      "summary": "Answer how far below the water's surface a point is, or -1 when it is not in water.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "water_at"
+      }
+    },
+    {
+      "name": "submerged_fraction",
+      "summary": "Answer how much of a box is under water, from 0 to 1, given its lowest corner and size.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "sy",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "sz",
+          "type": "number",
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "submerged"
+      }
+    },
+    {
       "name": "break_voxel",
       "summary": "Remove the first solid cube along a ray.",
       "args": [
