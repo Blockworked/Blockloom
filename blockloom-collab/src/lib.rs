@@ -5,6 +5,7 @@
 
 mod graph;
 mod keyed;
+pub mod lan;
 mod replica;
 mod session;
 
