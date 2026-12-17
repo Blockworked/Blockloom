@@ -36,6 +36,19 @@ impl ComputeLink {
 #[derive(Component)]
 pub struct PluginMesh;
 
+/// A plugin's kinematic mesh, named the way a rider's support names it.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct PluginBody(pub String);
+
+impl PluginBody {
+    pub fn new(plugin: &str, name: &str) -> Self {
+        PluginBody(format!("{}{plugin}/{name}", Self::PREFIX))
+    }
+
+    /// No actor id starts this way.
+    pub const PREFIX: &'static str = "plugin:";
+}
+
 /// Marks an entity that is one copy of an instance set.
 #[derive(Component)]
 pub struct PluginInstance;
@@ -237,6 +250,43 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
             )]))
         }
     }
+}
+
+/// Moves posed bodies in the fixed step their plugin posed them in, so the
+/// motor carries riders and the sweep meets the deck where the tick put it.
+/// Other operations, and poses for bodies not spawned yet, wait for [`sync`].
+pub fn apply_poses(
+    mut engine: NonSendMut<Engine>,
+    mut bodies: Query<(&PluginBody, &mut Transform, Option<&mut rp::Velocity>)>,
+) {
+    if !engine
+        .plugins
+        .meshes
+        .iter()
+        .any(|op| matches!(op, MeshOp::Pose { .. }))
+    {
+        return;
+    }
+    let operations = std::mem::take(&mut engine.plugins.meshes);
+    let mut rest = Vec::with_capacity(operations.len());
+    for op in operations {
+        let MeshOp::Pose { plugin, pose } = op else {
+            rest.push(op);
+            continue;
+        };
+        let key = PluginBody::new(&plugin, &pose.name);
+        let Some((_, mut at, velocity)) = bodies.iter_mut().find(|(body, ..)| **body == key) else {
+            rest.push(MeshOp::Pose { plugin, pose });
+            continue;
+        };
+        at.translation = Vec3::from(pose.position);
+        at.rotation = Quat::from_array(pose.rotation).normalize();
+        if let Some(mut v) = velocity {
+            v.linear = Vec3::from(pose.velocity);
+            v.angular = Vec3::from(pose.angular_velocity);
+        }
+    }
+    engine.plugins.meshes = rest;
 }
 
 /// Applies the queued mesh operations in the order the plugins made them.
@@ -453,7 +503,17 @@ pub fn sync(
                 if mesh.collider
                     && let Some(shape) = collider(&mesh)
                 {
-                    if let Some(body) = &mesh.body {
+                    if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
+                        entity.insert((
+                            rp::RigidBody::KinematicPositionBased,
+                            shape,
+                            PluginBody::new(&plugin, &mesh.name),
+                            rp::Velocity {
+                                linear: Vec3::from(body.velocity),
+                                angular: Vec3::from(body.angular_velocity),
+                            },
+                        ));
+                    } else if let Some(body) = &mesh.body {
                         entity.insert((
                             rp::RigidBody::Dynamic,
                             shape,
@@ -496,6 +556,25 @@ pub fn sync(
                     } else {
                         Visibility::Hidden
                     });
+                }
+            }
+            MeshOp::Pose { plugin, pose } => {
+                if let Some(&entity) = state.live.get(&(plugin, pose.name.clone())) {
+                    commands
+                        .entity(entity)
+                        .queue(move |mut entity: EntityWorldMut| {
+                            if !entity.contains::<PluginBody>() {
+                                return;
+                            }
+                            if let Some(mut at) = entity.get_mut::<Transform>() {
+                                at.translation = Vec3::from(pose.position);
+                                at.rotation = Quat::from_array(pose.rotation).normalize();
+                            }
+                            if let Some(mut v) = entity.get_mut::<rp::Velocity>() {
+                                v.linear = Vec3::from(pose.velocity);
+                                v.angular = Vec3::from(pose.angular_velocity);
+                            }
+                        });
                 }
             }
             MeshOp::Remove { plugin, name } => {
@@ -901,6 +980,7 @@ mod tests {
             velocity: [2.0, 0.0, 0.0],
             angular_velocity: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            kinematic: false,
         });
         mesh.gpu = Some(GpuVertices {
             buffer: "vertices1".into(),
@@ -929,6 +1009,55 @@ mod tests {
         assert_eq!(*mass, rp::ColliderMassProperties::Mass(2500.0));
         assert_eq!(velocity.linear, Vec3::new(2.0, 0.0, 0.0));
         assert_eq!(pose.translation, Vec3::new(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn kinematic_meshes_keep_their_trimesh_and_move_by_pose() {
+        use blockloom_plugin_api::mesh::{MeshBody, MeshPose};
+        let mut app = app();
+        let mut deck = cube("deck", [1.0, 0.0, 0.0], true);
+        deck.body = Some(MeshBody {
+            mass: 0.0,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            kinematic: true,
+        });
+        deck.check().unwrap();
+        // A fixed mesh of the same plugin ignores poses.
+        push(
+            &mut app,
+            vec![put(deck), put(cube("ground", [0.0; 3], true))],
+        );
+        let turn = Quat::from_rotation_y(0.5);
+        let pose = |name: &str| MeshOp::Pose {
+            plugin: "p".into(),
+            pose: MeshPose {
+                name: name.into(),
+                position: [2.0, 0.0, 3.0],
+                rotation: turn.to_array(),
+                velocity: [4.0, 0.0, 0.0],
+                angular_velocity: [0.0, 0.5, 0.0],
+            },
+        };
+        push(&mut app, vec![pose("deck"), pose("ground")]);
+        let (body, owner, at, v) = app
+            .world_mut()
+            .query::<(&rp::RigidBody, &PluginBody, &Transform, &rp::Velocity)>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*body, rp::RigidBody::KinematicPositionBased);
+        assert_eq!(owner.0, "plugin:p/deck");
+        assert_eq!(at.translation, Vec3::new(2.0, 0.0, 3.0));
+        assert!(at.rotation.angle_between(turn) < 1e-5);
+        assert_eq!(v.linear, Vec3::new(4.0, 0.0, 0.0));
+        let fixed: Vec<Vec3> = app
+            .world_mut()
+            .query_filtered::<&Transform, (With<PluginMesh>, Without<PluginBody>)>()
+            .iter(app.world())
+            .map(|t| t.translation)
+            .collect();
+        assert_eq!(fixed, vec![Vec3::ZERO]);
     }
 
     #[test]

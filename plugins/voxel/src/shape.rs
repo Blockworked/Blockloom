@@ -61,6 +61,17 @@ pub struct Face {
 const EPS: f32 = 1e-4;
 
 impl Shape {
+    /// The shape after `quarters` quarter turns of positive yaw (counter-clockwise
+    /// seen from above); one step of `Facing` is a quarter turn the other way.
+    pub fn yawed(self, quarters: i32) -> Shape {
+        let turn = |f: Facing| Facing::ALL[(f.turns() + 3 * quarters.rem_euclid(4) as usize) % 4];
+        match self {
+            Shape::Stair(f) => Shape::Stair(turn(f)),
+            Shape::Ramp(f) => Shape::Ramp(turn(f)),
+            other => other,
+        }
+    }
+
     pub fn from_name(name: &str) -> Result<Shape, String> {
         let lowered = name.trim().to_ascii_lowercase().replace(['_', '-'], " ");
         let mut words = lowered.split_whitespace();

@@ -31,6 +31,7 @@ pub struct Lookups<'w, 's> {
     planned: Query<'w, 's, &'static PlannedCollider>,
     actors: Query<'w, 's, &'static ActorId>,
     parents: Query<'w, 's, &'static ChildOf>,
+    plugin_bodies: Query<'w, 's, &'static crate::plugin_meshes::PluginBody>,
     layers: Option<Res<'w, PhysicsLayers>>,
 }
 
@@ -43,6 +44,16 @@ impl Lookups<'_, '_> {
                 collider: planned.id.clone(),
                 trigger: planned.trigger || sensor,
                 filter: Some(planned.filter),
+            };
+        }
+        // A plugin's moving deck: riders name it as their support.
+        if let Ok(body) = self.plugin_bodies.get(entity) {
+            return Ident {
+                collider: ColliderId::from(format!("{}#body", body.0).as_str()),
+                body: Some(body.0.clone()),
+                actor: body.0.clone(),
+                trigger: sensor,
+                filter: None,
             };
         }
         // Not installed from a plan: the nearest actor above it owns it.

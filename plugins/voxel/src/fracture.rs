@@ -20,66 +20,71 @@ pub fn name(id: u64) -> String {
     format!("fragment/{id}")
 }
 
+/// A small grid's whole surface as one mesh in its own frame, with the
+/// average glow and the mass its materials weigh.
+pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, f32) {
+    let mut merged = mesher::Group::default();
+    let mut emission = [0.0f32; 3];
+    let mut glowing = 0usize;
+    let mut mass = 0.0;
+    for (cell, m) in grid.solid_cells() {
+        if m == 0 {
+            continue;
+        }
+        let volume = match grid.shape_at(cell) {
+            Shape::Cube => 1.0,
+            Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
+            Shape::Post => 0.25,
+            Shape::Stair(_) => 0.75,
+        };
+        let density = world
+            .settings
+            .palette_density
+            .get(m as usize - 1)
+            .copied()
+            .unwrap_or(1000.0);
+        mass += density as f32 * volume * world.voxel.powi(3);
+    }
+    for [x, y, z] in grid.section_addresses() {
+        let groups = match world.surface {
+            Surface::Cubes => mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+            Surface::Smooth => smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+        };
+        for (glow, group) in groups {
+            let base = merged.positions.len() as u32 / 3;
+            for p in group.positions.as_chunks::<3>().0 {
+                merged.positions.extend([
+                    p[0] + (x * grid::SECTION) as f32 * world.voxel,
+                    p[1] + (y * grid::SECTION) as f32 * world.voxel,
+                    p[2] + (z * grid::SECTION) as f32 * world.voxel,
+                ]);
+            }
+            if let Some(m) = glow
+                && let Some(look) = world.palette.get(m)
+            {
+                for (a, color) in look.color.iter().enumerate() {
+                    emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
+                }
+                glowing += group.normals.len() / 3;
+            }
+            merged.normals.extend(group.normals);
+            merged.colors.extend(group.colors);
+            merged
+                .indices
+                .extend(group.indices.iter().map(|i| i + base));
+        }
+    }
+    let count = merged.positions.len() / 3;
+    if glowing > 0 {
+        emission = emission.map(|v| v / count as f32);
+    }
+    (merged, (glowing > 0).then_some(emission), mass)
+}
+
 impl Fragment {
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)?;
-        let mut merged = mesher::Group::default();
-        let mut emission = [0.0f32; 3];
-        let mut glowing = 0usize;
-        let mut mass = 0.0;
-        for (cell, m) in grid.solid_cells() {
-            if m == 0 {
-                continue;
-            }
-            let volume = match grid.shape_at(cell) {
-                Shape::Cube => 1.0,
-                Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
-                Shape::Post => 0.25,
-                Shape::Stair(_) => 0.75,
-            };
-            let density = world
-                .settings
-                .palette_density
-                .get(m as usize - 1)
-                .copied()
-                .unwrap_or(1000.0);
-            mass += density as f32 * volume * world.voxel.powi(3);
-        }
-        for [x, y, z] in grid.section_addresses() {
-            let groups = match world.surface {
-                Surface::Cubes => mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
-                Surface::Smooth => {
-                    smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
-                }
-            };
-            for (glow, group) in groups {
-                let base = merged.positions.len() as u32 / 3;
-                for p in group.positions.as_chunks::<3>().0 {
-                    merged.positions.extend([
-                        p[0] + (x * grid::SECTION) as f32 * world.voxel,
-                        p[1] + (y * grid::SECTION) as f32 * world.voxel,
-                        p[2] + (z * grid::SECTION) as f32 * world.voxel,
-                    ]);
-                }
-                if let Some(m) = glow
-                    && let Some(look) = world.palette.get(m)
-                {
-                    for (a, color) in look.color.iter().enumerate() {
-                        emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
-                    }
-                    glowing += group.normals.len() / 3;
-                }
-                merged.normals.extend(group.normals);
-                merged.colors.extend(group.colors);
-                merged
-                    .indices
-                    .extend(group.indices.iter().map(|i| i + base));
-            }
-        }
-        let count = merged.positions.len() / 3;
-        if glowing > 0 {
-            emission = emission.map(|v| v / count as f32);
-        }
+        let (merged, emission, mass) = surface(world, &grid);
         let data = MeshData {
             name: name(self.id),
             positions: merged.positions,
@@ -87,7 +92,7 @@ impl Fragment {
             colors: merged.colors,
             indices: merged.indices,
             origin: self.origin,
-            emission: (glowing > 0).then_some(emission),
+            emission,
             roughness: 0.9,
             transition_ms: 0,
             collider: true,
@@ -103,6 +108,7 @@ impl Fragment {
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
+                kinematic: false,
             }),
         };
         data.check().map_err(Error::new)?;
@@ -317,7 +323,7 @@ pub fn edit(
     Ok(json!({"changed":changed,"effects":effects}))
 }
 
-fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+pub fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let cross = |a: [f32; 3], b: [f32; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],

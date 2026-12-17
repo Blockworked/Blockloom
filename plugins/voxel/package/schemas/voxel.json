@@ -2005,6 +2005,237 @@
       }
     },
     {
+      "name": "assemble_voxels",
+      "summary": "Lift the blocks in a box (fluids stay) into a moving assembly, like a ferry or a drawbridge.",
+      "args": [
+        {
+          "name": "x1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "x2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y2",
+          "type": "int",
+          "default": 1
+        },
+        {
+          "name": "z2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assemble"
+      }
+    },
+    {
+      "name": "move_voxel_assembly",
+      "summary": "Set an assembly's velocity in m/s and turn rate in degrees/s about up.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "vx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vy",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "turn",
+          "type": "number",
+          "default": 0,
+          "min": -720,
+          "max": 720
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_motion"
+      }
+    },
+    {
+      "name": "place_voxel_assembly",
+      "summary": "Put an assembly's pivot at a world point, turned yaw degrees.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_place"
+      }
+    },
+    {
+      "name": "edit_voxel_assembly",
+      "summary": "Set a block on an assembly in its local cell coordinates; a cell just outside grows it.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "air"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_set"
+      }
+    },
+    {
+      "name": "cast_voxel_assembly",
+      "summary": "Cast a world-space ray against an assembly.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "default": 32
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_cast"
+      }
+    },
+    {
+      "name": "dock_voxel_assembly",
+      "summary": "Write an assembly back into the world at the nearest quarter turn, all or nothing.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "dock"
+      }
+    },
+    {
+      "name": "voxel_assemblies",
+      "summary": "List assemblies: ids, poses, speeds and sizes.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "assemblies"
+      }
+    },
+    {
       "name": "voxel_blocks",
       "summary": "List the block registry: ids, names, textures and models.",
       "args": [],
@@ -3152,6 +3383,225 @@
       "returns": {
         "type": "number"
       }
+    },
+    {
+      "type_id": "assemble_voxels",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "assemble voxels from {x1} {y1} {z1} to {x2} {y2} {z2} as {label}",
+      "command": "assemble_voxels",
+      "slots": [
+        {
+          "name": "x1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "x2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y2",
+          "type": "int",
+          "default": 1
+        },
+        {
+          "name": "z2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ]
+    },
+    {
+      "type_id": "move_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "move assembly {id} at {vx} {vy} {vz} turning {turn}",
+      "command": "move_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "vx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vy",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "turn",
+          "type": "number",
+          "default": 0,
+          "min": -720,
+          "max": 720
+        }
+      ]
+    },
+    {
+      "type_id": "place_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "place assembly {id} at {x} {y} {z} facing {yaw}",
+      "command": "place_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type_id": "edit_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "set assembly {id} cell {x} {y} {z} to {material}",
+      "command": "edit_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "air"
+        }
+      ]
+    },
+    {
+      "type_id": "cast_voxel_assembly",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "assembly {id} ray {x} {y} {z} direction {dx} {dy} {dz} reach {reach}",
+      "command": "cast_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "default": 32
+        }
+      ],
+      "returns": {
+        "type": "number"
+      }
+    },
+    {
+      "type_id": "dock_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "dock assembly {id}",
+      "command": "dock_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ]
     },
     {
       "type_id": "stream_voxels",

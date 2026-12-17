@@ -289,7 +289,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and a fixed trimesh collider when `collider` is set. A same-named mesh
   replaces the old entity. `mesh_visibility` changes drawing and retains the
   collider, including on replacement; `plugins::end` queues `Clear`. These are not
-  actors: no batching, LOD or occlusion, and nothing else reads them yet.
+  actors: no batching, LOD or occlusion. A `body` with `kinematic: true` makes
+  a moving mesh of any collider kind (a trimesh included) that only the
+  plugin moves, with `{"effect": "mesh_pose", name, position, rotation,
+  velocity, angular_velocity}` (`MeshPose::check`: finite, unit rotation); a
+  pose for a mesh that is not kinematic is ignored. Poses land in the fixed
+  step they were made in (`plugin_meshes::apply_poses`), before the motor, and
+  only poses for meshes not spawned yet wait for `sync`. Such a mesh carries a
+  `PluginBody` (`plugin:<plugin>/<name>`), which `queries.rs` reports as the
+  collider's body, so a character standing on it takes it as its support and
+  `motor.rs` carries it by the motion of the contact point, turning and all
+  (`carry_through`).
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace
@@ -331,7 +341,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   queries and sparse edits survive eviction. `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
   unsupported six-connected regions into editable convex bodies, retaining cells
-  when fragment budgets are exhausted. See the voxel milestone in
+  when fragment budgets are exhausted. `assembly.rs` (study 037) lifts a box of
+  blocks (fluids stay) into a moving assembly, a local grid with its block
+  entities and pending ticks, drawn as one kinematic trimesh
+  (`assembly/<id>`): `assemble`, `assembly_motion` (m/s and degrees/s about
+  up, integrated in `hook.tick` with its `dt`, each step a `mesh_pose`),
+  `assembly_place`, `assembly_set` (local cells, one just outside grows the
+  grid), `assembly_cast`, `assemblies`, and `dock`, which snaps to the
+  nearest quarter turn and writes every block back or none (it refuses when
+  any would land on a solid block or outside the world). Checkpoints keep
+  assemblies; at most 16 at once, 128 cells a side. See the voxel milestone in
   `docs/plugin-adr-0001.md` for settings, limits and validation. Render jobs stay
   in bounded 16-cell tiles; checkpoint v2 migrates v1 pages by cell coordinate.
   `lod.rs` caches derived samples at levels 1 through 4, bounded to 8192 records,

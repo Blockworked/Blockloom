@@ -288,6 +288,32 @@ impl Ticks {
         }
     }
 
+    /// Lifts the scheduled ticks in the box `lo..=hi` out, as (cell, steps left).
+    pub fn take_in(&mut self, lo: [i32; 3], hi: [i32; 3]) -> Vec<([i32; 3], u64)> {
+        let inside = |c: &[i32; 3]| (0..3).all(|a| (lo[a]..=hi[a]).contains(&c[a]));
+        let taken: Vec<_> = self
+            .due
+            .iter()
+            .filter(|(c, _)| inside(c))
+            .map(|(c, at)| (*c, *at))
+            .collect();
+        for (cell, at) in &taken {
+            self.queue.remove(&(*at, *cell));
+            self.due.remove(cell);
+        }
+        taken
+            .into_iter()
+            .map(|(cell, at)| (cell, at.saturating_sub(self.now)))
+            .collect()
+    }
+
+    /// Schedules ticks lifted out by `take_in` again, as many steps ahead.
+    pub fn put_back(&mut self, ticks: Vec<([i32; 3], u64)>) {
+        for (cell, left) in ticks {
+            self.schedule(cell, left.min(u64::from(u32::MAX)) as u32);
+        }
+    }
+
     /// Schedules what an edit of the box `lo..=hi` may have woken.
     pub fn touch(&mut self, rules: &TickRules, grid: &Grid, lo: [i32; 3], hi: [i32; 3]) {
         if rules.fluid_of.is_empty() && rules.falls.is_empty() {

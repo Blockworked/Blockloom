@@ -70,6 +70,8 @@ pub enum Effect {
     RemoveMesh { name: String },
     /// Changes drawing without removing the mesh or its collider.
     MeshVisibility { name: String, visible: bool },
+    /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
+    MeshPose(blockloom_plugin_api::mesh::MeshPose),
     /// Draws many copies of one of the plugin's meshes in one batch,
     /// replacing the plugin's set of the same name.
     Instances(InstanceData),
@@ -1080,6 +1082,10 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_string(),
                     message: format!("{op}: GPU meshes need the gpu-compute capability"),
                 },
+                Ok(Effect::MeshPose(pose)) if pose.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", pose.check().unwrap_err()),
+                },
                 Ok(Effect::LodTiles(set)) if set.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", set.check().unwrap_err()),
@@ -1661,6 +1667,24 @@ mod tests {
                 }
             }
         );
+        assert!(matches!(outcomes[1], Outcome::Error { .. }));
+    }
+
+    #[test]
+    fn mesh_pose_effects_are_read_and_checked() {
+        let outcomes = effects_of(
+            "p",
+            "hook.tick",
+            &json!({"effects":[
+                {"effect":"mesh_pose","name":"deck","position":[1,2,3],"velocity":[4,0,0]},
+                {"effect":"mesh_pose","name":"deck","position":[1,2,3],"rotation":[0,0,0,0]}
+            ]}),
+            false,
+        );
+        assert!(matches!(
+            &outcomes[0],
+            Outcome::Effect { effect: Effect::MeshPose(pose), .. } if pose.velocity == [4.0, 0.0, 0.0]
+        ));
         assert!(matches!(outcomes[1], Outcome::Error { .. }));
     }
 

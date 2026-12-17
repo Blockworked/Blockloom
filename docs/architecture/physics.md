@@ -264,7 +264,13 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   second player) into the intent of every player-owned motor; `drive_motors` runs first
   in the fixed chain, before `controller::apply_motion`, with the camera's yaw, the
   actor's facing, platform carry (the support actor's movement since last tick, ignored
-  past 5 m as a teleport) and turning towards the move at `turn_speed`.
+  past 5 m as a teleport) and turning towards the move at `turn_speed`. The carry is
+  the only one: the sweep in `controller.rs` sees colliders but not body velocities, so
+  Rapier's own platform following never adds a second. A plugin's kinematic body
+  (`PluginBody`) carries by its `Transform`, which `plugin_meshes::apply_poses` sets in
+  the fixed step, between the plugin stage and the motor. A grounded motor with no
+  support yet pushes into the floor until the sweep names one; once it has one it
+  moves flat, since a push held the capsule inside the skin and stalled flat sweeps.
 - **Blocks**: `MotorAct` (steer, jump, let go of jump, sprint/crouch on and off, push,
   stop) and `SetMotor` ride the controller op channel (`"motor <op>"` through
   `controller::run_op`, so no ABI change); `MotorNumber`/`MotorText` read the motor
@@ -282,7 +288,9 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
 - **Inspector**: `CharacterMotorForm.qml`. Shell: `set-character-motor`,
   `remove-character-motor`.
 - Tests: `cargo test -p blockloom-core motor input`, `cargo test -p blockloom-runtime
-  --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping).
+  --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping),
+  `deck_ride_tests` (study 037: a rider on a deck sliding at 4 m/s and turning
+  30 degrees/s drifts under 0.1 m in 300 ticks).
 
 ## Player camera, presets and profiles (Phase 6)
 

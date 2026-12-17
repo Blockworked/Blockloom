@@ -624,8 +624,11 @@ impl MotorState {
                 }
             }
             if !jumped {
-                if self.grounded {
-                    // A small push into the floor keeps the probe honest.
+                if self.grounded && self.support.is_none() {
+                    // Grounded within reach of a floor it never touched: a small
+                    // push meets it, so the support has a name to carry by.
+                    vertical = vertical.min(-pull * spec.gravity_scale * dt);
+                } else if self.grounded {
                     vertical = vertical.min(0.0);
                 } else {
                     vertical -= pull * spec.gravity_scale * dt;

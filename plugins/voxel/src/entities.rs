@@ -130,6 +130,16 @@ impl Entities {
     pub fn clear(&mut self) {
         self.by_cell.clear();
     }
+
+    /// Lifts the entity at a cell out, to ride elsewhere.
+    pub fn take_at(&mut self, cell: [i32; 3]) -> Option<BlockEntity> {
+        self.by_cell.remove(&cell)
+    }
+
+    /// Sets an entity down at a cell, as it was.
+    pub fn put_at(&mut self, cell: [i32; 3], entity: BlockEntity) {
+        self.by_cell.insert(cell, entity);
+    }
 }
 
 impl BlockEntity {
