@@ -164,6 +164,8 @@ Storage, reduction, coarse mesh production and selection are implemented in
   rounded padding. Legacy procedural worlds retain their original generator
   bounds so in-bounds terrain does not change when saved again. Shapes,
   density overrides and detached-body snapshots keep their cell coordinates.
+  (Superseded: checkpoint version 3 added signed bounds from `min_cell` and
+  dropped the version 1 and 2 readers.)
 - Render and collision outputs use at most 16-cubed mesh tiles within each
   section. CPU and GPU jobs share clipped tile bounds and canonical halo
   samples. Existing `chunk/x/y/z` mesh names continue to address those tiles;

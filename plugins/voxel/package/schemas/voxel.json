@@ -47,6 +47,16 @@
           "description": "Exact cell bounds along x, y and z. Stored in sparse 32-cell sections. At most 4 million cells."
         },
         {
+          "name": "min_cell",
+          "type": "vec3",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "The world's lowest cell along x, y and z, each a multiple of 32. Cells run from here for size cells, so [0, -4096, 0] puts 4096 cells of rock and caves under height 0. Only graph and empty worlds move it."
+        },
+        {
           "name": "voxel_size",
           "type": "number",
           "min": 0.05,
@@ -123,20 +133,6 @@
           "kind": "blockgen",
           "default": "",
           "description": "A .blockgen worldgen graph (density nodes, material providers, biomes and props, after Hytale's Worldgen V2) that the graph preset generates from."
-        },
-        {
-          "name": "deep",
-          "type": "bool",
-          "default": false,
-          "description": "Fill a streamed graph world from cubic pages instead of whole columns, so caves and sky run as far as its size allows."
-        },
-        {
-          "name": "graph_floor",
-          "type": "int",
-          "min": -16777216,
-          "max": 16777216,
-          "default": 0,
-          "description": "The graph height a deep world's lowest cell samples, a multiple of 32. -4096 puts 4096 cells of rock and caves under graph height 0."
         },
         {
           "name": "persistent",

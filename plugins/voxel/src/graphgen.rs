@@ -28,6 +28,7 @@ pub const MAX_NODES: usize = 4096;
 /// The farthest a prop may reach from its anchor, in cells.
 const MAX_EXTENT: i32 = 16;
 /// Columns kept per cache.
+#[cfg_attr(not(test), allow(dead_code))]
 const CACHED_COLUMNS: usize = 4096;
 
 type Id = usize;
@@ -171,6 +172,9 @@ enum Selector {
     Chart { temperature: Id, moisture: Id },
 }
 
+/// Worlds fill from cubic pages; whole columns stay as the reference the
+/// pages are tested against.
+#[cfg_attr(not(test), allow(dead_code))]
 struct Column {
     blocks: Vec<Block>,
     top: i32,
@@ -187,7 +191,9 @@ pub struct Graph {
     caves: Caves,
     id: u64,
     transition: i32,
+    #[cfg_attr(not(test), allow(dead_code))]
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
+    #[cfg_attr(not(test), allow(dead_code))]
     columns: Mutex<BTreeMap<ColumnKey, Arc<Vec<Block>>>>,
 }
 
@@ -547,6 +553,7 @@ impl Graph {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn terrain_column(&self, seed: u32, x: i32, z: i32, height: i32) -> Arc<Column> {
         let key = (seed, x, z, height);
         if let Some(c) = self.terrain.lock().unwrap().get(&key) {
@@ -615,6 +622,7 @@ impl Graph {
     }
 
     /// Every cell of one column, props included.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn column(&self, seed: u32, x: i32, z: i32, height: i32) -> Arc<Vec<Block>> {
         let key = (seed, x, z, height);
         if let Some(c) = self.columns.lock().unwrap().get(&key) {
@@ -650,6 +658,7 @@ impl Graph {
         column
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn place(
         &self,
         seed: u32,
@@ -756,6 +765,7 @@ impl Graph {
     }
 
     /// The highest solid terrain cell in a column, before props.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn surface(&self, seed: u32, x: i32, z: i32, height: i32) -> i32 {
         self.terrain_column(seed, x, z, height).top
     }

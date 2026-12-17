@@ -187,32 +187,36 @@ a column's highest one, so an island, the valley under it and a cave each
 grow their own; use `on` and `where` to pick floors. A page finds every
 anchor whose prop can reach it, so a tree across a page corner comes out
 whole whichever page loads first. In a cubic world a prop reaches at most
-64 cells above or below its anchor. The canvas doesn't use pages yet.
+64 cells above or below its anchor. Worlds and previews use pages; the
+canvas doesn't yet.
 
-## Deep worlds
+## Worlds below zero
 
-A streamed graph world with `deep` on fills its grid from cubic pages
-instead of whole columns. Cell y 0 samples graph y `graph_floor`, a
-multiple of 32 within 16777216 of 0, and the world runs as high as its
-`size` allows (up to 1048576 cells when streamed), so
+Graph worlds fill their grid from cubic pages, streamed or whole: grid
+section `[x, y, z]` is page `[x, y, z]`, so a whole world, a streamed one
+and a preview agree cell for cell. A world's cells run from `min_cell`, a
+multiple of 32 on each axis within 16777216 of 0, for `size` cells, so
 
 ```json
 {"preset": "graph", "worldgen_file": "assets/karst.blockgen", "streamed": true,
- "size": [65536, 6144, 65536], "deep": true, "graph_floor": -4096, "origin": [0, -4096, 0]}
+ "size": [65536, 6144, 65536], "min_cell": [-32768, -4096, -32768]}
 ```
 
-puts graph y 0 at cell 4096: 4096 cells of caves under the surface and
-2048 of sky above it. A page loads alone, so a cave far down costs what
-the surface does. An `origin` y of `graph_floor` times `voxel_size`, as
-here, keeps graph y 0 at world y 0. The ground height that lighting and
-`ground_height` read looks at most 2048 cells under the world's top, so
-keep the top that close to the ground.
+runs from 4096 cells under height 0 to 2048 above it and is centred on
+x and z 0. Cell coordinates are the graph's own, below zero too, and a
+page loads alone, so a cave far down costs what the surface does. The
+ground height that lighting and `ground_height` read looks at most 2048
+cells under the world's top, so keep the top that close to the ground.
 
-Worlds without `deep` fill from columns as before, and their saves and
-LAN identity are unchanged. A deep world's identity includes its floor,
-so a save made with one floor won't load into another. A deep world
-checks its graph can make pages, so a prop taller than 64 cells or
-a depth stack reading past 1024 cells is refused when the world loads.
+Only graph and empty worlds move `min_cell`; the other presets start at
+cell 0. A world's identity includes `min_cell`, so a save made for other
+bounds won't load into it. A graph world checks its graph can make pages,
+so a prop taller than 64 cells or a depth stack reading past 1024 cells is
+refused when the world loads.
+
+Saves are checkpoint version 3: each holds its world's `min_cell`, and
+saves from before signed cells don't load. A `.blockworld` header carries
+`min` too.
 
 ## Preview and identity
 

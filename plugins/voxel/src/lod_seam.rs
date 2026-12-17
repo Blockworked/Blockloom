@@ -370,6 +370,8 @@ pub fn caps(
                 at[uv[0]] = u;
                 at[uv[1]] = v;
                 let (material, shape) = if key.level == 0 {
+                    // Level 0 counts from the world's lowest corner too.
+                    let at = [0, 1, 2].map(|a| at[a] + grid.min()[a]);
                     (grid.get(at), grid.shape_at(at))
                 } else {
                     let s = sample(at);

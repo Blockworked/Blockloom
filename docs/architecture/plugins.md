@@ -394,10 +394,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
-  `graphgen/cubic.rs` is the opt-in cubic evaluator: `Graph::page` builds
+  `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
-  every floor, streamed by the grid in a `deep` graph world (cell y 0
-  samples graph y `graph_floor`, so worlds run deep and tall). `graphgen/caves.rs` carves version 2
+  every floor, and graph worlds fill from it, streamed or whole. The
+  grid's cells are signed: a world runs from `min_cell` for `size` cells,
+  below zero too, and LOD counts from that corner. `graphgen/caves.rs` carves version 2
   cave routes: authored point lists cut at 64-cell region faces and bent
   once per region, so every page carves its part alone.
   `graphgen/preview.rs` holds the generator id, request tokens and box and
