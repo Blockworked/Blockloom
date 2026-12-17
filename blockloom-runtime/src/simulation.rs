@@ -497,6 +497,58 @@ mod tests {
         }
     }
 
+    /// The animation demos steer the player over what they set out: up onto
+    /// the one metre block and the stairs' landing, and on past both.
+    #[test]
+    fn the_animation_demos_climb_what_they_set_out() {
+        blockloom_core::init();
+        for demo in blockloom_core::animation_demos::all().unwrap() {
+            let player = demo
+                .project
+                .actors
+                .iter()
+                .find(|a| a.name == "Player")
+                .map(|a| a.id.clone())
+                .unwrap();
+            let mut app = headless_built(demo.project, Mode::ThreeD, None);
+            let (mut start, mut highest, mut last) = (None, f32::MIN, Vec3::ZERO);
+            for tick in 0..=(demo.seconds * 60.0) as usize {
+                app.update();
+                let mut actors = app
+                    .world_mut()
+                    .query::<(&crate::engine::ActorId, &Transform)>();
+                let at = actors
+                    .iter(app.world())
+                    .find(|(id, _)| id.0 == player)
+                    .map(|(_, t)| t.translation)
+                    .unwrap();
+                // Settled on the ground after the first half second.
+                if tick == 30 {
+                    start = Some(at);
+                }
+                highest = highest.max(at.y);
+                last = at;
+            }
+            let start = start.unwrap();
+            let (rise, past) = match demo.name {
+                "block" => (1.0, 5.0),
+                "stairs" => (0.6, 9.0),
+                _ => (0.0, 0.0),
+            };
+            let climbed = highest - start.y;
+            assert!(
+                climbed > rise - 0.05 && climbed < rise + 0.6,
+                "{}: rose {climbed:.2} m for a {rise} m climb",
+                demo.name
+            );
+            assert!(
+                last.x > past && (last.y - start.y).abs() < 0.05,
+                "{}: ended at {last:?}, from {start:?}",
+                demo.name
+            );
+        }
+    }
+
     fn position_after(mode: Mode, steps: usize) -> Vec3 {
         position_with(mode, steps, None)
     }
