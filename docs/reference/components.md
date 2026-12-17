@@ -342,9 +342,10 @@ A 2D world starts it with its own defaults.
 | `brain.fov` | number | `120.0` | Full field of view in degrees; 360 sees in every direction. |
 | `brain.separation` | number | `1.0` | Radius for avoiding other moving actors. |
 | `brain.layer` | whole number from 0 | `1` | Bit mask used by navigation areas and links. |
-| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `TargetNear`, `NavigateToTarget`, `FleeTarget`, `Idle` |  |  |
+| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `CanHearTarget`, `TargetNear`, `NavigateToTarget`, `NavigateToSound`, `FleeTarget`, `Idle` |  |  |
 | `brain.tree (Selector).children` | list of JSON |  |  |
 | `brain.tree (Sequence).children` | list of JSON |  |  |
+| `brain.tree (CanHearTarget).loudness` | number |  |  |
 | `brain.tree (TargetNear).distance` | number |  |  |
 
 ## Camera
