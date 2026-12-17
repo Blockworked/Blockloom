@@ -34,6 +34,10 @@ zip = { version = "7.2", default-features = false, features = ["deflate"] }
 # off wasm: its rustls/ring chain does not compile for
 # wasm32-unknown-unknown (see `just web-check`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Turns a guest language's component into core wasm plus JS for web builds
+# (what `jco transpile` runs). Pinned to the release built on the same
+# wasmtime-environ as the desktop component host.
+js-component-bindgen = { version = "=2.19.1", default-features = false, features = ["transpile-bindgen"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 # Metering web script modules with a work budget, at build time only.
 wasm-encoder = { version = "0.260", default-features = false, features = ["std", "wasmparser"] }
@@ -51,6 +55,7 @@ uuid = { workspace = true, features = ["js"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
+wat = { workspace = true }
 wit-parser = { version = "0.250", default-features = false }
 
 [[bench]]

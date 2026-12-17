@@ -3993,6 +3993,15 @@ pub(crate) fn run_build_game(
                 ""
             },
         )));
+    // What the build would rather say than refuse, such as a script whose
+    // language brings its runtime into a web page.
+    for warning in &built.warnings {
+        s.push_log(LogLine::with_kind(
+            "warning".to_string(),
+            "Blockloom".to_string(),
+            warning.clone(),
+        ));
+    }
     emit(app, &mut s);
     Ok(built)
 }
@@ -5213,8 +5222,26 @@ pub(crate) fn create_script(
     auto_save(&mut s);
     sync_ide(&dir);
     sync_runtime(&mut s);
+    note_runtime(&mut s, &path);
     emit(app, &mut s);
     Ok(path)
+}
+
+/// Says, when a script starts in a language that brings its whole runtime
+/// along, that a web build of the game will be megabytes bigger for it. The
+/// build says how much once it knows.
+fn note_runtime(s: &mut AppState, path: &str) {
+    let Some(language) = lang::Language::of(path).filter(|l| l.carries_runtime()) else {
+        return;
+    };
+    s.push_log(LogLine::with_kind(
+        "warning".to_string(),
+        "Blockloom".to_string(),
+        format!(
+            "{path} is {}, which brings its whole runtime along: it runs everywhere but Android, and adds megabytes to a web build. A Rust, C, C#, Go or Kotlin script stays small",
+            language.name()
+        ),
+    ));
 }
 
 /// A `language` argument: its name or its extension, Rust when empty.
@@ -5309,6 +5336,7 @@ pub(crate) fn add_script(
     auto_save(&mut s);
     sync_ide(&dir);
     sync_runtime(&mut s);
+    note_runtime(&mut s, &wanted);
     emit(app, &mut s);
     Ok(wanted)
 }

@@ -130,10 +130,13 @@ anything else is refused at load), a 64 MiB ceiling, fuel per call, and a trap
 or empty tank stops that script with an error effect, not the run. A browser
 runs web builds as its own WebAssembly, which nothing outside can interrupt,
 so `compile_for` meters every wasm32 build (`blockloom-core/src/script/meter.rs`):
-an exported `blockloom_fuel` global loses each function's and loop pass's
-instruction count and the module traps below zero. The web player fills it
-with the same budget the sandbox uses (10 ms of work for `tick`/`frame`/`ui`,
-50 ms otherwise) and reports a spent budget like the sandbox does. Play builds
+an exported `blockloom_fuel` global loses the instruction count of each
+straight run of code as it starts (a function, a loop pass, an `if` arm, the
+code after a block's `end`), so only code that runs is charged, and the
+module traps below zero. The web player fills it with the same budget the
+sandbox uses (10 ms of work for `tick`/`frame`/`ui`, 50 ms otherwise, and
+`BOOT_CALL_FACTOR` times that for a component's first call, where a managed
+runtime finishes booting) and reports a spent budget like the sandbox does. Play builds
 the wasm beside the native library when the machine has the target's std;
 `ScriptBackend` (`engine.rs`) loads native first and falls back to wasm
 (`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it); wasm32 and Android only have the
@@ -165,15 +168,30 @@ WASI context. A script path ending `.wasm` is prebuilt: Play does not run rustc
 on it and `ScriptBackend` loads a component under wasmtime or a core module
 under wasmi. Compiled components are cached per process and under
 `.blockloom/build/components` (first load of CPython or QuickJS is seconds),
-and `wasi:http` is defined as traps. Without wasmtime, the web and Android
-players can't open a component. The web player runs any core wasm module as
-the browser's own WebAssembly, so a web build ships a C script's module, or a
-prebuilt core `.wasm`, flat in `.blockloom/build/` under the name a Rust
-script of that name would have, where `web::script_module` finds it, with
-the work budget (`meter::instrument`) the player needs, and refuses a prebuilt
-component there. Android loads Rust's native library only.
-A web or Android build refuses every language its player can't run up front
+and `wasi:http` is defined as traps. Android has no wasmtime and loads Rust's
+native library only, so an Android build refuses every guest up front
 (`build::check_script_languages`), before its long steps, naming the script.
+
+The web player has no component host either, only the browser's own
+WebAssembly. A core module (a C script's, or a prebuilt core `.wasm`) ships
+flat in `.blockloom/build/` under the name a Rust script of that name would
+have, where `web::script_module` finds it, with the work budget
+(`meter::instrument`) the player needs. A component is turned for the
+browser when the game is built (`script/web_component.rs`, the bindgen `jco
+transpile` runs): its core modules and the JS that wires them land in
+`.blockloom/build/components/<name>/`, each module that holds code metered
+the same way. The page compiles every core module as
+it does a script's, and the JS rides as a game file: a function body that
+returns jco's synchronous `instantiate`. The player hands it
+`blockloom-runtime/src/script_web_component.js`, which answers each
+Blockloom import through the same `number_for`/`text_for`/`act_for` and a
+WASI that grants what the desktop's empty context grants (console output,
+clocks, random numbers; no files, network or environment). Python,
+JavaScript and TypeScript carry a whole interpreter (Python about 17 MB,
+JavaScript about 11 MB), so a web build says how much each such script adds
+(`Build::warnings`, logged after the build), and the editor says so when one
+is made; C# comes to under 3 MB, Go and Kotlin to 2 MB or less.
+
 A desktop build builds each guest script through `lang::build_guest`, as Play
 does, and ships its module (`copy_scripts`).
 

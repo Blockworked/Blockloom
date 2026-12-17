@@ -587,6 +587,10 @@ pub struct Build {
     /// Only Android sets this; other targets always rebuild.
     #[serde(default, skip_serializing_if = "is_false")]
     pub cached: bool,
+    /// Things the build did that whoever ships it should know, such as a
+    /// web page made much bigger by a script language's runtime.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -705,6 +709,7 @@ pub fn build(
         application_id: String::new(),
         signed: String::new(),
         cached: false,
+        warnings: Vec::new(),
     })
 }
 
@@ -819,6 +824,7 @@ fn build_web(
     crate::build_control::step("Packing terrain and scripts")?;
     copy_terrain(project, project_dir, &game)?;
     let scripts = copy_scripts(project, project_dir, &game, target)?;
+    let warnings = runtime_warnings(project, &game);
     copy_plugins(plugins, &game)?;
     copy_plugin_data(plugins, project_dir, &game)?;
     copy_extras(extras, &game)?;
@@ -868,6 +874,7 @@ fn build_web(
         application_id: String::new(),
         signed: String::new(),
         cached: false,
+        warnings,
     })
 }
 
@@ -1020,6 +1027,7 @@ fn build_android_with_config(
         application_id: report.application_id.clone(),
         signed: report.signed.clone(),
         cached: false,
+        warnings: Vec::new(),
     };
     write_android_cache(
         &dir,
@@ -1105,6 +1113,7 @@ fn android_cached_build(
         application_id: cache.application_id,
         signed: cache.signed,
         cached: true,
+        warnings: Vec::new(),
     })
 }
 
@@ -1818,10 +1827,11 @@ fn copy_terrain(project: &Project, project_dir: &Path, game: &Path) -> Result<us
     Ok(count)
 }
 
-/// Refuses a script or game system the target's player can't open (see
-/// `runs_on`), so a build never ships one that never loads.
+/// Refuses a script or game system the target's player can't open. The
+/// Android player opens only Rust, so a build for it would ship one whose
+/// guest code never loads. Desktops and browsers run every language.
 pub fn check_script_languages(project: &Project, target: &Target) -> Result<(), String> {
-    if !target.is_web() && !target.is_android() {
+    if !target.is_android() {
         return Ok(());
     }
     let mut paths: Vec<&str> = project
@@ -1842,30 +1852,22 @@ pub fn check_script_languages(project: &Project, target: &Target) -> Result<(), 
         1 => String::new(),
         n => format!(" (and {} more)", n - 1),
     };
-    let runs = if target.is_web() {
-        "Rust, C and prebuilt core wasm scripts"
-    } else {
-        "only Rust scripts"
-    };
     Err(format!(
-        "{first}{others} is {language}, and the {} player runs {runs} so far. Build for a desktop to keep it, or rewrite it in Rust",
+        "{first}{others} is {language}, and the {} player runs only Rust scripts so far. Build for a desktop or the web to keep it, or rewrite it in Rust",
         target.label
     ))
 }
 
 /// Whether `target`'s player can run the script at `relative`. A desktop
-/// runs every language. A browser runs a core wasm module as its own
-/// WebAssembly, which Rust and C build to and a prebuilt `.wasm` may be
-/// (`copy_scripts` checks which); the other languages build components,
-/// which need a component host it hasn't got. Android loads Rust's native
-/// library only.
+/// runs every language. So does a browser: a core wasm module (Rust, C, a
+/// prebuilt core `.wasm`) runs as its own WebAssembly, and a component is
+/// turned into core modules plus JS when it ships (`script::web_component`).
+/// Android loads Rust's native library only.
 fn runs_on(target: &Target, relative: &str) -> bool {
     use script::lang::Language;
     match Language::of(relative) {
         None | Some(Language::Rust) => true,
-        Some(_) if !target.is_web() && !target.is_android() => true,
-        Some(Language::C | Language::Prebuilt) => target.is_web(),
-        Some(_) => false,
+        Some(_) => !target.is_android(),
     }
 }
 
@@ -1878,23 +1880,36 @@ fn is_component(bytes: &[u8]) -> bool {
 /// A core wasm module the web player will run, as the build ships it: with
 /// the work budget the player fills, since in a browser only the module can
 /// stop itself (see `script::meter`).
-fn web_module(relative: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if is_component(&bytes) {
-        return Err(format!(
-            "{relative} is a WebAssembly component, and the web player runs core wasm modules only so far. Build for a desktop to keep it"
-        ));
-    }
+fn metered(relative: &str, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     #[cfg(not(target_arch = "wasm32"))]
-    let bytes = script::meter::instrument(&bytes).map_err(|e| format!("{relative}: {e}"))?;
-    Ok(bytes)
+    return script::meter::instrument(&bytes).map_err(|e| format!("{relative}: {e}"));
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = relative;
+        Ok(bytes)
+    }
 }
 
-/// Writes the C script or prebuilt core module at `relative` where the web
-/// player looks for every script's module: flat in the build folder, by the
-/// name a Rust script of that path would have.
+/// Whether a component's core module holds code that needs the work budget
+/// (see `script::meter::keeps_state`).
+fn keeps_state(bytes: &[u8]) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return script::meter::keeps_state(bytes);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = bytes;
+        false
+    }
+}
+
+/// Ships the guest-language script or system at `relative` for the web
+/// player: a core module flat in the build folder, where a Rust script's
+/// goes, or a component turned into its browser files
+/// (`script::web_component`). Every module that keeps state carries the work
+/// budget; jco's small glue modules keep none and only pass calls through.
 fn ship_web_guest(
     project_dir: &Path,
-    build: &Path,
+    game: &Path,
     relative: &str,
     language: script::lang::Language,
     shipped: &mut std::collections::BTreeMap<std::ffi::OsString, String>,
@@ -1915,9 +1930,63 @@ fn ship_web_guest(
             "{other} and {relative} would ship as the same module: rename one"
         ));
     }
-    std::fs::create_dir_all(build).map_err(|e| format!("{}: {e}", build.display()))?;
-    let to = build.join(file);
-    std::fs::write(&to, web_module(relative, bytes)?).map_err(|e| format!("{}: {e}", to.display()))
+    let build = script::build_dir(game);
+    std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
+    if !is_component(&bytes) {
+        let to = build.join(file);
+        return std::fs::write(&to, metered(relative, bytes)?)
+            .map_err(|e| format!("{}: {e}", to.display()));
+    }
+    let name = script::web_component::name(relative);
+    let files =
+        script::web_component::transpile(&bytes, &name).map_err(|e| format!("{relative}: {e}"))?;
+    let dir = script::web_component::dir(game, relative);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (file, bytes) in files {
+        let bytes = if file.ends_with(".wasm") && keeps_state(&bytes) {
+            metered(relative, bytes)?
+        } else {
+            bytes
+        };
+        let to = dir.join(file);
+        std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
+/// One line for each script or system in a language that carries its whole
+/// runtime, saying how much it adds to the web page, so the size of the page
+/// is never a surprise.
+fn runtime_warnings(project: &Project, game: &Path) -> Vec<String> {
+    let mut paths: Vec<&str> = project
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.actors.iter())
+        .flat_map(|actor| actor.components.scripts())
+        .chain(crate::systems::script_paths(project))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+        .into_iter()
+        .filter_map(|relative| {
+            let language = script::lang::Language::of(relative)?;
+            if !language.carries_runtime() {
+                return None;
+            }
+            let dir = script::web_component::dir(game, relative);
+            let size: u64 = std::fs::read_dir(&dir)
+                .ok()?
+                .filter_map(|entry| entry.ok()?.metadata().ok())
+                .map(|meta| meta.len())
+                .sum();
+            Some(format!(
+                "{relative} is {}, which brings its whole runtime into the web page: it adds {} that players download before the game starts. A Rust, C, C#, Go or Kotlin script adds far less",
+                language.name(),
+                size_text(size)
+            ))
+        })
+        .collect()
 }
 
 /// Copies each scripted actor's library for this platform to where the
@@ -1948,11 +2017,11 @@ fn copy_scripts(
     let mut shipped = std::collections::BTreeMap::new();
     for relative in &paths {
         // A browser finds every script's module where a Rust script's goes,
-        // by its name, so a C one or a prebuilt core module goes there too.
+        // by its name, so a guest language's goes there too.
         if target.is_web()
             && let Some(language) = script::lang::Language::of(relative).filter(|l| !l.is_rust())
         {
-            ship_web_guest(project_dir, &build, relative, language, &mut shipped)?;
+            ship_web_guest(project_dir, game, relative, language, &mut shipped)?;
             continue;
         }
         // A guest language ships the one wasm module its toolchain built,
@@ -2026,13 +2095,7 @@ fn copy_system_modules(
         if target.is_web()
             && let Some(language) = script::lang::Language::of(relative).filter(|l| !l.is_rust())
         {
-            ship_web_guest(
-                project_dir,
-                &script::build_dir(game),
-                relative,
-                language,
-                &mut shipped,
-            )?;
+            ship_web_guest(project_dir, game, relative, language, &mut shipped)?;
             continue;
         }
         if let Some(language) = script::lang::Language::of(relative).filter(|l| !l.is_rust()) {
@@ -3054,14 +3117,14 @@ mod tests {
         );
         let shipped = crate::script::lang::guest_wasm_path(&game, "assets/scripts/waves.py");
         assert_eq!(std::fs::read(shipped).unwrap(), b"fake-component");
-        // A web build refuses the component language before it starts.
+        // A web build takes the component language too; Android refuses it
+        // before it starts.
         assert!(check_script_languages(&project, desktop).is_ok());
         let web = super::target("wasm32-unknown-unknown").unwrap();
-        let error = check_script_languages(&project, web).unwrap_err();
-        assert!(
-            error.starts_with("assets/scripts/waves.py is Python"),
-            "{error}"
-        );
+        assert!(check_script_languages(&project, web).is_ok());
+        let android = super::target("aarch64-linux-android").unwrap();
+        let error = check_script_languages(&project, android).unwrap_err();
+        assert!(error.contains("Android"), "{error}");
 
         // A C system and a prebuilt core one ship where the browser finds an
         // actor script's module, with their work budget.
@@ -3121,19 +3184,11 @@ mod tests {
         assert!(game.join("assets/scripts/ready.wasm").is_file());
         assert!(!game.join("assets/scripts/walker.py").exists());
 
-        // A desktop runs every language; the browser and Android players
-        // refuse them up front, before any long step, naming the script.
+        // Desktops and browsers run every language; Android refuses a guest
+        // up front, before any long step, naming the script.
         assert!(check_script_languages(&project, target).is_ok());
         let web = super::target("wasm32-unknown-unknown").unwrap();
-        let error = check_script_languages(&project, web).unwrap_err();
-        assert!(
-            error.starts_with("assets/scripts/walker.py is Python"),
-            "{error}"
-        );
-        assert!(
-            error.contains("runs Rust, C and prebuilt core wasm scripts"),
-            "{error}"
-        );
+        assert!(check_script_languages(&project, web).is_ok());
 
         // Android can't run a guest yet, and says which script and why.
         let android = super::target(android::ARM64_TRIPLE).unwrap();
@@ -3218,13 +3273,23 @@ mod tests {
         assert_metered(&build.join("walker.wasm"), b"c-guest");
         assert_metered(&build.join("ready.wasm"), b"core");
 
-        // A component can't run in the browser, and says so.
-        std::fs::write(sources.join("ready.wasm"), b"\0asm\x0d\0\x01\0component").unwrap();
-        let error = copy_scripts(&project, &project_dir, &game, web).unwrap_err();
+        // A component ships turned into JS and core modules, and a prebuilt
+        // one carries no runtime warning.
+        let component = script::web_component::tests::tiny_component();
+        std::fs::write(sources.join("ready.wasm"), &component).unwrap();
+        assert_eq!(copy_scripts(&project, &project_dir, &game, web).unwrap(), 2);
+        let js = script::web_component::script(&game, "assets/scripts/ready.wasm");
         assert!(
-            error.contains("ready.wasm is a WebAssembly component"),
-            "{error}"
+            std::fs::read_to_string(&js)
+                .unwrap()
+                .ends_with("return instantiate;\n")
         );
+        assert!(runtime_warnings(&project, &game).is_empty());
+
+        // A broken component stops the build, naming the script.
+        std::fs::write(sources.join("ready.wasm"), b"\0asm\x0d\0\x01\0broken").unwrap();
+        let error = copy_scripts(&project, &project_dir, &game, web).unwrap_err();
+        assert!(error.contains("ready.wasm: couldn't turn it"), "{error}");
 
         // Two scripts that would land on one module name stop the build.
         std::fs::write(sources.join("ready.wasm"), core).unwrap();
@@ -3234,12 +3299,26 @@ mod tests {
         let error = copy_scripts(&project, &project_dir, &game, web).unwrap_err();
         assert!(error.contains("would ship as the same module"), "{error}");
 
-        // A component language is refused before any long step.
-        add(&mut project, "assets/scripts/mover.go");
-        let error = check_script_languages(&project, web).unwrap_err();
+        std::fs::remove_file(project_dir.join("assets/other/walker.wasm")).unwrap();
+        project.scenes[0].actors[0]
+            .components
+            .remove_script("assets/other/walker.wasm");
+
+        // Every language runs on the web; one that brings its runtime along
+        // ships with a warning that says how much it adds.
+        add(&mut project, "assets/scripts/mover.py");
+        assert!(check_script_languages(&project, web).is_ok());
+        std::fs::write(sources.join("mover.py"), b"# source").unwrap();
+        let module = script::lang::guest_wasm_path(&project_dir, "assets/scripts/mover.py");
+        std::fs::write(&module, &component).unwrap();
+        assert_eq!(copy_scripts(&project, &project_dir, &game, web).unwrap(), 3);
+        let warnings = runtime_warnings(&project, &game);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            error.starts_with("assets/scripts/mover.go is Go"),
-            "{error}"
+            warnings[0]
+                .starts_with("assets/scripts/mover.py is Python, which brings its whole runtime"),
+            "{}",
+            warnings[0]
         );
         let _ = std::fs::remove_dir_all(&root);
     }

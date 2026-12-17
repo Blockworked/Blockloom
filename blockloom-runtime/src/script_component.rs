@@ -702,7 +702,7 @@ impl ComponentScript {
         let run = |store: &mut Store<HostState>| {
             // A managed runtime (Mono, the JVM-style ones) finishes booting on its first call.
             let boot = if self.first_call.replace(false) {
-                20
+                u64::from(blockloom_script_host::sandbox::BOOT_CALL_FACTOR)
             } else {
                 1
             };
@@ -991,6 +991,141 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+
+    /// What a web build does with a guest language's component, run in Node
+    /// as the browser player runs it: turned into core wasm plus JS, then
+    /// instantiated through the player's own host and WASI. Skips a language
+    /// without its toolchain, and every one without `node`.
+    #[test]
+    fn every_guest_language_runs_as_the_browser_runs_it() {
+        use blockloom_core::script::lang::{Language, build_guest, guest_wasm_path};
+        use blockloom_core::script::{meter, web_component};
+        use blockloom_plugin_api::wasm::FUEL_PER_MS;
+        use blockloom_script_host::sandbox::{BOOT_CALL_FACTOR, CALL_BUDGET_MS, TICK_BUDGET_MS};
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: no node");
+            return;
+        }
+        let kit =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../blockloom-script-guest");
+        let languages = [
+            Language::Python,
+            Language::TypeScript,
+            Language::JavaScript,
+            Language::Go,
+            Language::CSharp,
+            Language::Kotlin,
+        ];
+        for language in languages {
+            let extension = language.extension();
+            if let Err(missing) = language.available() {
+                eprintln!("skipped: {missing}");
+                continue;
+            }
+            let dir = std::env::temp_dir().join(format!(
+                "blockloom-web-guest-{extension}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let relative = format!("assets/scripts/walker.{extension}");
+            let source = dir.join(&relative);
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::copy(kit.join(format!("templates/minimal.{extension}")), &source).unwrap();
+            build_guest(&dir, &relative)
+                .unwrap_or_else(|error| panic!("the {} template builds: {error}", language.name()));
+            let component = std::fs::read(guest_wasm_path(&dir, &relative)).unwrap();
+            let name = web_component::name(&relative);
+            let files = web_component::transpile(&component, &name)
+                .unwrap_or_else(|error| panic!("the {} guest turns: {error}", language.name()));
+            let web = dir.join("web");
+            std::fs::create_dir_all(&web).unwrap();
+            // Metered as a web build ships them, so the work budget is
+            // filled and checked on each call the way the player does it.
+            for (file, bytes) in files {
+                let bytes = if file.ends_with(".wasm") && meter::keeps_state(&bytes) {
+                    meter::instrument(&bytes).unwrap()
+                } else {
+                    bytes
+                };
+                std::fs::write(web.join(file), bytes).unwrap();
+            }
+            std::fs::write(web.join("host.js"), crate::script::WEB_COMPONENT_HOST).unwrap();
+            std::fs::write(web.join("codes.json"), crate::script::web_component_codes()).unwrap();
+            std::fs::write(web.join("run.js"), NODE_HARNESS).unwrap();
+            let out = std::process::Command::new("node")
+                .arg(web.join("run.js"))
+                .arg(&web)
+                .arg(&name)
+                .arg(abi::EVENT_MESSAGE.to_string())
+                .arg((u64::from(CALL_BUDGET_MS) * FUEL_PER_MS).to_string())
+                .arg((u64::from(TICK_BUDGET_MS) * FUEL_PER_MS).to_string())
+                .arg(BOOT_CALL_FACTOR.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "{} guest in the browser host:\n{stdout}\n{stderr}",
+                language.name()
+            );
+            let acts: Vec<serde_json::Value> =
+                serde_json::from_str(stdout.lines().last().unwrap_or("[]")).unwrap();
+            let said = |text: &str| {
+                acts.iter()
+                    .any(|act| act["what"] == abi::ACT_SAY && act["a"] == text)
+            };
+            let summary = format!("{} guest: {acts:?}", language.name());
+            assert!(said("hello from wasm"), "{summary}");
+            assert!(said("event heard"), "{summary}");
+            assert!(
+                acts.iter().any(|act| {
+                    let numbers: Vec<f64> = act["numbers"]
+                        .as_array()
+                        .map(|n| n.iter().filter_map(serde_json::Value::as_f64).collect())
+                        .unwrap_or_default();
+                    act["what"] == abi::ACT_CHANGE_POSITION && numbers == [0.0, 1.0]
+                }),
+                "{summary}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Runs one turned component through `host.js` as the player does:
+    /// `node run.js <dir> <name> <message event kind>`, printing its acts.
+    const NODE_HARNESS: &str = r#"
+const fs = require("fs");
+const path = require("path");
+const [dir, name, message, callArg, tickArg, bootArg] = process.argv.slice(2);
+const [callFuel, tickFuel, bootFactor] = [callArg, tickArg, bootArg].map(BigInt);
+const codes = JSON.parse(fs.readFileSync(path.join(dir, "codes.json"), "utf8"));
+const acts = [];
+const host = {
+  readNumber: (what) => (what === 1 ? 5 : undefined),
+  readText: () => undefined,
+  act: (what, a, b, c, numbers) => acts.push({ what, a, b, c, numbers }),
+  pose: () => undefined,
+  log: (stream, line) => console.error(`[${stream}] ${line}`),
+};
+const run = new Function("host", "codes", fs.readFileSync(path.join(dir, "host.js"), "utf8"))(host, codes);
+const instantiate = new Function(fs.readFileSync(path.join(dir, `${name}.js`), "utf8"))();
+const { entry, instances } = run(instantiate, (file) => new WebAssembly.Module(fs.readFileSync(path.join(dir, file))));
+const fuel = instances.map((i) => i.exports.blockloom_fuel).filter((g) => g instanceof WebAssembly.Global);
+if (fuel.length === 0) throw new Error("no module carries the work budget");
+const budget = (n) => fuel.forEach((g) => { g.value = BigInt(n); });
+budget(callFuel * bootFactor);
+entry.start();
+budget(tickFuel);
+entry.tick(1 / 60);
+budget(callFuel);
+entry.onEvent(Number(message), 0, 0, 0, 0);
+console.log(JSON.stringify(acts));
+"#;
 
     /// `BLOCKLOOM_COMPONENT=<file.wasm>` names a guest built against the
     /// frozen world with its language's toolchain (`templates/minimal.py`
