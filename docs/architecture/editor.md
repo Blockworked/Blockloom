@@ -113,25 +113,22 @@ pointer through; a plugin panel's `graph` item (`plugins/graphs.rs`) puts one
 over a resource field and writes the graph into the resource form once edits
 settle, so serializing a 4,096-card graph never lands in the edit's frame.
 
-The material node board stays as it is for now. Material graphs are capped at
-128 nodes, and its layout of a generated 4,096-node graph takes a few
-milliseconds, so scale gives no reason to move it. What it lacks is zoom, drag
-links and undo (`scene_tools/graph.rs` tests pin today's behaviour as the
-control). `scene_tools/graph/document.rs` is the `CanvasDocument` over
-`ShaderGraph` for that move: card ids stay stable while removal reindexes
-nodes, positions stay out of the saved graph, edits reuse the board's own
-connect and remove checks so the graph and WESL match the board's byte for
-byte, and it keeps undo. Show canvas in the material panel swaps the board
-for this canvas (`scene_tools/graph/canvas.rs`). The side panel's colour
-values, Use as output, Remove node and the node list all go through the
-document as canvas edits, and each change is copied back into the draft, so
+The material panel edits its shader graph on this canvas. The old material
+board, with its list view and click-to-link, was removed once the canvas
+could do everything it did, plus zoom, drag links and undo.
+`scene_tools/graph/document.rs` is the `CanvasDocument` over `ShaderGraph`:
+card ids stay stable while removal reindexes nodes, positions stay out of the
+saved graph, and edits reuse the same connect and remove checks the board
+used, so the saved graph and WESL are what the board wrote. Graphs stay
+capped at 128 nodes. `scene_tools/graph/canvas.rs` mounts it in the panel.
+The side panel's colour values, Use as output, Remove node and the node list
+all run as canvas edits, and each change is copied back into the draft, so
 Apply writes exactly what the document holds. Moving cards does not dirty the
 draft. The colour fields are rebuilt only when they no longer show the
 selected node, so typing keeps focus and undo still shows the old value.
-Added cards read the output and the base colour, as the document's Add
-does, and are relinked on the canvas. The world generation board
-(`node_canvas.rs` on its branch) should become a read-only adapter onto this
-canvas once both merge.
+Added cards read the output and the base colour and are relinked on the
+canvas. The world generation board (`node_canvas.rs` on its branch) should
+become a read-only adapter onto this canvas once both merge.
 
 ### Multiplayer blocks
 

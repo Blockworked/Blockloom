@@ -1,8 +1,7 @@
-//! The material graph as a node canvas document (study 048, slice 4). Cards
-//! keep string ids while nodes stay in asset order, so removing a node
-//! reindexes the graph but no card changes identity. Positions live only
-//! here: the saved graph and its WESL are exactly what the material board
-//! writes. The material panel opens it with Show canvas.
+//! The material graph as a node canvas document (study 048). Cards keep
+//! string ids while nodes stay in asset order, so removing a node reindexes
+//! the graph but no card changes identity. Positions live only here: the
+//! saved graph and its WESL are exactly what the old material board wrote.
 use super::{Node, ShaderGraph, connect, inputs, palette, remove, title};
 use blockloom_node_canvas::{
     Applied, CanvasDocument, CanvasEdit, Endpoint, GraphView, History, Link, Memo, NodeCard,
@@ -13,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// The board's own limit, kept here so both refuse the same graphs.
+/// The material graph limit, as storage enforces it.
 const MAX: usize = 128;
 pub(super) const OUT: &str = "Out";
 pub(super) const CHANNELS: [&str; 4] = ["Red", "Green", "Blue", "Alpha"];
@@ -154,7 +153,7 @@ impl MaterialDocument {
                 if state.graph.nodes.len() >= MAX {
                     return Err(format!("A graph supports up to {MAX} nodes."));
                 }
-                // As on the board: operations read the output and the base color.
+                // Operations read the output and the base color.
                 let base = state
                     .graph
                     .nodes

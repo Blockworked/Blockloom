@@ -1,8 +1,8 @@
-//! The material panel on the node canvas (study 048, slice 5). Show canvas
-//! swaps the board for the general canvas over a [`MaterialDocument`]. Every
-//! edit goes through the document, including the side panel's colour values,
+//! The material panel's node canvas (study 048). The panel edits its graph on
+//! the general canvas over a [`MaterialDocument`]. Every edit goes through
+//! the document, including the side panel's colour values,
 //! output choice and removal, so the draft graph is always a copy of the
-//! document's and Apply writes the same graph the board would.
+//! document's and Apply writes exactly what the document holds.
 use super::document::{CHANNELS, MaterialDocument, OUT, kind};
 use super::{Draft, Node, ShaderGraph};
 use crate::graph_canvas::{GraphCanvas, GraphEvent};
@@ -78,11 +78,12 @@ pub(super) fn place(canvas: &Canvas, asked: Option<(f32, f32)>) -> (f32, f32) {
 }
 
 impl Form {
-    /// Open, keep or close the canvas to match the draft. An open canvas
-    /// keeps its layout and undo while its graph is still the draft's.
+    /// Open the canvas on the draft's graph, or close it when there is none.
+    /// An open canvas keeps its layout and undo while its graph is still the
+    /// draft's.
     pub(super) fn mount_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = &mut self.graph;
-        let Some(graph) = draft.graph.clone().filter(|_| draft.on_canvas) else {
+        let Some(graph) = draft.graph.clone() else {
             draft.canvas = None;
             return;
         };
@@ -144,21 +145,14 @@ impl Form {
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut Canvas, &mut MaterialDocument) -> Result<(), String>,
-    ) -> bool {
-        let Some(m) = &self.graph.canvas else {
-            return false;
-        };
-        m.view.update(cx, |board, cx| board.edit(cx, f));
-        true
+    ) {
+        if let Some(m) = &self.graph.canvas {
+            m.view.update(cx, |board, cx| board.edit(cx, f));
+        }
     }
 
     /// Set one colour channel of the selected node through the canvas.
-    pub(super) fn canvas_channel(
-        &mut self,
-        channel: usize,
-        value: f32,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn canvas_channel(&mut self, channel: usize, value: f32, cx: &mut Context<Self>) {
         let index = self.graph.selected;
         self.on_canvas(cx, |canvas, doc| {
             let id = doc.id(index).cloned().ok_or("That card is gone.")?;
@@ -166,7 +160,7 @@ impl Form {
         })
     }
 
-    pub(super) fn canvas_output(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn canvas_output(&mut self, index: usize, cx: &mut Context<Self>) {
         self.on_canvas(cx, |canvas, doc| {
             let id = doc.id(index).cloned().ok_or("That card is gone.")?;
             let selected = canvas.selected.clone();
@@ -178,16 +172,16 @@ impl Form {
         })
     }
 
-    pub(super) fn canvas_remove(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn canvas_remove(&mut self, index: usize, cx: &mut Context<Self>) {
         self.on_canvas(cx, |canvas, doc| {
             let id = doc.id(index).cloned().ok_or("That card is gone.")?;
             canvas.apply(doc, CanvasEdit::Remove { id }, None)
         })
     }
 
-    pub(super) fn canvas_add(&mut self, node: &Node, cx: &mut Context<Self>) -> bool {
+    pub(super) fn canvas_add(&mut self, node: &Node, cx: &mut Context<Self>) {
         let Some(m) = self.graph.canvas.as_mut() else {
-            return false;
+            return;
         };
         let asked = m.add_at.take();
         self.graph.adding = false;
@@ -197,7 +191,7 @@ impl Form {
         })
     }
 
-    pub(super) fn canvas_find(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+    pub(super) fn canvas_find(&mut self, index: usize, cx: &mut Context<Self>) {
         self.on_canvas(cx, |canvas, doc| {
             let id = doc.id(index).cloned().ok_or("That card is gone.")?;
             canvas.reveal(&id);
@@ -276,6 +270,42 @@ mod tests {
         while canvas.undo(&mut doc) {}
         sync(&mut draft, doc.graph());
         assert_eq!(draft.graph.as_ref(), Some(&start));
+    }
+
+    #[test]
+    fn a_looping_link_is_refused_and_leaves_the_draft_clean() {
+        let graph = ShaderGraph {
+            nodes: vec![
+                Node::Base,
+                Node::Sin { x: 0 },
+                Node::Mul { a: 0, b: 1 },
+                Node::Time,
+            ],
+            output: 2,
+        };
+        let mut draft = Draft::default();
+        draft.reset(graph.clone(), Default::default());
+        let mut doc = MaterialDocument::new(graph.clone());
+        let mut canvas = Canvas::new(&doc, (800., 600.));
+        let id = |i: usize| doc.id(i).cloned().unwrap();
+        let (mul, sin, time) = (id(2), id(1), id(3));
+        let looping = CanvasEdit::Connect {
+            from: Endpoint::new(&mul, OUT),
+            to: Endpoint::new(&sin, "X"),
+        };
+        assert!(canvas.apply(&mut doc, looping, None).is_err());
+        assert!(!sync(&mut draft, doc.graph()));
+        assert!(!draft.dirty);
+        let relink = CanvasEdit::Connect {
+            from: Endpoint::new(&time, OUT),
+            to: Endpoint::new(&sin, "X"),
+        };
+        canvas.apply(&mut doc, relink, None).unwrap();
+        assert!(sync(&mut draft, doc.graph()));
+        let edited = draft.graph.unwrap();
+        assert_eq!(edited.nodes[1], Node::Sin { x: 3 });
+        assert_eq!(edited.output, 2);
+        edited.to_wesl_asset().unwrap();
     }
 
     #[test]
