@@ -3372,7 +3372,9 @@
             ],
             "intensity": 1.0,
             "box_projection": true,
-            "auto_bake": true
+            "auto_bake": true,
+            "dynamic": false,
+            "quality": "Medium"
           }
         }
       ],

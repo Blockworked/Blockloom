@@ -11,13 +11,14 @@
 
 use crate::batching::{InstanceSlot, InstanceTable, InstancedMaterial, MergedBatch};
 use crate::beams::Additive;
-use crate::engine::{ActorId, Engine};
+use crate::engine::{ActorId, Engine, PendingEffects};
 use crate::fx::{Ghost, Particle};
 use crate::light_probes::{LoadedProbes, ProbeOwner, grid_image, probe_actors};
 use crate::materials::BoxMaterial;
 use crate::ray_tracing::{TracedEmitter, TracedHood, TracedProxy};
 use crate::streaming::Placeholder;
 use crate::terrain::material::TerrainMaterial;
+use crate::verbs::{calls, write_property};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::math::Affine3A;
@@ -28,6 +29,8 @@ use blockloom_core::bounce::{
     self as solver, BounceLight, BounceSettings, BounceVolume, Surface, VoxelScene, scene_key,
 };
 use blockloom_core::probe::{ProbeKind, ProbeSpec};
+use blockloom_core::value::Evaluated;
+use blockloom_protocol::RuntimeMessage;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::hash::{Hash, Hasher};
@@ -48,6 +51,61 @@ fn affine(a: Affine3A) -> solver::Affine3A {
 
 pub fn register(app: &mut App) {
     app.init_resource::<DynamicBounce>();
+}
+
+/// `set_bounce`, `set_bounce_strength` and `set_bounce_quality`: property
+/// writes on the actor's `Probe` for the rest of the run.
+pub fn apply_bounce_verbs(effects: Res<PendingEffects>, mut engine: NonSendMut<Engine>) {
+    if !engine.running {
+        return;
+    }
+    for (verb, field) in [
+        ("set_bounce", "Probe.dynamic"),
+        ("set_bounce_strength", "Probe.intensity"),
+        ("set_bounce_quality", "Probe.quality"),
+    ] {
+        for (by, args) in calls(&effects, verb) {
+            let target = args.first().and_then(|a| a.as_str()).unwrap_or_default();
+            let value = match blockloom_core::verbs::args_of(&args[1.min(args.len())..])
+                .into_iter()
+                .next()
+            {
+                // The choice is lower case; the field's variants aren't.
+                Some(Evaluated::Text(word)) => Evaluated::Text(capitalized(&word)),
+                Some(Evaluated::Number(n)) => Evaluated::Number(n.max(0.0)),
+                Some(value) => value,
+                None => continue,
+            };
+            let result = if engine.has_component(target, "Probe") {
+                write_property(&mut engine, target, field, &value).map(drop)
+            } else {
+                let name = engine.actor(target).map(|a| a.name.clone());
+                Err(format!(
+                    "{} has no Probe: add an irradiance probe to it first",
+                    name.as_deref().unwrap_or(target)
+                ))
+            };
+            if let Err(message) = result {
+                crate::bridge::send(&RuntimeMessage::Error {
+                    actor: by.to_string(),
+                    message,
+                });
+            }
+        }
+    }
+}
+
+fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map(|first| {
+            first
+                .to_uppercase()
+                .chain(letters.flat_map(char::to_lowercase))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Seconds between a probe's updates.
@@ -499,7 +557,15 @@ mod tests {
             .add_message::<AssetEvent<Mesh>>();
         crate::light_probes::register(&mut app);
         register(&mut app);
-        app.add_systems(Update, (relight, crate::light_probes::sync_probes).chain());
+        app.init_resource::<PendingEffects>().add_systems(
+            Update,
+            (
+                apply_bounce_verbs,
+                relight,
+                crate::light_probes::sync_probes,
+            )
+                .chain(),
+        );
         app.world_mut().spawn((
             ActorId(id),
             GlobalTransform::from(Transform::from_xyz(0.0, 1.0, 0.0)),
@@ -575,6 +641,49 @@ mod tests {
         // depth 2.
         let at = 2 * 2 + 2 * 4 * 2;
         (texel(at, 0), texel(at, 1))
+    }
+
+    #[test]
+    fn the_bounce_blocks_write_the_probe_for_the_run() {
+        let (mut app, _) = app();
+        settle(&mut app, 1);
+        let volumes = |app: &mut App| {
+            app.world_mut()
+                .query::<&IrradianceVolume>()
+                .iter(app.world())
+                .count()
+        };
+        assert_eq!(volumes(&mut app), 1);
+        let id = app.world().non_send::<Engine>().project.actors[0]
+            .id
+            .clone();
+        app.world_mut().non_send_mut::<Engine>().running = true;
+        let call = |verb: &str, value: serde_json::Value| blockloom_core::vm::Effect::Verb {
+            actor: id.clone(),
+            verb: verb.to_string(),
+            args: vec![serde_json::json!(id), value],
+        };
+        app.world_mut().resource_mut::<PendingEffects>().0.extend([
+            call("set_bounce_quality", serde_json::json!("high")),
+            call("set_bounce_strength", serde_json::json!(2.5)),
+            call("set_bounce", serde_json::json!(false)),
+        ]);
+        app.update();
+        let engine = app.world().non_send::<Engine>();
+        let spec = engine
+            .actor(&id)
+            .unwrap()
+            .components
+            .probe()
+            .unwrap()
+            .clone();
+        assert_eq!(spec.quality, BounceQuality::High);
+        assert_eq!(spec.intensity, 2.5);
+        assert!(!spec.dynamic);
+        // Off, with no bake to fall back on, the probe stops lighting.
+        assert!(app.world().resource::<DynamicBounce>().probes.is_empty());
+        app.update();
+        assert_eq!(volumes(&mut app), 0);
     }
 
     #[test]

@@ -164,7 +164,12 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .in_set(SimStep::Scripts),
             plugins::stage(Stage::FixedSimulation).in_set(SimStep::PluginFixed),
             world::apply_saved_data.in_set(SimStep::SavedData),
-            crate::verbs::apply_property_writes.in_set(SimStep::Verbs),
+            (
+                crate::verbs::apply_property_writes,
+                crate::dynamic_bounce::apply_bounce_verbs,
+            )
+                .chain()
+                .in_set(SimStep::Verbs),
             (world::apply_lifetimes, world::sync_navmesh)
                 .chain()
                 .in_set(SimStep::Lifetimes),

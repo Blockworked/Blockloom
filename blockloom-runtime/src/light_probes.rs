@@ -54,25 +54,32 @@ struct Loaded {
 }
 
 #[derive(Resource, Default)]
-pub struct LoadedProbes(HashMap<String, Loaded>);
+pub struct LoadedProbes(HashMap<String, Loaded>, HashMap<String, Loaded>);
 
 impl LoadedProbes {
     /// Lights `actor` from an image kept up to date at run time rather
-    /// than from a bake.
+    /// than from a bake, keeping the bake aside for `forget_live`.
     pub fn set_live(&mut self, actor: &str, kind: ProbeKind, image: Handle<Image>) {
         let live = Loaded {
             kind,
             stamp: None,
             image,
         };
-        self.0.insert(actor.to_string(), live);
+        if let Some(baked) = self.0.insert(actor.to_string(), live)
+            && baked.stamp.is_some()
+        {
+            self.1.insert(actor.to_string(), baked);
+        }
     }
 
-    /// Drops `actor`'s light if it is still the live `image`, leaving a bake
-    /// loaded since alone.
+    /// Drops `actor`'s light if it is still the live `image`, putting back
+    /// the bake it covered, and leaves a bake loaded since alone.
     pub fn forget_live(&mut self, actor: &str, image: AssetId<Image>) {
         if self.0.get(actor).is_some_and(|l| l.image.id() == image) {
             self.0.remove(actor);
+            if let Some(baked) = self.1.remove(actor) {
+                self.0.insert(actor.to_string(), baked);
+            }
         }
     }
 }
@@ -132,6 +139,8 @@ pub struct ProbeOf {
     image: AssetId<Image>,
 }
 
+/// Every probe actor, with its spec as this run has it: a block's property
+/// write counts.
 pub(crate) fn probe_actors(engine: &Engine) -> Vec<(String, String, ProbeSpec)> {
     engine
         .project
@@ -139,7 +148,8 @@ pub(crate) fn probe_actors(engine: &Engine) -> Vec<(String, String, ProbeSpec)> 
         .iter()
         .filter(|actor| engine.has_component(&actor.id, "Probe"))
         .filter_map(|actor| {
-            let spec = actor.components.probe()?.clone();
+            let live = engine.actor(&actor.id).unwrap_or(actor);
+            let spec = live.components.probe()?.clone();
             Some((actor.id.clone(), actor.name.clone(), spec))
         })
         .collect()
@@ -174,6 +184,7 @@ pub fn load_baked(
     loaded
         .0
         .retain(|actor, _| probes.iter().any(|(id, ..)| id == actor));
+    loaded.1.clear();
     let Some(dir) = engine.project_dir.clone() else {
         return;
     };

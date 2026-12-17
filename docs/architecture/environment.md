@@ -492,7 +492,11 @@ isn't in it. A brick's hit point reads the last pass's volume, which is the
 multi-bounce. `BounceVolume::notice` takes a new scene or light key as a
 reset: three passes without history, then a running mean up to 0.95. The
 grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.
-`quality` picks the cell size and rays per brick. The doorway test in
+`quality` picks the cell size and rays per brick. The blocks `set live bounce`,
+`set bounce strength` and `set bounce quality` (`dynamic_bounce::
+apply_bounce_verbs`) are property writes on the actor's `Probe`, and
+`probe_actors` reads the run's copy, so they take effect at once; turning a
+probe off puts back the bake it covered (`LoadedProbes::forget_live`). The doorway test in
 `blockloom-core/tests/bounce_doorway.rs` holds the solver to a path-traced
 reference on error, leak, ghosting, response and flicker.
 

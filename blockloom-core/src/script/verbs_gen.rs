@@ -12,6 +12,21 @@ impl Actor {
         self.verb("set_surface", &[PluginArg::from(property), PluginArg::from(value)]);
     }
 
+    /// Turns an irradiance probe's live bounce light on or off for the rest of the run: on, it relights itself as lights and actors move; off, it goes back to its bake.
+    pub fn set_bounce(&self, actor: &str, on: bool) {
+        self.verb("set_bounce", &[PluginArg::from(actor), PluginArg::from(on)]);
+    }
+
+    /// Scales the light a probe gives back for the rest of the run: 1 as captured, 0 none, 2 twice as bright.
+    pub fn set_bounce_strength(&self, actor: &str, strength: f64) {
+        self.verb("set_bounce_strength", &[PluginArg::from(actor), PluginArg::from(strength)]);
+    }
+
+    /// How finely a live bounce probe sees the scene and how many rays it casts, for the rest of the run. Higher costs more time each frame.
+    pub fn set_bounce_quality(&self, actor: &str, quality: &str) {
+        self.verb("set_bounce_quality", &[PluginArg::from(actor), PluginArg::from(quality)]);
+    }
+
     /// Plays a clip on one of my Animation component's bone layers over the state machine, fading in by the crossfade. A clip that plays once fades back out at its end.
     pub fn play_layer(&self, clip: &str, layer: &str) {
         self.verb("play_layer", &[PluginArg::from(clip), PluginArg::from(layer)]);
