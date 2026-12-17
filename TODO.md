@@ -59,8 +59,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 
 ### Project and world
 
-- [ ] Carry custom project `settings` and `physics` through export and apply
+- [x] Carry custom project `settings` and `physics` through export and apply
       them at startup beyond the starter and third-person presets.
+      Custom input actions, sound volumes and the physics material library
+      and layer matrix now export, and Loom checks the same limits. Quality
+      and display reset to the browser's own; themes and screens wait on the
+      UI item below.
 - [ ] Preserve each world's `lighting`, `post`, `sky`, `fog` and `wind` in
       Arena, Title and Scene 1, plus `clouds` in Scene 1.
       Exporter keeps what Loom's `environmentFields` plays and names other

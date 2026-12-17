@@ -44,6 +44,10 @@ scene, and names any other setting that differs from the native default.
 `Parent` links within a scene export too. The browser player's
 `blockloom-gpui/web/src/parents.rs` carries each child with its parent every
 tick, and a block's move to the child becomes its new offset.
+Project settings keep custom input actions (known key, button and axis
+names only) and sound volumes, while quality and display reset to the
+browser's own. A physics material library and layer matrix export as they
+are, and a collider's library material must be one made for its world.
 
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to

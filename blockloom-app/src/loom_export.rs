@@ -50,25 +50,29 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     for key in [
         "android",
         "icon",
-        "settings",
-        "physics",
         "localization",
         "multiplayer",
         "plugin_resources",
     ] {
-        if copy[key] != defaults[key]
-            && !(matches!(key, "settings" | "physics")
-                && !preset.is_null()
-                && copy[key] == preset[key])
-        {
+        if copy[key] != defaults[key] {
             errors.push(format!(
-                "Unsupported {key}: use the starter or third-person preset for Loom"
+                "Unsupported {key}: reset it to the starter value for Loom"
             ));
         }
     }
-    // Bake the legacy material into each shape instead of transmitting a desktop library.
+    if let Err(reason) = web_settings(&mut copy["settings"], &defaults["settings"]) {
+        errors.push(reason);
+    }
+    // The preset's legacy material is baked into each shape, so the preset
+    // needs no library. Any other library travels with the game.
     let material = copy["physics"]["materials"]["materials"][0].clone();
-    copy.as_object_mut().unwrap().remove("physics");
+    let library = copy["physics"].clone();
+    if library.is_null() || (!preset.is_null() && library == preset["physics"]) {
+        copy.as_object_mut().unwrap().remove("physics");
+    } else if let Err(reason) = web_library(&library) {
+        errors.push(reason);
+    }
+    let library = copy.get("physics").cloned().unwrap_or_default();
     for field in ["globals", "global_lists", "global_dicts"] {
         audit_blocks(&copy[field], field, &mut errors);
     }
@@ -158,7 +162,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                     "{at}: use a unique actor ID and a nonempty name up to 150 characters"
                 ));
             }
-            if let Err(reason) = web_physics(data, &material, three, &preset) {
+            if let Err(reason) = web_physics(data, &material, &library, three, &preset) {
                 errors.push(format!("{at}: {reason}"));
             }
             if let Err(reason) = web_parent(scene, actor) {
@@ -446,6 +450,7 @@ const HUMAN: &str = "mesh-2f931d7c703e485885e1116dcc333ce0";
 fn web_physics(
     data: &mut Value,
     material: &Value,
+    library: &Value,
     three: bool,
     preset: &Value,
 ) -> Result<(), String> {
@@ -482,7 +487,22 @@ fn web_physics(
         match p["component"].as_str() {
             Some("Collider") => {
                 let c = &mut p["collider"];
-                if c["material"]["kind"] == "Asset" {
+                if c["material"]["kind"] == "Asset" && !library.is_null() {
+                    let id = &c["material"]["id"];
+                    if !library["materials"]["materials"]
+                        .as_array()
+                        .is_some_and(|list| {
+                            list.iter().any(|m| {
+                                m["id"] == *id
+                                    && m["dimension"] == if three { "Three" } else { "Two" }
+                            })
+                        })
+                    {
+                        return Err(format!(
+                            "Missing physics material {id}: pick one from the project library made for this world"
+                        ));
+                    }
+                } else if c["material"]["kind"] == "Asset" {
                     if material.is_null()
                         || c["material"]["id"] != material["id"]
                         || c.get("material_overrides").is_some()
@@ -770,6 +790,146 @@ fn convert_actor(
                 return Err("Unsupported clip: use the actor's image in a matching sprite grid with up to 128 frames at 0.1 to 60 fps".into());
             }
             clip["sheet"]["image"] = json!(image.id);
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the settings the browser player applies: input actions and sound buses.
+fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
+    // The browser picks its own render quality and output signal.
+    for key in ["quality", "display"] {
+        settings[key] = defaults[key].clone();
+    }
+    for key in ["style", "screens"] {
+        if settings.get(key).is_some() {
+            return Err(format!(
+                "Unsupported settings.{key}: Loom cannot show interface themes or screens yet"
+            ));
+        }
+    }
+    let sound = &settings["sound"];
+    if ["master_volume", "music_volume", "sfx_volume"]
+        .iter()
+        .any(|k| !within(&sound[*k], 0., 2.))
+    {
+        return Err("Invalid sound settings: keep each volume within 0 to 2".into());
+    }
+    let actions = settings["input"]["actions"].as_array().unwrap();
+    let mut names = HashSet::new();
+    if actions.len() > 64 {
+        return Err("Too many input actions: use up to 64 for Loom".into());
+    }
+    for a in actions {
+        let name = a["name"].as_str().unwrap_or_default();
+        let bindings = |v: &Value| {
+            v.as_array()
+                .is_some_and(|list| list.len() <= 16 && list.iter().all(web_binding))
+        };
+        let composite = &a["composite"];
+        let processors = a["processors"].as_array().map_or(&[][..], Vec::as_slice);
+        if !short(name)
+            || !names.insert(name.to_lowercase())
+            || !bindings(&a["bindings"])
+            || !(composite.is_null()
+                || ["left", "right", "up", "down"]
+                    .iter()
+                    .all(|k| bindings(&composite[*k])))
+            || processors.len() > 8
+            || !processors.iter().all(|p| match p["processor"].as_str() {
+                Some("DeadZone") => within(&p["min"], 0., 1.) && within(&p["max"], 0., 1.),
+                Some("Scale") => within(&p["x"], -100., 100.) && within(&p["y"], -100., 100.),
+                Some("Invert" | "Normalize") => true,
+                _ => false,
+            })
+            || !(a["map"].is_null() || short(a["map"].as_str().unwrap_or_default()))
+            || !(a["player"].is_null() || within(&a["player"], 0., 8.))
+        {
+            return Err(format!(
+                "Invalid input action {name}: use a unique name up to 64 characters, known keys and buttons, up to 16 bindings per list and up to 8 processors"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn short(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= 64 && !text.chars().any(char::is_control)
+}
+
+/// A binding to a key, button or axis the player knows by name.
+fn web_binding(b: &Value) -> bool {
+    use blockloom_core::input::{GAMEPAD_AXES, GAMEPAD_BUTTONS};
+    let named = |k: &str, names: &[&str]| b[k].as_str().is_some_and(|n| names.contains(&n));
+    match b["binding"].as_str() {
+        // A single printable character works as itself.
+        Some("Key") => b["key"].as_str().is_some_and(|k| {
+            blockloom_core::sense::KEY_NAMES.contains(&k) || {
+                let mut chars = k.chars();
+                chars
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace() && !c.is_control())
+                    && chars.next().is_none()
+            }
+        }),
+        Some("Mouse") => matches!(b["button"].as_str(), Some("Left" | "Right" | "Middle")),
+        Some("GamepadButton") => named("button", GAMEPAD_BUTTONS),
+        Some("GamepadAxis") => named("axis", GAMEPAD_AXES) && within(&b["direction"], -1., 1.),
+        Some("MouseDelta") => named("axis", &["x", "y"]) && within(&b["direction"], -1., 1.),
+        _ => false,
+    }
+}
+
+/// Checks a physics material library and layer matrix the browser player can use.
+fn web_library(physics: &Value) -> Result<(), String> {
+    let layers = &physics["layers"];
+    let pairs = |k: &str| {
+        layers[k].as_array().is_none_or(|list| {
+            list.len() <= 528
+                && list.iter().all(|pair| {
+                    within(&pair[0], 1., 32.)
+                        && within(&pair[1], 1., 32.)
+                        && pair[0].as_f64() <= pair[1].as_f64()
+                })
+        })
+    };
+    if physics.get("cooking").is_some()
+        || !within(&physics["schema_version"], 0., 1.)
+        || !pairs("disabled_3d")
+        || !pairs("disabled_2d")
+        || !layers["names"].as_array().is_none_or(|names| {
+            names.len() <= 32
+                && names
+                    .iter()
+                    .all(|n| n.as_str().is_some_and(|n| n.chars().count() <= 64))
+        })
+    {
+        return Err(
+            "Unsupported physics settings: reset collision cooking and keep 32 layers for Loom"
+                .into(),
+        );
+    }
+    let materials = physics["materials"]["materials"].as_array().unwrap();
+    if materials.len() > 64 {
+        return Err("Too many physics materials: use up to 64 for Loom".into());
+    }
+    for m in materials {
+        let body = &m["material"];
+        let fine = within(&body["bounciness"], 0., 1.)
+            && if m["dimension"] == "Three" {
+                within(&body["static_friction"], 0., 1000.)
+                    && within(&body["dynamic_friction"], 0., 1000.)
+            } else {
+                within(&body["friction"], 0., 1000.)
+            };
+        if !fine
+            || !valid_id(m["id"].as_str().unwrap_or_default())
+            || !short(m["name"].as_str().unwrap_or_default())
+        {
+            return Err(format!(
+                "Invalid physics material {}: check its name, friction and bounciness",
+                m["name"]
+            ));
         }
     }
     Ok(())

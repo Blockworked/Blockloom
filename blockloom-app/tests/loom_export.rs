@@ -175,6 +175,7 @@ fn loom_worker_and_preview() {
         web_copy(&starter(), None).unwrap(),
         web_copy(&lit(), None).unwrap(),
         web_copy(&lantern(), None).unwrap(),
+        web_copy(&tuned(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
@@ -520,4 +521,113 @@ fn keeps_parents_and_refuses_loops() {
     let lamp = circle.actors[2].id.clone();
     circle.actors[0].components.set_parent(&lamp);
     assert!(web_copy(&circle, None).unwrap_err().contains("Parent loop"));
+}
+
+fn tuned() -> Project {
+    use blockloom_core::input::{InputAction, InputBinding};
+    use blockloom_core::physics::material::{MaterialBody, MaterialDef, PhysicsMaterial};
+    let mut p = Project::starter("Tuned", Mode::ThreeD);
+    p.settings.input.actions.push(InputAction::new(
+        "Dash",
+        vec![InputBinding::key("q"), InputBinding::key("shift")],
+    ));
+    p.settings.sound.music_volume = 0.4;
+    p.physics.materials.materials.push(MaterialDef {
+        id: "slick".into(),
+        name: "Slick".into(),
+        body: MaterialBody::Three {
+            material: PhysicsMaterial {
+                static_friction: 0.05,
+                dynamic_friction: 0.02,
+                ..PhysicsMaterial::default()
+            },
+        },
+    });
+    p.physics.layers.disabled_3d.push([1, 2]);
+    let mut floor = blockloom_core::project::Actor::blank("Floor", Mode::ThreeD);
+    let mut collider = blockloom_core::physics::ColliderSpec::from_look();
+    collider.material =
+        blockloom_core::physics::material::MaterialRef::Asset { id: "slick".into() };
+    floor
+        .components
+        .insert(ActorComponent::Collider { collider });
+    p.actors.push(floor);
+    p
+}
+
+#[test]
+fn keeps_custom_input_sound_and_physics() {
+    let mut p = tuned();
+    p.settings.quality.resolution_scale = 0.5;
+    let out = web_copy(&p, None).unwrap();
+    let native: Value = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert_eq!(out["settings"]["input"], native["settings"]["input"]);
+    assert_eq!(out["settings"]["sound"]["music_volume"], 0.4);
+    assert_eq!(out["settings"]["quality"]["resolution_scale"], 1.0);
+    assert_eq!(out["physics"], native["physics"]);
+    let floor = out["actors"].as_array().unwrap().last().unwrap();
+    let collider = floor["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "Collider")
+        .unwrap();
+    assert_eq!(collider["collider"]["material"]["id"], "slick");
+    // The starter keeps no library at all.
+    assert!(
+        web_copy(&Project::starter("Plain", Mode::ThreeD), None)
+            .unwrap()
+            .get("physics")
+            .is_none()
+    );
+}
+
+#[test]
+fn names_settings_and_physics_loom_cannot_use() {
+    use blockloom_core::input::{InputAction, InputBinding};
+    let mut twice = tuned();
+    twice
+        .settings
+        .input
+        .actions
+        .push(InputAction::new("dash", vec![InputBinding::key("e")]));
+    assert!(web_copy(&twice, None).unwrap_err().contains("input action"));
+    let mut odd = tuned();
+    odd.settings
+        .input
+        .actions
+        .push(InputAction::new("Odd", vec![InputBinding::key("unknown")]));
+    assert!(web_copy(&odd, None).unwrap_err().contains("input action"));
+    let mut loud = tuned();
+    loud.settings.sound.master_volume = 3.;
+    assert!(web_copy(&loud, None).unwrap_err().contains("sound"));
+    let mut themed = tuned();
+    themed.settings.style = "assets/ui/main.blockstyle".into();
+    assert!(
+        web_copy(&themed, None)
+            .unwrap_err()
+            .contains("settings.style")
+    );
+    let mut sticky = tuned();
+    if let blockloom_core::physics::material::MaterialBody::Three { material } =
+        &mut sticky.physics.materials.materials[0].body
+    {
+        material.bounciness = 4.;
+    }
+    assert!(
+        web_copy(&sticky, None)
+            .unwrap_err()
+            .contains("physics material")
+    );
+    // A 2D material cannot cover a collider in a 3D world.
+    let mut flat = tuned();
+    flat.physics.materials.materials[0].body =
+        blockloom_core::physics::material::MaterialBody::Two {
+            material: Default::default(),
+        };
+    assert!(
+        web_copy(&flat, None)
+            .unwrap_err()
+            .contains("Missing physics material")
+    );
 }
