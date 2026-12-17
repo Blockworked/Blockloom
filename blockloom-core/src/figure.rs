@@ -211,13 +211,21 @@ pub fn clip_lengths() -> Vec<(&'static str, f32)> {
 
 /// Appends little-endian floats or shorts to the binary chunk, 4-aligned,
 /// answering the buffer view's index.
-struct Bin {
-    bytes: Vec<u8>,
-    views: Vec<Value>,
-    accessors: Vec<Value>,
+pub(crate) struct Bin {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) views: Vec<Value>,
+    pub(crate) accessors: Vec<Value>,
 }
 
 impl Bin {
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            views: Vec::new(),
+            accessors: Vec::new(),
+        }
+    }
+
     fn view(&mut self, data: &[u8], target: Option<u32>) -> usize {
         while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
@@ -235,7 +243,13 @@ impl Bin {
         self.views.len() - 1
     }
 
-    fn floats(&mut self, values: &[f32], kind: &str, target: Option<u32>, bounds: bool) -> usize {
+    pub(crate) fn floats(
+        &mut self,
+        values: &[f32],
+        kind: &str,
+        target: Option<u32>,
+        bounds: bool,
+    ) -> usize {
         let width = match kind {
             "SCALAR" => 1,
             "VEC3" => 3,
@@ -265,7 +279,7 @@ impl Bin {
         self.accessors.len() - 1
     }
 
-    fn shorts(&mut self, values: &[u16], kind: &str, target: Option<u32>) -> usize {
+    pub(crate) fn shorts(&mut self, values: &[u16], kind: &str, target: Option<u32>) -> usize {
         let width = if kind == "VEC4" { 4 } else { 1 };
         let data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
         let view = self.view(&data, target);
@@ -379,11 +393,7 @@ fn push_box(bone: usize, origin: [f32; 3], min: [f32; 3], max: [f32; 3], mesh: &
 
 /// The figure as `.glb` bytes.
 pub fn glb() -> Vec<u8> {
-    let mut bin = Bin {
-        bytes: Vec::new(),
-        views: Vec::new(),
-        accessors: Vec::new(),
-    };
+    let mut bin = Bin::new();
     let rest = rest_positions();
     let mut mesh = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (i, bone) in BONES.iter().enumerate() {
@@ -451,10 +461,6 @@ pub fn glb() -> Vec<u8> {
         }
         animations.push(json!({"name": clip.name, "samplers": samplers, "channels": channels}));
     }
-    while !bin.bytes.len().is_multiple_of(4) {
-        bin.bytes.push(0);
-    }
-
     let document = json!({
         "asset": {"version": "2.0", "generator": "Blockloom figure"},
         "scene": 0,
@@ -483,11 +489,19 @@ pub fn glb() -> Vec<u8> {
             "skeleton": 1,
         }],
         "animations": animations,
-        "accessors": bin.accessors,
-        "bufferViews": bin.views,
-        "buffers": [{"byteLength": bin.bytes.len()}],
     });
-    let mut text = serde_json::to_vec(&document).expect("the figure's JSON writes");
+    pack(document, bin)
+}
+
+/// A glTF document and its binary chunk as `.glb` bytes.
+pub(crate) fn pack(mut document: Value, mut bin: Bin) -> Vec<u8> {
+    while !bin.bytes.len().is_multiple_of(4) {
+        bin.bytes.push(0);
+    }
+    document["accessors"] = json!(bin.accessors);
+    document["bufferViews"] = json!(bin.views);
+    document["buffers"] = json!([{"byteLength": bin.bytes.len()}]);
+    let mut text = serde_json::to_vec(&document).expect("the model's JSON writes");
     while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
