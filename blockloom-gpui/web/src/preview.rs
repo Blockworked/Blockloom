@@ -38,6 +38,8 @@ mod physics;
 mod ragdoll;
 #[path = "saves.rs"]
 mod saves;
+#[path = "scripts.rs"]
+mod scripts;
 #[path = "skeleton.rs"]
 mod skeleton;
 #[path = "surface.rs"]
@@ -169,6 +171,9 @@ pub struct Preview {
     connected: [bool; 7],
     /// The linked plugins the project uses, and what they made since the page last looked.
     hosted: hosted::Hosted,
+    scripts: scripts::Scripts,
+    /// The game's packed files by served path, for plugins and scripts.
+    files: std::collections::BTreeMap<String, Vec<u8>>,
     /// The fixed colliders of solid plugin meshes, by plugin and mesh name.
     solids: std::collections::BTreeMap<(String, String), rapier3d::prelude::ColliderHandle>,
     time: f64,
@@ -253,13 +258,17 @@ impl Preview {
             touch_started: false,
             connected: [false; 7],
             hosted: Default::default(),
+            scripts: Default::default(),
+            files: Default::default(),
             solids: Default::default(),
             time: 0.,
             wall: 0.,
             remainder: 0.,
             speed: 1.,
         };
-        hosted::set_files(hosted::files(&preview.project));
+        preview.files = hosted::files(&preview.project);
+        preview.scripts = scripts::Scripts::open(&preview.project, &preview.files);
+        hosted::set_files(preview.files.clone());
         preview.hosted = hosted::Hosted::open(&preview.project, &mut preview.vm);
         Ok(preview)
     }
@@ -278,6 +287,7 @@ impl Preview {
     /// Run log lines since the last call, as a JSON list of strings.
     #[wasm_bindgen(js_name = takeLog)]
     pub fn take_log(&mut self) -> Option<String> {
+        self.hosted.log.append(&mut self.scripts.log);
         if self.hosted.log.is_empty() {
             return None;
         }
@@ -877,8 +887,25 @@ impl Preview {
             world.joints.publish(&self.project.actors);
         }
         let mut effects = Vec::new();
-        // The VM also enforces its own STEP_BUDGET per strand.
-        let run = || self.vm.tick_at(self.time, self.wall, &mut effects);
+        // Scripts hear what the blocks are about to: the events queued for
+        // this tick.
+        let heard = self.vm.pending_events().to_vec();
+        let names: HashMap<String, String> = if self.scripts.is_empty() {
+            HashMap::new()
+        } else {
+            self.project
+                .actors
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect()
+        };
+        let (vm, scripts) = (&mut self.vm, &mut self.scripts);
+        // The VM also enforces its own STEP_BUDGET per strand. Scripts run
+        // in the same physics scope, so their ray and shape queries work.
+        let run = || {
+            vm.tick_at(self.time, self.wall, &mut effects);
+            scripts.step(&names, vm, &heard, dt as f32, &mut effects);
+        };
         if let Some(world) = self.physics.as_mut() {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
         } else if let Some(world) = &mut self.flat {
@@ -961,6 +988,7 @@ impl Preview {
         blockloom_core::physics::controller::reset();
         blockloom_core::physics::motor::reset();
         self.hosted.scene_changed(&self.project, &mut self.vm);
+        self.scripts = scripts::Scripts::open(&self.project, &self.files);
         self.vm.fire(Event::SceneStarted);
     }
 

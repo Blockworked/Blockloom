@@ -1,6 +1,7 @@
 //! A disposable Loom document with bounded, embedded assets.
 mod models;
 mod plugins;
+mod scripts;
 mod sounds;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blockloom_core::{
@@ -209,6 +210,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "Hazard"
                                 | "Animation"
                                 | "Parent"
+                                | "Script"
                         )
                 })
                 .collect();
@@ -583,7 +585,8 @@ fn convert_actor(
     let mut model = false;
     for part in parts.iter_mut() {
         let kind = part["component"].as_str().unwrap_or_default().to_owned();
-        if !seen.insert(kind.clone()) && !matches!(kind.as_str(), "Collider" | "Plugin") {
+        if !seen.insert(kind.clone()) && !matches!(kind.as_str(), "Collider" | "Plugin" | "Script")
+        {
             return Err(format!("Duplicate {kind}: keep one per actor"));
         }
         match kind.as_str() {
@@ -652,6 +655,7 @@ fn convert_actor(
             | "Plugin"
                 if three => {}
             "Render" | "Animation" | "Conveyor" | "Parent" => {}
+            "Script" => scripts::embed(part, root, images)?,
             "Body" => {
                 let p = &part["physics"];
                 if p["body"] == "None"

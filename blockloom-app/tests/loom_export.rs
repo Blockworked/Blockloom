@@ -198,6 +198,10 @@ fn loom_worker_and_preview() {
         web_copy(&runner(), None).unwrap(),
         web_copy(&digger(), None).unwrap(),
     ];
+    let mut cases = cases.to_vec();
+    if builds_web_scripts() {
+        cases.push(web_copy(&scripter(dir.path()), Some(dir.path())).unwrap());
+    }
     child
         .stdin
         .take()
@@ -1212,6 +1216,105 @@ fn packs_the_files_a_voxel_world_reads() {
 
     // Without the project folder the files can't be read.
     assert!(web_copy(&p, None).unwrap_err().contains("Save the project"));
+}
+
+/// Whether this machine can build scripts for the web, as Loom export needs.
+fn builds_web_scripts() -> bool {
+    use blockloom_core::script::{WEB_TARGET, target_installed, toolchain_version};
+    toolchain_version().is_ok() && target_installed(WEB_TARGET).is_ok()
+}
+
+/// A script steps its actor along x every tick and answers the blocks'
+/// "ping" broadcast with "pong", which a block then says.
+fn scripter(root: &Path) -> Project {
+    let path = "assets/scripts/bot.rs";
+    fs::create_dir_all(root.join("assets/scripts")).unwrap();
+    fs::write(
+        root.join(path),
+        r#"use blockloom::*;
+
+fn tick(me: &Actor, _dt: f32) {
+    me.change_position(Axis::X, 1.0);
+}
+
+fn event(me: &Actor, event: &Event) {
+    if let Event::Message(message) = event
+        && message == "ping"
+    {
+        me.broadcast("pong");
+    }
+}
+
+blockloom::export!(tick = tick, event = event);
+"#,
+    )
+    .unwrap();
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Scripted".into();
+    actor
+        .components
+        .insert(ActorComponent::Script { path: path.into() });
+    actor.strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Broadcast {
+                    name: "ping".into(),
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenMessage {
+                    name: "pong".into(),
+                }),
+                Instruction::new(InstructionKind::Say {
+                    text: Slot::text("pong"),
+                }),
+            ],
+        ),
+    ]);
+    p
+}
+
+#[test]
+fn packs_each_script_as_its_web_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = scripter(dir.path());
+    // Without the project folder there is nothing to build from.
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("Save the project before exporting its scripts")
+    );
+    if !builds_web_scripts() {
+        return;
+    }
+    let copy = web_copy(&p, Some(dir.path())).unwrap();
+    let script = copy["actors"][0]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "Script")
+        .unwrap();
+    let id = script["path"].as_str().unwrap();
+    assert!(id.starts_with("asset-") && id.len() == 38, "{id}");
+    let library = &copy["plugin_resources"][0]["payload"];
+    assert_eq!(library[id]["name"], "bot.rs");
+    assert!(unhex(&library[id]["data"]).starts_with(b"\0asm"));
+
+    // A script that doesn't build names itself.
+    fs::write(dir.path().join("assets/scripts/bot.rs"), "fn broken(").unwrap();
+    let error = web_copy(&p, Some(dir.path())).unwrap_err();
+    assert!(
+        error.contains("Script assets/scripts/bot.rs didn't build for Loom"),
+        "{error}"
+    );
 }
 
 /// Keeps a volume setting. S saves 7 to the default slot, K saves 3 to

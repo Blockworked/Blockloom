@@ -20,6 +20,8 @@ blockloom-core = { path = "../blockloom-core" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 blockloom-plugin-host = { path = "../blockloom-plugin-host" }
+# Loads each exported script the way Loom will, so a bad build fails the export.
+blockloom-script-host = { path = "../blockloom-script-host" }
 blockstitch-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -141,10 +141,35 @@ fn asset_id(s: &str) -> bool {
         .is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The files a game carries for its plugins: Library items whose id is an
-/// asset id, their bytes in hex chunks. A module reads each one at
-/// `assets/<id>`, the path its records and block sets were rewritten to.
+thread_local! {
+    /// Files the page handed over before starting the player, by Library id.
+    static GIVEN: std::cell::RefCell<BTreeMap<String, Vec<u8>>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Hands the player one packed file's bytes before a `Preview` starts. The
+/// page keeps a game's files beside its scene data, so they reach the player
+/// this way rather than inside the project text; the next `Preview` takes
+/// them, and only the ones its Library lists.
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = addFile)]
+pub fn add_file(id: &str, bytes: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
+    GIVEN.with(|given| {
+        let mut given = given.borrow_mut();
+        if !asset_id(id) || bytes.len() > 16 << 20 || (given.len() >= 32 && !given.contains_key(id))
+        {
+            return Err("Invalid game file: export the game again".into());
+        }
+        given.insert(id.to_string(), bytes.to_vec());
+        Ok(())
+    })
+}
+
+/// The files a game carries for its plugins and scripts: Library items whose
+/// id is an asset id, their bytes in hex chunks or handed over with
+/// [`add_file`]. A module reads each one at `assets/<id>`, the path its
+/// records and block sets were rewritten to.
 pub(crate) fn files(project: &Project) -> BTreeMap<String, Vec<u8>> {
+    let mut given = GIVEN.with(|given| std::mem::take(&mut *given.borrow_mut()));
     let mut files = BTreeMap::new();
     let Some(items) = project
         .plugin_resources
@@ -155,6 +180,10 @@ pub(crate) fn files(project: &Project) -> BTreeMap<String, Vec<u8>> {
         return files;
     };
     for (id, item) in items.iter().filter(|(id, _)| asset_id(id)) {
+        if let Some(bytes) = given.remove(id.as_str()) {
+            files.insert(format!("assets/{id}"), bytes);
+            continue;
+        }
         let Some(chunks) = item["data"].as_array() else {
             continue;
         };

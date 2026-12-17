@@ -113,6 +113,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       TitleDirector and both RoyalUI actors. Verify scripts and emitters
       together on Arena's Player, Grunt, Mage, Brute, Boss, FartBomb,
       Chili and EnemyGlob.
+      Export builds each script for the web, checks it loads and packs it
+      as a Library file; the browser player runs it in the shared script
+      host's sandbox with start, events, tick, frame and ui, and the page
+      hands the packed files to the player (plugin files too). Scripts
+      can't make or delete actors in Loom yet, and their screens wait on
+      the UI core. Still to do: check those actors.
 
 ### Screens, pause and preferences
 

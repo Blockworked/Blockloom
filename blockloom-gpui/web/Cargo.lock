@@ -840,6 +840,8 @@ dependencies = [
  "tracing",
  "ureq",
  "uuid",
+ "wasm-encoder",
+ "wasmparser 0.260.0",
  "wesl",
  "wgsl-parse",
  "windows-sys 0.61.2",
@@ -899,12 +901,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-protocol"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "blockloom-plugin-api",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "blockloom-schema-derive"
 version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "blockloom-script-host"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "blockloom-plugin-api",
+ "blockloom-protocol",
+ "serde_json",
+ "wasmi",
 ]
 
 [[package]]
@@ -925,6 +949,8 @@ dependencies = [
  "blockloom-example-palette",
  "blockloom-plugin-api",
  "blockloom-plugin-host",
+ "blockloom-protocol",
+ "blockloom-script-host",
  "blockloom-voxel",
  "blockstitch-core",
  "blockstitch-gpui",
@@ -2790,6 +2816,8 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3172,6 +3200,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -3399,6 +3429,12 @@ name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+
+[[package]]
+name = "leb128fmt"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "lebe"
@@ -6613,6 +6649,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-encoder"
+version = "0.260.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1e9692da9ef627c5ee12b45378f68ac2689ce306f88078f5cf849b7c3444ed8"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.260.0",
+]
+
+[[package]]
 name = "wasmi"
 version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6622,7 +6668,7 @@ dependencies = [
  "wasmi_collections",
  "wasmi_core",
  "wasmi_ir",
- "wasmparser",
+ "wasmparser 0.228.0",
 ]
 
 [[package]]
@@ -6660,6 +6706,19 @@ checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
 dependencies = [
  "bitflags 2.13.2",
  "indexmap",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.260.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c94519d78304dc4a4bb5925eda6ff153bf06167467cff9233dc9593bae28fdd"
+dependencies = [
+ "bitflags 2.13.2",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "semver",
+ "serde",
 ]
 
 [[package]]

@@ -137,7 +137,7 @@ pub(super) fn records(
 impl Images {
     /// Packs a file a plugin reads, or `bytes` standing in for it, as a
     /// Library item. Returns its id; the player serves it at `assets/<id>`.
-    fn embed_file(
+    pub(super) fn embed_file(
         &mut self,
         path: &str,
         bytes: Option<Vec<u8>>,
@@ -154,7 +154,7 @@ impl Images {
             .count()
             >= 32
         {
-            return Err("Use up to 32 plugin files".into());
+            return Err("Use up to 32 plugin and script files".into());
         }
         let bytes = match bytes {
             Some(bytes) => bytes,
@@ -166,10 +166,11 @@ impl Images {
         };
         if bytes.len() > 16 * super::MIB {
             return Err(format!(
-                "Large plugin file {path}: reduce it to 16 MiB for Loom"
+                "Large file {}: reduce it to 16 MiB for Loom",
+                path.trim_start_matches("script:")
             ));
         }
-        let file = path.rsplit('/').next().unwrap_or_default();
+        let file = path.rsplit(['/', ':']).next().unwrap_or_default();
         let name: String = file.chars().take(64).collect();
         if bytes.is_empty() {
             return Err(format!(

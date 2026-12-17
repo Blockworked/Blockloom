@@ -21,6 +21,8 @@ blockloom-voxel = { path = "../../plugins/voxel", features = ["embedded"] }
 blockloom-core = { path = "../../blockloom-core" }
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
 blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
+blockloom-protocol = { path = "../../blockloom-protocol" }
+blockloom-script-host = { path = "../../blockloom-script-host" }
 anyhow = "1"
 image = { version = "0.25", default-features = false }
 rapier2d = "=0.36.1"

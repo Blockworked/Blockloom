@@ -4,10 +4,10 @@ import { gunzipSync } from "node:zlib";
 
 const loom = new URL("../../../blockworked.com/apps/loom/", import.meta.url);
 const { validateProject } = await import(new URL("src/validate.js", loom));
-const { measure, withinBudget, parts, joinMedia } = await import(new URL("public/media.js", loom));
+const { measure, withinBudget, parts, joinMedia, assetFiles } = await import(new URL("public/media.js", loom));
 const { decodeImage } = await import(new URL("public/image-codec.js", loom));
 globalThis.document = { getElementById: () => null };
-const { default: init, Preview } = await import(new URL("public/blockloom_web.js", loom));
+const { default: init, Preview, addFile } = await import(new URL("public/blockloom_web.js", loom));
 await init({ module_or_path: gunzipSync(readFileSync(new URL("public/blockloom_web.bin", loom))) });
 for (const project of JSON.parse(readFileSync(0, "utf8"))) {
   validateProject(project);
@@ -79,6 +79,26 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       vm.setGamepad("null");
       assert.equal(say(), "3 false 0");
       assert.throws(() => vm.setMouseButtons("{}"));
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
+  if (project.actors.some((a) => a.name === "Scripted")) {
+    // The actor's script runs in the player's sandbox: it moves the actor
+    // every tick and answers the blocks' broadcast with one of its own. The
+    // page hands the packed files over beside the project, as the player does.
+    for (const [id, bytes] of assetFiles(project)) addFile(id, bytes);
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const at = project.actors.findIndex((a) => a.name === "Scripted");
+      const x = (actor) => actor.components.find((c) => c.component === "Place").placement.position[0];
+      const start = x(project.actors[at]);
+      let me;
+      for (let i = 0; i < 10; i++) me = JSON.parse(vm.step(1 / 60, "[]"))[at];
+      const log = vm.takeLog();
+      assert.equal(me.say, "pong", "the script heard ping and broadcast pong: " + log);
+      assert.ok(x(me) >= start + 9 && x(me) <= start + 10, "the script moved the actor: " + x(me) + " " + log);
     } finally {
       vm.free();
     }

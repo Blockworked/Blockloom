@@ -2826,6 +2826,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-host",
  "blockloom-protocol",
+ "blockloom-script-host",
  "blockstitch-core",
  "dirs 7.0.0",
  "flate2",
