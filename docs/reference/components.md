@@ -291,6 +291,7 @@ A 2D world starts it with its own defaults.
 | `motor.jump_buffer` | number from 0 (s) | `0.10000000149011612` |  |
 | `motor.crouch_height` | number from 0 | `1.0` | The controller's height while crouching (0 = cannot crouch). |
 | `motor.external_drag` | number from 0 | `20.0` | **Knockback drag** How fast knockback and impulses fade, units a second squared. |
+| `motor.mantle_height` | number from 0 | `0.0` | 3D only. The highest ledge above its feet it climbs onto from the air while pressing toward it (0 = never). |
 
 ## PlayerCamera
 
@@ -713,6 +714,8 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
 | `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
+| `animation.ik.hands` | list of text | `[]` | The hands that hold a bow, the bow hand first and the drawing hand second. Each arm is the hand and its two parents (forearm, upper arm). Empty leaves the arms to the animation. |
+| `animation.ik.spine` | list of text | `[]` | The spine bones, hips up, that turn the chest side-on to aim. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |

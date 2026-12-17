@@ -95,6 +95,26 @@ const CATCH_UP: u32 = 8;
 /// ankle) to put `c` on `target`, keeping the knee bending the way it does:
 /// the upper bone's rotation, then the lower's after it.
 pub fn two_bone(a: Vec3, b: Vec3, c: Vec3, target: Vec3) -> (Quat, Quat) {
+    let upper = b - a;
+    let dir = (target - a).normalize_or_zero();
+    bend_toward(a, b, c, target, upper - dir * dir.dot(upper))
+}
+
+/// [`two_bone`] with the middle joint pointed along `pole` (a direction,
+/// not a point), as an archer's elbows are.
+pub fn two_bone_toward(a: Vec3, b: Vec3, c: Vec3, target: Vec3, pole: Vec3) -> (Quat, Quat) {
+    let dir = (target - a).normalize_or_zero();
+    let bend = pole - dir * dir.dot(pole);
+    let bend = if bend.length_squared() < 1e-8 {
+        let upper = b - a;
+        upper - dir * dir.dot(upper)
+    } else {
+        bend
+    };
+    bend_toward(a, b, c, target, bend)
+}
+
+fn bend_toward(a: Vec3, b: Vec3, c: Vec3, target: Vec3, bend: Vec3) -> (Quat, Quat) {
     let (upper, lower) = (b - a, c - b);
     let (l1, l2) = (upper.length(), lower.length());
     let to = target - a;
@@ -107,7 +127,6 @@ pub fn two_bone(a: Vec3, b: Vec3, c: Vec3, target: Vec3) -> (Quat, Quat) {
         .clamp((l1 - l2).abs() + 1e-4, (l1 + l2) * 0.9999);
     let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
     let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-    let bend = upper - dir * dir.dot(upper);
     let side = bend
         .try_normalize()
         .unwrap_or_else(|| dir.any_orthonormal_vector());
@@ -139,7 +158,7 @@ fn to_plant(v: Vec3) -> plant::Vec3 {
 
 /// `entity`'s world transform from the local ones up its parents, so a
 /// pose just animated counts before transforms propagate.
-fn global(
+pub(crate) fn global(
     entity: Entity,
     transforms: &Query<&mut Transform>,
     parents: &Query<&ChildOf>,
@@ -157,7 +176,7 @@ fn global(
     out
 }
 
-fn parent_of(
+pub(crate) fn parent_of(
     entity: Entity,
     transforms: &Query<&mut Transform>,
     parents: &Query<&ChildOf>,
@@ -169,7 +188,7 @@ fn parent_of(
 }
 
 /// Turns `entity` by the world rotation `delta`.
-fn turn(
+pub(crate) fn turn(
     entity: Entity,
     delta: Quat,
     transforms: &mut Query<&mut Transform>,
@@ -182,7 +201,7 @@ fn turn(
 }
 
 /// Sets `entity`'s world rotation.
-fn face(
+pub(crate) fn face(
     entity: Entity,
     world: Quat,
     transforms: &mut Query<&mut Transform>,
@@ -195,7 +214,7 @@ fn face(
 }
 
 /// Moves `entity` by the world offset `delta`.
-fn shift(
+pub(crate) fn shift(
     entity: Entity,
     delta: Vec3,
     transforms: &mut Query<&mut Transform>,

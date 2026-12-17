@@ -1072,6 +1072,14 @@ pub struct ModelIk {
     /// where it touched down until it lifts, riding whatever it stands on.
     #[serde(default)]
     pub plant: crate::foot_plant::PlantMode,
+    /// The hands that hold a bow, the bow hand first and the drawing hand
+    /// second. Each arm is the hand and its two parents (forearm, upper
+    /// arm). Empty leaves the arms to the animation.
+    #[serde(default)]
+    pub hands: Vec<String>,
+    /// The spine bones, hips up, that turn the chest side-on to aim.
+    #[serde(default)]
+    pub spine: Vec<String>,
 }
 
 fn default_foot_reach() -> f32 {
@@ -1090,6 +1098,12 @@ impl ModelIk {
         });
         self.hips = self.hips.trim().to_string();
         self.head = self.head.trim().to_string();
+        for bones in [&mut self.hands, &mut self.spine] {
+            bones.retain_mut(|bone| {
+                *bone = bone.trim().to_string();
+                !bone.is_empty()
+            });
+        }
         let clean = |v: f32, default: f32, max: f32| {
             if v.is_finite() {
                 v.clamp(0.0, max)

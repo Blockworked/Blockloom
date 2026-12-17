@@ -9,6 +9,10 @@ pub const GLB: &[u8] = include_bytes!("../../res/models/human.glb");
 pub const FEET: [&str; 2] = ["LeftFoot", "RightFoot"];
 pub const HIPS: &str = "Hips";
 pub const HEAD: &str = "Head";
+/// The bow hand (left) first, then the drawing hand.
+pub const HANDS: [&str; 2] = ["LeftHand", "RightHand"];
+/// The spine, hips up.
+pub const SPINE: [&str; 3] = ["Spine", "Spine1", "Spine2"];
 pub const RAGDOLL: [&str; 11] = [
     "Hips",
     "Spine1",
