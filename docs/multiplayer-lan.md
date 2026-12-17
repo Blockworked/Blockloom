@@ -181,8 +181,9 @@ A guest that joins late catches up from the snapshot's roster
 (`server::catch_up`): clones the host made earlier are cloned from their
 template, and authored actors the host already deleted go. A roster older than
 effects already taken, or from another scene, is skipped. Not yet: actors made
-by `create actor` before the guest joined aren't rebuilt, and there is no
-prediction, so a guest feels the round trip.
+by `create actor` before the guest joined aren't rebuilt. A guest predicts
+its own player (below); everyone else still moves when the host's snapshot
+comes.
 
 ## Hosting and joining from a game (schema 5)
 
@@ -255,6 +256,36 @@ Solo play pays two frames for its server thread; a guest pays the round trip
 plus host and client ticks, and sees a new pose once an acknowledgement comes
 back, so movement steps at a few redraws a second. The quick test
 `a_direct_world_moves_on_the_frame_of_the_press` holds the direct row.
+
+### Guest prediction (study 092)
+
+A guest moves its own player itself. Each snapshot carries, per seat, the last
+guest tick the host applied and the seat's motor state after it
+(`SeatState.motor`, `MotorState::encode`, at most 4 KB). The guest keeps the
+input it sent (`predict::Prediction`, 120 ticks), runs its seat's first
+player motor with it every fixed tick, and when a snapshot comes puts the
+player where the host has it, restores that motor state and replays the newer
+ticks. A difference between the replay and where the player was drawn fades
+over about a tenth of a second; one past 200 units shows at once. The host
+runs a seat's motor once per guest tick it receives and not at all while the
+next is missing, so the two run the same ticks and agree exactly unless the
+level differs (a moving platform's carry, another player's push, a block
+changed by a script). Only the motor is predicted: the player's turn, scale
+and visibility, its hits and motor events, and every other actor still come
+from the host. A host that sends no motor for the seat (none, or too big)
+turns prediction off.
+
+With prediction, measured the same way on 2026-12-17:
+
+| Way of playing | Frames to move (median, range) | Redraws a second |
+|---|---|---|
+| Guest, 0 ms | 1 (1 to 1) | 59 |
+| Guest, 50 ms | 1 (1 to 1) | 60 |
+| Guest, 100 ms | 1 (1 to 1) | 59 |
+| Guest, 100 ms, 1% loss | 1 (1 to 1) | 59 |
+
+`a_guest_moves_its_own_player_at_once_and_ends_where_the_host_has_it` holds
+the 50 ms row and checks that a guest's player stops where the host has it.
 
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest

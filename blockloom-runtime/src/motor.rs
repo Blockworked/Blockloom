@@ -15,7 +15,7 @@ use blockloom_core::physics::PhysicsPlan;
 use blockloom_core::physics::motor::{self, MotorOwner, MoveSpace};
 use blockloom_core::scene::Mode;
 use blockloom_core::vm::Event;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Registers every motor of a plan and forgets the last world's.
 pub fn register_plan(plan: &PhysicsPlan) {
@@ -39,6 +39,46 @@ fn action_name(base: &str, player: u8) -> String {
     }
 }
 
+/// One guest tick of a LAN seat's motor input.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SeatStep {
+    pub stick: [f32; 2],
+    pub jump_held: bool,
+    pub sprint: bool,
+    pub crouch: bool,
+    /// The guest's camera yaw that tick, for a camera-relative motor.
+    pub yaw: Option<f32>,
+}
+
+impl SeatStep {
+    /// Reads a tick's input from its actions by base name (`Move`, `Jump`,
+    /// `Sprint`, `Crouch`), as `find` answers held and stick for a name.
+    pub fn read(find: impl Fn(&str) -> Option<(bool, [f32; 2])>, yaw: Option<f32>) -> Self {
+        Self {
+            stick: find("Move").map_or([0.0; 2], |(_, v)| v),
+            jump_held: find("Jump").is_some_and(|(held, _)| held),
+            sprint: find("Sprint").is_some_and(|(held, _)| held),
+            crouch: find("Crouch").is_some_and(|(held, _)| held),
+            yaw,
+        }
+    }
+
+    /// The motor's move direction for this stick.
+    pub fn direction(&self, mode: Mode) -> [f32; 3] {
+        match mode {
+            // Up on the stick is away from the camera (-Z).
+            Mode::ThreeD => [self.stick[0], 0.0, -self.stick[1]],
+            Mode::TwoD => [self.stick[0], self.stick[1], 0.0],
+        }
+    }
+}
+
+/// The guest ticks each seated LAN guest sent for this host tick. A seat's
+/// motor runs once for each, and not at all while the next hasn't come, so
+/// the host runs exactly the ticks the guest predicted its player through.
+#[derive(Resource, Default)]
+pub struct SeatSteps(pub BTreeMap<u8, Vec<SeatStep>>);
+
 /// A world whose frames latch player 1's motors (`latch_player_input`), so
 /// the fixed step leaves that player's presses to it.
 #[derive(Resource)]
@@ -52,6 +92,7 @@ pub fn latch_tick_input(
     // Core keeps motors and the snapshot in thread-local state: stay on the main thread.
     _main: NonSend<Engine>,
     framed: Option<Res<FrameLatch>>,
+    seats: Option<Res<SeatSteps>>,
     layers: Option<Res<crate::physics_install::PhysicsLayers>>,
     mut held: Local<HashMap<String, bool>>,
 ) {
@@ -63,6 +104,13 @@ pub fn latch_tick_input(
             continue;
         };
         if spec.owner != MotorOwner::Player || (spec.player == 0 && framed.is_some()) {
+            continue;
+        }
+        // A seated guest's ticks are run one by one in `drive_motors`.
+        if seats
+            .as_ref()
+            .is_some_and(|s| s.0.contains_key(&spec.player))
+        {
             continue;
         }
         let (stick, jump_held, sprint, crouch) = blockloom_core::sense::read(|sense| {
@@ -184,6 +232,9 @@ pub fn drive_motors(
     mut carried: Local<Carried>,
     mut safe: Local<Invulnerable>,
     mut sample_clock: Local<u64>,
+    seats: Option<Res<SeatSteps>>,
+    layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    mut seat_jump: Local<HashMap<String, bool>>,
 ) {
     if !engine.running || engine.paused {
         return;
@@ -204,6 +255,9 @@ pub fn drive_motors(
     });
     let dt = time.timestep().as_secs_f32();
     let tick = engine.contact_ticks;
+    let mode = layers
+        .and_then(|layers| layers.mode)
+        .unwrap_or(Mode::ThreeD);
     for actor in actors {
         let Some(spec) = motor::spec_of(&actor) else {
             continue;
@@ -235,7 +289,47 @@ pub fn drive_motors(
             sample_tick,
             dt,
         );
-        let driven = access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample));
+        let steps = seats
+            .as_ref()
+            .filter(|_| spec.owner == MotorOwner::Player && spec.player > 0)
+            .and_then(|seats| seats.0.get(&spec.player));
+        let driven = match steps {
+            None => access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample)),
+            Some(steps) => {
+                let mut last = None;
+                let mut carry = info.carry;
+                let mut sample = info.sample;
+                for step in steps {
+                    let was = seat_jump
+                        .insert(actor.clone(), step.jump_held)
+                        .unwrap_or(false);
+                    motor::submit_input(
+                        &actor,
+                        step.direction(mode),
+                        step.jump_held && !was,
+                        step.jump_held,
+                        step.sprint,
+                        step.crouch,
+                    );
+                    let yaw = match spec.space {
+                        MoveSpace::Camera => {
+                            step.yaw.or(seat_yaw).or(camera_yaw).unwrap_or(own_yaw)
+                        }
+                        _ => yaw,
+                    };
+                    last = Some(
+                        access.scope(tick, || motor::drive(&actor, yaw, carry, sample.take())),
+                    );
+                    // The platform moved once this host tick.
+                    carry = [0.0; 3];
+                }
+                // No guest tick came: the guest's player waits for it.
+                let Some(last) = last else {
+                    continue;
+                };
+                last
+            }
+        };
         let after_support = motor::support_of(&actor);
         if after_support != before_support {
             remember_support(

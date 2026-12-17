@@ -85,6 +85,18 @@ pub struct ServerTick {
     /// A transition this tick started, by its block spelling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<String>,
+    /// How far a LAN host had got with this world's own input, for the
+    /// prediction of its player. Its own server never sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<SeatAck>,
+}
+
+/// The newest of this world's input ticks a host applied, and the motor
+/// state its seat's player was left with.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SeatAck {
+    pub input_tick: u64,
+    pub motor: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -122,7 +134,10 @@ pub trait ServerLink: Send {
     fn send(&mut self, input: ClientInput);
     /// This world's input for one of its fixed ticks, for a host that
     /// applies a guest's input tick by tick. Its own server takes `send`.
-    fn sample_tick(&mut self, _sensors: &Sensors, _view: &SeatView) {}
+    /// Answers the tick it sent, for this world to predict with.
+    fn sample_tick(&mut self, _sensors: &Sensors, _view: &SeatView) -> Option<u64> {
+        None
+    }
     /// What the editor told this world. A remote host ignores it.
     fn editor(&mut self, message: EditorMessage);
     fn is_running(&self) -> bool;
@@ -503,6 +518,7 @@ fn send_tick(
         roster: None,
         scene,
         transition,
+        seat: None,
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -516,8 +532,10 @@ fn send_tick(
 pub struct Following {
     server: std::sync::Mutex<Box<dyn ServerLink>>,
     /// The newest tick's poses, applied after this world's own step.
-    poses: Vec<ActorPose>,
+    pub(crate) poses: Vec<ActorPose>,
     pub last_tick: u64,
+    /// This world's own player, moved ahead of a LAN host.
+    pub(crate) prediction: crate::predict::Prediction,
 }
 
 impl Following {
@@ -540,6 +558,7 @@ impl Following {
             server: std::sync::Mutex::new(server),
             poses: Vec::new(),
             last_tick: 0,
+            prediction: Default::default(),
         }
     }
 }
@@ -617,7 +636,36 @@ pub fn register_client(app: &mut App) {
                 .before(SimStep::PluginInput)
                 .run_if(resource_exists::<Following>),
         )
-        .add_systems(Last, send_input.run_if(resource_exists::<Following>));
+        .add_systems(Last, send_input.run_if(resource_exists::<Following>))
+        .add_systems(
+            FixedUpdate,
+            (
+                crate::predict::rewind,
+                crate::predict::drive,
+                crate::predict::apply,
+            )
+                .chain()
+                .in_set(SimStep::Common)
+                .run_if(resource_exists::<Following>),
+        )
+        .add_systems(
+            FixedUpdate,
+            (
+                crate::predict::refresh::two.run_if(crate::is_2d),
+                crate::predict::refresh::three.run_if(crate::is_3d),
+            )
+                .after(bevy_rapier2d::prelude::PhysicsSet::StepSimulation)
+                .after(bevy_rapier3d::prelude::PhysicsSet::StepSimulation)
+                .before(bevy_rapier2d::prelude::PhysicsSet::Writeback)
+                .before(bevy_rapier3d::prelude::PhysicsSet::Writeback)
+                .run_if(resource_exists::<Following>),
+        )
+        .add_systems(
+            Update,
+            crate::predict::show_offset
+                .after(crate::world::interpolate_poses)
+                .run_if(resource_exists::<Following>),
+        );
 }
 
 /// Where this world's camera, and the body it turns, look.
@@ -640,7 +688,7 @@ fn seat_view(
 
 /// Hands the link this fixed tick's input.
 fn sample_tick(
-    following: Res<Following>,
+    mut following: ResMut<Following>,
     engine: NonSend<Engine>,
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
@@ -649,8 +697,13 @@ fn sample_tick(
         return;
     }
     let view = seat_view(&cameras, &facing);
+    let following = &mut *following;
     let mut link = following.server.lock().expect("server link");
-    blockloom_core::sense::read(|sensors| link.sample_tick(sensors, &view));
+    blockloom_core::sense::read(|sensors| {
+        if let Some(tick) = link.sample_tick(sensors, &view) {
+            following.prediction.record(tick, sensors, view.yaw);
+        }
+    });
 }
 
 /// `join LAN game`, once the blocks' world has made its target an invite.
@@ -820,6 +873,9 @@ fn take_ticks(
         if !tick.poses.is_empty() {
             following.poses = tick.poses;
         }
+        if let Some(seat) = tick.seat {
+            following.prediction.acknowledge(seat);
+        }
         if let Some(roster) = tick.roster {
             catch_up(&engine, &roster, &mut effects.0);
         }
@@ -881,6 +937,7 @@ fn pose_from_server(
     if !engine.running {
         return;
     }
+    let own = following.prediction.predicted();
     for pose in &following.poses {
         let Some(entity) = engine.entities.get(&pose.id) else {
             continue;
@@ -888,9 +945,16 @@ fn pose_from_server(
         let Ok((mut transform, physics, mut visible)) = actors.get_mut(*entity) else {
             continue;
         };
-        *transform = pose.transform;
+        // This world moves its own player: the host only turns and sizes it.
+        let mut pose_transform = pose.transform;
+        if own == Some(pose.id.as_str()) {
+            pose_transform.translation = transform.translation;
+        }
+        if *transform != pose_transform {
+            *transform = pose_transform;
+        }
         if let Some(mut physics) = physics {
-            physics.0 = pose.transform;
+            physics.0 = pose_transform;
         }
         let want = if pose.visible {
             Visibility::Inherited

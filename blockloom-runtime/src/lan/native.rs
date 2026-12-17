@@ -126,6 +126,23 @@ fn remote_action(
     }
 }
 
+/// The motor state of the player seat `seat` drives, for the guest there to
+/// predict from: its first player-owned motor by id, or nothing.
+fn seat_motor(seat: u8) -> Vec<u8> {
+    use blockloom_core::physics::motor;
+    let mut actors = motor::actors();
+    actors.sort();
+    actors
+        .into_iter()
+        .find(|actor| {
+            motor::spec_of(actor)
+                .is_some_and(|spec| spec.owner == motor::MotorOwner::Player && spec.player == seat)
+        })
+        .and_then(|actor| motor::save_state(&actor))
+        .filter(|bytes| bytes.len() <= blockloom_net::game::MAX_SEAT_MOTOR)
+        .unwrap_or_default()
+}
+
 /// What a host and its guests must agree on: the engine and the document.
 pub fn content_hash(project: &blockloom_core::project::Project) -> [u8; 32] {
     let mut content =
@@ -218,6 +235,7 @@ pub fn register(app: &mut App) {
             .after(crate::dim3::track_contacts),
     );
     app.add_systems(Update, poll.after(crate::world::pump_editor));
+    app.init_resource::<crate::motor::SeatSteps>();
     app.add_systems(
         FixedUpdate,
         apply_seat_input
@@ -247,7 +265,12 @@ pub fn register(app: &mut App) {
 
 /// Seated guests' actions as their players' copies, with edges, once a
 /// tick on the server, so blocks and motors read them like a local pad.
-fn apply_seat_input(mut e: NonSendMut<Engine>, mut views: ResMut<crate::server::SeatViews>) {
+fn apply_seat_input(
+    mut e: NonSendMut<Engine>,
+    mut views: ResMut<crate::server::SeatViews>,
+    mut motor_steps: ResMut<crate::motor::SeatSteps>,
+) {
+    motor_steps.0.clear();
     if !e.running || e.lan.host.is_none() {
         if !e.lan.seat_held.is_empty() {
             e.lan.seat_held.clear();
@@ -260,11 +283,24 @@ fn apply_seat_input(mut e: NonSendMut<Engine>, mut views: ResMut<crate::server::
     let mut stepped = BTreeMap::new();
     if let Some(host) = &mut e.lan.host {
         for (_, seat) in host.seats() {
-            let mut samples: Vec<_> = host
-                .step_input(seat)
-                .into_iter()
-                .map(|s| s.actions)
-                .collect();
+            let taken = host.step_input(seat);
+            // The seat's motor runs each guest tick that came, as the guest did.
+            motor_steps.0.insert(
+                seat,
+                taken
+                    .iter()
+                    .map(|s| {
+                        let find = |base: &str| {
+                            s.actions
+                                .iter()
+                                .find(|(name, _)| name.eq_ignore_ascii_case(base))
+                                .map(|(_, a)| (a.held, a.vector))
+                        };
+                        crate::motor::SeatStep::read(find, s.view.yaw)
+                    })
+                    .collect(),
+            );
+            let mut samples: Vec<_> = taken.into_iter().map(|s| s.actions).collect();
             if samples.is_empty() {
                 samples.extend(host.input(seat).cloned());
             }
@@ -515,7 +551,7 @@ fn capture(
                     .map(|(_, seat)| {
                         let state = blockloom_net::game::SeatState {
                             input_tick: host.input_tick(seat),
-                            motor: Vec::new(),
+                            motor: seat_motor(seat),
                         };
                         (seat, state)
                     })

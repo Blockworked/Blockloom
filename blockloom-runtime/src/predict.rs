@@ -1,0 +1,302 @@
+//! A LAN guest's own player, moved on the tick its key goes down rather than
+//! a round trip later (research study 092).
+//!
+//! Only the guest's own [`MotorOwner::Player`] motor is predicted: the motor's
+//! plan and settle are pure, so the guest runs the same motor through its own
+//! copy of the level with the input it sends. Every snapshot says which of
+//! those ticks the host had applied and where they left the motor; the guest
+//! puts its player back there, replays the ticks the host hasn't seen, and
+//! draws what moved as an offset that fades. Everyone else, and every other
+//! part of the guest's player (its turn, its scale, whether it shows), still
+//! comes from the host.
+
+use crate::controller::{ControllerAccess, ControllerEntities};
+use crate::engine::{Engine, PhysicsPose};
+use crate::motor::SeatStep;
+use crate::server::{Following, SeatAck};
+use bevy::prelude::*;
+use blockloom_core::physics::controller as core_controller;
+use blockloom_core::physics::motor::{self, MotorOwner, MoveSpace};
+use blockloom_core::scene::Mode;
+use blockloom_core::sense::Sensors;
+use std::collections::VecDeque;
+
+/// Ticks of input kept for replay: what a LAN host keeps of a guest's.
+const KEPT: usize = 120;
+/// A correction this far (world units) is a teleport: shown at once.
+const SNAP: f32 = 200.0;
+/// How fast a correction's drawn offset fades, a second.
+const FADE: f32 = 12.0;
+
+/// One fixed tick of this guest's input, as the host's motor will read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Step {
+    tick: u64,
+    input: SeatStep,
+    jump_pressed: bool,
+}
+
+/// What a guest predicts of its own player, kept with its link.
+#[derive(Debug, Default)]
+pub struct Prediction {
+    steps: VecDeque<Step>,
+    jump_held: bool,
+    /// The newest snapshot's word on this guest, not yet rewound to.
+    ack: Option<SeatAck>,
+    /// The actor predicted this tick.
+    actor: Option<String>,
+    /// Where the player was drawn before this tick's rewind.
+    rewound_from: Option<Vec3>,
+    /// What the last corrections moved the player by, shown fading.
+    offset: Vec3,
+    /// A snapshot the host sent with no motor for this seat.
+    unpredictable: bool,
+}
+
+impl Prediction {
+    /// Keeps tick `tick` of this world's input, which its link just sent.
+    pub fn record(&mut self, tick: u64, sensors: &Sensors, yaw: Option<f32>) {
+        let find = |base: &str| {
+            sensors
+                .actions
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(base))
+                .map(|(_, a)| a)
+        };
+        let input = SeatStep::read(|base| find(base).map(|a| (a.held, a.vector)), yaw);
+        // The host's motor sees a press as an edge of `held` from tick to tick.
+        let step = Step {
+            tick,
+            input,
+            jump_pressed: input.jump_held && !self.jump_held,
+        };
+        self.jump_held = input.jump_held;
+        if self.steps.back().is_some_and(|s| s.tick + 1 != tick) {
+            self.steps.clear();
+        }
+        self.steps.push_back(step);
+        while self.steps.len() > KEPT {
+            self.steps.pop_front();
+        }
+    }
+
+    /// What the newest snapshot says the host applied of this guest's input.
+    pub fn acknowledge(&mut self, ack: SeatAck) {
+        self.unpredictable = ack.motor.is_empty();
+        self.ack = Some(ack);
+    }
+
+    /// The actor this world moves itself, whose place the host's poses
+    /// leave alone.
+    pub fn predicted(&self) -> Option<&str> {
+        self.actor.as_deref()
+    }
+}
+
+/// The motor seat `seat` drives on this world, if it has one.
+fn own_motor(seat: u8) -> Option<String> {
+    let mut actors = motor::actors();
+    actors.sort();
+    actors.into_iter().find(|actor| {
+        motor::spec_of(actor)
+            .is_some_and(|spec| spec.owner == MotorOwner::Player && spec.player == seat)
+    })
+}
+
+/// Picks this tick's predicted actor and, when a snapshot came, puts it back
+/// where the host left it, with the host's motor state, and forgets the input
+/// the host has used.
+pub fn rewind(
+    engine: NonSend<Engine>,
+    mut following: ResMut<Following>,
+    mut posed: Query<(&mut Transform, &mut PhysicsPose)>,
+) {
+    let seat = following.seat();
+    let following = &mut *following;
+    let poses = &following.poses;
+    let p = &mut following.prediction;
+    p.rewound_from = None;
+    let actor = (engine.running && !engine.paused && seat > 0 && !p.unpredictable)
+        .then(|| own_motor(seat))
+        .flatten()
+        .filter(|_| !p.steps.is_empty());
+    p.actor = actor.clone();
+    let ack = p.ack.take();
+    if let (Some(actor), Some(ack)) = (actor, ack) {
+        let entity = engine.entities.get(&actor).copied();
+        let server = poses.iter().find(|pose| pose.id == actor);
+        if let (Some(entity), Some(server)) = (entity, server)
+            && let Ok((mut transform, mut physics)) = posed.get_mut(entity)
+        {
+            match motor::restore_state(&actor, &ack.motor) {
+                Ok(()) => {
+                    p.rewound_from = Some(transform.translation);
+                    transform.translation = server.transform.translation;
+                    physics.0.translation = server.transform.translation;
+                    p.steps.retain(|s| s.tick > ack.input_tick);
+                }
+                Err(why) => {
+                    warn!("can't predict {actor}: {why}");
+                    p.unpredictable = true;
+                    p.actor = None;
+                }
+            }
+        }
+    }
+}
+
+/// Runs the predicted motor: every unacknowledged tick again after a rewind,
+/// else just this one.
+pub fn drive(
+    mut following: ResMut<Following>,
+    engine: NonSend<Engine>,
+    access: ControllerAccess,
+    layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    transforms: Query<&Transform>,
+) {
+    let p = &mut following.prediction;
+    let Some(actor) = p.actor.clone() else {
+        return;
+    };
+    let (Some(spec), Some(&entity)) = (motor::spec_of(&actor), engine.entities.get(&actor)) else {
+        return;
+    };
+    let Ok(transform) = transforms.get(entity) else {
+        return;
+    };
+    let mode = layers
+        .as_ref()
+        .and_then(|layers| layers.mode)
+        .unwrap_or(Mode::ThreeD);
+    let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
+    let run = |step: &Step| {
+        let input = &step.input;
+        motor::submit_input(
+            &actor,
+            input.direction(mode),
+            step.jump_pressed,
+            input.jump_held,
+            input.sprint,
+            input.crouch,
+        );
+        let yaw = match spec.space {
+            MoveSpace::World => 0.0,
+            MoveSpace::Actor => own_yaw,
+            MoveSpace::Camera => input.yaw.unwrap_or(own_yaw),
+        };
+        // Platforms the player stands on are the host's: no carry here.
+        let _ = access.scope(step.tick, || motor::drive(&actor, yaw, [0.0; 3], None));
+    };
+    let Some((newest, earlier)) = p.steps.make_contiguous().split_last() else {
+        return;
+    };
+    if let Some(before) = p.rewound_from {
+        for step in earlier {
+            run(step);
+        }
+        // Where the replay puts last tick's player, against where it was drawn.
+        let replayed = transform.translation + Vec3::from(core_controller::pending_of(&actor));
+        let error = before - replayed;
+        p.offset = if (p.offset + error).length() < SNAP {
+            p.offset + error
+        } else {
+            Vec3::ZERO
+        };
+    }
+    run(newest);
+    // The host announces what the motor met and did.
+    let _ = motor::take_events();
+    let _ = core_controller::take_hits();
+    let _ = core_controller::take_moved();
+}
+
+/// Moves the predicted player by what its motor did this tick.
+pub fn apply(
+    // Core keeps controllers in thread-local state: stay on the main thread.
+    _engine: NonSend<Engine>,
+    following: Res<Following>,
+    entities: Option<Res<ControllerEntities>>,
+    mut transforms: Query<(&mut Transform, &mut GlobalTransform)>,
+) {
+    let pending = core_controller::take_pending();
+    let (Some(actor), Some(entities)) = (following.prediction.predicted(), entities) else {
+        return;
+    };
+    for (who, delta) in pending {
+        if who != actor {
+            continue;
+        }
+        let Some(&entity) = entities.actors.get(&who) else {
+            continue;
+        };
+        if let Ok((mut transform, mut global)) = transforms.get_mut(entity) {
+            transform.translation += Vec3::from(delta);
+            *global = GlobalTransform::from(*transform);
+        }
+    }
+}
+
+/// Draws the predicted player where the last corrections left it, the
+/// offset fading so a misprediction glides rather than jumps.
+pub fn show_offset(
+    mut following: ResMut<Following>,
+    engine: NonSend<Engine>,
+    time: Res<Time>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let p = &mut following.prediction;
+    if p.offset == Vec3::ZERO {
+        return;
+    }
+    p.offset *= (-FADE * time.delta_secs()).exp();
+    if p.offset.length() < 1e-3 {
+        p.offset = Vec3::ZERO;
+    }
+    let Some(entity) = p.predicted().and_then(|a| engine.entities.get(a)) else {
+        return;
+    };
+    if let Ok(mut transform) = transforms.get_mut(*entity) {
+        transform.translation += p.offset;
+    }
+}
+
+/// Rapier only refreshes what queries see when it steps, which a guest's
+/// physics never does: refresh it after each tick, so the predicted player
+/// sweeps through the level as it stands.
+pub mod refresh {
+    use super::*;
+
+    macro_rules! refresh {
+        ($name:ident, $rapier:ident) => {
+            pub fn $name(
+                following: Res<Following>,
+                mut contexts: Query<(
+                    &mut $rapier::plugin::context::RapierContextSimulation,
+                    &mut $rapier::plugin::context::RapierContextColliders,
+                    &mut $rapier::plugin::context::RapierRigidBodySet,
+                )>,
+            ) {
+                if following.prediction.predicted().is_none() {
+                    return;
+                }
+                for (mut simulation, mut colliders, mut bodies) in &mut contexts {
+                    let simulation = &mut *simulation;
+                    let distance = simulation.integration_parameters.prediction_distance();
+                    simulation.collision_pipeline.step(
+                        distance,
+                        &mut simulation.islands,
+                        &mut simulation.broad_phase,
+                        &mut simulation.narrow_phase,
+                        &mut bodies.bodies,
+                        &mut colliders.colliders,
+                        &(),
+                        &(),
+                    );
+                }
+            }
+        };
+    }
+
+    refresh!(two, bevy_rapier2d);
+    refresh!(three, bevy_rapier3d);
+}

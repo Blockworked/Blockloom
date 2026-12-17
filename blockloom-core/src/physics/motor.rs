@@ -1322,6 +1322,186 @@ pub fn drive(
     Ok(outcome)
 }
 
+/// The layout [`MotorState::encode`] writes, first byte of every encoding.
+const STATE_FORMAT: u8 = 2;
+/// The longest support id an encoding carries.
+const MAX_SUPPORT: usize = 512;
+
+impl MotorState {
+    /// The state as bytes, for a server to hand a client that predicts this
+    /// motor. The warning and last tick's events stay behind: they are for
+    /// reporters, and a replay makes its own.
+    pub fn encode(&self, standing_height: Option<f32>, out: &mut Vec<u8>) {
+        let mut flags = 0u16;
+        for (bit, on) in [
+            self.grounded,
+            self.jumping,
+            self.crouching,
+            self.landed,
+            self.support.is_some(),
+            self.steep.is_some(),
+            self.wall.is_some(),
+            self.face.is_some(),
+            standing_height.is_some(),
+            self.support_tick.is_some(),
+            self.support_continuous,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if on {
+                flags |= 1 << bit;
+            }
+        }
+        out.push(STATE_FORMAT);
+        out.extend(flags.to_le_bytes());
+        let mut floats = |values: &[f32]| {
+            for v in values {
+                out.extend(v.to_le_bytes());
+            }
+        };
+        floats(&self.velocity);
+        floats(&self.carrier);
+        floats(&[self.vertical]);
+        floats(&self.external);
+        floats(&[self.coyote, self.buffer]);
+        floats(&[self.speed, self.desired_speed, self.slope]);
+        floats(&self.ground_normal);
+        floats(&[self.fall_speed]);
+        for v in [self.steep, self.wall].into_iter().flatten() {
+            floats(&v);
+        }
+        floats(
+            &self
+                .face
+                .into_iter()
+                .chain(standing_height)
+                .collect::<Vec<_>>(),
+        );
+        out.extend(self.jumps_used.to_le_bytes());
+        out.extend(self.support_episode.to_le_bytes());
+        if let Some(tick) = self.support_tick {
+            out.extend(tick.to_le_bytes());
+        }
+        if let Some(support) = &self.support {
+            let id = &support.as_bytes()[..support.len().min(MAX_SUPPORT)];
+            out.extend((id.len() as u16).to_le_bytes());
+            out.extend(id);
+        }
+    }
+
+    /// Reads [`MotorState::encode`]'s bytes back, with the standing height,
+    /// refusing anything short, long, unknown or not finite.
+    pub fn decode(bytes: &[u8]) -> Result<(Self, Option<f32>), String> {
+        let mut r = bytes;
+        let mut take = |n: usize| -> Result<&[u8], String> {
+            if r.len() < n {
+                return Err("a motor state ends early".to_string());
+            }
+            let (head, rest) = r.split_at(n);
+            r = rest;
+            Ok(head)
+        };
+        if take(1)?[0] != STATE_FORMAT {
+            return Err("a motor state in a layout this build can't read".to_string());
+        }
+        let flags = u16::from_le_bytes(take(2)?.try_into().expect("two bytes"));
+        if flags >> 11 != 0 {
+            return Err("a motor state with unknown flags".to_string());
+        }
+        let on = |bit: u16| flags & (1 << bit) != 0;
+        let mut float = || -> Result<f32, String> {
+            let v = f32::from_le_bytes(take(4)?.try_into().expect("four bytes"));
+            if v.is_finite() {
+                Ok(v)
+            } else {
+                Err("a motor state with a number that isn't finite".to_string())
+            }
+        };
+        let mut s = MotorState {
+            grounded: on(0),
+            jumping: on(1),
+            crouching: on(2),
+            landed: on(3),
+            ..MotorState::default()
+        };
+        s.velocity = [float()?, float()?, float()?];
+        s.carrier = [float()?, float()?, float()?];
+        s.vertical = float()?;
+        s.external = [float()?, float()?, float()?];
+        s.coyote = float()?;
+        s.buffer = float()?;
+        s.speed = float()?;
+        s.desired_speed = float()?;
+        s.slope = float()?;
+        s.ground_normal = [float()?, float()?, float()?];
+        s.fall_speed = float()?;
+        if on(5) {
+            s.steep = Some([float()?, float()?, float()?]);
+        }
+        if on(6) {
+            s.wall = Some([float()?, float()?, float()?]);
+        }
+        if on(7) {
+            s.face = Some(float()?);
+        }
+        let standing = if on(8) { Some(float()?) } else { None };
+        s.jumps_used = u32::from_le_bytes(take(4)?.try_into().expect("four bytes"));
+        s.support_episode = u64::from_le_bytes(take(8)?.try_into().expect("eight bytes"));
+        if on(9) {
+            s.support_tick = Some(u64::from_le_bytes(
+                take(8)?.try_into().expect("eight bytes"),
+            ));
+        }
+        s.support_continuous = on(10);
+        if on(4) {
+            let n = u16::from_le_bytes(take(2)?.try_into().expect("two bytes")) as usize;
+            if n > MAX_SUPPORT {
+                return Err("a motor state with an overlong support".to_string());
+            }
+            let id = std::str::from_utf8(take(n)?)
+                .map_err(|_| "a motor state with a support that isn't text".to_string())?;
+            s.support = Some(id.to_string());
+        }
+        if !r.is_empty() {
+            return Err("a motor state runs past its end".to_string());
+        }
+        Ok((s, standing))
+    }
+}
+
+/// `actor`'s motor state as [`MotorState::encode`] writes it.
+pub fn save_state(actor: &str) -> Option<Vec<u8>> {
+    REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        let t = registry.motors.get(actor)?;
+        let mut out = Vec::new();
+        t.state.encode(t.standing_height, &mut out);
+        Some(out)
+    })
+}
+
+/// Puts `actor`'s motor back as `bytes` say, for a client to replay its
+/// own input from what the server last applied. Drops a latched intent.
+pub fn restore_state(actor: &str, bytes: &[u8]) -> Result<(), String> {
+    let (state, standing) = MotorState::decode(bytes)?;
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return Err("this actor has no CharacterMotor".to_string());
+        };
+        t.state = state;
+        t.standing_height = standing;
+        t.intent = MovementIntent::default();
+        Ok(())
+    })
+}
+
+/// `actor`'s motor state, for a client to compare a replay with.
+pub fn state_of(actor: &str) -> Option<MotorState> {
+    REGISTRY.with(|registry| registry.borrow().motors.get(actor).map(|t| t.state.clone()))
+}
+
 #[cfg(test)]
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
@@ -2272,5 +2452,176 @@ mod tests {
         let plan = m.plan(&s, &jump, &e);
         assert!(plan.events.contains(&MotorEvent::Jump));
         assert_eq!(m.carrier, [0.0; 3]);
+    }
+
+    #[test]
+    fn a_state_round_trips_through_its_bytes() {
+        let full = MotorState {
+            velocity: [1.0, -2.5, 3.0],
+            carrier: [0.5, 0.25, 0.0],
+            support_episode: 12,
+            support_tick: Some(30),
+            support_continuous: true,
+            vertical: -2.5,
+            external: [0.5, 0.0, -0.25],
+            grounded: false,
+            coyote: 0.05,
+            buffer: 0.1,
+            jumps_used: 2,
+            jumping: true,
+            crouching: true,
+            speed: 4.0,
+            desired_speed: 5.0,
+            slope: 12.0,
+            support: Some("Lift".into()),
+            ground_normal: [0.0, 1.0, 0.0],
+            landed: true,
+            fall_speed: 9.0,
+            steep: Some([0.6, 0.8, 0.0]),
+            wall: Some([-1.0, 0.0, 0.0]),
+            face: Some(1.5),
+            warning: None,
+            last_events: Vec::new(),
+        };
+        for (state, standing) in [(full, Some(2.0)), (MotorState::default(), None)] {
+            let mut bytes = Vec::new();
+            state.encode(standing, &mut bytes);
+            assert_eq!(MotorState::decode(&bytes), Ok((state.clone(), standing)));
+            // Every cut and every extra byte is refused.
+            for n in 0..bytes.len() {
+                assert!(MotorState::decode(&bytes[..n]).is_err(), "cut at {n}");
+            }
+            let mut long = bytes.clone();
+            long.push(0);
+            assert!(MotorState::decode(&long).is_err());
+        }
+        let mut bytes = Vec::new();
+        MotorState::default().encode(None, &mut bytes);
+        let mut unknown = bytes.clone();
+        unknown[2] = 0x80;
+        assert!(MotorState::decode(&unknown).is_err(), "an unknown flag");
+        let mut format = bytes.clone();
+        format[0] = 9;
+        assert!(MotorState::decode(&format).is_err(), "an unknown layout");
+        let mut nan = bytes;
+        nan[3..7].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(
+            MotorState::decode(&nan).is_err(),
+            "a number that isn't finite"
+        );
+        // What reporters read stays behind.
+        let noisy = MotorState {
+            warning: Some("stuck".into()),
+            last_events: vec![MotorEvent::Jump],
+            ..MotorState::default()
+        };
+        let mut bytes = Vec::new();
+        noisy.encode(None, &mut bytes);
+        assert_eq!(
+            MotorState::decode(&bytes),
+            Ok((MotorState::default(), None))
+        );
+    }
+
+    /// Flat ground at zero under a capsule whose base is `at` plus what the
+    /// tick has moved so far.
+    struct Ground {
+        at: std::cell::Cell<[f32; 3]>,
+    }
+
+    impl controller::ControllerService for Ground {
+        fn step(&self, r: &controller::StepRequest) -> Result<controller::StepOutcome, String> {
+            let base = self.at.get();
+            let foot = base[1] + r.pending[1] + r.spec.center[1] - r.spec.height * 0.5;
+            let mut effective = r.displacement;
+            let mut hits = Vec::new();
+            if foot + effective[1] < 0.0 {
+                effective[1] = -foot;
+                hits.push(controller::RawHit {
+                    actor: "ground".into(),
+                    body: None,
+                    collider: crate::physics::ids::ColliderId::from("ground"),
+                    point: [0.0; 3],
+                    normal: [0.0, 1.0, 0.0],
+                    applied: effective,
+                });
+            }
+            Ok(controller::StepOutcome {
+                grounded: foot + effective[1] <= 1e-4,
+                effective,
+                hits,
+                ..controller::StepOutcome::default()
+            })
+        }
+
+        fn gravity(&self) -> [f32; 3] {
+            [0.0, -10.0, 0.0]
+        }
+
+        fn timestep(&self) -> f32 {
+            0.1
+        }
+
+        fn mode(&self) -> Mode {
+            Mode::ThreeD
+        }
+    }
+
+    #[test]
+    fn a_restored_state_replays_the_same_ticks_the_same_way() {
+        controller::reset();
+        reset();
+        let mut body = controller::CharacterControllerSpec::default();
+        body.center = [0.0, 1.0, 0.0];
+        controller::register("hero", body);
+        let mut s = spec();
+        s.jump_height = 1.0;
+        register("hero", s);
+        let ground = Ground {
+            at: std::cell::Cell::new([0.0, 3.0, 0.0]),
+        };
+        // Falls, lands, runs, jumps and turns back: 40 ticks of a guest's input.
+        let intent = |tick: u32| {
+            let x = if tick < 25 { 1.0 } else { -1.0 };
+            (x, tick == 15 || tick == 16, (15..20).contains(&tick))
+        };
+        let tick = |n: u32| {
+            let (x, press, hold) = intent(n);
+            submit_input("hero", [x, 0.0, 0.0], press, hold, false, false);
+            controller::with_service(&ground, u64::from(n), || drive("hero", 0.0, [0.0; 3], None))
+                .unwrap();
+            for (_, moved) in controller::take_pending() {
+                let at = ground.at.get();
+                ground
+                    .at
+                    .set([at[0] + moved[0], at[1] + moved[1], at[2] + moved[2]]);
+            }
+            (ground.at.get(), state_of("hero").unwrap())
+        };
+        let mut saved = None;
+        let mut first = Vec::new();
+        for n in 0..40 {
+            first.push(tick(n));
+            if n == 12 {
+                saved = Some((ground.at.get(), save_state("hero").unwrap()));
+            }
+        }
+        let (at, bytes) = saved.unwrap();
+        // Something else happened in between: a stray jump press, a push.
+        submit_input("hero", [0.0; 3], true, true, false, false);
+        run_op("hero", "push", [3.0, 0.0, 0.0]).unwrap();
+        restore_state("hero", &bytes).unwrap();
+        ground.at.set(at);
+        for n in 13..40 {
+            let (at, mut state) = tick(n);
+            let (want_at, mut want) = first[n as usize].clone();
+            state.last_events.clear();
+            want.last_events.clear();
+            assert_eq!((at, state), (want_at, want), "tick {n}");
+        }
+        assert!(first[39].0[0] < first[30].0[0], "it turned back");
+        assert!(first[18].0[1] > 0.5, "it jumped");
+        assert!(restore_state("nobody", &bytes).is_err());
+        assert!(restore_state("hero", &bytes[1..]).is_err());
     }
 }

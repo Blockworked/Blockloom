@@ -658,6 +658,17 @@ pub fn take_pending() -> Vec<(String, [f32; 3])> {
     })
 }
 
+/// How far `actor`'s controller has moved this step so far, without taking it.
+pub fn pending_of(actor: &str) -> [f32; 3] {
+    REGISTRY.with(|registry| {
+        registry
+            .borrow()
+            .controllers
+            .get(actor)
+            .map_or([0.0; 3], |t| t.pending)
+    })
+}
+
 /// Hits recorded since the last call, by the actor that made them.
 pub fn take_hits() -> Vec<(String, ControllerHit)> {
     REGISTRY.with(|registry| std::mem::take(&mut registry.borrow_mut().outbox))
