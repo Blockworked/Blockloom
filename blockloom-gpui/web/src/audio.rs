@@ -2,6 +2,7 @@
 use blockloom_core::{
     project::Project,
     sense::Sensors,
+    soundscape::{ReverbSpec, bus_is_affected},
     sound::{
         MAX_VOICES_PER_SOUND, SoundBus, SoundMixer, distance_gain, gain_to_user,
         max_audible_distance,
@@ -30,6 +31,10 @@ pub(crate) struct Mixer {
     voices: Vec<Voice>,
     serial: u32,
     sent: bool,
+    /// `set reverb to`, for the rest of the scene, as desktop's override.
+    reverb: Option<ReverbSpec>,
+    /// The room Web Audio last heard of.
+    room_sent: Option<ReverbSpec>,
 }
 
 impl Mixer {
@@ -72,6 +77,8 @@ impl Mixer {
             voices: Vec::new(),
             serial: 0,
             sent: false,
+            reverb: None,
+            room_sent: None,
         }
     }
 
@@ -79,6 +86,30 @@ impl Mixer {
         // Thunder rolls on through a scene switch, as desktop's does.
         self.voices.retain(|v| v.name.is_empty());
         self.bus = project.settings.sound;
+        self.reverb = None;
+    }
+
+    /// The room the project and `set reverb to` make, as desktop's base
+    /// acoustics with no zones: a preset replaces the project's reverb.
+    fn room(&self, project: &Project) -> ReverbSpec {
+        self.reverb.unwrap_or(project.world.soundscape.reverb)
+    }
+
+    /// The room's mix, size, decay, damping and wander when it changed
+    /// since Web Audio last heard. Loom builds its own tail from them.
+    pub fn room_change(&mut self, project: &Project) -> Option<Vec<f32>> {
+        let room = self.room(project);
+        if self.room_sent == Some(room) || (self.room_sent.is_none() && room.is_off()) {
+            return None;
+        }
+        self.room_sent = Some(room);
+        Some(vec![
+            room.mix.clamp(0., 1.),
+            room.size.clamp(0., 1.),
+            room.decay.clamp(0.1, 20.),
+            room.damping.clamp(0., 1.),
+            room.excursion.clamp(0., 1.),
+        ])
     }
 
     /// One clap of the built-in thunder: five seconds on the effects bus,
@@ -168,6 +199,12 @@ impl Mixer {
                 }
             }
             SetBusVolume { bus, volume } => self.bus.set_gain(*bus, *volume),
+            // The exporter refuses names that aren't presets.
+            SetReverb { preset } => {
+                if let Some(spec) = ReverbSpec::preset(preset) {
+                    self.reverb = Some(spec);
+                }
+            }
             _ => {}
         }
     }
@@ -178,6 +215,8 @@ impl Mixer {
         }
         self.sent = !self.voices.is_empty();
         let three = project.world.mode.is_3d();
+        let room = self.room(project);
+        let scape = &project.world.soundscape;
         let camera = &project.world.camera;
         use rapier3d::math::Vector;
         let eye = if three {
@@ -208,7 +247,14 @@ impl Mixer {
                     gain *= distance_gain(delta.length(), three);
                     pan = (delta.dot(right) / max_audible_distance(three)).clamp(-1., 1.);
                 }
-                (v.serial, &v.name, gain, v.pitch, v.looping, pan)
+                // Desktop adds the tail over the dry sound at the room's mix
+                // for the buses the project reverb reaches.
+                let wet = if !room.is_off() && bus_is_affected(&scape.reverb_buses, v.bus) {
+                    room.mix.clamp(0., 1.)
+                } else {
+                    0.
+                };
+                (v.serial, &v.name, gain, v.pitch, v.looping, pan, wet)
             })
             .collect();
         serde_json::to_string(&voices).ok()

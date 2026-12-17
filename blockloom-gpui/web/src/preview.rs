@@ -553,6 +553,12 @@ impl Preview {
         self.audio.snapshot(&self.project)
     }
 
+    /// The reverb room's mix, size, decay, damping and wander, when it
+    /// changed. Each voice's last field says how much of it to send.
+    pub fn room(&mut self) -> Option<Vec<f32>> {
+        self.audio.room_change(&self.project)
+    }
+
     /// Relative drag and scroll input. Movement uses the same yaw as the renderer.
     pub fn orbit(&mut self, dx: f32, dy: f32, scroll: f32) {
         if ![dx, dy, scroll].iter().all(|x| x.is_finite()) {

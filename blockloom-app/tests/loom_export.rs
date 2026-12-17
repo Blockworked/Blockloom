@@ -2629,7 +2629,66 @@ fn chirper(root: &Path) -> Project {
         )
         .into(),
     );
+    // The same tone on the music bus, then a cave's reverb a moment in. A
+    // playmode test never runs outside the test runner.
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::PlaySound {
+                    sound: Slot::text(path),
+                    volume: Slot::number(100.),
+                    pitch: Slot::number(1.),
+                    loop_: true,
+                    bus: SoundBus::Music,
+                }),
+                Instruction::new(InstructionKind::MuffleUnderwater {
+                    bus: SoundBus::Music,
+                    enabled: true,
+                }),
+                Instruction::new(InstructionKind::Wait {
+                    duration: Slot::number(0.1),
+                }),
+                Instruction::new(InstructionKind::SetReverb {
+                    preset: "Cave".into(),
+                }),
+            ],
+        )
+        .into(),
+    );
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenTestRuns {
+                    name: "smoke".into(),
+                }),
+                Instruction::new(InstructionKind::Say {
+                    text: Slot::text("test ran"),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
+}
+
+#[test]
+fn refuses_unknown_reverb_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = chirper(dir.path());
+    for strand in &mut p.actors[0].strands {
+        for i in std::sync::Arc::make_mut(strand).instructions.iter_mut() {
+            if let InstructionKind::SetReverb { preset } = &mut i.kind {
+                *preset = "Moon base".into();
+            }
+        }
+    }
+    let err = web_copy(&p, Some(dir.path())).unwrap_err();
+    assert!(err.contains("no reverb preset called \"Moon base\""), "{err}");
 }
 
 #[test]

@@ -487,7 +487,7 @@ impl Acoustics {
 }
 
 /// The saved soundscape rules.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Schema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Soundscape {
     #[serde(default)]
     pub weather: Vec<WeatherLoop>,
@@ -506,6 +506,22 @@ pub struct Soundscape {
     pub reverb_buses: Vec<SoundBus>,
     #[serde(default)]
     pub occlusion: Occlusion,
+}
+
+// By hand so a new world's reverb reaches the effects bus, as a document
+// without the field does.
+impl Default for Soundscape {
+    fn default() -> Self {
+        Self {
+            weather: Vec::new(),
+            ducking: Vec::new(),
+            underwater: UnderwaterMuffle::default(),
+            reverb: ReverbSpec::default(),
+            reverb_impulse: String::new(),
+            reverb_buses: default_buses(),
+            occlusion: Occlusion::default(),
+        }
+    }
 }
 
 impl Soundscape {

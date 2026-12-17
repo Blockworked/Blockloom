@@ -711,8 +711,22 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     try {
       vm.step(1 / 60, "[]");
       assert.equal(JSON.parse(vm.step(1 / 60, "[]"))[0].say, "50");
-      const [[, name, gain, pitch, loop]] = JSON.parse(vm.audio());
-      assert.deepEqual([name, pitch, loop], ["chirp", 1, true]);
+      const [[, name, gain, pitch, loop, , wet], music] = JSON.parse(vm.audio());
+      assert.deepEqual([name, pitch, loop, wet], ["chirp", 1, true, 0]);
+      assert.deepEqual([music[1], music[6]], ["chirp", 0]);
+      // No reverb yet, so Loom hears of no room.
+      assert.equal(vm.room(), undefined);
+      // A cave a moment in: the effects bus sends half to the tail, the
+      // music bus none, and the room arrives once.
+      for (let i = 0; i < 10; i++) vm.step(1 / 60, "[]");
+      const voices = JSON.parse(vm.audio());
+      assert.deepEqual(voices.map((v) => [v[1], v[6]]), [["chirp", 0.5], ["chirp", 0]]);
+      const room = vm.room();
+      assert.ok(room instanceof Float32Array && room.length === 5, String(room));
+      assert.deepEqual([...room].map((n) => Math.round(n * 100) / 100), [0.5, 0.8, 3.5, 0.3, 0.35]);
+      assert.equal(vm.room(), undefined);
+      // The test strand never runs outside the test runner.
+      assert.notEqual(JSON.parse(vm.step(1 / 60, "[]"))[0].say, "test ran");
       // The render settings reach the page and last across scenes.
       const environment = vm.environment();
       assert.deepEqual(JSON.parse(environment)[5], ["Low", 0.5, 30]);
