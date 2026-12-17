@@ -119,6 +119,8 @@ const RAYS_PER_PASS: u32 = 32_768;
 pub struct DynamicBounce {
     probes: HashMap<String, Live>,
     shapes: HashMap<AssetId<Mesh>, Option<Arc<Vec<[solver::Vec3; 3]>>>>,
+    /// A texture's mean linear color, `None` for one it can't read.
+    means: HashMap<AssetId<Image>, Option<Vec3>>,
 }
 
 struct Live {
@@ -164,23 +166,69 @@ struct Job {
 }
 
 /// The surface a mesh shows the probes, or `None` for one they shouldn't
-/// see: see-through, unlit, or an effect.
-fn standard_surface(material: &StandardMaterial, tint: Vec4) -> Option<Surface> {
+/// see: see-through, unlit, or an effect. The base color and emissive
+/// textures count by their mean color (`texture_mean`).
+fn standard_surface(
+    material: &StandardMaterial,
+    tint: Vec4,
+    mut texture: impl FnMut(Option<&Handle<Image>>, Option<f32>) -> Vec3,
+) -> Option<Surface> {
     if material.unlit || !matches!(material.alpha_mode, AlphaMode::Opaque | AlphaMode::Mask(_)) {
         return None;
     }
+    let cutoff = match material.alpha_mode {
+        AlphaMode::Mask(cutoff) => Some(cutoff),
+        _ => None,
+    };
     let base = material.base_color.to_linear().to_vec4() * tint;
+    let base = base.truncate() * texture(material.base_color_texture.as_ref(), cutoff);
     let glow = material.emissive;
+    let glow = Vec3::new(glow.red, glow.green, glow.blue)
+        * texture(material.emissive_texture.as_ref(), None);
     Some(Surface {
-        albedo: [base.x, base.y, base.z].map(|c| c.clamp(0.0, 1.0)),
-        emission: [glow.red, glow.green, glow.blue].map(|c| c.max(0.0)),
+        albedo: base.to_array().map(|c| c.clamp(0.0, 1.0)),
+        emission: glow.to_array().map(|c| c.max(0.0)),
+    })
+}
+
+/// Texels a side at most that `texture_mean` reads.
+const MEAN_SAMPLES: u32 = 32;
+
+/// An image's mean linear color over its top level, read on an even grid of
+/// up to `MEAN_SAMPLES` texels a side. With a `cutoff` (alpha masking) the
+/// texels the mask cuts away don't count. `None` for a format Bevy can't
+/// read back, such as a block-compressed one, or an image with no data.
+fn texture_mean(image: &Image, cutoff: Option<f32>) -> Option<Vec3> {
+    let width = image.texture_descriptor.size.width.max(1);
+    let height = image.texture_descriptor.size.height.max(1);
+    let (across, down) = (width.min(MEAN_SAMPLES), height.min(MEAN_SAMPLES));
+    let mut sum = Vec3::ZERO;
+    let mut weight = 0.0;
+    for j in 0..down {
+        for i in 0..across {
+            let x = (i * 2 + 1) * width / (across * 2);
+            let y = (j * 2 + 1) * height / (down * 2);
+            let color = image.get_color_at(x, y).ok()?.to_linear();
+            if cutoff.is_some_and(|cutoff| color.alpha < cutoff) {
+                continue;
+            }
+            sum += Vec3::new(color.red, color.green, color.blue);
+            weight += 1.0;
+        }
+    }
+    // A mask that cuts everything away shows nothing.
+    Some(if weight > 0.0 {
+        sum / weight
+    } else {
+        Vec3::ZERO
     })
 }
 
 /// A terrain's albedo: its layers' tints averaged, since the weights live
 /// on the GPU.
 fn terrain_surface(material: &TerrainMaterial) -> Option<Surface> {
-    let mut surface = standard_surface(&material.base, Vec4::ONE)?;
+    // The layers' textures live in a render-world-only array, so tints only.
+    let mut surface = standard_surface(&material.base, Vec4::ONE, |_, _| Vec3::ONE)?;
     let uniforms = &material.extension.terrain;
     let layers = (uniforms.maps.x as usize).clamp(1, 4);
     let mean = uniforms.colors[..layers]
@@ -284,7 +332,10 @@ pub fn relight(
         Res<Assets<TerrainMaterial>>,
         Res<InstanceTable>,
     ),
-    mut mesh_events: MessageReader<AssetEvent<Mesh>>,
+    (mut mesh_events, mut image_events): (
+        MessageReader<AssetEvent<Mesh>>,
+        MessageReader<AssetEvent<Image>>,
+    ),
     actors: Query<(&ActorId, &GlobalTransform)>,
     sources: Query<
         (
@@ -319,6 +370,13 @@ pub fn relight(
     for event in mesh_events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
             bounce.shapes.remove(id);
+        }
+    }
+    for event in image_events.read() {
+        if let AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id } =
+            event
+        {
+            bounce.means.remove(id);
         }
     }
     let wanted: Vec<(String, ProbeSpec)> = probe_actors(&engine)
@@ -451,21 +509,37 @@ pub fn relight(
             if min.cmpgt(bounds.1).any() || max.cmplt(bounds.0).any() {
                 continue;
             }
+            let means = &mut bounce.means;
+            let images = &*images;
+            // A texture not loaded yet counts as white until it lands, and
+            // its landing changes the scene's key.
+            let texture = |handle: Option<&Handle<Image>>, cutoff: Option<f32>| {
+                let Some(handle) = handle else {
+                    return Vec3::ONE;
+                };
+                let Some(image) = images.get(handle) else {
+                    return Vec3::ONE;
+                };
+                means
+                    .entry(handle.id())
+                    .or_insert_with(|| texture_mean(image, cutoff))
+                    .unwrap_or(Vec3::ONE)
+            };
             let surface = if let Some((material, slot)) = instance {
                 let tint = table.record(slot.0).map(|r| r.tint).unwrap_or(Vec4::ONE);
                 instanced
                     .get(&material.0)
-                    .and_then(|m| standard_surface(&m.base, tint))
+                    .and_then(|m| standard_surface(&m.base, tint, texture))
             } else if let Some(material) = boxy {
                 boxed
                     .get(&material.0)
-                    .and_then(|m| standard_surface(&m.base, Vec4::ONE))
+                    .and_then(|m| standard_surface(&m.base, Vec4::ONE, texture))
             } else if let Some(material) = ground {
                 terrain.get(&material.0).and_then(terrain_surface)
             } else if let Some(material) = plain {
                 standard
                     .get(&material.0)
-                    .and_then(|m| standard_surface(m, Vec4::ONE))
+                    .and_then(|m| standard_surface(m, Vec4::ONE, texture))
             } else {
                 None
             };
@@ -519,6 +593,7 @@ mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use bevy::light::IrradianceVolume;
+    use bevy::render::render_resource::TextureFormat;
     use bevy::tasks::TaskPool;
     use blockloom_core::components::ActorComponent;
     use blockloom_core::probe::BounceQuality;
@@ -559,7 +634,8 @@ mod tests {
             .init_resource::<Assets<TerrainMaterial>>()
             .init_resource::<InstanceTable>()
             .init_resource::<crate::environment::Environment>()
-            .add_message::<AssetEvent<Mesh>>();
+            .add_message::<AssetEvent<Mesh>>()
+            .add_message::<AssetEvent<Image>>();
         crate::light_probes::register(&mut app);
         register(&mut app);
         app.init_resource::<PendingEffects>().add_systems(
@@ -751,5 +827,85 @@ mod tests {
         settle(&mut app, 6);
         let night = atlas_texel(&mut app, 2 + 2 * 4 * 2);
         assert!(night[2] < up[2] * 0.05, "day {up:?}, night {night:?}");
+    }
+
+    fn texture(width: u32, height: u32, texels: &[[u8; 4]], format: TextureFormat) -> Image {
+        Image::new(
+            bevy::render::render_resource::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            bevy::render::render_resource::TextureDimension::D2,
+            texels.iter().flatten().copied().collect(),
+            format,
+            bevy::asset::RenderAssetUsages::default(),
+        )
+    }
+
+    #[test]
+    fn a_texture_counts_by_its_mean_linear_color() {
+        // Half sRGB white, half sRGB mid grey: the mean is in linear light.
+        let half = texture(
+            2,
+            1,
+            &[[255, 255, 255, 255], [188, 188, 188, 255]],
+            TextureFormat::Rgba8UnormSrgb,
+        );
+        let mean = texture_mean(&half, None).unwrap();
+        let grey = Color::srgb_u8(188, 188, 188).to_linear().red;
+        assert!((mean.x - (1.0 + grey) / 2.0).abs() < 1e-3, "{mean}");
+        // A mask leaves out what it cuts away.
+        let leaf = texture(
+            2,
+            1,
+            &[[0, 255, 0, 255], [255, 0, 0, 0]],
+            TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(
+            texture_mean(&leaf, Some(0.5)).unwrap(),
+            Vec3::new(0.0, 1.0, 0.0)
+        );
+        assert_eq!(texture_mean(&leaf, None).unwrap(), Vec3::new(0.5, 0.5, 0.0));
+        // A big texture is read on a grid, not texel by texel.
+        let big = texture(
+            256,
+            256,
+            &vec![[0, 0, 255, 255]; 256 * 256],
+            TextureFormat::Rgba8Unorm,
+        );
+        assert_eq!(texture_mean(&big, None).unwrap(), Vec3::Z);
+        // A block-compressed one can't be read back: base color only.
+        let mut packed = texture(4, 4, &[[0; 4]; 16], TextureFormat::Rgba8Unorm);
+        packed.texture_descriptor.format = TextureFormat::Bc7RgbaUnorm;
+        assert_eq!(texture_mean(&packed, None), None);
+    }
+
+    #[test]
+    fn a_textured_floor_bounces_its_texture_color() {
+        let (mut app, _) = app();
+        // The red floor gets a white base color and a blue texture.
+        let blue = texture(2, 2, &[[0, 0, 230, 255]; 4], TextureFormat::Rgba8UnormSrgb);
+        let blue = app.world_mut().resource_mut::<Assets<Image>>().add(blue);
+        let handle = app
+            .world_mut()
+            .query::<&MeshMaterial3d<StandardMaterial>>()
+            .single(app.world())
+            .unwrap()
+            .0
+            .clone();
+        {
+            let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+            let mut material = materials.get_mut(&handle).unwrap();
+            material.base_color = Color::WHITE;
+            material.base_color_texture = Some(blue);
+        }
+        settle(&mut app, 3);
+        // The -Y slab of brick (0, 0, 0), as in `floor_bounce`.
+        let up_off_floor = atlas_texel(&mut app, 2 * 2 + 2 * 4 * 2);
+        assert!(
+            up_off_floor[2] > 0.0 && up_off_floor[2] > up_off_floor[0] * 3.0,
+            "{up_off_floor:?}"
+        );
     }
 }
