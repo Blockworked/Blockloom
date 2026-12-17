@@ -388,7 +388,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
   checkpoint. `graphgen.rs` is the `graph` preset: a `worldgen_file`
   (`.blockgen`, after Hytale's Worldgen V2, `docs/voxel-worldgen.md`) of
-  biomes picked by `biome_map` ranges and blended over `transition`, each a
+  biomes picked by `biome_map` ranges (or, in version 2, the nearest
+  temperature by moisture rectangle) and blended over `transition`, each a
   terrain density tree (positive is solid; `exports` copied in by `import`),
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per

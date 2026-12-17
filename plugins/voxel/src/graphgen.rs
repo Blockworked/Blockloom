@@ -131,6 +131,7 @@ struct Biome {
     name: String,
     min: f64,
     max: f64,
+    climate: Climate,
     terrain: Id,
     material: usize,
     props: Vec<PropRule>,
@@ -138,6 +139,30 @@ struct Biome {
 
 /// Seed, x, z and height.
 type ColumnKey = (u32, i32, i32, i32);
+
+/// A biome's preferred rectangle on a version 2 climate chart.
+#[derive(Debug, Clone, Copy)]
+struct Climate {
+    temperature: (f64, f64),
+    moisture: (f64, f64),
+    priority: i64,
+}
+
+impl Climate {
+    /// Squared distance to the rectangle's nearest edge, 0 inside it.
+    fn score(&self, t: f64, m: f64) -> f64 {
+        let off = |v: f64, (lo, hi): (f64, f64)| (lo - v).max(v - hi).max(0.0);
+        off(t, self.temperature).powi(2) + off(m, self.moisture).powi(2)
+    }
+}
+
+/// How a column picks its biome.
+enum Selector {
+    /// Version 1: first `min`/`max` range holding `biome_map`, else the default.
+    Ranges { map: Id, default: usize },
+    /// Version 2: nearest climate rectangle, then priority, then name.
+    Chart { temperature: Id, moisture: Id },
+}
 
 struct Column {
     blocks: Vec<Block>,
@@ -151,8 +176,7 @@ pub struct Graph {
     m: Vec<M>,
     p: Vec<P>,
     biomes: Vec<Biome>,
-    default_biome: usize,
-    biome_map: Id,
+    selector: Selector,
     transition: i32,
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     columns: Mutex<BTreeMap<ColumnKey, Arc<Vec<Block>>>>,
@@ -393,15 +417,41 @@ impl Graph {
         }
     }
 
+    /// The biome that owns the column at `x`, `z`.
+    fn pick(&self, x: f64, z: f64) -> usize {
+        let mut cache = Cache::new(self.d.len());
+        match self.selector {
+            Selector::Ranges { map, default } => {
+                let v = self.eval(map, [x, 0.0, z], &mut cache);
+                self.biomes
+                    .iter()
+                    .position(|b| v >= b.min && v < b.max)
+                    .unwrap_or(default)
+            }
+            Selector::Chart {
+                temperature,
+                moisture,
+            } => {
+                let t = self.eval(temperature, [x, 0.0, z], &mut cache);
+                let m = self.eval(moisture, [x, 0.0, z], &mut cache);
+                // Lowest score, then highest priority, then name, so list order never matters.
+                (0..self.biomes.len())
+                    .min_by(|&a, &b| {
+                        let (ba, bb) = (&self.biomes[a], &self.biomes[b]);
+                        ba.climate
+                            .score(t, m)
+                            .total_cmp(&bb.climate.score(t, m))
+                            .then(bb.climate.priority.cmp(&ba.climate.priority))
+                            .then(ba.name.cmp(&bb.name))
+                    })
+                    .unwrap_or(0)
+            }
+        }
+    }
+
     /// The biome weights at a column: the centre's biome plus blending.
     fn biome_weights(&self, x: i32, z: i32) -> (usize, Vec<(usize, f64)>) {
-        let at = |x: f64, z: f64| {
-            let v = self.eval(self.biome_map, [x, 0.0, z], &mut Cache::new(self.d.len()));
-            self.biomes
-                .iter()
-                .position(|b| v >= b.min && v < b.max)
-                .unwrap_or(self.default_biome)
-        };
+        let at = |x: f64, z: f64| self.pick(x, z);
         let (fx, fz) = (f64::from(x), f64::from(z));
         let centre = at(fx, fz);
         if self.transition == 0 || self.biomes.len() < 2 {
@@ -759,9 +809,11 @@ pub fn parse(
 ) -> Result<Graph, String> {
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
-    if doc["version"].as_u64().unwrap_or(1) != 1 {
+    let version = doc["version"].as_u64().unwrap_or(1);
+    if !(1..=2).contains(&version) {
         return Err("this worldgen graph is a newer version".into());
     }
+    let chart = version == 2;
     let mut b = Builder {
         seed: seed as u32 ^ (seed >> 32) as u32,
         constants: BTreeMap::new(),
@@ -780,21 +832,86 @@ pub fn parse(
             b.constants.insert(name.clone(), v);
         }
     }
-    let biome_map = match doc.get("biome_map") {
-        Some(v) if !v.is_null() => b.density(v)?,
-        _ => b.push(D::Constant(0.0))?,
+    let present = |v: &Value, key: &str| v.get(key).is_some_and(|v| !v.is_null());
+    let selector = if chart {
+        for key in ["biome_map", "default_biome"] {
+            if present(&doc, key) {
+                return Err(format!(
+                    "version 2 picks biomes from climate: drop {key} and give each biome temperature and moisture ranges"
+                ));
+            }
+        }
+        let fields = doc
+            .get("climate")
+            .filter(|v| v.is_object())
+            .ok_or("version 2 needs a climate: give it temperature and moisture densities")?;
+        let mut axis = |name: &str| match fields.get(name) {
+            Some(v) if !v.is_null() => b.density(v).map_err(|e| format!("climate {name}: {e}")),
+            _ => Err(format!("climate needs {name}: give it a density")),
+        };
+        let temperature = axis("temperature")?;
+        let moisture = axis("moisture")?;
+        Some((temperature, moisture))
+    } else {
+        if present(&doc, "climate") {
+            return Err("climate charts are version 2: set version to 2".into());
+        }
+        None
+    };
+    let biome_map = match (&selector, doc.get("biome_map")) {
+        (Some(_), _) => 0,
+        (None, Some(v)) if !v.is_null() => b.density(v)?,
+        (None, _) => b.push(D::Constant(0.0))?,
     };
     let list = doc["biomes"]
         .as_array()
         .filter(|l| !l.is_empty() && l.len() <= 64)
         .ok_or("a worldgen graph lists 1 to 64 biomes")?;
-    let mut biomes = Vec::new();
+    let mut biomes: Vec<Biome> = Vec::new();
     for (n, v) in list.iter().enumerate() {
         let name = v["name"].as_str().unwrap_or("").to_string();
         if name.is_empty() {
             return Err(format!("biome {} needs a name", n + 1));
         }
         let at = |e: String| format!("biome {name}: {e}");
+        let climate = if chart {
+            for key in ["min", "max"] {
+                if present(v, key) {
+                    return Err(at(format!(
+                        "version 2 has no {key}: use temperature and moisture ranges"
+                    )));
+                }
+            }
+            if biomes.iter().any(|b| b.name == name) {
+                return Err(format!(
+                    "two biomes are named {name}: give each its own name"
+                ));
+            }
+            let priority = match v.get("priority") {
+                None | Some(Value::Null) => 0,
+                Some(p) => p
+                    .as_i64()
+                    .ok_or_else(|| at("priority is a whole number".into()))?,
+            };
+            Climate {
+                temperature: climate_range(v, "temperature").map_err(at)?,
+                moisture: climate_range(v, "moisture").map_err(at)?,
+                priority,
+            }
+        } else {
+            for key in ["temperature", "moisture", "priority"] {
+                if present(v, key) {
+                    return Err(at(format!(
+                        "{key} belongs to climate charts: set version to 2"
+                    )));
+                }
+            }
+            Climate {
+                temperature: (f64::NEG_INFINITY, f64::INFINITY),
+                moisture: (f64::NEG_INFINITY, f64::INFINITY),
+                priority: 0,
+            }
+        };
         let terrain = b.density(&v["terrain"]).map_err(at)?;
         let material = b.material(&v["materials"]).map_err(at)?;
         let mut props = Vec::new();
@@ -804,18 +921,28 @@ pub fn parse(
         biomes.push(Biome {
             min: v["min"].as_f64().unwrap_or(f64::MIN),
             max: v["max"].as_f64().unwrap_or(f64::MAX),
+            climate,
             name,
             terrain,
             material,
             props,
         });
     }
-    let default_biome = match doc["default_biome"].as_str() {
-        None => 0,
-        Some(name) => biomes
-            .iter()
-            .position(|bm| bm.name == name)
-            .ok_or_else(|| format!("default biome {name} is not listed"))?,
+    let selector = match selector {
+        Some((temperature, moisture)) => Selector::Chart {
+            temperature,
+            moisture,
+        },
+        None => Selector::Ranges {
+            map: biome_map,
+            default: match doc["default_biome"].as_str() {
+                None => 0,
+                Some(name) => biomes
+                    .iter()
+                    .position(|bm| bm.name == name)
+                    .ok_or_else(|| format!("default biome {name} is not listed"))?,
+            },
+        },
     };
     let transition = doc["transition"].as_i64().unwrap_or(8);
     if !(0..=64).contains(&transition) {
@@ -828,12 +955,27 @@ pub fn parse(
         m: b.m,
         p: b.p,
         biomes,
-        default_biome,
-        biome_map,
+        selector,
         transition: transition as i32,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),
     })
+}
+
+/// A `[lo, hi]` climate range, unbounded when absent.
+fn climate_range(v: &Value, key: &str) -> Result<(f64, f64), String> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok((f64::NEG_INFINITY, f64::INFINITY)),
+        Some(r) => match r.as_array().map(|a| a.as_slice()) {
+            Some([lo, hi]) => match (lo.as_f64(), hi.as_f64()) {
+                (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo <= hi => {
+                    Ok((lo, hi))
+                }
+                _ => Err(format!("{key} is [low, high] with low at most high")),
+            },
+            _ => Err(format!("{key} is [low, high] with low at most high")),
+        },
+    }
 }
 
 fn depends_y(d: &[D], i: Id) -> bool {
@@ -1422,5 +1564,139 @@ mod tests {
         assert!(bad(r#"{"biomes":[{"name":"a","terrain":1,"materials":"mud"}]}"#).contains("mud"));
         assert!(bad(r#"{"exports":{"a":{"type":"import","name":"a"}},"biomes":[{"name":"a","terrain":{"type":"import","name":"a"},"materials":"stone"}]}"#).contains("itself"));
         assert!(bad(r#"{"biomes":[{"name":"a","terrain":1,"materials":"stone","props":[{"prop":{"type":"sphere","radius":30,"material":"stone"}}]}]}"#).contains("reaches"));
+        assert!(bad(r#"{"version":3,"biomes":[]}"#).contains("newer"));
+        assert!(
+            bad(r#"{"climate":{"temperature":0,"moisture":0},"biomes":[{"name":"a","terrain":1,"materials":"stone"}]}"#)
+                .contains("set version to 2")
+        );
+        assert!(
+            bad(r#"{"biomes":[{"name":"a","temperature":[0,1],"terrain":1,"materials":"stone"}]}"#)
+                .contains("set version to 2")
+        );
+        assert!(
+            bad(r#"{"version":2,"biomes":[{"name":"a","terrain":1,"materials":"stone"}]}"#)
+                .contains("needs a climate")
+        );
+        assert!(
+            bad(r#"{"version":2,"climate":{"temperature":0},"biomes":[{"name":"a","terrain":1,"materials":"stone"}]}"#)
+                .contains("climate needs moisture")
+        );
+        assert!(
+            bad(r#"{"version":2,"climate":{"temperature":0,"moisture":0},"biome_map":0,"biomes":[{"name":"a","terrain":1,"materials":"stone"}]}"#)
+                .contains("drop biome_map")
+        );
+        assert!(
+            bad(r#"{"version":2,"climate":{"temperature":0,"moisture":0},"biomes":[{"name":"a","max":1,"terrain":1,"materials":"stone"}]}"#)
+                .contains("no max")
+        );
+        assert!(
+            bad(r#"{"version":2,"climate":{"temperature":0,"moisture":0},"biomes":[{"name":"a","moisture":[1,0],"terrain":1,"materials":"stone"}]}"#)
+                .contains("low at most high")
+        );
+        assert!(
+            bad(r#"{"version":2,"climate":{"temperature":0,"moisture":0},"biomes":[{"name":"a","terrain":1,"materials":"stone"},{"name":"a","terrain":1,"materials":"dirt"}]}"#)
+                .contains("two biomes are named a")
+        );
+    }
+
+    /// Temperature runs with x and moisture with z, in blocks.
+    fn chart(biomes: &str, transition: i32) -> Graph {
+        let text = format!(
+            r#"{{"version": 2, "transition": {transition},
+                "climate": {{"temperature": {{"type": "x"}}, "moisture": {{"type": "z"}}}},
+                "biomes": [{biomes}]}}"#
+        );
+        parse(&text, 1, &blocks).unwrap()
+    }
+
+    const DRY: &str = r#"{"name": "dry", "temperature": [0, 100], "moisture": [-100, 30],
+        "terrain": {"type": "less", "inputs": [{"type": "y"}, 10]},
+        "materials": {"type": "solidity", "solid": "sand"}}"#;
+    const WET: &str = r#"{"name": "wet", "temperature": [0, 100], "moisture": [70, 200],
+        "terrain": {"type": "less", "inputs": [{"type": "y"}, 10]},
+        "materials": {"type": "solidity", "solid": "grass"}}"#;
+
+    #[test]
+    fn the_nearest_climate_rectangle_wins() {
+        let g = chart(&format!("{DRY}, {WET}"), 0);
+        assert_eq!(g.biome_at(50, 0), "dry", "inside dry");
+        assert_eq!(g.biome_at(50, 100), "wet", "inside wet");
+        // In the gap dry is 15 away and wet 25.
+        assert_eq!(g.biome_at(50, 45), "dry");
+        assert_eq!(g.biome_at(50, 55), "wet");
+        // Past a corner both axes count.
+        assert_eq!(g.biome_at(120, 50), "dry", "an exact tie goes to the name");
+        assert_eq!(g.biome_at(102, 51), "wet");
+        assert_eq!(g.biome_at(102, 49), "dry");
+        // Squared, not plain, distance: 10 and 10 off (200) beats 0 and 18 off (324).
+        let near = r#"{"name": "near", "temperature": [20, 100], "moisture": [-100, 30],
+            "terrain": 1, "materials": "stone"}"#;
+        let far = r#"{"name": "far", "temperature": [0, 100], "moisture": [58, 200],
+            "terrain": 1, "materials": "stone"}"#;
+        assert_eq!(chart(&format!("{near}, {far}"), 0).biome_at(10, 40), "near");
+        // Materials follow the picked biome.
+        assert_eq!(g.column(1, 50, 0, 12)[0], 4);
+        assert_eq!(g.column(1, 50, 100, 12)[0], 3);
+    }
+
+    #[test]
+    fn ties_go_to_priority_then_name_never_list_order() {
+        // Moisture 50 is 20 from both rectangles.
+        assert_eq!(chart(&format!("{DRY}, {WET}"), 0).biome_at(50, 50), "dry");
+        assert_eq!(chart(&format!("{WET}, {DRY}"), 0).biome_at(50, 50), "dry");
+        let wet = WET.replace(r#""name": "wet","#, r#""name": "wet", "priority": 2,"#);
+        assert_eq!(chart(&format!("{DRY}, {wet}"), 0).biome_at(50, 50), "wet");
+        assert_eq!(chart(&format!("{wet}, {DRY}"), 0).biome_at(50, 50), "wet");
+        // Priority only breaks ties: off the tie the nearer rectangle still wins.
+        assert_eq!(chart(&format!("{wet}, {DRY}"), 0).biome_at(50, 45), "dry");
+    }
+
+    #[test]
+    fn a_lone_rectangle_wins_the_gap_around_it() {
+        let oasis = r#"{"name": "oasis", "temperature": [40, 60], "moisture": [40, 60],
+            "terrain": 1, "materials": "water"}"#;
+        let g = chart(&format!("{DRY}, {WET}, {oasis}"), 0);
+        assert_eq!(g.biome_at(50, 50), "oasis");
+        assert_eq!(g.biome_at(50, 36), "oasis", "4 from the oasis, 6 from dry");
+        assert_eq!(g.biome_at(50, 34), "dry");
+        // A biome with no ranges prefers everywhere, so it always scores 0.
+        let any = r#"{"name": "any", "terrain": 1, "materials": "stone"}"#;
+        assert_eq!(chart(&format!("{DRY}, {any}"), 0).biome_at(50, 0), "any");
+    }
+
+    #[test]
+    fn chart_biomes_blend_terrain_across_the_border() {
+        // Surface at `top`: solid below it, sloping so heights can blend.
+        let slope = |name: &str, moisture: &str, top: i32| {
+            format!(
+                r#"{{"name": "{name}", "temperature": [0, 100], "moisture": {moisture},
+                  "terrain": {{"type": "sum", "inputs": [{top}.5,
+                    {{"type": "multiply", "inputs": [{{"type": "y"}}, -1]}}]}},
+                  "materials": {{"type": "solidity", "solid": "stone"}}}}"#
+            )
+        };
+        let g = chart(
+            &format!(
+                "{}, {}",
+                slope("low", "[-100, 30]", 9),
+                slope("high", "[70, 200]", 29)
+            ),
+            8,
+        );
+        let (_, at_border) = g.biome_weights(50, 50);
+        assert_eq!(at_border.len(), 2, "both sides of the border blend");
+        let (_, deep) = g.biome_weights(50, 0);
+        assert_eq!(deep.len(), 1);
+        let top = |z: i32| {
+            let c = g.column(1, 50, z, 40);
+            c.iter().rposition(|&b| b != 0).unwrap()
+        };
+        assert_eq!(top(0), 9);
+        assert_eq!(top(100), 29);
+        assert!(
+            top(46) < top(50) && top(50) < top(54),
+            "a slope, not a cliff"
+        );
+        assert!(top(46) > 9 && top(54) < 29);
     }
 }

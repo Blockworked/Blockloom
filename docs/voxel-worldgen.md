@@ -49,6 +49,40 @@ cells, since a cell depends only on its coordinates, the seed and the graph.
   and `props`. `default_biome` answers where no range does.
 - `transition`: cells over which neighbouring biomes' terrain densities blend.
 
+### Climate charts (version 2)
+
+Set `"version": 2` to pick biomes from two climate fields instead of one
+map. `climate` holds a `temperature` and a `moisture` density, both read at
+y 0 like `biome_map`. Each biome draws its preferred rectangle on that chart
+with `temperature` and `moisture` as `[low, high]`; leave one out to accept
+any value on that axis.
+
+```json
+{
+  "version": 2,
+  "climate": {
+    "temperature": {"type": "noise2d", "scale": 400, "seed": "temperature"},
+    "moisture": {"type": "noise2d", "scale": 300, "seed": "moisture"}
+  },
+  "biomes": [
+    {"name": "dunes", "temperature": [0.2, 1], "moisture": [-1, -0.3], ...},
+    {"name": "meadow", "temperature": [-0.4, 0.6], "moisture": [0, 1], ...},
+    {"name": "swamp", "temperature": [0.3, 1], "moisture": [0.6, 1], "priority": 1, ...}
+  ]
+}
+```
+
+A column goes to the nearest rectangle: on each axis the distance to the
+nearest edge (0 inside), squared and summed. An exact tie goes to the higher
+`priority` (a whole number, default 0), then to the name that sorts first,
+so reordering the list never changes the world. Every point has a winner, so
+there is no `default_biome`; a gap between rectangles is split between its
+neighbours, and a small rectangle alone in a large gap wins much of it.
+Names must differ. `transition` blends terrain across the chart's borders
+the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
+before; `climate`, `temperature`, `moisture` and `priority` need version 2,
+and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
+
 ## Density nodes
 
 A density is a number or `{"type": ..., "inputs": [...]}` (or one `input`).
