@@ -312,7 +312,19 @@ foot and its two parents. A ray down from `foot_reach` above the ankle finds
 the ground under it, ignoring the actor's own colliders and sensors. The
 `hips` drop by however much the lowest foot needs, and `two_bone` bends the
 thigh and shin to put the ankle `foot_height` above the hit, keeping the
-knee's bend side. The foot keeps the world angle its animation gave it. The
+knee's bend side. The foot keeps the world angle its animation gave it.
+`ik.plant` picks what the feet hold to. `Follow`, the default, is the above:
+the ground under the animated foot every frame. Any other mode hands the hits
+to a `foot_plant::FootPlanter` kept on `IkBones`. A foot counts as down while
+its animated ankle is within `foot_height` plus 5 cm of the hit. `Locked`
+holds each foot where it touched down, in the frame of the collider it stands
+on (the collider's entity bits are the support id), so a planted foot rides a
+moving platform and stays put while the animation slides. It lets go when the
+foot lifts, the motor reads not grounded, the collider is gone, the body jumps
+more than a metre in a frame, or the animated foot strays past `max_slip`
+(12 cm). The planter does its own easing. The sample's third person character
+uses `Locked`. The planter still advances once per render frame here, not on
+the fixed tick. The
 `look_at`, `look_at_point` and `stop_looking` verbs set
 `ik3d::LookTarget` on the tick. The head then turns from the body's facing
 (-Z) toward the target, at most `look_limit`, without needing to know the

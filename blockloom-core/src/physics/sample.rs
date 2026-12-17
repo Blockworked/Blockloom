@@ -139,6 +139,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         foot_height: 0.05 * size,
         head: human::HEAD.to_string(),
         look_limit: 70.0,
+        // A foot stays where it touched down, so it doesn't skate.
+        plant: crate::foot_plant::PlantMode::Locked,
     });
     animation.ragdoll = Some(RagdollSpec {
         bones: human::RAGDOLL.iter().map(|b| b.to_string()).collect(),

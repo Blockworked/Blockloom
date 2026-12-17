@@ -8,6 +8,10 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::animation::ModelIk;
+use blockloom_core::foot_plant::{
+    self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
+};
+use blockloom_core::physics::motor;
 use blockloom_protocol::RuntimeMessage;
 use serde_json::Value;
 
@@ -71,10 +75,16 @@ pub struct IkBones {
     head: Option<Entity>,
     leg_weights: Vec<f32>,
     look_weight: f32,
+    /// Where each foot is held, when `spec.plant` isn't Follow.
+    planter: FootPlanter,
 }
 
 /// How long a fix takes to ease in or out, in seconds.
 const EASE: f32 = 0.15;
+
+/// How far above its sole height an animated ankle may be and still count
+/// as down, in metres.
+const STANCE_LIFT: f32 = 0.05;
 
 /// The world deltas that bend a two-bone chain `a`-`b`-`c` (hip, knee,
 /// ankle) to put `c` on `target`, keeping the knee bending the way it does:
@@ -116,6 +126,10 @@ pub fn look_delta(forward: Vec3, to: Vec3, limit: f32) -> Quat {
     } else {
         Quat::IDENTITY.slerp(full, limit / angle)
     }
+}
+
+fn to_plant(v: Vec3) -> plant::Vec3 {
+    plant::Vec3::from_array(v.to_array())
 }
 
 /// `entity`'s world transform from the local ones up its parents, so a
@@ -243,6 +257,7 @@ fn find_bones(
         hips: named(&spec.hips),
         head: named(&spec.head),
         look_weight: 0.0,
+        planter: FootPlanter::new(spec.feet.len()),
     }
 }
 
@@ -294,8 +309,9 @@ pub fn solve_ik(
         let up = body.rotation * Vec3::Y;
 
         // Feet: the ground under each, then the hips down to the lower one.
-        let mut targets = Vec::with_capacity(bones.legs.len());
-        for (i, leg) in bones.legs.clone().iter().enumerate() {
+        let mut ankles = Vec::with_capacity(bones.legs.len());
+        let mut hits = Vec::with_capacity(bones.legs.len());
+        for leg in &bones.legs {
             let ankle = global(leg[2], &transforms, &parents).translation;
             let reach = bones.spec.foot_reach;
             let hit = rapier.as_ref().and_then(|rapier| {
@@ -322,13 +338,74 @@ pub fn solve_ik(
                 rapier.with_query_pipeline(filter, |pipeline| {
                     pipeline
                         .cast_ray(origin, -up, reach * 2.0 + bones.spec.foot_height, true)
-                        .map(|(_, toi)| origin - up * toi + up * bones.spec.foot_height)
+                        .map(|(collider, toi)| (collider, origin - up * toi))
                 })
             });
-            ease(&mut bones.leg_weights[i], hit.is_some());
-            let target = hit.unwrap_or(ankle);
-            targets.push(ankle.lerp(target, bones.leg_weights[i]));
+            ankles.push(ankle);
+            hits.push(hit);
         }
+        let targets: Vec<Vec3> = if bones.spec.plant == PlantMode::Follow {
+            let mut targets = Vec::with_capacity(ankles.len());
+            for (i, (ankle, hit)) in ankles.iter().zip(&hits).enumerate() {
+                let ground = hit.map(|(_, point)| point + up * bones.spec.foot_height);
+                ease(&mut bones.leg_weights[i], ground.is_some());
+                targets.push(ankle.lerp(ground.unwrap_or(*ankle), bones.leg_weights[i]));
+            }
+            targets
+        } else {
+            let settings = PlantSettings {
+                mode: bones.spec.plant,
+                foot_height: bones.spec.foot_height,
+                ease: EASE,
+                ..Default::default()
+            };
+            // Whatever a foot stands on, as it is now, so a held foot rides it.
+            let frame = |collider: Entity| {
+                transforms.contains(collider).then(|| {
+                    let at = global(collider, &transforms, &parents).compute_affine();
+                    plant::Affine3A::from_cols_array(&at.to_cols_array())
+                })
+            };
+            let inputs: Vec<FootInput> = ankles
+                .iter()
+                .zip(&hits)
+                .map(|(ankle, hit)| FootInput {
+                    animated: to_plant(*ankle),
+                    // A foot is down while its animated sole is at the ground.
+                    in_stance: hit.is_some_and(|(_, point)| {
+                        (*ankle - point).dot(up) <= bones.spec.foot_height + STANCE_LIFT
+                    }),
+                    ground: hit.and_then(|(collider, point)| {
+                        Some(GroundHit {
+                            point: to_plant(point),
+                            normal: to_plant(up),
+                            support: Support {
+                                id: collider.to_bits(),
+                                transform: frame(collider)?,
+                            },
+                        })
+                    }),
+                })
+                .collect();
+            let grounded = !motor::has_reading(&id.0, "grounded")
+                || motor::read_number(&id.0, "grounded") > 0.5;
+            let supports = |support: u64| Entity::try_from_bits(support).and_then(frame);
+            let out = bones.planter.tick(
+                &settings,
+                dt,
+                to_plant(body.translation),
+                to_plant(up),
+                grounded,
+                &inputs,
+                &supports,
+            );
+            for (weight, foot) in bones.leg_weights.iter_mut().zip(&out) {
+                *weight = foot.weight;
+            }
+            out.iter()
+                .map(|foot| Vec3::from_array(foot.target.to_array()))
+                .collect()
+        };
         if let Some(hips) = bones.hips {
             let drop = bones
                 .legs
@@ -602,5 +679,148 @@ mod tests {
         let (hips, ankle) = globals(&mut app);
         assert!((ankle.y - 0.05).abs() < 0.01, "ankle at {ankle}");
         assert!((hips.y - 0.9).abs() < 0.01, "hips at {hips}");
+    }
+
+    #[test]
+    fn a_locked_foot_rides_its_platform_while_the_animation_slides() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Hero",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{"ik":{"feet":["Foot"],"hips":"Hips","foot_height":0.05,"foot_reach":0.5,"plant":"Locked"}}"#,
+        )
+        .unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Mesh>();
+        app.add_plugins(rp::RapierPhysicsPlugin::<()>::default());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f32(0.05),
+        ));
+        // A platform whose top is at y = 0, carrying the hero along +X.
+        let platform = app
+            .world_mut()
+            .spawn((
+                rp::Collider::cuboid(5.0, 0.5, 5.0),
+                Transform::from_xyz(0.0, -0.5, 0.0),
+            ))
+            .id();
+        // A leg with its ankle 0.08 m up, which counts as down.
+        let rest = [
+            ("Hips", Vec3::new(0.0, 1.0, 0.0)),
+            ("Thigh", Vec3::ZERO),
+            ("Shin", Vec3::new(0.0, -0.4, -0.05)),
+            ("Foot", Vec3::new(0.0, -0.52, 0.05)),
+        ];
+        let bones: Vec<Entity> = rest
+            .iter()
+            .map(|(name, at)| {
+                app.world_mut()
+                    .spawn((Name::new(*name), Transform::from_translation(*at)))
+                    .id()
+            })
+            .collect();
+        for pair in bones.windows(2) {
+            app.world_mut().entity_mut(pair[0]).add_child(pair[1]);
+        }
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(bones[0]);
+        let hero = app
+            .world_mut()
+            .spawn((ActorId(id.clone()), ModelChild(scene), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(hero).add_child(scene);
+        engine.entities.insert(id, hero);
+        app.insert_engine(engine);
+        // Each frame the platform and hero move 2 cm, and the animated foot
+        // slides a further 5 mm, as a clip out of step with the ground would.
+        let held = bones.clone();
+        let reset = move |mut frame: Local<u32>, mut transforms: Query<&mut Transform>| {
+            *frame += 1;
+            let carried = 0.02 * *frame as f32;
+            transforms.get_mut(platform).unwrap().translation.x = carried;
+            transforms.get_mut(hero).unwrap().translation.x = carried;
+            for (entity, (_, at)) in held.iter().zip(rest) {
+                *transforms.get_mut(*entity).unwrap() = Transform::from_translation(at);
+            }
+            transforms.get_mut(held[3]).unwrap().translation.x += 0.005 * *frame as f32;
+        };
+        app.add_systems(Update, (reset, solve_ik).chain());
+        let ankle = |app: &mut App| {
+            let mut state = app.world_mut().query::<(&Transform, Option<&ChildOf>)>();
+            let world = app.world();
+            let mut entity = bones[3];
+            let mut out = Transform::IDENTITY;
+            loop {
+                let (local, parent) = state.get(world, entity).unwrap();
+                out = local.mul_transform(out);
+                match parent {
+                    Some(parent) => entity = parent.parent(),
+                    None => break,
+                }
+            }
+            let carried = app
+                .world()
+                .get::<Transform>(platform)
+                .unwrap()
+                .translation
+                .x;
+            (out.translation, carried)
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        let (start, carried) = ankle(&mut app);
+        let on_platform = start.x - carried;
+        assert!((start.y - 0.05).abs() < 0.01, "planted at {start}");
+        for _ in 0..10 {
+            app.update();
+        }
+        // The animated foot slid 5 cm over the platform; the planted one held.
+        let (now, carried) = ankle(&mut app);
+        assert!(
+            (now.x - carried - on_platform).abs() < 0.002,
+            "held at {} on the platform, was {on_platform}",
+            now.x - carried
+        );
+        assert!((now.y - 0.05).abs() < 0.01, "on the ground at {now}");
+        // Past the slip it allows, the foot lets go and steps to where the
+        // animation has it.
+        for _ in 0..20 {
+            app.update();
+        }
+        let (late, carried) = ankle(&mut app);
+        assert!(
+            late.x - carried > on_platform + 0.05,
+            "stepped on to {}",
+            late.x - carried
+        );
     }
 }

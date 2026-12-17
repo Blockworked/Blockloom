@@ -5,14 +5,18 @@
 
 mod trace;
 
-use glam::{Affine3A, Vec3};
+use blockloom_schema_derive::Schema;
+/// The math types positions travel in, for hosts on another glam.
+pub use glam::{Affine3A, Vec3};
+use serde::{Deserialize, Serialize};
 
 pub use trace::{ClipTrace, StanceBand, find_stance, stance_direction, stance_speed, trace_bone};
 
 /// What a foot follows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Schema)]
 pub enum PlantMode {
     /// The ground under the animated foot, every tick (today's foot IK).
+    #[default]
     Follow,
     /// The ground under the animated foot, only while the clip has it down.
     PhaseGated,

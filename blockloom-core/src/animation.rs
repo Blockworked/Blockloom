@@ -656,6 +656,8 @@ pub struct BlendPoint {
     pub x: f32,
     #[serde(default)]
     pub y: f32,
+    /// How far the clip carries the body in one cycle, in metres. Zero
+    /// keeps the clip on its own clock.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stride: f32,
     /// Where each foot plants and lifts in the clip's cycle, as fractions of
@@ -1065,6 +1067,11 @@ pub struct ModelIk {
     /// The most the head turns from the body's facing, in degrees.
     #[serde(default = "default_look_limit")]
     pub look_limit: f32,
+    /// What the feet hold to. Follow sets them on the ground under them each
+    /// frame, PhaseGated only while they are down, and Locked keeps each
+    /// where it touched down until it lifts, riding whatever it stands on.
+    #[serde(default)]
+    pub plant: crate::foot_plant::PlantMode,
 }
 
 fn default_foot_reach() -> f32 {
