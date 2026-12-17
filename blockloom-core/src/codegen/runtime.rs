@@ -368,6 +368,10 @@ pub enum Act {
         property: &'static str,
         value: f32,
     },
+    SetMoisture {
+        target: String,
+        value: f32,
+    },
     PaintTile {
         map: String,
         tile: f32,
@@ -1000,6 +1004,14 @@ impl Runner {
                 ("Weather", "Weather") => {
                     entry.detail.is_empty() || entry.detail.eq_ignore_ascii_case(detail)
                 }
+                // Empty is the actor's own sprout; otherwise an id or a name.
+                ("Sprouted", "Sprouted") => {
+                    if entry.detail.is_empty() {
+                        entry.actor == &*template
+                    } else {
+                        entry.detail == actor || entry.detail.eq_ignore_ascii_case(detail)
+                    }
+                }
                 ("CutsceneSignal", "CutsceneSignal") => {
                     entry.detail.is_empty() || entry.detail.eq_ignore_ascii_case(detail)
                 }
@@ -1026,6 +1038,7 @@ impl Runner {
                     vec![Rc::from(actor)]
                 }
                 "Plugin" if !actor.is_empty() => vec![Rc::from(actor)],
+                "Sprouted" if entry.detail.is_empty() => vec![Rc::from(actor)],
                 _ => self.actors.copies_of(entry.actor),
             };
             for id in running {
@@ -1698,6 +1711,8 @@ pub const ACT_MUFFLE_UNDERWATER: u32 = 130;
 pub const ACT_SET_SCREEN_OPEN: u32 = 131;
 /// `a` = the verb's name, `c` = its arguments as a JSON array.
 pub const ACT_VERB: u32 = 132;
+/// `a` = the actor by id or name (empty for this actor); `n0` = moisture 0-1.
+pub const ACT_SET_MOISTURE: u32 = 133;
 /// `a` = dial name, `b` = the value as text. Window-global.
 pub const ACT_SET_LOOK_2D: u32 = 200;
 
@@ -2330,6 +2345,14 @@ impl Host for AbiHost {
                 actor,
                 ACT_SET_WATER,
                 property,
+                "",
+                [value as f64, 0.0, 0.0],
+                &zero,
+            ),
+            Act::SetMoisture { target, value } => self.act_wire(
+                actor,
+                ACT_SET_MOISTURE,
+                &target,
                 "",
                 [value as f64, 0.0, 0.0],
                 &zero,

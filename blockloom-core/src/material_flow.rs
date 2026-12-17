@@ -416,6 +416,29 @@ impl Flow {
     }
 }
 
+/// Whether a `when [actor] sprouts` field names the actor that grew:
+/// empty is the strand's own actor `me`, otherwise an id or a name.
+pub fn names_actor(want: &str, me: &str, id: &str, name: &str) -> bool {
+    let want = want.trim();
+    if want.is_empty() {
+        id == me
+    } else {
+        want == id || want.eq_ignore_ascii_case(name)
+    }
+}
+
+/// The actor id a `set moisture of` field means: empty is the running
+/// actor `me`, otherwise an id or a name in this tick's sensors. Text that
+/// names nobody is kept as typed, and the runtime finds no node for it.
+pub fn target_id(me: &str, target: &str) -> String {
+    let target = target.trim();
+    if target.is_empty() {
+        return me.to_string();
+    }
+    crate::sense::read(|s| s.find_id(target).map(str::to_string))
+        .unwrap_or_else(|| target.to_string())
+}
+
 /// One wet body, as blocks read it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct MoistureReading {

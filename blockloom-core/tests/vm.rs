@@ -2422,6 +2422,68 @@ fn a_weather_event_starts_only_the_strand_that_names_it() {
 }
 
 #[test]
+fn a_sprout_starts_the_strands_that_name_it() {
+    let header = |actor: &str| {
+        ins(InstructionKind::WhenSprouts {
+            actor: actor.to_string(),
+        })
+    };
+    let project = project_with_two(
+        vec![
+            Strand::with_instructions(0, 0, vec![header(""), ins(say("me"))]),
+            Strand::with_instructions(0, 400, vec![header("friend"), ins(say("by name"))]),
+            Strand::with_instructions(0, 800, vec![header("a2"), ins(say("by id"))]),
+        ],
+        vec![Strand::with_instructions(
+            0,
+            0,
+            vec![header(""), ins(say("friend's own"))],
+        )],
+    );
+    let mut vm = Harness::new(&project);
+    vm.vm.fire(Event::Sprouted {
+        actor: "a2".to_string(),
+        name: "Friend".to_string(),
+    });
+    let mut heard = says(&vm.run(1));
+    heard.sort();
+    assert_eq!(heard, vec!["by id", "by name", "friend's own"]);
+}
+
+#[test]
+fn set_moisture_names_its_actor_by_id() {
+    let project = project_with(vec![started(vec![
+        InstructionKind::SetMoisture {
+            actor: Value::text(""),
+            value: Value::number(0.25),
+        },
+        InstructionKind::SetMoisture {
+            actor: Value::text("  nobody  "),
+            value: Value::number(1.0),
+        },
+    ])]);
+    let me = project.scenes[0].actors[0].id.clone();
+    let effects = Harness::started(&project).run(1);
+    let set: Vec<_> = effects
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::SetMoisture { .. }))
+        .collect();
+    assert_eq!(
+        set,
+        vec![
+            Effect::SetMoisture {
+                actor: me,
+                value: 0.25,
+            },
+            Effect::SetMoisture {
+                actor: "nobody".to_string(),
+                value: 1.0,
+            },
+        ]
+    );
+}
+
+#[test]
 fn the_director_reporters_read_the_fixed_tick_slot() {
     use blockloom_core::sense::{self, AtmosphereSense};
     blockloom_core::init();

@@ -71,6 +71,7 @@ mod luminance;
 mod materials;
 mod model;
 pub mod module;
+mod moisture;
 mod motor;
 mod player_camera;
 mod post2d;
@@ -515,6 +516,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     module::AddModule::add_module(app, wind::WindModule);
     vfx::register(app, mode);
     water::register(app, mode);
+    moisture::register(app);
     edit::configure(app);
     api::build_engine_modules(app);
     // Both of these only exist to talk to an editor, and a built game has

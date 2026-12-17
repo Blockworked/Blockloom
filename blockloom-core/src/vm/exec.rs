@@ -362,6 +362,11 @@ pub enum Event {
     Weather {
         weather: String,
     },
+    /// An actor with a Moisture component sprouted: its id and its name.
+    Sprouted {
+        actor: String,
+        name: String,
+    },
     /// The playing cutscene passed the named signal marker.
     CutsceneSignal {
         signal: String,
@@ -941,6 +946,9 @@ impl Vm {
             }
             (Trigger::Weather { weather: want }, Event::Weather { weather }) => {
                 want.is_empty() || want.eq_ignore_ascii_case(weather)
+            }
+            (Trigger::Sprouted { actor: want }, Event::Sprouted { actor: grew, name }) => {
+                crate::material_flow::names_actor(want, actor, grew, name)
             }
             (Trigger::CutsceneSignal { signal: want }, Event::CutsceneSignal { signal }) => {
                 want.is_empty() || want.eq_ignore_ascii_case(signal)
@@ -1962,6 +1970,17 @@ impl Vm {
                 out.push(Effect::SetWater {
                     actor: actor.to_string(),
                     property: *property,
+                    value,
+                });
+            }
+            Action::SetMoisture {
+                actor: target,
+                value,
+            } => {
+                let target = self.eval(target, actor, params, temps, out).as_text();
+                let value = self.eval_f32(value, actor, params, temps, out);
+                out.push(Effect::SetMoisture {
+                    actor: crate::material_flow::target_id(actor, &target),
                     value,
                 });
             }

@@ -354,7 +354,9 @@ impl ScriptEvent {
             | Event::Cloned { .. }
             | Event::Test(_)
             | Event::PlayerJoined(_)
-            | Event::PlayerLeft(_) => return None,
+            | Event::PlayerLeft(_)
+            // Moisture is for blocks for now; scripts read nothing of it.
+            | Event::Sprouted { .. } => return None,
             Event::Plugin {
                 plugin,
                 event,
