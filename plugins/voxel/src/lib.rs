@@ -362,8 +362,16 @@ impl World {
         [0, 1, 2].map(|a| self.origin[a] + min[a] as f32 * self.voxel)
     }
 
+    /// The generator id of the world's `.blockgen` graph, if it has one: a
+    /// save or a LAN host made with another graph would not match its land.
+    fn worldgen_id(&self) -> Value {
+        self.graph.as_ref().map_or(Value::Null, |graph| {
+            format!("{:016x}", graph.generator_id()).into()
+        })
+    }
+
     fn checkpoint(&self) -> Value {
-        json!({"version":CHECKPOINT_VERSION,"settings":self.settings,"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        json!({"version":CHECKPOINT_VERSION,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
     }
 
@@ -396,6 +404,11 @@ fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
     if settings.identity() != world.settings.identity() {
         return Err(Error::new(
             "voxel checkpoint belongs to different world settings",
+        ));
+    }
+    if value["worldgen"] != world.worldgen_id() {
+        return Err(Error::new(
+            "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
         ));
     }
     let snapshot: grid::Snapshot = serde_json_from(value["grid"].clone()).map_err(Error::new)?;
@@ -922,8 +935,8 @@ impl World {
     }
 
     fn sync_identity(&self) -> Value {
-        json!({"settings":self.settings.identity(),"seed":self.seed,"preset":self.sync.preset,
-            "generation":self.sync.generation})
+        json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
+            "preset":self.sync.preset,"generation":self.sync.generation})
     }
 
     /// The sections edited since `since` in `generation` (all of them for
@@ -962,6 +975,9 @@ impl World {
         if !identity.is_null() {
             if identity["settings"] != self.settings.identity() {
                 return Err("the host's voxel world has different settings".into());
+            }
+            if identity["worldgen"] != self.worldgen_id() {
+                return Err("the host's voxel world uses a different worldgen graph".into());
             }
             let generation = identity["generation"].as_u64().unwrap_or(0);
             let seed = identity["seed"].as_i64().unwrap_or(self.seed);
@@ -3087,6 +3103,26 @@ mod graph_tests {
         world.grid = Grid::restore(world.grid.snapshot(), world.palette.len()).unwrap();
         world.attach_generator();
         assert_eq!(world.grid.get([9, top, 9]), 0);
+    }
+
+    #[test]
+    fn saves_and_hosts_from_another_graph_are_refused_by_name() {
+        let first = world(true);
+        let saved = first.checkpoint();
+        let sections = first.sync_identity();
+        let mut same = world(true);
+        assert!(decode_checkpoint(&same, saved.clone()).is_ok());
+        let mut other = world(true);
+        other
+            .load_graph(&GEN.replace("\"h\"}, 5]", "\"h\"}, 9]"), other.seed)
+            .unwrap();
+        assert_ne!(other.worldgen_id(), first.worldgen_id());
+        let why = decode_checkpoint(&other, saved).err().unwrap().to_string();
+        assert!(why.contains("another worldgen graph"), "{why}");
+        let host = json!({"identity": sections, "sections": []});
+        assert!(same.sync_apply(&host).is_ok());
+        let why = other.sync_apply(&host).unwrap_err();
+        assert!(why.contains("different worldgen graph"), "{why}");
     }
 
     #[test]

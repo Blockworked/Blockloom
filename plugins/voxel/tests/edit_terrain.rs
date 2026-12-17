@@ -275,3 +275,40 @@ fn a_world_below_zero_previews_slices_and_saves_its_cells() {
     call(&m, "world.restore", state);
     assert_eq!(call(&m, "get", deep)["material"], 0);
 }
+
+#[test]
+fn saves_and_lan_guests_keep_to_the_graph_that_made_them() {
+    let dir = project();
+    let file = dir.path().join(GRAPH);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let small = settings(json!({"size": [32, 48, 32]}));
+    let host = module(dir.path());
+    start(&host, small.clone());
+    let state = call(&host, "world.save", json!({}));
+    assert!(state["state"]["worldgen"].is_string());
+    let sections = call(&host, "sync.sections", json!({}));
+
+    // The same graph takes the save and the host's sections.
+    let same = module(dir.path());
+    start(&same, small.clone());
+    call(&same, "world.restore", state.clone());
+    call(&same, "sync.apply", sections.clone());
+
+    // Another graph refuses both, and keeps its own land.
+    std::fs::write(
+        &file,
+        saved.replace(MEADOW_HILLS, &MEADOW_HILLS.replace("6]", "12]")),
+    )
+    .unwrap();
+    let other = module(dir.path());
+    start(&other, small);
+    let before = map(&other, json!({"x1": 32, "z1": 32}));
+    // The native host keeps only the status; the wording is checked in the
+    // plugin's own tests.
+    assert!(other.call_json("world.restore", &state).is_err());
+    assert!(other.call_json("sync.apply", &sections).is_err());
+    assert_eq!(
+        ints(&map(&other, json!({"x1": 32, "z1": 32})), "heights"),
+        ints(&before, "heights")
+    );
+}

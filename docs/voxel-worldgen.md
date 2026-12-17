@@ -254,8 +254,14 @@ panel draws under its Preview button: the map lit from the west, so a
 column above its western neighbour shows brighter, and the slice in block
 colors with empty cells dark. In the editor no game is running, so the
 preview builds its bounds, seed and blocks from the project's world
-resource, which `plugin_call` passes as `$project`. Saves and LAN guests do
-not check the generator id yet.
+resource, which `plugin_call` passes as `$project`.
+
+Saves and LAN guests are pinned to the graph by its generator id. A
+checkpoint records the id as `worldgen`, and a world whose graph has another
+id (the `.blockgen` text, its seed or the blocks it names changed) refuses
+it rather than laying old edits over different land. A LAN host sends the id
+in its identity, and a guest with another graph refuses the host's
+sections. Worlds without a graph record no id.
 
 ## Compared with Hytale's Worldgen V2
 
