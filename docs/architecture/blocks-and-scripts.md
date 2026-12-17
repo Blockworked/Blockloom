@@ -148,10 +148,15 @@ on it and `ScriptBackend` loads a component under wasmtime or a core module
 under wasmi. Compiled components are cached per process and under
 `.blockloom/build/components` (first load of CPython or QuickJS is seconds),
 and `wasi:http` is defined as traps. Without wasmtime, the web and Android
-players open Rust scripts only: a web or Android build refuses any other
-language up front (`build::check_script_languages`), before its long steps,
-naming the script. A desktop build builds each guest script through
-`lang::build_guest`, as Play does, and ships its module (`copy_scripts`).
+players can't open a component. The web player runs any core wasm module as
+the browser's own WebAssembly, so a web build ships a C script's module, or a
+prebuilt core `.wasm`, flat in `.blockloom/build/` under the name a Rust
+script of that name would have, where `web::script_module` finds it, and
+refuses a prebuilt component there. Android loads Rust's native library only.
+A web or Android build refuses every language its player can't run up front
+(`build::check_script_languages`), before its long steps, naming the script.
+A desktop build builds each guest script through `lang::build_guest`, as Play
+does, and ships its module (`copy_scripts`).
 
 A script's language is its extension (`blockloom-core/src/script/lang.rs`):
 `.rs`, `.c`, `.py`, `.ts`, `.mjs`, `.go`, `.cs`, `.kt`, plus `.wasm` for one
