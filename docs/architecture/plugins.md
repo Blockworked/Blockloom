@@ -219,6 +219,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   resource or command. The snapshot's `plugins.panels` carries each panel with
   its owner and the commands its buttons run; each panel is a dock tab
   (bottom by default) like the built-in panels. QML test: `tests/qml/tst_PluginPanels.qml`.
+  In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
+  answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six
+  hex digits a pixel, rows top down) has it drawn under its Run button until
+  the next answer. A `module` command run from the editor has no running
+  world, so `plugin_call` also hands it the plugin's own resources as
+  `$project.resources`, shaped as `world.start` takes them; no argument name
+  can start with `$`. The voxel plugin's World generation panel uses both to
+  draw a `.blockgen` preview.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything

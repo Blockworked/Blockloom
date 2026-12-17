@@ -133,6 +133,30 @@ fn a_terrain_edit_previews_what_play_builds_and_undo_puts_it_back() {
         "taller meadow hills change the land"
     );
 
+    // The answer carries a picture the editor draws as it comes.
+    let picture = &preview["picture"];
+    assert_eq!(
+        (picture["width"].as_i64(), picture["height"].as_i64()),
+        (Some(96), Some(96))
+    );
+    let rgb = picture["rgb"].as_str().unwrap();
+    assert_eq!(rgb.len(), 96 * 96 * 6);
+    assert!(rgb.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    // The editor has no running world: it passes the project's world
+    // resource, and the preview is the same.
+    let editor = module(dir.path());
+    let project =
+        json!({"resources":[{"type_id":"world","payload":settings(json!({"seed": SEED}))}]});
+    let unstarted = map(&editor, json!({"text": draft, "$project": project}));
+    assert_eq!(unstarted["generator"], preview["generator"]);
+    assert_eq!(unstarted["picture"], preview["picture"]);
+    assert!(
+        editor
+            .call_json("worldgen.preview", &json!({"view": "map"}))
+            .is_err()
+    );
+
     // Deep in the dunes, away from any meadow blend, nothing moves.
     let sand = id_of(&m, "sand");
     let water = id_of(&m, "water");

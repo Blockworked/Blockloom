@@ -4,7 +4,66 @@ use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+/// The widest or tallest picture a command answer may carry.
+const MAX_PICTURE_EDGE: u64 = 1024;
+
+/// A picture a command answered with, drawn under its Run button.
+pub(super) struct Picture {
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+}
+
+/// The `picture` in a command's answer, if it has one: `width`, `height` and
+/// `rgb`, six hex digits for each pixel, rows top down.
+pub(super) fn picture(answer: &Value) -> Result<Option<Picture>, String> {
+    let Some((width, height, bgra)) = bgra(&answer["picture"])? else {
+        return Ok(None);
+    };
+    let bad = "The command answered with a picture the editor can't draw.";
+    let frame = image::RgbaImage::from_raw(width, height, bgra).ok_or(bad)?;
+    Ok(Some(Picture {
+        image: Arc::new(RenderImage::new(vec![image::Frame::new(frame)])),
+        width,
+        height,
+    }))
+}
+
+/// A picture's size and its pixels as GPUI takes them, in BGRA.
+fn bgra(picture: &Value) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if picture.is_null() {
+        return Ok(None);
+    }
+    let bad = || "The command answered with a picture the editor can't draw.".to_string();
+    let edge = |key: &str| {
+        picture[key]
+            .as_u64()
+            .filter(|n| (1..=MAX_PICTURE_EDGE).contains(n))
+            .ok_or_else(bad)
+    };
+    let (width, height) = (edge("width")?, edge("height")?);
+    let rgb = picture["rgb"].as_str().ok_or_else(bad)?.as_bytes();
+    // Digits only: a parse alone would take a sign as part of a byte.
+    if rgb.len() as u64 != width * height * 6 || !rgb.iter().all(u8::is_ascii_hexdigit) {
+        return Err(bad());
+    }
+    let mut pixels = Vec::with_capacity(rgb.len() / 6 * 4);
+    for pixel in rgb.chunks_exact(6) {
+        let byte = |i: usize| {
+            std::str::from_utf8(&pixel[i..i + 2])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(bad)
+        };
+        pixels.extend([byte(4)?, byte(2)?, byte(0)?, 255]);
+    }
+    Ok(Some((width as u32, height as u32, pixels)))
+}
 
 fn items(panel: &Value) -> &[Value] {
     rows(&panel["panel"]["items"])
@@ -84,6 +143,8 @@ pub(super) struct Panels {
     drafts: HashMap<(usize, usize), Draft>,
     pub(super) definitions: Vec<Value>,
     pub(super) playing: bool,
+    /// The last picture each `plugin/command` answered with.
+    pub(super) pictures: HashMap<String, Picture>,
 }
 
 impl Panels {
@@ -327,6 +388,21 @@ impl Plugins {
                                                 .child(self.note(format!("{owner}/{name}"), false)),
                                         ),
                                 )
+                                .when_some(
+                                    panels.pictures.get(&format!("{owner}/{name}")),
+                                    |row, picture| {
+                                        // As wide as the form, and never taller than wide.
+                                        let width = (self.records.width - 28.).max(64.) as f32;
+                                        let height =
+                                            width * picture.height as f32 / picture.width as f32;
+                                        row.child(
+                                            img(picture.image.clone())
+                                                .object_fit(ObjectFit::Contain)
+                                                .w(px(width))
+                                                .h(px(height.min(width))),
+                                        )
+                                    },
+                                )
                         }
                         _ => row.child(
                             self.note("Panel item unavailable. Refresh plugin details.", true),
@@ -343,8 +419,28 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, command_form};
+    use super::{Call, bgra, command_form};
     use serde_json::json;
+
+    #[test]
+    fn a_command_answer_can_carry_a_picture_to_draw() {
+        assert!(bgra(&json!(null)).unwrap().is_none());
+        assert_eq!(
+            bgra(&json!({"width":2,"height":1,"rgb":"ff0000102030"})).unwrap(),
+            Some((2, 1, vec![0, 0, 255, 255, 0x30, 0x20, 0x10, 255]))
+        );
+        for bad in [
+            json!({"width":2,"height":1,"rgb":"ff0000"}),
+            json!({"width":1,"height":1,"rgb":"gg0000"}),
+            json!({"width":1,"height":1,"rgb":"+f0000"}),
+            json!({"width":0,"height":1,"rgb":""}),
+            json!({"width":2000,"height":1,"rgb":"00"}),
+            json!({"width":1,"height":1}),
+            json!("picture"),
+        ] {
+            assert!(bgra(&bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn panel_commands_bind_arguments_to_the_owner_and_reject_stale_controls() {

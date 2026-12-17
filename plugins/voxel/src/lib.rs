@@ -1764,36 +1764,7 @@ impl Voxel {
 
     fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
         self.render_enabled = args["mode"].as_str() != Some("TwoD");
-        let payload = args["resources"]
-            .as_array()
-            .and_then(|all| all.iter().find(|r| r["type_id"] == "world"))
-            .map(|r| r["payload"].clone())
-            .unwrap_or(Value::Null);
-        let mut settings: Settings = if payload.is_null() {
-            Settings::default()
-        } else {
-            serde_json_from(payload).map_err(|e| Error::new(format!("the world resource: {e}")))?
-        };
-        // A Voxel world component hangs the world off its actor: the origin
-        // is then measured from where that actor starts.
-        if let Some(anchor) = args["records"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|r| r["type_id"] == "voxel_world")
-            .and_then(|r| serde_json_from::<[f64; 3]>(r["position"].clone()).ok())
-        {
-            for (o, a) in settings.origin.iter_mut().zip(anchor) {
-                *o += a;
-            }
-        }
-        if !settings.block_set.is_empty() {
-            let mut lines = load_block_set(host, &settings.block_set).map_err(|why| {
-                Error::new(format!("voxel block set {}: {why}", settings.block_set))
-            })?;
-            lines.append(&mut settings.blocks);
-            settings.blocks = lines;
-        }
+        let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
         world.lod_generation = self.lod_generation;
         if !settings.worldgen_file.is_empty() {
@@ -2153,6 +2124,41 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
 fn serde_json_from<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, String> {
     // The SDK re-exports `serde_json` only as a module path, not its `from_value`.
     blockloom_plugin_sdk::serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+/// The world resource from a `world.start` style argument (`resources` and
+/// `records`), with the anchor's offset and the block set folded in.
+fn settings_of(host: &Host, args: &Value) -> Result<Settings, Error> {
+    let payload = args["resources"]
+        .as_array()
+        .and_then(|all| all.iter().find(|r| r["type_id"] == "world"))
+        .map(|r| r["payload"].clone())
+        .unwrap_or(Value::Null);
+    let mut settings: Settings = if payload.is_null() {
+        Settings::default()
+    } else {
+        serde_json_from(payload).map_err(|e| Error::new(format!("the world resource: {e}")))?
+    };
+    // A Voxel world component hangs the world off its actor: the origin
+    // is then measured from where that actor starts.
+    if let Some(anchor) = args["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["type_id"] == "voxel_world")
+        .and_then(|r| serde_json_from::<[f64; 3]>(r["position"].clone()).ok())
+    {
+        for (o, a) in settings.origin.iter_mut().zip(anchor) {
+            *o += a;
+        }
+    }
+    if !settings.block_set.is_empty() {
+        let mut lines = load_block_set(host, &settings.block_set)
+            .map_err(|why| Error::new(format!("voxel block set {}: {why}", settings.block_set)))?;
+        lines.append(&mut settings.blocks);
+        settings.blocks = lines;
+    }
+    Ok(settings)
 }
 
 impl Plugin for Voxel {
@@ -2707,13 +2713,24 @@ impl Plugin for Voxel {
                 Ok(json!({"blocks": names}))
             }
             "worldgen.preview" => {
+                // The running world, else one built from the project's world
+                // resource, which the editor passes as `$project`.
+                let built;
+                let world = match &self.world {
+                    Some(world) => world,
+                    None => {
+                        let settings = settings_of(host, &args["$project"])?;
+                        built = World::new(&settings).map_err(Error::new)?;
+                        &built
+                    }
+                };
                 // An unsaved draft from the editor, else the asset as saved.
                 let text = match args["text"].as_str().filter(|t| !t.is_empty()) {
                     Some(text) => text.to_string(),
                     None => {
                         let file = match args["file"].as_str().filter(|f| !f.is_empty()) {
                             Some(file) => file.to_string(),
-                            None => self.world()?.settings.worldgen_file.clone(),
+                            None => world.settings.worldgen_file.clone(),
                         };
                         if file.is_empty() {
                             return Err(Error::bad_argument(
@@ -2723,7 +2740,7 @@ impl Plugin for Voxel {
                         read_asset(host, &file).map_err(Error::bad_argument)?
                     }
                 };
-                graph_preview::answer(self.world()?, &text, &args).map_err(Error::bad_argument)
+                graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
             }
             "blocks" => {
                 let world = self.world()?;

@@ -248,6 +248,14 @@ impl Plugins {
                 }
                 Request::Create(plugin) => self.created(plugin, &value, cx)?,
                 Request::Panel(call) => {
+                    match panels::picture(&value)? {
+                        Some(picture) => {
+                            self.panels.pictures.insert(call.name(), picture);
+                        }
+                        None => {
+                            self.panels.pictures.remove(&call.name());
+                        }
+                    }
                     self.message = format!("Completed {}.", call.name());
                     cx.emit(Action::ShowData);
                 }

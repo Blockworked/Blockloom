@@ -248,8 +248,14 @@ saves. An answer holds at most 65,536 columns or cells. The test
 meadow hills previews exactly what Play then builds, that the dunes stay
 put, that undo and a layout-only reformat give back the old generator id,
 and that a world reaching below zero previews, digs and saves its cells.
-No editor panel draws these answers yet, and saves and LAN guests do not
-check the generator id yet.
+
+Each answer also carries a `picture` that the editor's World generation
+panel draws under its Preview button: the map lit from the west, so a
+column above its western neighbour shows brighter, and the slice in block
+colors with empty cells dark. In the editor no game is running, so the
+preview builds its bounds, seed and blocks from the project's world
+resource, which `plugin_call` passes as `$project`. Saves and LAN guests do
+not check the generator id yet.
 
 ## Compared with Hytale's Worldgen V2
 
