@@ -240,6 +240,10 @@ struct World {
     visible: BTreeSet<[i32; 3]>,
     invocation: Option<(Vec<[i32; 3]>, i32, i32, usize)>,
     pending: BTreeSet<[i32; 3]>,
+    /// Pending sections that only need some of their mesh tiles redrawn,
+    /// as a bit mask (see `grid::Grid::take_dirty_tiles`). Every other
+    /// pending section redraws whole.
+    partial: BTreeMap<[i32; 3], u8>,
     /// Chunks waiting to be lit again for a new daylight, one a frame.
     relight: BTreeSet<[i32; 3]>,
     collision_ready: BTreeMap<[i32; 3], u64>,
@@ -710,6 +714,7 @@ impl World {
             visible: BTreeSet::new(),
             invocation: None,
             pending: BTreeSet::new(),
+            partial: BTreeMap::new(),
             relight: BTreeSet::new(),
             sync: SectionSync::default(),
             collision_ready: BTreeMap::new(),
@@ -810,8 +815,8 @@ impl World {
                     rules.same_light(*old, self.grid.get(*c)) && *shape == self.grid.shape_at(*c)
                 });
             if quiet {
-                let dirty = self.grid.take_dirty();
-                self.pending.extend(dirty);
+                let dirty = self.grid.take_dirty_tiles();
+                self.queue_tiles(dirty);
             }
         }
         for cell in &stepped.cells {
@@ -903,6 +908,7 @@ impl World {
                 self.grid.set_graph(graph);
             }
             self.pending.extend(&self.visible);
+            self.partial.clear();
         } else if let Some(graph) = self.graph.clone().filter(|_| preset == "graph") {
             // The same cubic pages a streamed world loads, so both agree.
             self.grid.clear();
@@ -1136,7 +1142,10 @@ impl World {
         candidates.sort_by_key(|c| !self.collision_needed.contains(c));
         candidates.truncate(capacity);
         let next: BTreeSet<_> = candidates.into_iter().collect();
-        self.pending.extend(next.difference(&self.visible));
+        for chunk in next.difference(&self.visible) {
+            self.pending.insert(*chunk);
+            self.partial.remove(chunk);
+        }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
             for (buffer, _) in self.gpu_buffers.remove(gone).unwrap_or_default() {
@@ -1422,31 +1431,53 @@ impl World {
         out.into_iter().collect()
     }
 
+    /// Queues sections for meshing, each with the tiles it needs. A section
+    /// already queued whole stays whole.
+    fn queue_tiles(&mut self, dirty: Vec<([i32; 3], u8)>) {
+        for (chunk, tiles) in dirty {
+            if tiles == grid::ALL_TILES {
+                self.pending.insert(chunk);
+                self.partial.remove(&chunk);
+            } else if self.pending.insert(chunk) {
+                self.partial.insert(chunk, tiles);
+            } else if let Some(queued) = self.partial.get_mut(&chunk) {
+                *queued |= tiles;
+            }
+        }
+    }
+
     fn flush(&mut self) -> Vec<Value> {
         self.invalidate_lod_changes();
         let mut effects = Vec::new();
-        let mut dirty = self.grid.take_dirty();
+        let mut dirty = self.grid.take_dirty_tiles();
         if self.settings.lighting {
-            dirty = self.light_reach(dirty);
+            let sections = dirty.into_iter().map(|(c, _)| c).collect();
+            dirty = self
+                .light_reach(sections)
+                .into_iter()
+                .map(|c| (c, grid::ALL_TILES))
+                .collect();
         }
         if self
             .partial_mesh
             .as_ref()
-            .is_some_and(|(chunk, _, _)| dirty.contains(chunk))
+            .is_some_and(|(chunk, _, _)| dirty.iter().any(|(c, _)| c == chunk))
         {
             self.partial_mesh = None;
         }
-        for chunk in &dirty {
+        for (chunk, _) in &dirty {
             self.collision_ready.remove(chunk);
         }
-        self.pending.extend(dirty);
+        self.queue_tiles(dirty);
         self.relight.retain(|c| !self.pending.contains(c));
         if let Some(chunk) = self.relight.pop_first() {
             self.pending.insert(chunk);
+            self.partial.remove(&chunk);
         }
         if self.settings.streamed {
             self.pending.retain(|c| self.visible.contains(c));
         }
+        self.partial.retain(|c, _| self.pending.contains(c));
         let mut work: Vec<_> = self.pending.iter().copied().collect();
         if self.settings.streamed {
             work.sort_by_key(|c| {
@@ -1511,6 +1542,35 @@ impl World {
                 .take()
                 .filter(|(c, _, _)| *c == chunk)
                 .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names));
+            // An edit redraws only the tiles it reached (study 034). GPU
+            // buffers belong to the whole section, so those redraw whole.
+            let gpu_drawn = self.gpu_buffers.get(&chunk).is_some_and(|b| !b.is_empty());
+            let tiles = match self.partial.remove(&chunk) {
+                Some(tiles) if !sliced && !gpu_drawn => tiles,
+                _ => grid::ALL_TILES,
+            };
+            if tiles != grid::ALL_TILES {
+                let redrawn: Vec<String> = (0..8)
+                    .filter(|i| tiles & (1 << i) != 0)
+                    .map(|i| {
+                        let t = [i & 1, (i >> 1) & 1, i >> 2];
+                        let [x, y, z] = [0, 1, 2].map(|a| chunk[a] * 2 + t[a]);
+                        format!("chunk/{x}/{y}/{z}")
+                    })
+                    .collect();
+                let kept = self
+                    .published
+                    .get(&chunk)
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| {
+                        !redrawn.iter().any(|p| {
+                            n.strip_prefix(p.as_str())
+                                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+                        })
+                    });
+                names.extend(kept.cloned());
+            }
             let old_buffers = if start == 0 {
                 self.gpu_buffers.remove(&chunk).unwrap_or_default()
             } else {
@@ -1534,6 +1594,9 @@ impl World {
                     for x in 0..tiles_per_axis {
                         let index = ((z * tiles_per_axis + y) * tiles_per_axis + x) as usize;
                         if sliced && (index != next || meshed) {
+                            continue;
+                        }
+                        if !sliced && tiles & (1 << index) == 0 {
                             continue;
                         }
                         let tile = [x, y, z];
@@ -2326,6 +2389,7 @@ impl Plugin for Voxel {
                 // A restored grid replaces what guests hold.
                 world.sync.reset();
                 world.pending.extend(&world.visible);
+                world.partial.clear();
                 if !world.settings.streamed {
                     world.grid.mark_all_dirty();
                 }
@@ -2358,6 +2422,7 @@ impl Plugin for Voxel {
                 // A restored grid replaces what guests hold.
                 world.sync.reset();
                 world.pending.extend(&world.visible);
+                world.partial.clear();
                 if !world.settings.streamed {
                     world.grid.mark_all_dirty();
                 }

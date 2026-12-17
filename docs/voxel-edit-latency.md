@@ -35,10 +35,27 @@ gate fails and the study continues.
   answer 6.2 ms, the host parsing it 3.5 ms. Meshing and JSON cost about
   the same, and both grow with the number of tiles sent.
 
+## After tile-granular redraws
+
+An edit now redraws only the 16-cube tiles it can change (the cell plus
+the halo smooth surfaces and ambient occlusion read), not the whole
+section. Same bench:
+
+| mode | cell | median ms | p95 ms | tile meshes | answer |
+|---|---|---|---|---|---|
+| cubes | mid-tile | 1.2 | 1.4 | 2 | 33 KB |
+| cubes | section edge | 4.9 | 5.9 | 8 | 210 KB |
+| cubes | six edits, one frame | 6.6 | | 12 | 186 KB |
+| smooth | mid-tile | 3.9 | 4.6 | 2 | 189 KB |
+| smooth | section edge | 23.5 | 27.8 | 8 | 1.2 MB |
+| smooth | six edits, one frame | 28.9 | | 12 | 1.1 MB |
+
+Lit worlds and GPU-meshed sections still redraw whole sections: light
+reaches past the tile, and GPU buffers are kept per section.
+
 ## Next
 
-1. Remesh only the dirty tiles and the neighbours whose faces or ambient
-   occlusion the edit can change.
-2. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
-3. For lit worlds, send the edited tile first and relight the rest over the
+1. Lit worlds: send the edited tiles first and relight the rest over the
    following frames.
+2. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
+3. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
