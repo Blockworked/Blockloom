@@ -67,8 +67,6 @@ After the queue drains the meshes match a full redraw exactly (unit test
 
 Mini-survival sample nightfall: 14 ms a frame before, 4 ms now.
 
-GPU-meshed sections still redraw whole sections, because their GPU
-buffers are kept per section.
 
 ## Packed mesh answers
 
@@ -93,6 +91,18 @@ them is a byte copy. Same bench, median ms:
 Positions are no longer rounded to five places on the way out, so meshes
 arrive exactly as meshed.
 
-## Next
+## GPU-meshed edits by tile
 
-1. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
+GPU buffers are now kept per mesh tile, so a GPU-meshed edit frees and
+redraws only the tiles it reached, like any other edit. Unit test
+`a_gpu_meshed_edit_redraws_its_tiles_and_keeps_the_other_buffers` checks,
+for cubes and smooth, that every mesh still drawn keeps a live buffer and
+that the result matches a full redraw. Same bench, median ms:
+
+| GPU meshing, cubes | before | by tile |
+|---|---|---|
+| place mid-tile | 9.7 (16 tiles) | 1.4 (2 tiles) |
+| place section edge | 46.3 (64 tiles) | 5.8 (8 tiles) |
+| six edits, one frame | 68.8 | 8.2 |
+
+The "before" column is before packed answers too.

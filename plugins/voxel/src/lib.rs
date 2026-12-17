@@ -271,7 +271,8 @@ struct World {
     next_fragment: u64,
     assemblies: BTreeMap<u64, assembly::Assembly>,
     next_assembly: u64,
-    gpu_buffers: BTreeMap<[i32; 3], Vec<(Option<String>, u32)>>,
+    /// GPU allocations by section, each with the mesh tile it draws.
+    gpu_buffers: BTreeMap<[i32; 3], Vec<GpuBuffer>>,
     /// The mesh names each chunk has drawn, so a remesh can retire the ones
     /// it no longer makes.
     published: BTreeMap<[i32; 3], BTreeSet<String>>,
@@ -1203,7 +1204,7 @@ impl World {
         }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
-            for (buffer, _) in self.gpu_buffers.remove(gone).unwrap_or_default() {
+            for (_, buffer, _) in self.gpu_buffers.remove(gone).unwrap_or_default() {
                 if let Some(buffer) = buffer {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
@@ -1681,11 +1682,10 @@ impl World {
                 .take()
                 .filter(|(c, _, _)| *c == chunk)
                 .map_or_else(|| (0, BTreeSet::new()), |(_, start, names)| (start, names));
-            // An edit redraws only the tiles it reached (study 034). GPU
-            // buffers belong to the whole section, so those redraw whole.
-            let gpu_drawn = self.gpu_buffers.get(&chunk).is_some_and(|b| !b.is_empty());
+            // An edit redraws only the tiles it reached (study 034), GPU
+            // meshed or not: GPU buffers are kept per tile.
             let tiles = match self.partial.remove(&chunk) {
-                Some(tiles) if !sliced && !gpu_drawn => tiles,
+                Some(tiles) if !sliced => tiles,
                 _ => grid::ALL_TILES,
             };
             if tiles != grid::ALL_TILES {
@@ -1743,12 +1743,23 @@ impl World {
                 looks: looks.as_ref(),
                 sun: tint.as_ref(),
             };
-            let old_buffers = if start == 0 {
+            // Free the buffers of the tiles about to be redrawn; the rest
+            // still draw.
+            let old_buffers = if start != 0 {
+                Vec::new()
+            } else if tiles == grid::ALL_TILES {
                 self.gpu_buffers.remove(&chunk).unwrap_or_default()
             } else {
-                Vec::new()
+                let kept = self.gpu_buffers.remove(&chunk).unwrap_or_default();
+                let (gone, kept): (Vec<_>, Vec<_>) = kept
+                    .into_iter()
+                    .partition(|(tile, _, _)| tiles & (1 << tile) != 0);
+                if !kept.is_empty() {
+                    self.gpu_buffers.insert(chunk, kept);
+                }
+                gone
             };
-            for (buffer, _) in old_buffers {
+            for (_, buffer, _) in old_buffers {
                 if let Some(buffer) = buffer {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
                 }
@@ -1860,6 +1871,7 @@ impl World {
                                     gpu_mesh::build(
                                         self,
                                         chunk,
+                                        index as u8,
                                         base,
                                         extent,
                                         glow,
@@ -2021,6 +2033,10 @@ fn serde_value(mesh: &MeshData) -> Value {
 pub(crate) fn unpack(effect: &Value) -> MeshData {
     serde_json::from_value(effect.clone()).unwrap()
 }
+
+/// A section's GPU allocation: its mesh tile, the buffer if one is kept, and
+/// its size in words.
+type GpuBuffer = (u8, Option<String>, u32);
 
 #[derive(Default)]
 pub struct Voxel {
@@ -2878,7 +2894,7 @@ impl Plugin for Voxel {
                     for id in world.assemblies.keys() {
                         effects.push(json!({"effect":"remove_mesh","name":assembly::name(*id)}));
                     }
-                    for (buffer, _) in world.gpu_buffers.values().flatten() {
+                    for (_, buffer, _) in world.gpu_buffers.values().flatten() {
                         if let Some(buffer) = buffer {
                             effects.push(blockloom_plugin_sdk::gpu::free(buffer));
                         }
@@ -3157,7 +3173,7 @@ impl Plugin for Voxel {
                     "drawn_sections": world.published.len(),
                     "resident_sections": world.grid.resident_pages(),
                     "allocated_bytes": world.grid.allocated_bytes(),
-                    "gpu_allocated_bytes": world.gpu_buffers.values().flatten().map(|(_, words)| u64::from(*words) * 4).sum::<u64>(),
+                    "gpu_allocated_bytes": world.gpu_buffers.values().flatten().map(|(_, _, words)| u64::from(*words) * 4).sum::<u64>(),
                     "lod_nodes": world.grid.lod_nodes(),
                     "lod_samples": world.grid.lod_samples(),
                     "lod_sample_limit": lod::MAX_SAMPLES,
@@ -3511,6 +3527,82 @@ mod lighting_tests {
         for (name, mesh) in &fresh {
             for field in ["positions", "colors", "indices"] {
                 assert_eq!(drawn[name][field], mesh[field], "{name} {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_meshed_edit_redraws_its_tiles_and_keeps_the_other_buffers() {
+        for (label, surface) in [("cubes", Surface::Cubes), ("smooth", Surface::Smooth)] {
+            let mut world = World::new(&Settings {
+                preset: "island".into(),
+                size: [64.0, 48.0, 64.0],
+                gpu_meshing: true,
+                surface,
+                ..Settings::default()
+            })
+            .unwrap();
+            world.generate("island", 3).unwrap();
+            let mut drawn = BTreeMap::new();
+            let mut live = BTreeSet::new();
+            let mut track = |drawn: &mut BTreeMap<String, Value>, effects: Vec<Value>| {
+                for effect in &effects {
+                    match effect["effect"].as_str() {
+                        Some("gpu_buffer") => {
+                            live.insert(effect["name"].as_str().unwrap().to_string());
+                        }
+                        Some("gpu_free") => {
+                            live.remove(effect["buffer"].as_str().unwrap());
+                        }
+                        _ => {}
+                    }
+                }
+                apply(drawn, effects);
+                // Every mesh drawn from a GPU buffer still has its buffer.
+                for (name, mesh) in drawn.iter() {
+                    if let Some(buffer) = mesh["gpu"]["buffer"].as_str().filter(|b| !b.is_empty())
+                        && mesh["gpu"]["quads"].is_null()
+                    {
+                        assert!(live.contains(buffer), "{label} {name} lost {buffer}");
+                    }
+                }
+            };
+            track(&mut drawn, world.flush());
+            let gpu_drawn = drawn.values().filter(|m| !m["gpu"].is_null()).count();
+            assert!(gpu_drawn > 0, "{label} drew nothing on the GPU");
+            let column =
+                |world: &World, x, z| (0..48).rev().find(|&y| world.grid.get([x, y, z]) != 0);
+            let (x, z) = (20, 37);
+            let top = column(&world, x, z).unwrap();
+            world.grid.set([x, top, z], 0);
+            world.touch([x, top, z], [x, top, z]);
+            let now = world.flush();
+            let tiles: BTreeSet<String> = now
+                .iter()
+                .filter(|e| e["effect"] == "mesh")
+                .map(|e| {
+                    let name = e["name"].as_str().unwrap();
+                    name.split('/').take(4).collect::<Vec<_>>().join("/")
+                })
+                .collect();
+            assert!(!tiles.is_empty() && tiles.len() <= 2, "{label} {tiles:?}");
+            track(&mut drawn, now);
+            let mut fresh = BTreeMap::new();
+            world.grid.mark_all_dirty();
+            apply(&mut fresh, world.flush());
+            assert_eq!(
+                drawn.keys().collect::<Vec<_>>(),
+                fresh.keys().collect::<Vec<_>>(),
+                "{label}"
+            );
+            for (name, mesh) in &fresh {
+                for field in ["positions", "indices"] {
+                    assert_eq!(drawn[name][field], mesh[field], "{label} {name} {field}");
+                }
+                assert_eq!(
+                    drawn[name]["gpu"]["vertices"], mesh["gpu"]["vertices"],
+                    "{label} {name}"
+                );
             }
         }
     }
