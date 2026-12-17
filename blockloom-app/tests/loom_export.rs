@@ -233,6 +233,7 @@ fn loom_worker_and_preview() {
         web_copy(&weatherman(), None).unwrap(),
         web_copy(&prober(), None).unwrap(),
         web_copy(&clocker(), None).unwrap(),
+        web_copy(&rebinder(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1526,6 +1527,39 @@ fn gazer() -> Project {
             }),
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+            }),
+        ],
+    ));
+    p
+}
+
+/// Moves Fire from F to G for the run and rumbles the gamepad, then says
+/// whether Fire is held.
+fn rebinder() -> Project {
+    use blockloom_core::input::{InputAction, InputBinding};
+    let mut p = starter();
+    p.actors[0].name = "Rebinder".into();
+    p.settings.input.actions = vec![InputAction::new("Fire", vec![InputBinding::key("f")])];
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::ClearActionBindings {
+                action: Slot::text("Fire"),
+            }),
+            Instruction::new(InstructionKind::BindAction {
+                action: Slot::text("fire"),
+                binding: Slot::text("g"),
+            }),
+            Instruction::new(InstructionKind::RumbleGamepad {
+                strength: Slot::number(50.),
+                duration: Slot::number(2.),
+            }),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say {
+                    text: Slot::op(Op::from_name("ActionDown"), vec![Slot::text("Fire")]),
+                })],
             }),
         ],
     ));

@@ -241,6 +241,24 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Rebinder") {
+    // The run's remap moves Fire from F to G, and the rumble reaches the
+    // page once, at half strength for two seconds.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const say = (keys) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)))[0].say;
+      say([]);
+      assert.equal(vm.takeRumble(), "[0.5,2.0]");
+      assert.equal(vm.takeRumble(), undefined);
+      assert.equal(say(["KeyF"]), "false");
+      assert.equal(say(["KeyG"]), "true");
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Prober") {
     // The ray, its query reporters and the one-shot ray reporter all find
     // the wall's near face 280 along; the torque spins the box at 3.

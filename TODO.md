@@ -265,6 +265,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       the player frames, as desktop moves the 2D camera. The export test
       checks the kick, the full bars and wash, and the settle; the drawn
       bars, wash and 3D shake need a browser render check.
+- [x] Export `bind`, `clear bindings` and `rumble gamepad`. The web player
+      keeps the run's remaps over the document's bindings as desktop does,
+      and the published player rumbles every connected pad through the
+      browser's gamepad vibration, which plays at most five seconds of one
+      effect. The export test moves an action to a new key and checks the
+      rumble request; a real pad's rumble needs a hardware check.
 
 ### End-to-end checks
 

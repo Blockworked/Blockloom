@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use blockloom_core::{
     animation::TweenEasing,
     components::{ActorComponent, CameraView},
-    input::{ActionSense, LiveInput, normalize_action},
+    input::{ActionSense, InputAction, InputBinding, LiveInput, normalize_action, parse_binding},
     project::{Actor, Project, Scene},
     scene::{BodyKind, Visual},
     sense::{self, ActorSense, Sensors, TouchSense},
@@ -215,6 +215,10 @@ pub struct Preview {
     /// Drawn frames left to hold the world still after `hitstop`.
     hitstop: u32,
     screen: screen::Screen,
+    /// `bind` and `clear bindings` remaps for the run, by lowercased action.
+    bindings: HashMap<String, Vec<InputBinding>>,
+    /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
+    rumble: Option<[f32; 2]>,
     /// One fixed step: the world's fixed rate when play began, as desktop
     /// sets its clock once.
     dt: f64,
@@ -312,6 +316,8 @@ impl Preview {
             speed: 1.,
             hitstop: 0,
             screen: Default::default(),
+            bindings: HashMap::new(),
+            rumble: None,
             dt: 0.,
         };
         let rate = preview.project.world.fixed_rate;
@@ -462,6 +468,15 @@ impl Preview {
         self.screen
             .snapshot(three_d)
             .and_then(|s| serde_json::to_string(&s).ok())
+    }
+
+    /// The last `rumble gamepad` since the page asked: `[strength 0..1,
+    /// seconds]`, `[0, 0]` to stop. None when no block rumbled.
+    #[wasm_bindgen(js_name = takeRumble)]
+    pub fn take_rumble(&mut self) -> Option<String> {
+        self.rumble
+            .take()
+            .and_then(|r| serde_json::to_string(&r).ok())
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -924,6 +939,18 @@ impl Preview {
             self.vm.fire(Event::Key(key.clone()));
         }
         for action in &self.project.settings.input.actions {
+            // A run's remaps win over the document, as on desktop.
+            let scoped;
+            let action = match self.bindings.get(&action.name.to_lowercase()) {
+                Some(bindings) => {
+                    scoped = InputAction {
+                        bindings: bindings.clone(),
+                        ..action.clone()
+                    };
+                    &scoped
+                }
+                None => action,
+            };
             let name = normalize_action(&action.name);
             let held = input.action_held(action);
             let was = self.input.action_held(action);
@@ -1112,6 +1139,56 @@ impl Preview {
         self.vm.fire(Event::SceneStarted);
     }
 
+    /// `bind`, `clear bindings` and `rumble gamepad`, as desktop's
+    /// `apply_input_effects` and `apply_rumble`.
+    fn apply_input(&mut self, effect: &Effect) -> bool {
+        let input = &self.project.settings.input;
+        match effect {
+            Effect::BindAction {
+                action, binding, ..
+            } => {
+                let Some(found) = input.find(action) else {
+                    self.hosted
+                        .log
+                        .push(format!("there's no input action named \"{action}\""));
+                    return true;
+                };
+                let Some(parsed) = parse_binding(binding) else {
+                    self.hosted.log.push(format!("\"{binding}\" isn't a binding"));
+                    return true;
+                };
+                let entry = self
+                    .bindings
+                    .entry(found.name.to_lowercase())
+                    .or_insert_with(|| found.bindings.clone());
+                let text = parsed.text();
+                if !entry.iter().any(|held| held.text() == text) {
+                    entry.push(parsed);
+                }
+            }
+            Effect::ClearActionBindings { action, .. } => match input.find(action) {
+                Some(found) => {
+                    self.bindings.insert(found.name.to_lowercase(), Vec::new());
+                }
+                None => self
+                    .hosted
+                    .log
+                    .push(format!("there's no input action named \"{action}\"")),
+            },
+            Effect::RumbleGamepad { strength, duration } => {
+                if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {
+                    self.rumble = Some(if *strength <= 0. || *duration <= 0. {
+                        [0., 0.]
+                    } else {
+                        [(strength / 100.).clamp(0., 1.), duration.min(3600.)]
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn apply(&mut self, effect: Effect) {
         if self.apply_lifetime(&effect) {
             return;
@@ -1120,6 +1197,9 @@ impl Preview {
             return;
         }
         if self.screen.apply(&effect) {
+            return;
+        }
+        if self.apply_input(&effect) {
             return;
         }
         if surface::apply(&mut self.project, &effect) {
