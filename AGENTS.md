@@ -192,6 +192,9 @@ and installs only the bridge beside the editor.
 - **`blockloom-gpui`** (package `blockloom`) owns the editor and drives
   `blockloom-app` on a command thread. Game uses a child runtime, with direct
   GPU sharing on supported Linux systems and a compatibility stream elsewhere.
+  The Interface designer's stage (`src/interface/stage.rs`, painted by
+  `stage/drawn.rs`) lays the screen out with `blockloom-ui` and paints its
+  draw list, so the designer and web Studio show what the player shows.
 - **`blockloom-gpui/hub`** (package `blockloom-hub`) runs the standalone Hub
   over `blockloom-hub-state`.
 - **`blockloom-qt`** is the optional Qt Quick editor. It uses cxx-qt and owns `blockloom-app` directly - there

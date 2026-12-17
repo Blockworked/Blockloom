@@ -1,4 +1,5 @@
 //! A reference-size layout for placing scene widgets without starting a game.
+mod drawn;
 mod resize;
 mod rotation;
 use super::{Designer, UiDocument, UiEdit, UiKind, UiWidget};
@@ -177,16 +178,6 @@ pub(super) fn placement(
     (fixed, percent, resize::anchor(w))
 }
 
-fn authored_color(text: &str) -> Option<Hsla> {
-    let digits = text.strip_prefix('#')?;
-    let n = u32::from_str_radix(digits, 16).ok()?;
-    match digits.len() {
-        6 => Some(rgb(n).into()),
-        8 => Some(rgba(n).into()),
-        _ => None,
-    }
-}
-
 impl Designer {
     fn begin_drag(
         &mut self,
@@ -257,177 +248,38 @@ impl Designer {
         }
     }
 
-    fn stage_widget(
-        &self,
-        i: usize,
-        w: &UiWidget,
-        scale: f32,
-        rotation: Option<rotation::Pose>,
-        hits: Option<rotation::Hits>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let e = &w.element;
-        let selected = self.picked(&e.id);
-        let locked = self.hierarchy.flags.locked.contains(&e.id);
-        let free = self.tree.free(w);
-        let mut offset = e.offset;
-        let mut size = e.size;
-        let draft = self
-            .drag
-            .as_ref()
-            .filter(|d| d.targets.contains(&i))
-            .and_then(|d| d.change(w));
-        let resizing = matches!(draft, Some(UiEdit::Resize { .. }));
-        match draft {
-            Some(UiEdit::Move { offset: o, .. }) => offset = o,
-            Some(UiEdit::Resize {
-                offset: o, size: s, ..
-            }) => {
-                offset = o;
-                size = s;
+    /// The document as the stage shows it this frame: timeline samples in,
+    /// a drag's move or resize applied, hidden widgets left out.
+    fn staged(&self) -> UiDocument {
+        let mut doc = self.document.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        for (i, w) in self.timeline_samples() {
+            if let Some(slot) = doc.widgets.get_mut(i) {
+                *slot = w;
             }
-            _ => {}
         }
-        let layout = w.layout.as_ref();
-        let (fixed, percent, anchor) = placement(w, size, resizing);
-        let dimensions = fixed.map(|n| px(n * scale));
-        let position: [_; 2] = std::array::from_fn(|axis| {
-            px((offset[axis] + w.fx.offset[axis]) * scale) - dimensions[axis] * anchor[axis]
-        });
-        let paint = self
-            .document
-            .styles
-            .get(&w.class)
-            .map(|s| w.style.normal.over(&s.normal));
-        let style = paint.as_ref().unwrap_or(&w.style.normal);
-        let light = self.document.theme == UiTheme::Light;
-        let text = style
-            .text_color
-            .as_deref()
-            .and_then(authored_color)
-            .unwrap_or_else(|| if light { black() } else { white() });
-        let muted = if light { rgb(0xe1e5eb) } else { rgb(0x34383f) };
-        let bg = style
-            .background
-            .as_deref()
-            .and_then(authored_color)
-            .unwrap_or_else(|| match e.kind {
-                UiKind::Label | UiKind::RichText | UiKind::Canvas | UiKind::Spacer => {
-                    transparent_black()
+        if let Some(drag) = &self.drag {
+            for &i in &drag.targets {
+                let Some(w) = doc.widgets.get_mut(i) else {
+                    continue;
+                };
+                match drag.change(w) {
+                    Some(UiEdit::Move { offset, .. }) => w.element.offset = offset,
+                    Some(UiEdit::Resize { offset, size, .. }) => {
+                        w.element.offset = offset;
+                        w.element.size = size;
+                        // Resizing writes the authored size, so the draft
+                        // shows it even where layout had a length.
+                        if let Some(l) = &mut w.layout {
+                            l.width = UiLength::Px(size[0]);
+                            l.height = UiLength::Px(size[1]);
+                        }
+                    }
+                    _ => {}
                 }
-                UiKind::Button => self.kit.c("accent"),
-                _ => muted.into(),
-            });
-        let accent = self.kit.c("accent");
-        let border = style
-            .border_color
-            .as_deref()
-            .and_then(authored_color)
-            .unwrap_or(self.kit.c("border"));
-        let mut item = div()
-            .id(("ui-widget", i))
-            .relative()
-            .flex()
-            .flex_none()
-            .bg(bg)
-            .opacity(w.fx.opacity)
-            .text_color(text)
-            .text_size(px((style.text_size.unwrap_or(16.) * scale).clamp(8., 128.)))
-            .rounded(px((style.radius.unwrap_or(5.) * scale).clamp(0., 200.)))
-            .border(px(if selected {
-                2.
-            } else {
-                (style.border_width.unwrap_or(1.) * scale).clamp(1., 32.)
-            }))
-            .border_color(if selected { accent } else { border })
-            .when(!locked && rotation.is_none(), |item| {
-                item.hover(move |s| s.border_color(accent))
-                    .cursor(if free {
-                        CursorStyle::OpenHand
-                    } else {
-                        CursorStyle::PointingHand
-                    })
-                    .when(hits.is_none(), |item| {
-                        item.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event, window, cx| {
-                                this.begin_drag(i, None, scale, event, window, cx)
-                            }),
-                        )
-                    })
-            });
-        item = if percent[0] > 0. {
-            item.w(relative(percent[0]))
-        } else {
-            item.w(dimensions[0])
-        };
-        item = if percent[1] > 0. {
-            item.h(relative(percent[1]))
-        } else {
-            item.h(dimensions[1])
-        };
-        if free {
-            item = item
-                .absolute()
-                .left(relative(anchor[0] * (1. - percent[0])))
-                .top(relative(anchor[1] * (1. - percent[1])))
-                .ml(position[0])
-                .mt(position[1]);
-        }
-        if super::can_parent(w) {
-            let gap = layout.map_or(8., |l| l.gap);
-            let [l, t, r, b] = layout.map_or([0.; 4], |l| l.padding);
-            item = item
-                .gap(px(gap * scale))
-                .pl(px(l * scale))
-                .pt(px(t * scale))
-                .pr(px(r * scale))
-                .pb(px(b * scale));
-            item = match e.kind {
-                UiKind::HorizontalBox => item.flex_row(),
-                UiKind::Grid | UiKind::WrapBox => item.flex_row().flex_wrap(),
-                _ => item.flex_col(),
-            };
-        } else {
-            item = item.items_center().justify_center();
-        }
-        let label = if e.content.is_empty() && !super::can_parent(w) {
-            format!("{:?}", e.kind)
-        } else {
-            e.content.clone()
-        };
-        if let (Some(pose), Some(hits)) = (rotation, hits.as_ref()) {
-            let paint = rotation::Paint {
-                index: i,
-                interactive: !locked,
-                rotation: w.fx.rotation,
-                background: bg,
-                stroke: if selected { accent } else { border },
-                width: if selected {
-                    2.
-                } else {
-                    (style.border_width.unwrap_or(1.) * scale).clamp(1., 32.)
-                },
-                radius: (style.radius.unwrap_or(5.) * scale).clamp(0., 200.),
-                label,
-                font_size: (style.text_size.unwrap_or(16.) * scale).clamp(8., 128.),
-                color: text,
-            };
-            item = item
-                .bg(transparent_black())
-                .border_color(transparent_black())
-                .child(pose.layer(paint, hits.clone()));
-        } else {
-            if let Some(hits) = hits
-                && !locked
-            {
-                item = item.child(hits.ordinary(i));
-            }
-            if !label.is_empty() {
-                item = item.child(div().truncate().child(label));
             }
         }
-        item
+        drawn::shown(&doc, &self.hierarchy.flags.hidden)
     }
 
     pub fn stage(&self, group: Option<super::arrange::Group>, cx: &Context<Self>) -> Stateful<Div> {
@@ -477,81 +329,12 @@ impl Designer {
                 .extent
                 .set(Some([inner_w * fit / scale, inner_h * fit / scale]));
         }
-        let mut containers = HashMap::<&str, Vec<Stateful<Div>>>::new();
-        #[cfg(not(target_arch = "wasm32"))]
-        let samples = self.timeline_samples();
+        let doc = self.staged();
         let hits = rotation::Hits::default();
-        let mut poses = HashMap::<&str, rotation::Pose>::new();
-        for row in &self.tree.rows {
-            let w = &self.document.widgets[row.index];
-            #[cfg(not(target_arch = "wasm32"))]
-            let w = samples.get(&row.index).unwrap_or(w);
-            if let Some(parent) = poses.get(w.element.parent.as_str()) {
-                poses.insert(&w.element.id, parent.child());
-            } else if w.fx.rotation.rem_euclid(360.) != 0. {
-                poses.insert(&w.element.id, rotation::Pose::default());
-            }
-        }
-        let mixed = !poses.is_empty();
         let overlay = resize::Overlay::default();
-        for row in self.tree.rows.iter().rev() {
-            let w = &self.document.widgets[row.index];
-            if self.hierarchy.flags.hidden.contains(&w.element.id) {
-                containers.remove(w.element.id.as_str());
-                continue;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let w = samples.get(&row.index).unwrap_or(w);
-            let pose = poses.remove(w.element.id.as_str());
-
-            let mut item = self.stage_widget(
-                row.index,
-                w,
-                scale,
-                pose.clone(),
-                mixed.then(|| hits.clone()),
-                cx,
-            );
-            if let Some(group) = group.as_ref().filter(|g| g.parent == Some(row.index)) {
-                let extent = group.extent.clone();
-                item = item.child(
-                    canvas(
-                        move |bounds, _, _| {
-                            extent.set(Some(
-                                [bounds.size.width, bounds.size.height]
-                                    .map(|n| f32::from(n) / scale),
-                            ));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                );
-            }
-            if let Some(children) = containers.remove(w.element.id.as_str()) {
-                item = item.children(children.into_iter().rev());
-            }
-            if self.selected == w.element.id
-                && self.tree.free(w)
-                && self.hierarchy.extra.is_empty()
-                && !self.hierarchy.multiple
-                && !self.hierarchy.flags.locked.contains(&w.element.id)
-            {
-                let draft = self.drag.as_ref().and_then(|drag| match drag.change(w) {
-                    Some(UiEdit::Resize { size, .. }) => Some(size),
-                    _ => None,
-                });
-                item = item.child(overlay.clone().measure(row.index, w, pose, scale, draft));
-            }
-            containers.entry(&w.element.parent).or_default().push(item);
-        }
-        if let Some(roots) = containers.remove("") {
-            scene = scene.child(safe.children(roots.into_iter().rev()));
-        } else {
+        scene = scene.child(safe);
+        if doc.widgets.is_empty() {
             scene = scene
-                .child(safe)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -561,6 +344,128 @@ impl Designer {
                 } else {
                     "All widgets are hidden. Use the hierarchy to show them."
                 });
+        } else {
+            // What the painter needs to know of each widget, by index.
+            let flags: Vec<(bool, bool, bool)> = self
+                .document
+                .widgets
+                .iter()
+                .map(|w| {
+                    (
+                        self.hierarchy.flags.locked.contains(&w.element.id),
+                        self.tree.free(w),
+                        self.picked(&w.element.id),
+                    )
+                })
+                .collect();
+            let selected = self.tree.indices.get(&self.selected).copied().filter(|&i| {
+                let (locked, free, _) = flags[i];
+                free && !locked && self.hierarchy.extra.is_empty() && !self.hierarchy.multiple
+            });
+            let grips = selected.map(|i| {
+                let w = &doc
+                    .widgets
+                    .iter()
+                    .find(|d| d.element.id == self.selected)
+                    .unwrap_or(&self.document.widgets[i]);
+                let draft = self.drag.as_ref().and_then(|drag| {
+                    match drag.change(&self.document.widgets[i]) {
+                        Some(UiEdit::Resize { size, .. }) => Some(size),
+                        _ => None,
+                    }
+                });
+                (i, (*w).clone(), draft)
+            });
+            let extent = group
+                .as_ref()
+                .and_then(|g| Some((g.parent?, g.extent.clone())));
+            let indices = self.tree.indices.clone();
+            let colors = (self.kit.c("accent"), self.kit.c("border").opacity(0.35));
+            let (hits, overlay) = (hits.clone(), overlay.clone());
+            let picked: Vec<bool> = flags.iter().map(|f| f.2).collect();
+            scene = scene.child(
+                canvas(
+                    move |bounds, window, _| {
+                        let dpi = window.scale_factor();
+                        let scene = drawn::lay_out(
+                            &doc,
+                            &indices,
+                            [w * fit * dpi, h * fit * dpi],
+                            fit * dpi,
+                        );
+                        let place = drawn::Place {
+                            origin: bounds.origin,
+                            dpi,
+                        };
+                        hits.clear();
+                        overlay.clear();
+                        let mut cursors = Vec::new();
+                        let poses: HashMap<usize, TransformationMatrix> = scene
+                            .boxes
+                            .iter()
+                            .map(|b| (b.index, place.hit(b).1))
+                            .collect();
+                        for b in &scene.boxes {
+                            let (locked, free, _) = flags[b.index];
+                            if locked {
+                                continue;
+                            }
+                            let (rect, pose) = place.hit(b);
+                            let parent = b
+                                .parent
+                                .and_then(|p| poses.get(&p).copied())
+                                .unwrap_or_default();
+                            hits.push(b.index, rect, pose, parent);
+                            if drawn::degrees(b.transform).abs() < 0.01 {
+                                let hitbox = window.insert_hitbox(rect, HitboxBehavior::Normal);
+                                cursors.push((free, hitbox));
+                            }
+                            if let Some((i, extent)) = &extent
+                                && *i == b.index
+                            {
+                                let size = rect.size;
+                                extent.set(Some(
+                                    [size.width, size.height].map(|n| f32::from(n) / scale),
+                                ));
+                            }
+                        }
+                        if let Some((i, w, draft)) = &grips
+                            && let Some(b) = scene.boxes.iter().find(|b| b.index == *i)
+                        {
+                            let (rect, pose) = place.hit(b);
+                            let rendered =
+                                [rect.size.width, rect.size.height].map(|n| f32::from(n) / scale);
+                            let size = draft.unwrap_or_else(|| resize::authored_size(w, rendered));
+                            overlay.place(*i, rect.center(), size, pose, w.fx.rotation);
+                        }
+                        (scene, place, cursors)
+                    },
+                    move |_, (scene, place, cursors), window, cx| {
+                        for (free, hitbox) in &cursors {
+                            window.set_cursor_style(
+                                if *free {
+                                    CursorStyle::OpenHand
+                                } else {
+                                    CursorStyle::PointingHand
+                                },
+                                hitbox,
+                            );
+                        }
+                        drawn::paint(&scene.draws, place, window, cx);
+                        let (accent, faint) = colors;
+                        for b in &scene.boxes {
+                            drawn::outline(place, b, faint, 1., window);
+                        }
+                        for b in scene.boxes.iter().filter(|b| picked[b.index]) {
+                            drawn::outline(place, b, accent, 2., window);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
         }
         let view = cx.entity().downgrade();
         scene = scene.child(overlay.layer(scale, self.kit.c("accent"), view.clone()));

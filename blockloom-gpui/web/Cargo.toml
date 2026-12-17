@@ -23,6 +23,7 @@ blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
 blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
 blockloom-protocol = { path = "../../blockloom-protocol" }
 blockloom-script-host = { path = "../../blockloom-script-host" }
+blockloom-ui = { path = "../../blockloom-ui" }
 anyhow = "1"
 image = { version = "0.25", default-features = false }
 polyanya = { version = "0.17", default-features = false }

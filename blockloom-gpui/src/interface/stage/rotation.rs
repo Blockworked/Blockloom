@@ -1,16 +1,7 @@
-//! The layout engine positions untransformed boxes. Apply each rotation about
-//! the resulting centre, then its ancestors, just like runtime UiTransform.
-use gpui::{prelude::*, *};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
-
-#[derive(Clone, Default)]
-pub(super) struct Pose {
-    parent: Option<Rc<Cell<TransformationMatrix>>>,
-    matrix: Rc<Cell<TransformationMatrix>>,
-}
+//! Picking turned widgets: each box is kept unturned with the turn about
+//! its centre, so a window point can be brought back into the box.
+use gpui::*;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub(super) struct Hit {
@@ -44,153 +35,35 @@ impl Hits {
             .copied()
     }
 
-    // In mixed scenes, record ordinary widgets as well, preserving paint order
-    // when a rotated child covers its unrotated container or another sibling.
-    pub fn ordinary(self, index: usize) -> impl IntoElement {
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| {
-                self.0.borrow_mut().push(Hit {
-                    index,
-                    bounds,
-                    pose: Default::default(),
-                    parent: Default::default(),
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+    /// Records a box, back to front, as the scene paints it.
+    pub fn push(
+        &self,
+        index: usize,
+        bounds: Bounds<Pixels>,
+        pose: TransformationMatrix,
+        parent: TransformationMatrix,
+    ) {
+        self.0.borrow_mut().push(Hit {
+            index,
+            bounds,
+            pose,
+            parent,
+        });
+    }
+
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
     }
 }
 
-fn about(center: Point<Pixels>, degrees: f32) -> TransformationMatrix {
+pub(super) fn about(center: Point<Pixels>, degrees: f32) -> TransformationMatrix {
     TransformationMatrix::unit()
         .translate(center.scale(1.))
         .rotate(Radians(degrees.to_radians()))
         .translate(center.scale(-1.))
 }
 
-pub(super) struct Paint {
-    pub index: usize,
-    pub interactive: bool,
-    pub rotation: f32,
-    pub background: Hsla,
-    pub stroke: Hsla,
-    pub width: f32,
-    pub radius: f32,
-    pub label: String,
-    pub font_size: f32,
-    pub color: Hsla,
-}
-
-impl Pose {
-    pub fn matrix(&self) -> TransformationMatrix {
-        self.matrix.get()
-    }
-    pub fn child(&self) -> Self {
-        Self {
-            parent: Some(self.matrix.clone()),
-            ..Default::default()
-        }
-    }
-    pub fn layer(self, paint: Paint, hits: Hits) -> impl IntoElement {
-        let degrees = paint.rotation;
-        canvas(
-            move |bounds, _, _| {
-                let parent = self.parent.as_ref().map(|m| m.get()).unwrap_or_default();
-                let pose = parent.compose(about(bounds.center(), degrees));
-                self.matrix.set(pose);
-                (pose, parent)
-            },
-            move |bounds, (matrix, parent), window, cx| {
-                if paint.interactive {
-                    hits.0.borrow_mut().push(Hit {
-                        index: paint.index,
-                        bounds,
-                        pose: matrix,
-                        parent,
-                    });
-                }
-                paint.paint(bounds, matrix, window, cx);
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-    }
-}
-
-impl Paint {
-    fn paint(
-        self,
-        bounds: Bounds<Pixels>,
-        mut matrix: TransformationMatrix,
-        window: &mut Window,
-        cx: &App,
-    ) {
-        let w = f32::from(bounds.size.width);
-        let h = f32::from(bounds.size.height);
-        if w.min(h) <= 0. || !w.is_finite() || !h.is_finite() {
-            return;
-        }
-        let r = self.radius.min(w.min(h) / 2.);
-        let p = |x: f32, y: f32| matrix.apply(bounds.origin + point(px(x), px(y)));
-        for (mut path, color) in [
-            (PathBuilder::fill(), self.background),
-            (PathBuilder::stroke(px(self.width)), self.stroke),
-        ] {
-            if color.a <= 0. {
-                continue;
-            }
-            path.move_to(p(r, 0.));
-            path.line_to(p(w - r, 0.));
-            path.curve_to(p(w, r), p(w, 0.));
-            path.line_to(p(w, h - r));
-            path.curve_to(p(w - r, h), p(w, h));
-            path.line_to(p(r, h));
-            path.curve_to(p(0., h - r), p(0., h));
-            path.line_to(p(0., r));
-            path.curve_to(p(r, 0.), p(0., 0.));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        }
-        if self.label.is_empty() {
-            return;
-        }
-        // GPUI applies sprite transformations in device pixels. Keep the mask
-        // independent of the angle so scrubbing reuses the same atlas tile.
-        let dpi = window.scale_factor();
-        let width = w.min(1024. / dpi).ceil();
-        let height = h.min(1.6 * self.font_size).min(512. / dpi).ceil();
-        let label = escape(&self.label);
-        let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><text x="50%" y="{}" text-anchor="middle" font-family="sans-serif" font-size="{}">{label}</text></svg>"#,
-            height / 2. + self.font_size * 0.35,
-            self.font_size
-        );
-        let size = size(px(width), px(height));
-        let sprite = Bounds::new(
-            bounds.center() - point(size.width / 2., size.height / 2.),
-            size,
-        );
-        matrix.translation = matrix.translation.map(|t| t * dpi);
-        let _ = window.paint_svg(
-            sprite,
-            svg.clone().into(),
-            Some(svg.as_bytes()),
-            matrix,
-            self.color,
-            cx,
-        );
-    }
-}
-
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
         .take(512)

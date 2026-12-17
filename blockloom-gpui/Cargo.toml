@@ -13,6 +13,7 @@ name = "blockloom_gpui"
 [dependencies]
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
+blockloom-ui = { path = "../blockloom-ui" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 anyhow = "1"
 base64.workspace = true

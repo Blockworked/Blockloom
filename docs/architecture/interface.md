@@ -280,3 +280,17 @@ player's smoothstep, grows it in about its centre when it comes back into
 view and keeps its last draws to shrink it away when it leaves. `DrawList`
 carries a `Span` per widget for this. Unlike the player, a transition doesn't
 tween a size change: the core lays the new size out at once.
+
+The GPUI designer's stage (`blockloom-gpui/src/interface/stage.rs`) is the
+first painter on the core. Each frame it takes the document with the
+timeline's samples and any drag's draft move or resize applied, drops the
+widgets the hierarchy hides (and what is inside them), lays it out with
+`Screen::lay_out` at the reference size times the zoom times the window's
+scale, and paints `Screen::draw`'s list in one GPUI canvas
+(`stage/drawn.rs`): quads with drop shadows, turned boxes as paths, words
+shaped with the core's own Fira Mono at each segment's baseline (turned words
+as an SVG sprite) and clips as content masks. Images are a tinted stand-in
+until the stage loads them. Picking, the resize grips, the cursor and the
+arrange panel's extents all read the same placed boxes, so a widget is
+grabbed where it is drawn. Web Studio compiles the same module. The runtime
+design session still serves the "World behind" composite.
