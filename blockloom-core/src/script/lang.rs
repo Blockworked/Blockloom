@@ -126,6 +126,15 @@ impl Language {
         self == Self::Prebuilt
     }
 
+    /// Whether every script in this language carries a whole interpreter in
+    /// its module, which makes a web page many megabytes bigger per script:
+    /// Python's CPython (about 17 MB) and JavaScript's and TypeScript's
+    /// SpiderMonkey (about 11 MB). C# with its trimmed Mono comes to under
+    /// 3 MB, Go and Kotlin to 2 MB or less, C and Rust smaller still.
+    pub fn carries_runtime(self) -> bool {
+        matches!(self, Self::Python | Self::JavaScript | Self::TypeScript)
+    }
+
     /// The template a new script of this language starts from, as the guest
     /// kit names it.
     pub fn template(self) -> String {

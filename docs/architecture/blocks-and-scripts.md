@@ -147,14 +147,28 @@ WASI context. A script path ending `.wasm` is prebuilt: Play does not run rustc
 on it and `ScriptBackend` loads a component under wasmtime or a core module
 under wasmi. Compiled components are cached per process and under
 `.blockloom/build/components` (first load of CPython or QuickJS is seconds),
-and `wasi:http` is defined as traps. Without wasmtime, the web and Android
-players can't open a component. The web player runs any core wasm module as
-the browser's own WebAssembly, so a web build ships a C script's module, or a
-prebuilt core `.wasm`, flat in `.blockloom/build/` under the name a Rust
-script of that name would have, where `web::script_module` finds it, and
-refuses a prebuilt component there. Android loads Rust's native library only.
-A web or Android build refuses every language its player can't run up front
+and `wasi:http` is defined as traps. Android has no wasmtime and loads Rust's
+native library only, so an Android build refuses every guest up front
 (`build::check_script_languages`), before its long steps, naming the script.
+
+The web player has no component host either, only the browser's own
+WebAssembly. A core module (a C script's, or a prebuilt core `.wasm`) ships
+flat in `.blockloom/build/` under the name a Rust script of that name would
+have, where `web::script_module` finds it. A component is turned for the
+browser when the game is built (`script/web_component.rs`, the bindgen `jco
+transpile` runs): its core modules and the JS that wires them land in
+`.blockloom/build/components/<name>/`. The page compiles every core module as
+it does a script's, and the JS rides as a game file: a function body that
+returns jco's synchronous `instantiate`. The player hands it
+`blockloom-runtime/src/script_web_component.js`, which answers each
+Blockloom import through the same `number_for`/`text_for`/`act_for` and a
+WASI that grants what the desktop's empty context grants (console output,
+clocks, random numbers; no files, network or environment). Python,
+JavaScript and TypeScript carry a whole interpreter (Python about 17 MB,
+JavaScript about 11 MB), so a web build says how much each such script adds
+(`Build::warnings`, logged after the build), and the editor says so when one
+is made; C# comes to under 3 MB, Go and Kotlin to 2 MB or less.
+
 A desktop build builds each guest script through `lang::build_guest`, as Play
 does, and ships its module (`copy_scripts`).
 

@@ -25,6 +25,7 @@ pub mod lang;
 pub mod symbols;
 pub mod timing;
 pub mod typed;
+pub mod web_component;
 pub mod wit;
 
 use std::path::{Path, PathBuf};

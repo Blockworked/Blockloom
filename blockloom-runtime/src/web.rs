@@ -168,8 +168,16 @@ pub(crate) fn entries(object: &Object) -> impl Iterator<Item = (String, JsValue)
 /// The compiled module the page handed over for the script at `relative`
 /// (its source path), if the build made one.
 pub(crate) fn script_module(relative: &str) -> Option<WebAssembly::Module> {
-    let library = blockloom_core::script::library_path(Path::new(""), relative);
-    let key = blockloom_core::vfs::key(&library);
+    compiled(&blockloom_core::script::library_path(
+        Path::new(""),
+        relative,
+    ))
+}
+
+/// The module the page compiled from the build's `.wasm` at `path` in the
+/// game folder: a script's own, or one of a component's core modules.
+pub(crate) fn compiled(path: &Path) -> Option<WebAssembly::Module> {
+    let key = blockloom_core::vfs::key(path);
     SCRIPTS.with_borrow(|known| known.get(&key).cloned())
 }
 

@@ -242,6 +242,11 @@ impl LoadedScript {
 impl LoadedScript {
     pub fn is_built(_project_dir: &Path, relative: &str) -> bool {
         crate::web::script_module(relative).is_some()
+            || blockloom_core::vfs::mounted(&blockloom_core::script::web_component::script(
+                Path::new(""),
+                relative,
+            ))
+            .is_some()
     }
 
     pub fn load(_project_dir: &Path, relative: &str) -> Result<LoadedScript, String> {
@@ -485,6 +490,56 @@ pub(crate) fn with_event_words(event: &ScriptEvent, f: impl FnOnce()) {
     EVENT_WORDS.with(|words| words.replace(Some((event.subject.clone(), event.detail.clone()))));
     f();
     EVENT_WORDS.with(|words| words.replace(None));
+}
+
+/// The browser's host for a guest language's component: a function body
+/// taking `(host, codes)` and returning `run(instantiate, getCoreModule)`.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) const WEB_COMPONENT_HOST: &str = include_str!("script_web_component.js");
+
+/// The ABI numbers [`WEB_COMPONENT_HOST`] maps the WIT interfaces onto, the
+/// same ones the desktop component host uses, as a JSON object.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn web_component_codes() -> String {
+    let codes = [
+        ("READ_DATA", abi::READ_DATA),
+        ("TEXT_DATA", abi::TEXT_DATA),
+        ("ACT_SET_DATA", abi::ACT_SET_DATA),
+        ("ACT_SET_DATA_TEXT", abi::ACT_SET_DATA_TEXT),
+        ("ACT_CLEAR_DATA", abi::ACT_CLEAR_DATA),
+        ("READ_VARIABLE", abi::READ_VARIABLE),
+        ("TEXT_VARIABLE", abi::TEXT_VARIABLE),
+        ("ACT_SET_VARIABLE", abi::ACT_SET_VARIABLE),
+        ("ACT_SET_VARIABLE_TEXT", abi::ACT_SET_VARIABLE_TEXT),
+        ("READ_LIST_LENGTH", abi::READ_LIST_LENGTH),
+        ("READ_LIST_ITEM", abi::READ_LIST_ITEM),
+        ("TEXT_LIST_ITEM", abi::TEXT_LIST_ITEM),
+        ("ACT_LIST_ADD", abi::ACT_LIST_ADD),
+        ("ACT_LIST_ADD_TEXT", abi::ACT_LIST_ADD_TEXT),
+        ("ACT_LIST_INSERT", abi::ACT_LIST_INSERT),
+        ("ACT_LIST_INSERT_TEXT", abi::ACT_LIST_INSERT_TEXT),
+        ("ACT_LIST_REPLACE", abi::ACT_LIST_REPLACE),
+        ("ACT_LIST_REPLACE_TEXT", abi::ACT_LIST_REPLACE_TEXT),
+        ("ACT_LIST_DELETE", abi::ACT_LIST_DELETE),
+        ("ACT_LIST_CLEAR", abi::ACT_LIST_CLEAR),
+        ("ACT_PHYSICS_QUERY", abi::ACT_PHYSICS_QUERY),
+        ("READ_QUERY", abi::READ_QUERY),
+        ("TEXT_QUERY", abi::TEXT_QUERY),
+        ("ACT_CONTROLLER", abi::ACT_CONTROLLER),
+        ("READ_CONTROLLER", abi::READ_CONTROLLER),
+        ("TEXT_CONTROLLER", abi::TEXT_CONTROLLER),
+        ("ACT_ADD_FORCE", abi::ACT_ADD_FORCE),
+        ("ACT_ADD_FORCE_OTHER", abi::ACT_ADD_FORCE_OTHER),
+        ("READ_PLUGIN", abi::READ_PLUGIN),
+        ("TEXT_PLUGIN", abi::TEXT_PLUGIN),
+        ("ACT_PLUGIN_CALL", abi::ACT_PLUGIN_CALL),
+    ];
+    let mut json: serde_json::Map<String, serde_json::Value> = codes
+        .iter()
+        .map(|(name, code)| (name.to_string(), (*code).into()))
+        .collect();
+    json.insert("PLUGIN_SEP".into(), abi::PLUGIN_SEP.to_string().into());
+    serde_json::Value::Object(json).to_string()
 }
 
 /// What one run of a script asked the world for. Effects are applied by the
@@ -2648,6 +2703,10 @@ mod browser {
         stop: Option<Function>,
         destroy: Option<Function>,
         event: Function,
+        /// A guest language's component, turned into core modules and JS
+        /// when the game was built: its entry points take WIT values, and
+        /// its host finds the call in progress through [`CURRENT`].
+        component: bool,
         /// Set once the script traps: a wasm trap leaves its stack and heap
         /// wherever they were, so calling back in isn't safe.
         stopped: Cell<bool>,
@@ -2655,11 +2714,13 @@ mod browser {
         /// panic's message before the trap.
         last_log: Rc<RefCell<String>>,
         /// The imports, alive for as long as the instance can call them.
-        _imports: [Import; 3],
+        _imports: Vec<Box<dyn std::any::Any>>,
     }
 
     thread_local! {
         static OPEN: RefCell<HashMap<String, Weak<Instance>>> = RefCell::default();
+        /// The call in progress into a component, as a `*mut Ctx`, or 0.
+        static CURRENT: Cell<usize> = const { Cell::new(0) };
     }
 
     /// The instance for `relative`, made on first use. Once every actor
@@ -2685,8 +2746,17 @@ mod browser {
     }
 
     fn instantiate(relative: &str) -> Result<Instance, String> {
-        let module = crate::web::script_module(relative)
-            .ok_or_else(|| format!("{relative} wasn't built for the web"))?;
+        if let Some(module) = crate::web::script_module(relative) {
+            return instantiate_core(relative, module);
+        }
+        let script = blockloom_core::script::web_component::script(Path::new(""), relative);
+        match blockloom_core::vfs::mounted(&script) {
+            Some(js) => instantiate_component(relative, &js),
+            None => Err(format!("{relative} wasn't built for the web")),
+        }
+    }
+
+    fn instantiate_core(relative: &str, module: WebAssembly::Module) -> Result<Instance, String> {
         let memory: Rc<RefCell<Option<WebAssembly::Memory>>> = Rc::default();
         let last_log: Rc<RefCell<String>> = Rc::default();
 
@@ -2807,9 +2877,140 @@ mod browser {
             stop,
             destroy,
             event,
+            component: false,
             stopped: Cell::new(false),
             last_log,
-            _imports: imports,
+            _imports: imports
+                .into_iter()
+                .map(|import| Box::new(import) as Box<dyn std::any::Any>)
+                .collect(),
+        })
+    }
+
+    /// Runs `f` on the call in progress into a component, if there is one.
+    fn current<T>(f: impl FnOnce(&mut Ctx) -> T) -> Option<T> {
+        let pointer = CURRENT.get();
+        if pointer == 0 {
+            return None;
+        }
+        // Safety: `call` sets `CURRENT` to its own `Ctx` for the duration
+        // of one entry call, and a host function runs only inside one.
+        Some(f(unsafe { &mut *(pointer as *mut Ctx) }))
+    }
+
+    /// Instantiates a component's browser files: `js` is the function body
+    /// the build made of jco's output, and the host it gets is
+    /// `script_web_component.js`, which answers every WIT import through
+    /// the same reads and acts a core script's three imports reach.
+    fn instantiate_component(relative: &str, js: &[u8]) -> Result<Instance, String> {
+        let failed = |error: JsValue| format!("{relative} couldn't start: {}", js_error(error));
+        let js =
+            std::str::from_utf8(js).map_err(|_| format!("{relative}'s browser code isn't text"))?;
+        let last_log: Rc<RefCell<String>> = Rc::default();
+        let mut keep: Vec<Box<dyn std::any::Any>> = Vec::new();
+        let host = Object::new();
+        let set = |name: &str, value: &JsValue| {
+            Reflect::set(&host, &JsValue::from_str(name), value).map_err(js_error)
+        };
+
+        let read_number = Closure::<dyn FnMut(u32, String, String, f64) -> JsValue>::new(
+            |what, a: String, b: String, arg| {
+                current(|ctx| number_for(ctx.actor, what, &a, &b, arg))
+                    .flatten()
+                    .map_or(JsValue::UNDEFINED, JsValue::from)
+            },
+        );
+        set("readNumber", read_number.as_ref())?;
+        keep.push(Box::new(read_number));
+
+        let read_text = Closure::<dyn FnMut(u32, String, String) -> JsValue>::new(
+            |what, a: String, b: String| {
+                current(|ctx| text_for(ctx.actor, what, &a, &b))
+                    .flatten()
+                    .map_or(JsValue::UNDEFINED, |text| JsValue::from_str(&text))
+            },
+        );
+        set("readText", read_text.as_ref())?;
+        keep.push(Box::new(read_text));
+
+        let logged = last_log.clone();
+        let act = Closure::<dyn FnMut(u32, String, String, String, JsValue)>::new(
+            move |what, a: String, b: String, c: String, numbers: JsValue| {
+                let numbers = js_sys::Float64Array::new(&numbers).to_vec();
+                if what == abi::ACT_LOG {
+                    logged.replace(a.clone());
+                }
+                current(|ctx| act_for(ctx, what, &a, &b, &c, &numbers));
+            },
+        );
+        set("act", act.as_ref())?;
+        keep.push(Box::new(act));
+
+        let pose = Closure::<dyn FnMut(String) -> JsValue>::new(|target: String| {
+            current(|ctx| pose_bytes_for(ctx.actor, &target))
+                .flatten()
+                .map_or(JsValue::UNDEFINED, |bytes| {
+                    Uint8Array::from(&bytes[..]).into()
+                })
+        });
+        set("pose", pose.as_ref())?;
+        keep.push(Box::new(pose));
+
+        // What the guest's runtime prints goes to the console, as a native
+        // run's would go to the terminal.
+        let name = relative.to_string();
+        let log = Closure::<dyn FnMut(u32, String)>::new(move |stream, line: String| {
+            let line = JsValue::from_str(&format!("{name}: {line}"));
+            if stream == 2 {
+                web_sys::console::warn_1(&line);
+            } else {
+                web_sys::console::log_1(&line);
+            }
+        });
+        set("log", log.as_ref())?;
+        keep.push(Box::new(log));
+
+        let dir = blockloom_core::script::web_component::dir(Path::new(""), relative);
+        let core_module =
+            Closure::<dyn FnMut(String) -> Result<JsValue, JsValue>>::new(move |file: String| {
+                crate::web::compiled(&dir.join(&file))
+                    .map(JsValue::from)
+                    .ok_or_else(|| JsValue::from_str(&format!("{file} wasn't built for the web")))
+            });
+
+        let codes = js_sys::JSON::parse(&web_component_codes()).map_err(js_error)?;
+        let run = Function::new_with_args("host, codes", WEB_COMPONENT_HOST)
+            .call2(&JsValue::NULL, &host, &codes)
+            .map_err(failed)?
+            .dyn_into::<Function>()
+            .map_err(|_| format!("{relative} couldn't start: no host"))?;
+        let instantiate = Function::new_no_args(js)
+            .call0(&JsValue::NULL)
+            .map_err(failed)?;
+        let made = run
+            .call2(&JsValue::NULL, &instantiate, core_module.as_ref())
+            .map_err(failed)?;
+        keep.push(Box::new(core_module));
+        let entry = Reflect::get(&made, &JsValue::from_str("entry")).map_err(failed)?;
+        let export = |name: &str| -> Result<Function, String> {
+            Reflect::get(&entry, &JsValue::from_str(name))
+                .ok()
+                .and_then(|value| value.dyn_into::<Function>().ok())
+                .ok_or_else(|| missing_export(relative))
+        };
+        Ok(Instance {
+            relative: relative.to_string(),
+            start: export("start")?,
+            tick: export("tick")?,
+            frame: Some(export("frame")?),
+            ui: Some(export("ui")?),
+            stop: Some(export("stop")?),
+            destroy: Some(export("destroy")?),
+            event: export("onEvent")?,
+            component: true,
+            stopped: Cell::new(false),
+            last_log,
+            _imports: keep,
         })
     }
 
@@ -2881,39 +3082,38 @@ mod browser {
                 return;
             }
             let mut ctx = Ctx { actor, asked };
-            let pointer = JsValue::from((&raw mut ctx) as usize as u32);
-            // The script sees a null `HostApi` and uses its imports instead.
-            let host = JsValue::from(0u32);
+            let pointer = (&raw mut ctx) as usize;
+            // A core script gets the player's pointer and a null `HostApi`,
+            // and uses its imports instead; a component's host finds the
+            // call through `CURRENT`.
+            let lead = if self.component {
+                Vec::new()
+            } else {
+                vec![JsValue::from(pointer as u32), JsValue::from(0u32)]
+            };
+            let run = |function: &Function, rest: &[JsValue]| {
+                let args: js_sys::Array = lead.iter().chain(rest).collect();
+                function.apply(&JsValue::NULL, &args)
+            };
+            let maybe = |function: &Option<Function>, rest: &[JsValue]| match function {
+                Some(function) => run(function, rest),
+                None => Ok(JsValue::UNDEFINED),
+            };
+            let previous = CURRENT.replace(if self.component { pointer } else { 0 });
             let result = sense::with_actor(actor, || match entry {
-                Entry::Start => self.start.call2(&JsValue::NULL, &pointer, &host),
-                Entry::Tick(dt) => {
-                    self.tick
-                        .call3(&JsValue::NULL, &pointer, &host, &JsValue::from(dt))
-                }
-                Entry::Frame(dt) => match &self.frame {
-                    Some(frame) => frame.call3(&JsValue::NULL, &pointer, &host, &JsValue::from(dt)),
-                    None => Ok(JsValue::UNDEFINED),
-                },
-                Entry::Ui(dt) => match &self.ui {
-                    Some(ui) => ui.call3(&JsValue::NULL, &pointer, &host, &JsValue::from(dt)),
-                    None => Ok(JsValue::UNDEFINED),
-                },
-                Entry::Stop => match &self.stop {
-                    Some(stop) => stop.call2(&JsValue::NULL, &pointer, &host),
-                    None => Ok(JsValue::UNDEFINED),
-                },
-                Entry::Destroy => match &self.destroy {
-                    Some(destroy) => destroy.call2(&JsValue::NULL, &pointer, &host),
-                    None => Ok(JsValue::UNDEFINED),
-                },
+                Entry::Start => run(&self.start, &[]),
+                Entry::Tick(dt) => run(&self.tick, &[JsValue::from(dt)]),
+                Entry::Frame(dt) => maybe(&self.frame, &[JsValue::from(dt)]),
+                Entry::Ui(dt) => maybe(&self.ui, &[JsValue::from(dt)]),
+                Entry::Stop => maybe(&self.stop, &[]),
+                Entry::Destroy => maybe(&self.destroy, &[]),
                 Entry::Event(event) => {
-                    let args = js_sys::Array::of3(&pointer, &host, &JsValue::from(event.kind));
-                    for n in event.numbers {
-                        args.push(&JsValue::from(n));
-                    }
-                    self.event.apply(&JsValue::NULL, &args)
+                    let mut rest = vec![JsValue::from(event.kind)];
+                    rest.extend(event.numbers.iter().map(|&n| JsValue::from(n)));
+                    run(&self.event, &rest)
                 }
             });
+            CURRENT.set(previous);
             if let Err(error) = result {
                 self.stopped.set(true);
                 let logged = self.last_log.borrow();
