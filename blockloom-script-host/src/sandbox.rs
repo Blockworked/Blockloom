@@ -34,6 +34,9 @@ pub const TICK_BUDGET_MS: u32 = 10;
 /// Budget for a rare entry point (`start`/`event`/`stop`/`destroy`), matching
 /// the plugin host's per-call default.
 pub const CALL_BUDGET_MS: u32 = 50;
+/// How many times its budget a guest language component's first call gets:
+/// a managed runtime (Mono, the JVM-style ones) finishes booting there.
+pub const BOOT_CALL_FACTOR: u32 = 20;
 /// Linear-memory ceiling, matching the plugin host's default.
 pub const MEMORY_LIMIT_MIB: u32 = 64;
 

@@ -2,11 +2,11 @@
 //! WebAssembly, where nothing can stop a call from outside.
 //!
 //! [`instrument`] adds an exported, mutable `i64` global
-//! ([`abi::WASM_FUEL`]) and, at the start of every function and every pass
-//! of every loop, takes that stretch's instruction count off it, trapping
-//! with `unreachable` once it goes below zero. Straight-line code can't run
-//! long without passing one of those points, so a call can do at most about
-//! its budget's worth of instructions. The count is the one the desktop
+//! ([`abi::WASM_FUEL`]) and, at the start of every straight run of code (a
+//! function, a loop pass, an arm of an `if`, the code after a block's `end`),
+//! takes that run's instruction count off it, trapping with `unreachable`
+//! once it goes below zero. Only the runs that execute are charged, so a call
+//! can do about its budget's worth of instructions and no less. The count is the one the desktop
 //! sandbox's fuel uses (an instruction each), so one budget means the same
 //! work on both.
 //!
@@ -17,6 +17,16 @@ use super::abi;
 use wasm_encoder::reencode::{Error, Reencode, utils};
 use wasm_encoder::{BlockType, ConstExpr, ExportKind, GlobalType, Instruction, ValType};
 use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
+
+/// Whether `bytes` define globals of their own, which a module whose code
+/// can run on (a script's, a language runtime's) always does and which the
+/// budget needs beside them. jco's glue modules have none: they only pass a
+/// call on through a table, so they need no budget of their own.
+pub fn keeps_state(bytes: &[u8]) -> bool {
+    Parser::new(0).parse_all(bytes).any(
+        |payload| matches!(payload, Ok(Payload::GlobalSection(section)) if section.count() > 0),
+    )
+}
 
 /// `bytes` with the work budget added, or unchanged if it already has one.
 pub fn instrument(bytes: &[u8]) -> Result<Vec<u8>, String> {
@@ -117,31 +127,36 @@ impl Reencode for Meter {
     ) -> Result<(), Error<Self::Error>> {
         let mut out = self.new_function_with_parsed_locals(&func)?;
         let mut instructions = Vec::new();
-        // Where each charge goes (after that many instructions) and the open
-        // blocks, each knowing which charge pays for what runs inside it.
+        // Where each charge goes (before the instruction at that index) and
+        // what it pays for: the straight run of code up to the next place
+        // control can arrive from elsewhere. A new run starts inside each
+        // loop pass and each arm of an `if` or `catch`, and after each `end`,
+        // where a branch out of a block lands. So an interpreter's dispatch
+        // (a `br_table` into nested blocks) pays for the handler it jumps to,
+        // not for every handler in the loop.
         let mut charges: Vec<(usize, u64)> = vec![(0, 0)];
-        let mut blocks: Vec<usize> = vec![0];
         let mut reader = func.get_operators_reader()?;
         while !reader.eof() {
             let operator = reader.read()?;
-            let paying = *blocks.last().unwrap_or(&0);
-            charges[paying].1 += 1;
-            match operator {
-                Operator::Loop { .. } => {
-                    charges.push((instructions.len() + 1, 0));
-                    blocks.push(charges.len() - 1);
-                }
-                Operator::Block { .. }
-                | Operator::If { .. }
-                | Operator::Try { .. }
-                | Operator::TryTable { .. } => blocks.push(paying),
-                Operator::End | Operator::Delegate { .. } => {
-                    blocks.pop();
-                }
-                _ => {}
+            if let Some(last) = charges.last_mut() {
+                last.1 += 1;
             }
+            let starts_run = matches!(
+                operator,
+                Operator::Loop { .. }
+                    | Operator::If { .. }
+                    | Operator::Else
+                    | Operator::Catch { .. }
+                    | Operator::CatchAll
+                    | Operator::End
+                    | Operator::Delegate { .. }
+            );
             instructions.push(self.instruction(operator)?);
+            if starts_run {
+                charges.push((instructions.len(), 0));
+            }
         }
+        charges.retain(|(_, cost)| *cost > 0);
         let mut next = charges.iter().peekable();
         for (at, instruction) in instructions.iter().enumerate() {
             while let Some((_, cost)) = next.next_if(|(where_, _)| *where_ == at) {
@@ -263,8 +278,8 @@ pub(crate) mod tests {
                 costs.push(charged);
             }
         }
-        // spin: the loop and the final end run once (2), each pass runs
-        // nine. work: three and its end.
-        assert_eq!(costs, [vec![2, 9], vec![4]]);
+        // spin: the loop instruction once, each pass nine, the final end
+        // once. work: three and its end.
+        assert_eq!(costs, [vec![1, 9, 1], vec![4]]);
     }
 }

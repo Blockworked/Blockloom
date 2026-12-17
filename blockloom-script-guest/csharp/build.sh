@@ -12,6 +12,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$here"/guest.csproj "$here"/shim.c "$here"/Blockloom.cs "$work"/
 wit-bindgen c "$here/../wit" --world script --out-dir "$work/gen"
-(cd "$work" && dotnet publish -c Release -p:GuestSource="$src" -v q)
+# wasi-sdk 25's clang runs any wasm-opt on PATH over its output when
+# optimizing, and binaryen's can't read the component it just linked, so a
+# machine with binaryen installed would fail here. A wasm-opt that changes
+# nothing goes first on PATH for the publish.
+mkdir -p "$work/bin"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/wasm-opt"
+chmod +x "$work/bin/wasm-opt"
+(cd "$work" && PATH="$work/bin:$PATH" dotnet publish -c Release -p:GuestSource="$src" -v q)
 cp "$work"/obj/Release/net10.0/wasi-wasm/wasm/for-publish/guest.wasm "$out"
 echo "wrote $out"
