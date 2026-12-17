@@ -201,13 +201,15 @@ pub fn run(force_tcp: bool) {
         "start_stop_play",
         "run_tests",
         "preview_input",
+        "capture_screenshot",
+        "get_play_state",
         "get_skill",
     ] {
         assert!(names.contains(required), "missing tool {required}");
     }
     assert!(!names.iter().any(|name| name.contains("publish")));
     assert!(!names.iter().any(|name| name.contains("delete_project")));
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 27);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let required: Vec<&str> = tool["inputSchema"]["required"]
@@ -549,6 +551,10 @@ pub fn run(force_tcp: bool) {
         json!({"studio_id": studio_id, "input": {"kind": "key", "code": "Space", "down": true}}),
     );
     assert!(not_running.contains("isn't running"), "{not_running}");
+    let no_frame = bridge.error("capture_screenshot", json!({"studio_id": studio_id}));
+    assert!(no_frame.contains("isn't running"), "{no_frame}");
+    let no_state = bridge.error("get_play_state", json!({"studio_id": studio_id}));
+    assert!(no_state.contains("isn't running"), "{no_state}");
     let not_paused = bridge.error("step_play", json!({"studio_id": studio_id}));
     assert!(not_paused.contains("isn't paused"), "{not_paused}");
     let bad_action = bridge.error(

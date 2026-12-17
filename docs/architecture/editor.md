@@ -315,7 +315,11 @@ the group, and the reply says so instead of merging steps. Quick connect (`quick
 Code, Codex CLI, Cursor, Claude Desktop or VS Code configs and only removes
 its own entry. Tools cover project inspection, script/text reads and exact
 multi-edits, an allowlisted blockloom-shell authoring batch (`run_commands`),
-Play controls, input, tests, console and the built-in skills under `mcp/skills`.
+Play controls, input, live play state (`get_play_state`, from the last
+`RuntimeMessage::Status`), game-view screenshots (`capture_screenshot`, one
+`GET /frame.jpg` from the preview sidecar, scaled and returned under
+`tools::IMAGE_KEY`, which the bridge sends as an MCP image block), tests,
+console and the built-in skills under `mcp/skills`.
 Publishing, account changes, builds, Android tools, plugins, crash reports and
 destructive project commands stay outside the tool catalog.
 

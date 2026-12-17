@@ -485,6 +485,36 @@ pub fn tools() -> Vec<ToolSpec> {
                 &["input"],
             ),
         },
+        ToolSpec {
+            name: "capture_screenshot",
+            description: "Capture the running game's view as a JPEG image, scaled to at most max_width pixels across (1024 by default). Needs Play running and the Game view showing in Blockloom. Use it to check what a playtest looks like after start_stop_play or preview_input.",
+            access: Access::Read,
+            schema: with_studio(
+                props(vec![(
+                    "max_width",
+                    json!({"type": "integer", "minimum": 64, "maximum": 2048, "description": "Widest the image may be, in pixels; 1024 by default."}),
+                )]),
+                &[],
+            ),
+        },
+        ToolSpec {
+            name: "get_play_state",
+            description: "Return the latest live state of the running game: time, fps, each actor's position, rotation and visibility, global variable values and the environment volumes at the camera. Optional actor_ids narrows the actors.",
+            access: Access::Read,
+            schema: with_studio(
+                props(vec![
+                    (
+                        "actor_ids",
+                        json!({"type": "array", "items": {"type": "string"}, "description": "Only return these actors."}),
+                    ),
+                    (
+                        "limit",
+                        json!({"type": "integer", "minimum": 1, "maximum": 2000, "description": "Most actors to return; 200 by default."}),
+                    ),
+                ]),
+                &[],
+            ),
+        },
     ];
     list.sort_by_key(|tool| tool.name);
     list

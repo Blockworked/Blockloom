@@ -343,7 +343,27 @@ mod link {
         }
     }
 
-    fn tool_success(value: Value) -> Value {
+    fn tool_success(mut value: Value) -> Value {
+        // A tool that returns a picture carries it under IMAGE_KEY; it goes
+        // out as an MCP image block beside the rest as text.
+        let image = value
+            .as_object_mut()
+            .and_then(|object| object.remove(crate::mcp::tools::IMAGE_KEY))
+            .filter(|image| image["data"].is_string() && image["mimeType"].is_string());
+        let mut result = tool_text(value);
+        if let Some(image) = image {
+            result["content"]
+                .as_array_mut()
+                .expect("content is a list")
+                .insert(
+                    0,
+                    json!({"type": "image", "data": image["data"], "mimeType": image["mimeType"]}),
+                );
+        }
+        result
+    }
+
+    fn tool_text(value: Value) -> Value {
         let text = match &value {
             Value::String(text) => text.clone(),
             other => serde_json::to_string_pretty(other).unwrap_or_else(|_| "null".into()),
@@ -471,5 +491,29 @@ mod link {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_image_result_becomes_an_image_block_beside_its_text() {
+            let result = tool_success(json!({
+                "mcp_image": {"mimeType": "image/jpeg", "data": "AAAA"},
+                "width": 4,
+            }));
+            let content = result["content"].as_array().unwrap();
+            assert_eq!(content.len(), 2);
+            assert_eq!(
+                content[0],
+                json!({"type": "image", "data": "AAAA", "mimeType": "image/jpeg"})
+            );
+            assert_eq!(content[1]["type"], "text");
+            assert!(!content[1]["text"].as_str().unwrap().contains("AAAA"));
+            assert_eq!(result["structuredContent"], json!({"width": 4}));
+            let plain = tool_success(json!({"width": 4}));
+            assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+        }
     }
 }
