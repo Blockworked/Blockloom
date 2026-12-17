@@ -1,8 +1,9 @@
-use super::{ORIGIN, Session, Value};
+use super::{Session, Value};
 use std::time::Duration;
 
 pub(super) trait Api {
     fn request(&self, method: &str, path: &str, data: &Value) -> Result<Reply, String>;
+    fn origin(&self) -> &str;
 }
 
 pub(super) struct Reply(pub u16, pub Value);
@@ -41,8 +42,12 @@ impl<'a> Client<'a> {
 }
 
 impl Api for Client<'_> {
+    fn origin(&self) -> &str {
+        self.session.origin()
+    }
+
     fn request(&self, method: &str, path: &str, data: &Value) -> Result<Reply, String> {
-        let url = format!("{ORIGIN}/api/{path}");
+        let url = format!("{}/api/{path}", self.origin());
         let auth = format!("Bearer {}", self.session.token()?);
         let mut response = match method {
             "GET" => self.agent.get(url).header("Authorization", auth).call(),

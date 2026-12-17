@@ -20,7 +20,21 @@ script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
 The native editor shows Publish to Loom in the header and File palette by
-default. It targets Loom canary. Set `BLOCKLOOM_PUBLISH=0` to hide it.
+default. Set `BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until
+production Loom is deployed. The sheet's Use Loom / Use Loom canary button
+switches server and remembers it in `<data dir>/loom-server.json`;
+`BLOCKLOOM_LOOM_SERVER=production|canary` fixes it. The server's name is
+always on the sheet.
+
+Sign-in (`src/loom_auth.rs`) opens the system browser with loopback PKCE.
+The rotating refresh token is kept per server in the OS credential store
+(`src/loom_auth/store.rs`: macOS Keychain, Secret Service through
+`secret-tool`, Windows Credential Manager), never in a plain file; the access
+token stays in memory. With no usable store the sheet says sign-in ends with
+the editor. Opening the sheet signs back in without a browser. A lock under
+`<data dir>/loom-sign-in/` serializes rotation, so two editors never replay
+a rotated token. Only a refused token is forgotten; an outage keeps it. Sign
+out forgets locally, then revokes. Draft links are per server and account.
 The sheet checks a local web copy without uploading. Test privately and Publish flush Save on the ordered worker,
 then verify the folder owner, revision and exported content before upload.
 Browser sign-in, export and network calls run off the UI thread. Only

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 
 const GAME: &str = "efecbdf8-24e4-4424-9f84-414c436bc168";
 const UPLOAD: &str = "cd0c29ae-6055-4bd0-8e8d-21dc7238d354";
+const ORIGIN: &str = "https://loom.canary.blockworked.com";
 
 #[derive(Default)]
 struct Fake {
@@ -27,6 +28,10 @@ impl Fake {
 }
 
 impl Api for Fake {
+    fn origin(&self) -> &str {
+        ORIGIN
+    }
+
     fn request(&self, method: &str, path: &str, data: &Value) -> Result<Reply, String> {
         self.calls
             .borrow_mut()
@@ -42,7 +47,7 @@ fn setup() -> (tempfile::TempDir, Journal, Fake) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
     fs::create_dir(&root).unwrap();
-    let j = Journal::new("owner", &root, dir.path().join("data")).unwrap();
+    let j = Journal::new(ORIGIN, "owner", &root, dir.path().join("data")).unwrap();
     (dir, j, Fake::default())
 }
 
@@ -82,12 +87,23 @@ fn links_are_scoped_and_fail_closed() {
     let copy = dir.path().join("copy");
     fs::create_dir(&copy).unwrap();
     for (owner, path) in [("other", dir.path().join("project")), ("owner", copy)] {
-        let other = Journal::new(owner, &path, dir.path().join("data")).unwrap();
+        let other = Journal::new(ORIGIN, owner, &path, dir.path().join("data")).unwrap();
         assert!(other.read().unwrap().saved.is_none());
         let _lock = other.lock().unwrap();
         fs::copy(&j.path, &other.path).unwrap();
         assert!(other.read().is_err());
     }
+    // The same folder and account on another server is a separate link.
+    let root = dir.path().join("project");
+    let production = Journal::new(
+        "https://loom.blockworked.com",
+        "owner",
+        &root,
+        dir.path().join("data"),
+    )
+    .unwrap();
+    assert_ne!(production.path, j.path);
+    assert!(production.read().unwrap().saved.is_none());
     fs::write(&j.path, "{").unwrap();
     assert!(send(&api, &j, 1).is_err());
 }
@@ -244,7 +260,7 @@ fn duplicate_binding_blocks_both_folders() {
     send(&api, &j, 1).unwrap();
     let copy = dir.path().join("copy");
     fs::create_dir(&copy).unwrap();
-    let other = Journal::new("owner", &copy, dir.path().join("data")).unwrap();
+    let other = Journal::new(ORIGIN, "owner", &copy, dir.path().join("data")).unwrap();
     let mut link = j.read().unwrap();
     link.scope = other.scope.clone();
     other.write(&link).unwrap();

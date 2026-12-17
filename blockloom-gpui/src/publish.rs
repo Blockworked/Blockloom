@@ -3,7 +3,7 @@ use crate::{
     Editor,
     backend::Command,
     frame,
-    loom_auth::{self, Session},
+    loom_auth::{self, Server, Session},
     loom_publish,
 };
 use blockstitch_gpui::{
@@ -118,6 +118,7 @@ enum Outcome {
 pub(super) struct Form {
     kit: Rc<Kit>,
     account: Account,
+    server: Server,
     commands: Sender<Command>,
     path: PathBuf,
     id: Value,
@@ -189,6 +190,7 @@ impl Form {
         let mut form = Self {
             kit,
             account: editor.loom_account.clone(),
+            server: Server::current(),
             commands: editor.commands.clone(),
             path: PathBuf::from(state["project_path"].as_str().unwrap_or_default()),
             id: state["project"]["id"].clone(),
@@ -207,10 +209,46 @@ impl Form {
             error: None,
             offer_new: false,
         };
-        if form.account.borrow().is_some() {
-            form.request(Intent::Check, cx);
+        let current = form.account.borrow().as_ref().map(Session::server);
+        match current {
+            Some(server) if server == form.server => form.request(Intent::Check, cx),
+            Some(_) => form.switch(form.server, cx),
+            None => form.restore(cx),
         }
         form
+    }
+
+    /// Signs back in from the credential store without opening a browser.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let server = self.server;
+        self.run(
+            format!("Checking {} sign-in…", server.label()),
+            move || {
+                Ok(match loom_auth::restore(server)? {
+                    Some(session) => Outcome::SignedIn(session),
+                    None => Outcome::SignedOut(None),
+                })
+            },
+            cx,
+        );
+    }
+
+    /// Sets the current sign-in aside, still stored, and restores the other server's.
+    fn switch(&mut self, server: Server, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if let Err(e) = server.choose() {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        if let Some(session) = self.account.replace(None) {
+            session.set_aside();
+        }
+        self.server = server;
+        self.finish(Ok(Outcome::SignedOut(None)), cx);
+        self.restore(cx);
     }
 
     pub(super) fn committing(&self) -> bool {
@@ -365,6 +403,15 @@ impl Form {
                 self.checked = None;
                 self.offer_new |= e.contains("new game") || e.contains("different revision");
                 self.error = Some(e);
+                let ended = self
+                    .account
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| !s.signed_in());
+                if ended {
+                    let warning = self.error.take();
+                    self.finish(Ok(Outcome::SignedOut(warning)), cx);
+                }
             }
             Ok(Outcome::SignedIn(session)) => {
                 self.account.replace(Some(session));
@@ -422,11 +469,21 @@ impl Render for Form {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let heading = |label: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(label);
-        let note = |text: &'static str| {
+        let note = |text: &str| {
             div()
                 .text_size(px(12.))
                 .text_color(kit.c("textDim"))
-                .child(text)
+                .child(text.to_owned())
+        };
+        let label = self.server.label();
+        let other = self.server.other();
+        let switch = |kit: &Kit, cx: &mut Context<Self>| {
+            let text = match other {
+                Server::Production => "Use Loom",
+                Server::Canary => "Use Loom canary",
+            };
+            frame::button(kit, text, false)
+                .on_click(cx.listener(move |this, _, _, cx| this.switch(other, cx)))
         };
         let mut body = div()
             .id("loom-fields")
@@ -461,7 +518,7 @@ impl Render for Form {
             body = body.child(div().text_color(kit.c("danger")).child(error.clone()));
         }
         if let Some(busy) = &self.busy {
-            body = body.child(heading("Loom canary")).child(busy.clone());
+            body = body.child(heading(label)).child(busy.clone());
         } else if let Some(url) = &self.published {
             let open = url.clone();
             body = body
@@ -495,24 +552,33 @@ impl Render for Form {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(format!("Loom canary · {}", account.name))
-                    .child(frame::button(kit, "Sign out", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            if this.busy.is_some() {
-                                return;
-                            }
-                            let Some(account) = this.account.borrow().clone() else {
-                                return;
-                            };
-                            this.committing = true;
-                            this.run(
-                                "Signing out…".into(),
-                                move || Ok(Outcome::SignedOut(account.sign_out().err())),
-                                cx,
-                            );
-                        },
-                    ))),
+                    .child(format!("{label} · {}", account.name))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(Server::fixed().is_none(), |row| row.child(switch(kit, cx)))
+                            .child(frame::button(kit, "Sign out", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if this.busy.is_some() {
+                                        return;
+                                    }
+                                    let Some(account) = this.account.borrow().clone() else {
+                                        return;
+                                    };
+                                    this.committing = true;
+                                    this.run(
+                                        "Signing out…".into(),
+                                        move || Ok(Outcome::SignedOut(account.sign_out().err())),
+                                        cx,
+                                    );
+                                },
+                            ))),
+                    ),
             );
+            if let Some(text) = account.note() {
+                body = body.child(note(&text));
+            }
             if let Some(url) = self.preview.clone() {
                 body = body
                     .child(heading("Private preview ready"))
@@ -603,20 +669,35 @@ impl Render for Form {
             }
         } else {
             body = body
-                .child(heading("Sign in to Loom canary"))
+                .child(heading(match self.server {
+                    Server::Production => "Sign in to Loom",
+                    Server::Canary => "Sign in to Loom canary",
+                }))
                 .child(format!(
                     "Sign in with Blockworked to test or publish {}.",
                     self.metadata(cx).0
                 ))
                 .child("Saving stays local. Signing in opens your browser and uploads nothing.")
-                .child("Drafts are private. Only publishing makes a game public.");
+                .child("Drafts are private. Only publishing makes a game public.")
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(format!("Server · {label}"))
+                        .when(Server::fixed().is_none(), |row| row.child(switch(kit, cx))),
+                )
+                .when_some(Server::fixed(), |body, _| {
+                    body.child(note(&format!("Set by {}.", loom_auth::SERVER_ENV)))
+                });
             footer = footer.child(
                 frame::button(kit, "Sign in with Blockworked", true).on_click(cx.listener(
                     |this, _, _, cx| {
                         if this.busy.is_none() && this.account.borrow().is_none() {
+                            let server = this.server;
                             this.run(
                                 "Waiting for your browser…".into(),
-                                || loom_auth::sign_in().map(Outcome::SignedIn),
+                                move || loom_auth::sign_in(server).map(Outcome::SignedIn),
                                 cx,
                             );
                         }

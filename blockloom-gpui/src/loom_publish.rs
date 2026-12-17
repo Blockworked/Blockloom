@@ -6,7 +6,7 @@ mod media;
 #[cfg(test)]
 mod tests;
 
-use crate::loom_auth::{ORIGIN, Session};
+use crate::loom_auth::Session;
 use http::{Api, Client, Reply};
 use media::Media;
 use serde::{Deserialize, Serialize};
@@ -39,11 +39,11 @@ struct Saved {
 }
 
 impl Saved {
-    fn draft(&self) -> Draft {
+    fn draft(&self, origin: &str) -> Draft {
         Draft {
             id: self.id.clone(),
             revision: self.revision,
-            preview_url: format!("{ORIGIN}/?draft={}", self.id),
+            preview_url: format!("{origin}/?draft={}", self.id),
         }
     }
 }
@@ -81,10 +81,11 @@ fn id(value: &Value) -> Result<&str, String> {
 struct Journal {
     path: PathBuf,
     scope: String,
+    origin: String,
 }
 
 impl Journal {
-    fn new(owner: &str, root: &Path, dir: PathBuf) -> Result<Self, String> {
+    fn new(origin: &str, owner: &str, root: &Path, dir: PathBuf) -> Result<Self, String> {
         let root = root
             .canonicalize()
             .map_err(|_| "Missing project: reopen its folder.")?;
@@ -100,12 +101,14 @@ impl Journal {
         {
             return Err(STORAGE.into());
         }
-        let account = hash(&serde_json::to_vec(&(ORIGIN, owner)).unwrap());
+        // Links are per server and account, so canary drafts never meet production ones.
+        let account = hash(&serde_json::to_vec(&(origin, owner)).unwrap());
         let dir = dir.join(&account);
         let scope = hash(&serde_json::to_vec(&(account, root)).map_err(|_| STORAGE)?);
         Ok(Self {
             path: dir.join(format!("{scope}.json")),
             scope,
+            origin: origin.into(),
         })
     }
 
@@ -176,6 +179,7 @@ impl Journal {
 
 fn journal(session: &Session, root: &Path) -> Result<Journal, String> {
     Journal::new(
+        session.origin(),
         &session.owner_id,
         root,
         blockloom_core::project::data_dir().join("loom-links"),
@@ -278,7 +282,7 @@ fn save(
             );
         }
         if saved.snapshot == snapshot && link.pending.is_none() {
-            return Ok(saved.draft());
+            return Ok(saved.draft(&journal.origin));
         }
         body["revision"] = json!(saved.revision);
         if !hashes.is_empty() && hashes == saved.media {
@@ -385,7 +389,7 @@ fn finish(
         snapshot,
         media,
     };
-    let draft = saved.draft();
+    let draft = saved.draft(&journal.origin);
     link.saved = Some(saved);
     link.pending = None;
     journal.write(&link)?;
@@ -521,7 +525,7 @@ fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<String, 
     if !valid_id(&draft.id) || draft.revision == 0 {
         return Err(INVALID.into());
     }
-    let url = format!("{ORIGIN}/?game={}", draft.id);
+    let url = format!("{}/?game={}", api.origin(), draft.id);
     let data = json!({"revision":draft.revision,"shareSource":true});
     match api.request("POST", &format!("projects/{}/publish", draft.id), &data) {
         Ok(Reply(200 | 201, value)) if value["state"] == "approved" && value["gameUrl"] == url => {
