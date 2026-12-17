@@ -122,6 +122,41 @@ valley of different ones. Cubic pages grow props on every floor; a full
 column, the reference path, grows them on its top floor only. The board
 draws each domain as a card holding its climate and biomes.
 
+### Overlays (version 2)
+
+`overlays` lists up to 8 bands of cells that take another biome's
+materials and props without changing the terrain: snow on high land, lush
+walls in caves under deep ground. The first overlay that holds at a cell
+wins; otherwise the cell keeps its biome. Each overlay has a `name` (unique
+among all biomes), `materials`, optional `props`, and any of:
+
+- `altitude`: `[low, high]` on the cell's y.
+- `height`: `[low, high]` on the column's `surface`.
+- `depth`: `[low, high]` on `surface - y`, how far the cell is under the
+  land.
+- `where`: a density that must be positive at the cell.
+
+Either end of a band may be `null` for open. `height` and `depth` need a
+`surface` density beside the overlays: a 2D height read once per column at
+y 0, which must not read y, so whole columns and pages measure from the same
+land. Materials still count depth and space through the domain's own runs.
+A prop belongs to the overlay that holds at the floor it stands on, so an
+overlay with no props keeps trees off a summit. In a graph with `domains`,
+each domain has its own `surface` and `overlays`.
+
+```json
+"surface": {"type": "import", "name": "height"},
+"overlays": [
+  {"name": "summit", "altitude": [72, null], "height": [62, null],
+   "materials": {"type": "solidity", "solid": "snow"}},
+  {"name": "lush", "altitude": [20, 40], "depth": [32, null],
+   "materials": {"type": "solidity", "solid": "moss"}}
+]
+```
+
+A band on altitude alone would also put snow on a tall pillar rising from
+low ground; `height` is what limits the summit to high land.
+
 ### Cave routes (version 2)
 
 `caves` lists up to 64 routes, each a tunnel through `points` (2 to 64

@@ -376,6 +376,7 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         "ranges" => return "range",
         "caves" => return "cave",
         "domains" => return "domain",
+        "overlays" => return "overlay",
         "climate" if parent == "graph" || parent == "domain" => return "climate",
         "constants" => return "group",
         "prop" => return "prop",
@@ -708,6 +709,13 @@ mod tests {
             "density"
         );
         assert_eq!(node(&o, "/domains/0/biomes/0")["family"], "biome");
+        let text = r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
+            "surface": {"type": "x"},
+            "overlays": [{"name": "snow", "altitude": [72, null], "materials": "snow"}],
+            "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}]}"#;
+        let o = outline(&read(text).unwrap());
+        assert_eq!(node(&o, "/overlays/0")["family"], "overlay");
+        assert_eq!(node(&o, "/surface")["family"], "density");
     }
 
     #[test]

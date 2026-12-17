@@ -243,7 +243,8 @@ impl Graph {
                 let here = classify(&owner, i, reach, [x, y, z]);
                 // Air takes the lowest domain's materials, such as its sea.
                 let o = owner[i].unwrap_or(plan.len() - 1);
-                let material = self.biomes[plan[o].0].material;
+                let material =
+                    self.biomes[self.cell_biome(o, plan[o].0, here.p, &mut cache)].material;
                 wet[i].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
@@ -303,7 +304,10 @@ impl Graph {
                     let Some(o) = strip.owner(fy).filter(|_| strip.owner(fy + 1).is_none()) else {
                         continue;
                     };
-                    if !self.biomes[strip.centres[o]]
+                    let floor = [ax, fy, az].map(f64::from);
+                    let biome =
+                        self.cell_biome(o, strip.centres[o], floor, &mut Cache::new(self.d.len()));
+                    if !self.biomes[biome]
                         .props
                         .iter()
                         .any(|r| std::ptr::eq(r, rule))
@@ -817,6 +821,162 @@ mod tests {
         ] {
             assert_eq!(at(5, y), block, "page cell at {y}");
         }
+    }
+
+    /// Study 060's scene: a ridge whose surface peaks at 85 over x 48, a
+    /// pillar at x 100..104 reaching 75 from low ground, and a tunnel at
+    /// y 24..36 along z 20.
+    const OVERLAYS: &str = r#"{
+      "version": 2, "transition": 0,
+      "climate": {"temperature": 0, "moisture": 0},
+      "exports": {"h": {"type": "sum", "inputs": [85,
+        {"type": "multiply", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "x"}, -48]}}, -1]}]}},
+      "surface": {"type": "import", "name": "h"},
+      "overlays": [
+        {"name": "summit", "altitude": [72, null], "height": [62, null],
+         "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+           {"type": "depth", "layers": [{"thickness": 1, "material": "snow"}]}, "stone"]}}},
+        {"name": "lush", "altitude": [20, 40], "depth": [32, null],
+         "materials": {"type": "solidity", "solid": "moss"}}
+      ],
+      "biomes": [{"name": "dry",
+        "terrain": {"type": "max", "inputs": [
+          {"type": "multiply", "inputs": [
+            {"type": "less", "inputs": [{"type": "y"}, {"type": "import", "name": "h"}]},
+            {"type": "sum", "inputs": [1, {"type": "multiply", "inputs": [-1,
+              {"type": "multiply", "inputs": [
+                {"type": "less", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "y"}, -30]}}, 7]},
+                {"type": "less", "inputs": [{"type": "abs", "input": {"type": "sum", "inputs": [{"type": "z"}, -20]}}, 4]}]}]}]}]},
+          {"type": "multiply", "inputs": [
+            {"type": "greater", "inputs": [{"type": "x"}, 99]},
+            {"type": "less", "inputs": [{"type": "x"}, 104]},
+            {"type": "less", "inputs": [{"type": "y"}, 76]}]}]},
+        "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+          {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}]},
+          "stone"]}},
+        "props": [{"positions": {"type": "list", "points": [[20, 5], [48, 5], [102, 5]]}, "chance": 1,
+                   "prop": {"type": "column", "material": "wood", "height": 3}}]}]
+    }"#;
+
+    #[test]
+    fn overlays_put_snow_on_high_land_and_lush_walls_deep_under_it() {
+        let g = parse(OVERLAYS, 1, &blocks).unwrap();
+        let col = |x: i32, z: i32| g.column(1, x, z, 96);
+        // The summit: snow on top, stone under it, and no tree, since the
+        // summit has no props of its own.
+        let summit = col(48, 5);
+        assert_eq!(summit[84], 7, "snow");
+        assert_eq!(summit[83], 1);
+        assert_eq!(summit[85], 0, "no tree on the summit");
+        // Lower on the ridge the land is grass with a tree.
+        let slope = col(20, 5);
+        assert_eq!(slope[56], 3);
+        assert_eq!(slope[55], 2);
+        assert_eq!(&slope[57..61], &[5, 5, 5, 0]);
+        // The pillar reaches 75 from low ground: high, but not high land,
+        // so it keeps grass and grows its tree.
+        let pillar = col(102, 5);
+        assert_eq!(pillar[75], 3, "grass, not snow, on the pillar");
+        assert_eq!(pillar[76], 5);
+        // The tunnel under the summit has lush walls; the stone above the
+        // band and the summit's snow stay as they were.
+        let deep = col(48, 20);
+        assert!(deep[24..=36].iter().all(|&b| b == 0), "the tunnel");
+        assert_eq!(deep[23], 8, "lush floor");
+        assert_eq!(deep[37], 8, "lush roof");
+        assert_eq!(deep[45], 1, "stone above the band");
+        assert_eq!(deep[84], 7);
+        // Where the land is too shallow over it, the tunnel floor is grass.
+        let shallow = col(10, 20);
+        assert_eq!(shallow[23], 3, "{:?}", &shallow[20..40]);
+        assert!(!shallow.contains(&8), "no lush cells under shallow land");
+        // Pages agree with the columns cell for cell.
+        let reach = g.reach();
+        for page in [[1, 0, 0], [1, 1, 0], [1, 2, 0], [0, 0, 0], [3, 2, 0]] {
+            let cube = g.page_with(1, page, terrain(reach)).unwrap();
+            let o = cube.origin();
+            for lz in 0..SECTION {
+                for lx in 0..SECTION {
+                    let col = g.terrain_column(1, o[0] + lx, o[2] + lz, 96);
+                    for ly in 0..SECTION {
+                        let y = o[1] + ly;
+                        if y < reach.below() || y + reach.above() >= 96 {
+                            continue;
+                        }
+                        assert_eq!(
+                            cube.local([lx, ly, lz]),
+                            col.blocks[y as usize],
+                            "page {page:?} cell {:?}",
+                            [o[0] + lx, y, o[2] + lz]
+                        );
+                    }
+                }
+            }
+        }
+        // Page props follow overlays too: a tree on the slope, none on snow.
+        let at = |c: [i32; 3]| {
+            g.page(1, c.map(|v| v.div_euclid(SECTION)))
+                .unwrap()
+                .get(c)
+                .unwrap()
+        };
+        assert_eq!(at([20, 57, 5]), 5);
+        assert_eq!(at([48, 85, 5]), 0);
+    }
+
+    #[test]
+    fn bad_overlays_say_what_is_wrong() {
+        let bad = |text: &str| parse(text, 1, &blocks).err().unwrap();
+        let graph = |extra: &str| {
+            format!(
+                r#"{{"version": 2, "climate": {{"temperature": 0, "moisture": 0}}, {extra}
+                   "biomes": [{{"name": "a", "terrain": 1, "materials": "stone"}}]}}"#
+            )
+        };
+        let snow = r#"{"name": "snow", "depth": [0, 4], "materials": "snow"}"#;
+        assert!(
+            parse(
+                &graph(
+                    r#""overlays": [{"name": "s", "altitude": [72, null], "materials": "snow"}],"#
+                ),
+                1,
+                &blocks
+            )
+            .is_ok()
+        );
+        assert!(
+            bad(&graph(&format!(r#""overlays": [{snow}],"#)))
+                .contains("give the domain a surface density")
+        );
+        assert!(
+            bad(&graph(&format!(
+                r#""surface": {{"type": "y"}}, "overlays": [{snow}],"#
+            )))
+            .contains("does not read y")
+        );
+        assert!(
+            bad(&graph(
+                r#""overlays": [{"name": "a", "materials": "snow"}],"#
+            ))
+            .contains("two biomes are named a")
+        );
+        assert!(
+            bad(&graph(
+                r#""overlays": [{"name": "s", "altitude": [9, 2], "materials": "snow"}],"#
+            ))
+            .contains("altitude is [low, high]")
+        );
+        assert!(
+            bad(
+                r#"{"overlays": [], "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}]}"#
+            )
+            .contains("set version to 2")
+        );
+        assert!(
+            bad(r#"{"version": 2, "overlays": [], "domains": [{"name": "d", "climate": {"temperature": 0, "moisture": 0},
+                    "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}]}]}"#)
+                .contains("move it into a domain")
+        );
     }
 
     #[test]

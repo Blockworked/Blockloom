@@ -41,6 +41,8 @@ const MAX_EXTENT: i32 = 16;
 const CACHED_COLUMNS: usize = 4096;
 /// The most named surfaces one graph may stack.
 const MAX_DOMAINS: usize = 8;
+/// The most overlays one domain may hold.
+const MAX_OVERLAYS: usize = 8;
 
 type Id = usize;
 
@@ -191,6 +193,20 @@ struct Domain {
     /// Where its biomes sit in the graph's list.
     biomes: std::ops::Range<usize>,
     transition: i32,
+    /// A 2D height read at y 0, which overlays measure depth from.
+    surface: Option<usize>,
+    /// First match wins; each names a biome after the domain's own.
+    overlays: Vec<Overlay>,
+}
+
+/// A band of cells inside a domain that takes another biome's materials
+/// and props: a snowy summit, a lush cave under dry land.
+struct Overlay {
+    biome: usize,
+    altitude: (f64, f64),
+    height: (f64, f64),
+    depth: (f64, f64),
+    gate: Option<usize>,
 }
 
 /// Each domain's centre biome and blend weights at one XZ, in domain order.
@@ -471,6 +487,28 @@ impl Graph {
         }
     }
 
+    /// The biome whose materials and props cell `p` takes: the first
+    /// overlay of domain `d` that holds there, or the domain's `centre`.
+    fn cell_biome(&self, d: usize, centre: usize, p: [f64; 3], cache: &mut Cache) -> usize {
+        let domain = &self.domains[d];
+        if domain.overlays.is_empty() {
+            return centre;
+        }
+        let height = domain
+            .surface
+            .map(|s| self.eval(s, [p[0], 0.0, p[2]], cache));
+        let inside = |(lo, hi): (f64, f64), v: f64| lo <= v && v <= hi;
+        for o in &domain.overlays {
+            let fits = inside(o.altitude, p[1])
+                && height.is_none_or(|h| inside(o.height, h) && inside(o.depth, h - p[1]))
+                && o.gate.is_none_or(|g| self.eval(g, p, cache) > 0.0);
+            if fits {
+                return o.biome;
+            }
+        }
+        centre
+    }
+
     /// The biome of domain `d` at `x`, `z`.
     fn pick(&self, d: usize, x: f64, z: f64) -> usize {
         let domain = &self.domains[d];
@@ -678,7 +716,8 @@ impl Graph {
                 };
                 // Air takes the lowest domain's materials, such as its sea.
                 let o = owner[y].unwrap_or(plan.len() - 1);
-                let material = self.biomes[plan[o].0].material;
+                let material =
+                    self.biomes[self.cell_biome(o, plan[o].0, here.p, &mut cache)].material;
                 wet[y].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
@@ -751,8 +790,16 @@ impl Graph {
         if ground.top < 0 || ground.top + 1 >= height {
             return;
         }
-        // A prop belongs to the biome of the domain it stands on.
-        let (biome, _) = self.biome_weights(ground.top_domain, ax, az);
+        // A prop belongs to the biome of the domain it stands on, or to the
+        // overlay that holds at its floor.
+        let (centre, _) = self.biome_weights(ground.top_domain, ax, az);
+        let floor = [f64::from(ax), f64::from(ground.top), f64::from(az)];
+        let biome = self.cell_biome(
+            ground.top_domain,
+            centre,
+            floor,
+            &mut Cache::new(self.d.len()),
+        );
         if !self.biomes[biome]
             .props
             .iter()
@@ -950,7 +997,7 @@ pub fn parse(
         None => domains.push(domain(&mut b, &doc, chart, String::new(), 0, &mut biomes)?),
         Some(_) if !chart => return Err("domains are version 2: set version to 2".into()),
         Some(list) => {
-            for key in ["climate", "biomes", "transition"] {
+            for key in ["climate", "biomes", "transition", "surface", "overlays"] {
                 if present(&doc, key) {
                     return Err(format!(
                         "a graph with domains gives each domain its own {key}: move it into a domain"
@@ -1147,13 +1194,117 @@ fn domain(
     if !(0..=64).contains(&transition) {
         return Err("transition is 0 to 64 cells".into());
     }
+    let own = start..biomes.len();
+    let surface = match doc.get("surface") {
+        None | Some(Value::Null) => None,
+        Some(_) if !chart => {
+            return Err("surface and overlays are version 2: set version to 2".into());
+        }
+        Some(v) => {
+            let s = b.density(v).map_err(|e| format!("surface: {e}"))?;
+            if depends_y(&b.d, s) {
+                return Err(
+                    "surface is a height read once per column: give it a density that does not read y"
+                        .into(),
+                );
+            }
+            Some(s)
+        }
+    };
+    let mut overlays = Vec::new();
+    match doc.get("overlays") {
+        None | Some(Value::Null) => {}
+        Some(_) if !chart => {
+            return Err("surface and overlays are version 2: set version to 2".into());
+        }
+        Some(list) => {
+            let list = list
+                .as_array()
+                .filter(|l| l.len() <= MAX_OVERLAYS)
+                .ok_or(format!("overlays lists up to {MAX_OVERLAYS} bands"))?;
+            for (n, v) in list.iter().enumerate() {
+                let name = v["name"].as_str().unwrap_or("").to_string();
+                if name.is_empty() {
+                    return Err(format!("overlay {} needs a name", n + 1));
+                }
+                if biomes.iter().any(|b| b.name == name) {
+                    return Err(format!(
+                        "two biomes are named {name}: give each its own name"
+                    ));
+                }
+                let at = |e: String| format!("overlay {name}: {e}");
+                let height = band(v, "height").map_err(at)?;
+                let depth = band(v, "depth").map_err(at)?;
+                let measured = height != (f64::NEG_INFINITY, f64::INFINITY)
+                    || depth != (f64::NEG_INFINITY, f64::INFINITY);
+                if measured && surface.is_none() {
+                    return Err(at(
+                        "height and depth measure from the surface: give the domain a surface density".into(),
+                    ));
+                }
+                let gate = match v.get("where") {
+                    None | Some(Value::Null) => None,
+                    Some(g) => Some(b.density(g).map_err(at)?),
+                };
+                let material = b.material(&v["materials"]).map_err(at)?;
+                let mut props = Vec::new();
+                for rule in v["props"].as_array().into_iter().flatten() {
+                    props.push(b.prop_rule(rule).map_err(at)?);
+                }
+                overlays.push(Overlay {
+                    biome: biomes.len(),
+                    altitude: band(v, "altitude").map_err(at)?,
+                    height,
+                    depth,
+                    gate,
+                });
+                biomes.push(Biome {
+                    min: f64::MIN,
+                    max: f64::MAX,
+                    climate: Climate {
+                        temperature: (f64::NEG_INFINITY, f64::INFINITY),
+                        moisture: (f64::NEG_INFINITY, f64::INFINITY),
+                        priority: 0,
+                    },
+                    name,
+                    terrain: b.push(D::Constant(0.0))?,
+                    material,
+                    props,
+                });
+            }
+        }
+    }
     Ok(Domain {
         name,
         priority,
         selector,
-        biomes: start..biomes.len(),
+        biomes: own,
         transition: transition as i32,
+        surface,
+        overlays,
     })
+}
+
+/// A `[lo, hi]` band where either end may be null for open, unbounded when
+/// absent.
+fn band(v: &Value, key: &str) -> Result<(f64, f64), String> {
+    let wrong = || format!("{key} is [low, high], either one null for open, with low at most high");
+    match v.get(key) {
+        None | Some(Value::Null) => Ok((f64::NEG_INFINITY, f64::INFINITY)),
+        Some(r) => match r.as_array().map(|a| a.as_slice()) {
+            Some([lo, hi]) => {
+                let end = |e: &Value, open: f64| match e {
+                    Value::Null => Some(open),
+                    e => e.as_f64().filter(|x| x.is_finite()),
+                };
+                match (end(lo, f64::NEG_INFINITY), end(hi, f64::INFINITY)) {
+                    (Some(lo), Some(hi)) if lo <= hi => Ok((lo, hi)),
+                    _ => Err(wrong()),
+                }
+            }
+            _ => Err(wrong()),
+        },
+    }
 }
 
 /// A `[lo, hi]` climate range, unbounded when absent.
