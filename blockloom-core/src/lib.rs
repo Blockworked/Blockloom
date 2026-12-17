@@ -65,6 +65,7 @@ pub mod human;
 pub mod input;
 pub mod library;
 pub mod light2d;
+pub mod ink;
 pub mod lightning;
 pub mod linked;
 pub mod material;

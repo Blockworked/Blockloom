@@ -70,6 +70,9 @@ pub struct SurfaceMaterial {
     /// box projection above. Terrain layers share it.
     #[serde(default)]
     pub detail: SurfaceDetail,
+    /// A pen-and-ink look drawn over the lit surface, rigged models included.
+    #[serde(default)]
+    pub ink: Option<crate::ink::InkLook>,
 }
 
 fn default_roughness() -> f32 {
@@ -115,6 +118,7 @@ impl Default for SurfaceMaterial {
             double_sided: false,
             shader: None,
             detail: SurfaceDetail::default(),
+            ink: None,
         }
     }
 }
@@ -148,6 +152,9 @@ impl SurfaceMaterial {
             effect.normalize();
         }
         self.detail.normalize();
+        if let Some(ink) = self.ink.as_mut() {
+            ink.normalize();
+        }
     }
 
     /// True when the material changes anything the runtime must apply.
@@ -168,6 +175,7 @@ impl SurfaceMaterial {
             || self.double_sided
             || self.shader.is_some()
             || self.detail.is_active()
+            || self.ink.is_some()
     }
 
     /// Whether the surface needs the projected (box) material rather than a
