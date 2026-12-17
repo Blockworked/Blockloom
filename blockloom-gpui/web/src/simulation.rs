@@ -131,6 +131,7 @@ impl Simulation {
                 let half = super::super::half_size(a);
                 factor = maps.region(a.components.placement_mut(), half, state, dt);
             }
+            state.tweens.step(a, dt);
             let p = a.components.placement_mut();
             if let Some(g) = &mut state.glide {
                 g.elapsed += dt;

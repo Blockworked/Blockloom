@@ -191,6 +191,35 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Tweener") {
+    // Scale, turn and color ease linearly over half a second: halfway at a
+    // quarter second, there and no longer tweening after it.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const at = (frame) => {
+        const actor = frame[0];
+        const { placement } = actor.components.find((c) => c.component === "Place");
+        const { visual } = actor.components.find((c) => c.component === "Look");
+        return { scale: placement.scale, turn: placement.rotation[2], color: visual.color, say: actor.say };
+      };
+      let frame;
+      for (let i = 0; i < 15; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      let now = at(frame);
+      assert.ok(Math.abs(now.scale - 1.5) < 0.1, "halfway scale: " + now.scale);
+      assert.ok(Math.abs(now.turn - 45) < 5, "halfway turn: " + now.turn);
+      assert.ok(/^#[23][0-9A-F]4[0-9A-F][78][0-9A-F]$/.test(now.color), "halfway color: " + now.color);
+      assert.equal(now.say, "true");
+      for (let i = 0; i < 30; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      now = at(frame);
+      assert.equal(now.scale, 2);
+      assert.equal(now.turn, 90);
+      assert.equal(now.color, "#000000");
+      assert.equal(now.say, "false");
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Stepper") {
     // The world steps 30 times a second, so a second of 60 Hz frames runs
     // its forever loop about 30 times, not 60.

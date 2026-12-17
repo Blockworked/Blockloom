@@ -230,6 +230,9 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       world's navigation areas and links, and walks a dynamic body under
       physics or moves anything else, as the desktop does. Brains, and
       the crowd separation they bring, are still desktop only.
+- [x] Run the scale, rotation and color tween blocks in the browser,
+      eased as on the desktop, with a color tween easing out of the color
+      showing. `is tweening` and `stop tweens` cover them too.
 
 ### End-to-end checks
 

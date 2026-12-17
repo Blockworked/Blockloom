@@ -52,6 +52,8 @@ mod tilemap;
 mod view;
 #[path = "navigate.rs"]
 mod navigate;
+#[path = "tweens.rs"]
+mod tweens;
 #[path = "view2d.rs"]
 mod view2d;
 
@@ -86,6 +88,7 @@ struct Motion {
     grounded: bool,
     touching: HashSet<String>,
     glide: Option<ActiveGlide>,
+    tweens: tweens::Tweens,
     say: String,
 }
 
@@ -928,7 +931,7 @@ impl Preview {
                     visible: a.visible(),
                     grounded: state.grounded,
                     touching: state.touching.clone(),
-                    tweening: state.glide.is_some(),
+                    tweening: state.glide.is_some() || state.tweens.active(),
                     anim_clip: state
                         .player
                         .index
@@ -1182,6 +1185,9 @@ impl Preview {
             | SetVelocity { actor, .. }
             | ApplyImpulse { actor, .. }
             | Glide { actor, .. }
+            | TweenScale { actor, .. }
+            | TweenRotation { actor, .. }
+            | TweenColor { actor, .. }
             | StopTweens { actor } => actor,
             SwitchScene { scene, .. } => {
                 if self.pending.is_none()
@@ -1424,7 +1430,29 @@ impl Preview {
                     easing,
                 })
             }
-            StopTweens { .. } => state.glide = None,
+            StopTweens { .. } => {
+                state.glide = None;
+                state.tweens.stop();
+            }
+            TweenScale {
+                factor,
+                seconds,
+                easing,
+                ..
+            } => state.tweens.scale(a, factor, seconds, easing),
+            TweenRotation {
+                axis,
+                degrees,
+                seconds,
+                easing,
+                ..
+            } => state.tweens.rotation(a, axis, degrees, seconds, easing),
+            TweenColor {
+                color,
+                seconds,
+                easing,
+                ..
+            } => state.tweens.color(&color, seconds, easing),
             _ => {}
         }
     }

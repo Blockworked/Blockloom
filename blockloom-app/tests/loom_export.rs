@@ -229,6 +229,7 @@ fn loom_worker_and_preview() {
         web_copy(&shaker(), None).unwrap(),
         web_copy(&stepper(), None).unwrap(),
         web_copy(&walker(), None).unwrap(),
+        web_copy(&tweener(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -785,6 +786,56 @@ fn walker() -> Project {
             cost: 1.,
             layers: 0,
         });
+    p
+}
+
+/// An actor that doubles in size, turns a quarter and fades to black over
+/// half a second, saying whether it is still tweening.
+fn tweener() -> Project {
+    use blockloom_core::{
+        animation::TweenEasing,
+        scene::{Axis, BodyKind},
+    };
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Tweener".into();
+    let mut body = actor.physics();
+    body.body = BodyKind::Kinematic;
+    actor.components.set_physics(body);
+    // Each tween block waits for its tween, so each runs in its own strand.
+    let started = |tween| {
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(tween),
+            ],
+        )
+    };
+    actor.strands.extend([
+        started(InstructionKind::TweenScale {
+            factor: Slot::number(2.),
+            seconds: Slot::number(0.5),
+            easing: TweenEasing::Linear,
+        }),
+        started(InstructionKind::TweenRotation {
+            axis: Axis::Z,
+            degrees: Slot::number(90.),
+            seconds: Slot::number(0.5),
+            easing: TweenEasing::Linear,
+        }),
+        started(InstructionKind::TweenColor {
+            color: Slot::text("#000000"),
+            seconds: Slot::number(0.5),
+            easing: TweenEasing::Linear,
+        }),
+        started(InstructionKind::Forever {
+            body: vec![Instruction::new(InstructionKind::Say {
+                text: Slot::op(Op::from_name("IsTweening"), vec![]),
+            })],
+        }),
+    ]);
     p
 }
 
