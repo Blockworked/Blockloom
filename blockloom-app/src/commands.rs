@@ -814,6 +814,60 @@ pub(crate) fn set_multiplayer(
     Ok(())
 }
 
+/// Replaces the project's Systems list whole. The order given is the order
+/// they run in, so a reorder is a set with the rows moved.
+pub(crate) fn set_systems(
+    state: &SharedState,
+    app: &AppHandle,
+    systems: Vec<blockloom_core::systems::GameSystem>,
+) -> Result<(), String> {
+    let mut s = lock(state)?;
+    let project = s.project().ok_or("Open a project first")?;
+    if project.systems == systems {
+        return Ok(());
+    }
+    let mut checked = project.clone();
+    checked.systems = systems.clone();
+    blockloom_core::systems::validate(&checked).map_err(|problems| problems.join("; "))?;
+    push_undo(&mut s);
+    s.project_mut().unwrap().systems = systems;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(())
+}
+
+/// Adds a system at the end of the list with a new file made from the
+/// system starter, and answers the row it added.
+pub(crate) fn create_system(
+    state: &SharedState,
+    app: &AppHandle,
+    id: Option<String>,
+    scenes: Option<Vec<String>>,
+) -> Result<blockloom_core::systems::GameSystem, String> {
+    use blockloom_core::systems as list;
+    let mut s = lock(state)?;
+    let dir = s
+        .project_dir()
+        .map(Path::to_path_buf)
+        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let project = s.project().ok_or("Open a project first")?;
+    let id = list::unused_id(project, id.as_deref().unwrap_or_default());
+    let mut system = list::GameSystem::new(id.clone(), list::unused_path(&dir, &id));
+    system.scenes = scenes.unwrap_or_default();
+    let mut checked = project.clone();
+    checked.systems.push(system.clone());
+    list::validate(&checked).map_err(|problems| problems.join("; "))?;
+    list::create_file(&dir, &system.path, &id)?;
+    push_undo(&mut s);
+    s.project_mut().unwrap().systems.push(system.clone());
+    auto_save(&mut s);
+    sync_ide(&dir);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(system)
+}
+
 pub(crate) fn set_project_icon(
     state: &SharedState,
     app: &AppHandle,
@@ -3419,6 +3473,11 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
         .into_iter()
         .partition(|(_, path)| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
     let mut failed = build_guest_scripts(s, &dir, guests, target.is_none());
+    // Systems run only in the sandbox, so their one wasm build serves every
+    // desktop. Android and the web refuse them at build time instead.
+    if !target.is_some_and(|t| android::is_android(t) || script::is_web(t)) {
+        failed += build_systems(s, &dir);
+    }
     if scripts.is_empty() {
         return failed;
     }
@@ -3475,6 +3534,47 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
             s.push_log(LogLine::script_error(
                 actor,
                 &path,
+                format!("{path} didn't compile for the script sandbox:\n{error}"),
+            ));
+        }
+    }
+    failed
+}
+
+/// Compiles every enabled game system, in every scene, to core wasm. Unlike
+/// an actor's script there is no native library to fall back on, so a
+/// missing wasm target is an error that names the fix.
+fn build_systems(s: &mut AppState, dir: &Path) -> usize {
+    let Some(project) = s.project().cloned() else {
+        return 0;
+    };
+    if let Err(problems) = blockloom_core::systems::validate(&project) {
+        let count = problems.len();
+        for problem in problems {
+            s.push_log(LogLine::error("Systems".to_string(), problem));
+        }
+        return count;
+    }
+    let paths = blockloom_core::systems::script_paths(&project);
+    if paths.is_empty() {
+        return 0;
+    }
+    if let Err(error) = script::target_installed(script::WEB_TARGET) {
+        s.push_log(LogLine::error(
+            "Systems".to_string(),
+            format!(
+                "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                script::WEB_TARGET
+            ),
+        ));
+        return paths.len();
+    }
+    let mut failed = 0;
+    for path in paths {
+        if let Err(error) = script::compile_for(dir, path, Some(script::WEB_TARGET)) {
+            failed += 1;
+            s.push_log(LogLine::error(
+                "Systems".to_string(),
                 format!("{path} didn't compile for the script sandbox:\n{error}"),
             ));
         }
@@ -3707,6 +3807,27 @@ pub(crate) fn run_build_game(
     }
     if failed {
         return Err("A script didn't compile, so the game wasn't built - see the log".to_string());
+    }
+    // Game systems ship their one sandbox build on every desktop. Other
+    // targets refuse them when the game is packed.
+    if !target.is_web() && !target.is_android() {
+        blockloom_core::systems::validate(&project).map_err(|problems| problems.join("\n"))?;
+        let systems = blockloom_core::systems::script_paths(&project);
+        if !systems.is_empty() {
+            blockloom_core::build_control::step("Compiling game systems")?;
+            script::target_installed(script::WEB_TARGET).map_err(|error| {
+                format!(
+                    "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                    script::WEB_TARGET
+                )
+            })?;
+        }
+        for path in systems {
+            blockloom_core::build_control::check()?;
+            script::compile_for(&dir, path, Some(script::WEB_TARGET)).map_err(|error| {
+                format!("System script {path} didn't compile, so the game wasn't built:\n{error}")
+            })?;
+        }
     }
 
     if fast {

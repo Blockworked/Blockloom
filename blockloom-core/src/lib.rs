@@ -98,6 +98,7 @@ pub mod sound;
 pub mod soundscape;
 pub mod sprite2d;
 pub mod sync;
+pub mod systems;
 pub mod terrain;
 pub mod tilemap;
 pub mod trash;

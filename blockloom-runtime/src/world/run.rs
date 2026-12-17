@@ -408,6 +408,8 @@ pub(crate) fn apply_stop_save(engine: &mut Engine, actor: &str, name: &str, clea
 pub fn end_run(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
     crate::plugins::end(engine);
     run_script_stops(engine);
+    engine.systems.clear();
+    engine.system_inbox.clear();
     engine.stop_program();
     engine.speech.clear();
     engine.pending_scene = None;

@@ -735,6 +735,9 @@ pub struct ProjectFile {
         skip_serializing_if = "crate::locale::Localization::is_default"
     )]
     pub localization: crate::locale::Localization,
+    /// Game systems in execution order. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<crate::systems::GameSystem>,
     /// Absent in files written before these left the scenes; see
     /// [`Project::adopt_scene_settings`].
     #[serde(default)]
@@ -985,6 +988,9 @@ pub struct Project {
     /// Localized interface strings plus the language a fresh run speaks.
     /// Absent (and written absent) for a project with no translations.
     pub localization: crate::locale::Localization,
+    /// Rust entry files run once per fixed tick with no actor, in this
+    /// order. See [`crate::systems`].
+    pub systems: Vec<crate::systems::GameSystem>,
     /// Quality, input, sound and display: the same for every scene.
     pub settings: crate::settings::GameSettings,
 }
@@ -1040,7 +1046,7 @@ impl Project {
         active_actors: bool,
     ) -> Result<S::Ok, S::Error> {
         let active = self.active_scene_ref();
-        let mut s = serializer.serialize_struct("Project", 15)?;
+        let mut s = serializer.serialize_struct("Project", 16)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("icon", &self.icon)?;
@@ -1083,6 +1089,9 @@ impl Project {
         if !self.localization.is_default() {
             s.serialize_field("localization", &self.localization)?;
         }
+        if !self.systems.is_empty() {
+            s.serialize_field("systems", &self.systems)?;
+        }
         s.serialize_field("settings", &self.settings)?;
         s.end()
     }
@@ -1124,6 +1133,8 @@ impl<'de> Deserialize<'de> for Project {
             multiplayer: crate::multiplayer::MultiplayerSettings,
             #[serde(default)]
             localization: crate::locale::Localization,
+            #[serde(default)]
+            systems: Vec<crate::systems::GameSystem>,
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
         }
@@ -1170,6 +1181,7 @@ impl<'de> Deserialize<'de> for Project {
             physics: de.physics,
             multiplayer: de.multiplayer,
             localization: de.localization,
+            systems: de.systems,
             settings: de.settings.clone().unwrap_or_default(),
         };
         project.ensure_scene_invariants();
@@ -1442,6 +1454,7 @@ impl Project {
             physics: crate::physics::PhysicsSettings::default(),
             multiplayer: Default::default(),
             localization: Default::default(),
+            systems: Vec::new(),
             settings: crate::settings::GameSettings::starter(),
         }
     }
@@ -2589,6 +2602,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         physics: file.physics,
         multiplayer: file.multiplayer,
         localization: file.localization,
+        systems: file.systems,
         settings: file.settings.clone().unwrap_or_default(),
     };
     project.adopt_scene_settings(file.settings.is_some());
@@ -2623,6 +2637,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         physics: project.physics.clone(),
         multiplayer: project.multiplayer.clone(),
         localization: project.localization.clone(),
+        systems: project.systems.clone(),
         settings: Some(project.settings.clone()),
     }
 }

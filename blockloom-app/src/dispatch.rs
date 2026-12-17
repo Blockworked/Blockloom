@@ -147,6 +147,13 @@ impl Backend {
                 app,
                 arg(&args, "settings")?,
             )?),
+            "set_systems" => to_json(commands::set_systems(state, app, arg(&args, "systems")?)?),
+            "create_system" => to_json(commands::create_system(
+                state,
+                app,
+                arg(&args, "id").ok().flatten(),
+                arg(&args, "scenes").ok().flatten(),
+            )?),
             "set_project_icon" => {
                 to_json(commands::set_project_icon(state, app, arg(&args, "path")?)?)
             }

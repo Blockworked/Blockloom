@@ -18,6 +18,7 @@ path = "src/main.rs"
 hound = "3.5"
 blockloom-core = { path = "../blockloom-core" }
 blockloom-protocol = { path = "../blockloom-protocol" }
+blockloom-script-host = { path = "../blockloom-script-host" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 blockloom-plugin-host = { path = "../blockloom-plugin-host", optional = true }
 blockloom-plugin-gpu = { path = "../blockloom-plugin-gpu", optional = true, features = ["engine"] }

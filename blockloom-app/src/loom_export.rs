@@ -64,6 +64,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
     }
+    // Hosted Loom has no system host, so a game whose rules live in systems
+    // would publish without them.
+    if let Err(reason) = blockloom_core::systems::check_target(project, "Loom", false) {
+        errors.push(reason);
+    }
+    copy.as_object_mut().unwrap().remove("systems");
     // Bake the legacy material into each shape instead of transmitting a desktop library.
     let material = copy["physics"]["materials"]["materials"][0].clone();
     copy.as_object_mut().unwrap().remove("physics");

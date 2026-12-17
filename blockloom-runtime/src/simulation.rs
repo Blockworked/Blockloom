@@ -28,6 +28,8 @@ pub enum SimStep {
     PluginPreSimulation,
     Vm,
     Scripts,
+    /// The project's game systems, after every actor's scripts.
+    Systems,
     PluginFixed,
     SavedData,
     Verbs,
@@ -92,13 +94,17 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     app.configure_sets(
         FixedUpdate,
         (
-            SimStep::Pause,
-            SimStep::Timestep,
-            SimStep::Sample,
-            SimStep::PluginInput,
-            SimStep::PluginPreSimulation,
-            SimStep::Vm,
-            SimStep::Scripts,
+            (
+                SimStep::Pause,
+                SimStep::Timestep,
+                SimStep::Sample,
+                SimStep::PluginInput,
+                SimStep::PluginPreSimulation,
+                SimStep::Vm,
+                SimStep::Scripts,
+                SimStep::Systems,
+            )
+                .chain(),
             SimStep::PluginFixed,
             SimStep::SavedData,
             SimStep::Verbs,
@@ -125,6 +131,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             SimStep::PluginPreSimulation,
             SimStep::Vm,
             SimStep::Scripts,
+            SimStep::Systems,
             SimStep::PluginFixed,
             SimStep::SavedData,
             SimStep::PluginEffects,
@@ -145,7 +152,11 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             (dim2::sync_pause, dim3::sync_pause)
                 .chain()
                 .in_set(SimStep::Pause),
-            (dim2::sync_timestep, dim3::sync_timestep)
+            (
+                dim2::sync_timestep,
+                dim3::sync_timestep,
+                crate::systems::begin_system_tick,
+            )
                 .chain()
                 .in_set(SimStep::Timestep),
             (
@@ -159,9 +170,12 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             plugins::stage(Stage::Input).in_set(SimStep::PluginInput),
             plugins::stage(Stage::PreSimulation).in_set(SimStep::PluginPreSimulation),
             world::step_vm.in_set(SimStep::Vm),
-            (world::step_scripts, ai::tick)
-                .chain()
-                .in_set(SimStep::Scripts),
+            (
+                (world::step_scripts, ai::tick)
+                    .chain()
+                    .in_set(SimStep::Scripts),
+                crate::systems::step_systems.in_set(SimStep::Systems),
+            ),
             plugins::stage(Stage::FixedSimulation).in_set(SimStep::PluginFixed),
             world::apply_saved_data.in_set(SimStep::SavedData),
             crate::verbs::apply_property_writes.in_set(SimStep::Verbs),

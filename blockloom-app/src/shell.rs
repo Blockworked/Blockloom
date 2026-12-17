@@ -3092,6 +3092,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "set-systems",
+        cmd: "set_systems",
+        aliases: &["set_systems"],
+        summary: "Replace the project's game systems list ({id, path, enabled?, scenes?} rows): Rust files that run once per fixed tick with no actor, in list order, after every actor's scripts.",
+        args: &[ArgSpec {
+            name: "systems",
+            ty: "array",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "create-system",
+        cmd: "create_system",
+        aliases: &["create_system"],
+        summary: "Add a game system at the end of the list, with a new Rust file from the system starter. Scenes limit where it runs; none means every scene.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "scenes",
+                ty: "array",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "open-lan",
         cmd: "open_lan",
         aliases: &["open_lan"],

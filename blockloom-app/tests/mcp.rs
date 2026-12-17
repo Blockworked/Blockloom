@@ -452,6 +452,41 @@ fn mcp_bridge_routes_tools_and_enforces_access() {
     );
     assert_eq!(tree["total"], 0);
 
+    // Game systems: a new row comes with its starter file, and a set replaces
+    // the whole list after checking it.
+    let systems = bridge.ok(
+        "run_commands",
+        json!({
+            "studio_id": studio_id,
+            "commands": [
+                "create-system id=waves",
+                "set-systems {\"systems\":[{\"id\":\"waves\",\"path\":\"assets/scripts/systems/waves.rs\",\"enabled\":false}]}"
+            ]
+        }),
+    );
+    assert_eq!(systems["applied"], 2);
+    let state_systems = bridge.ok("get_studio_state", json!({"studio_id": studio_id}));
+    assert_eq!(
+        state_systems["project"]["systems"],
+        json!([{"id": "waves", "path": "assets/scripts/systems/waves.rs", "enabled": false}])
+    );
+    let starter = bridge.ok(
+        "script_read",
+        json!({"studio_id": studio_id, "path": "assets/scripts/systems/waves.rs"}),
+    );
+    assert!(starter["text"].as_str().unwrap().contains("export_system!"));
+    let outside = bridge.error(
+        "run_commands",
+        json!({
+            "studio_id": studio_id,
+            "commands": ["set-systems {\"systems\":[{\"id\":\"x\",\"path\":\"../x.rs\"}]}"]
+        }),
+    );
+    assert!(
+        outside.contains("outside the project's scripts"),
+        "{outside}"
+    );
+
     // Read-only access refuses edits and playtest tools but keeps reads working.
     host.request(&json!({"op": "set", "access": "read"}))
         .unwrap();
