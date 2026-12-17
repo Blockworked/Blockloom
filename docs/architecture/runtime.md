@@ -42,6 +42,13 @@ folds a line that repeats the last one into it (`count`, latest `time`), so a
 `LOG_EVERY` (100 ms), leaving the rest for the next status. `RunLog.qml`
 reconciles by line `id` rather than rebuilding its list.
 
+GPUI's offscreen MJPEG path sends `PreviewInput::Resize` to the child
+(editor/runtime protocol 41, rebuild the editor and runtime together).
+`preview::aim_preview` replaces the render target on size changes. Both the
+shared ring and the MJPEG target use `preview::Viewport` to fit the 2D
+projection and UI scale. Pointer mapping and scene gizmos use the current
+target's physical dimensions.
+
 Input is `PreviewInput`, as it is for the MJPEG preview: keys, buttons,
 position, text, scroll, touch, plus `focus` (which, once sent, decides whether
 the game is focused, and releases held keys and fingers when lost) and
@@ -271,10 +278,15 @@ player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing
 world instead, to compare. `SteppedServer` is the server itself, one fixed
 tick per `step`: the thread paces it, and on the web `JsonServer` wraps it
-in the JSON the worker's messages carry. `add_world` spawns the
-server and follows it, `pump_editor` forwards the editor's messages (LAN ones
-go only to the server), the client's own green flag (`begin_run`) starts the
-server's run, and the client quits when its server does. On the server thread
+in the JSON the worker's messages carry. The fixed step advances a scene
+transition's cover on the wall clock even without presentation, and a
+`ServerTick` carries the transition notice and scene swap to clients; a
+following client shows its own veil, then swaps its active scene, loads the
+incoming interface and rebuilds before applying that tick's effects.
+`add_world` spawns the server and follows it, `pump_editor` forwards the
+editor's messages (LAN ones go only to the server), the client's own green
+flag (`begin_run`) starts the server's run, and the client quits when its
+server does. On the server thread
 `bridge` only passes the LAN session, script loads, plugin diagnostics and
 fatal errors, since the client reports everything else as it applies the same
 effects. The corpus is blessed through the server. Against the direct world

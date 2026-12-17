@@ -49,8 +49,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn scene_popup_open(&self) -> bool {
-        self.scene_popup.is_some()
+    pub fn popup_open(&self) -> bool {
+        self.scene_popup.is_some() || self.scene.diagnostics.menu.is_some()
     }
     pub fn editor_shown(&self) -> bool {
         matches!(self.tab, Tab::Code | Tab::Game)
@@ -446,6 +446,23 @@ impl Editor {
                 tool(kit, "Build a game", "package", false, false)
                     .on_click(cx.listener(|this, _, window, cx| this.open_build(window, cx))),
             )
+            .when(crate::publish::enabled(), |row| {
+                row.child(
+                    tool(
+                        kit,
+                        "Publish to Loom…",
+                        "upload",
+                        false,
+                        window.viewport_size().width >= px(920.),
+                    )
+                    .when(self.state["running"] == true, |b| {
+                        b.opacity(0.38).cursor(CursorStyle::Arrow)
+                    })
+                    .when(self.state["running"] != true, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| this.open_publish(window, cx)))
+                    }),
+                )
+            })
             .child(divider(kit));
         if self.game.is_some() {
             row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
@@ -598,6 +615,10 @@ impl Editor {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_assets(window, cx))),
             );
         }
+        row = row.child(
+            tool(kit, "AI", "plug-zap", false, layout.width >= 970.)
+                .on_click(cx.listener(|this, _, window, cx| this.open_mcp(window, cx))),
+        );
         row = self.scene_selector(row, layout.width, cx);
         row = row.child(divider(kit));
         if self.workspace.editor_shown() && (!self.workspace.split || layout.width >= 710.) {
@@ -662,13 +683,28 @@ impl Editor {
         row
     }
 
+    fn view_options(&self, text: bool, cx: &Context<Self>) -> Stateful<Div> {
+        tool(
+            &self.kit,
+            "View options",
+            "aperture",
+            self.workspace.scene.diagnostics.active(),
+            text,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let d = &mut this.workspace.scene.diagnostics;
+            d.open = !d.open;
+            cx.notify();
+        }))
+    }
+
     fn scene_bar(&self, width: f64, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let scene = &self.workspace.scene;
         let three = self.state["project"]["world"]["mode"] == "ThreeD";
         let plugins = three && self.has_scene_plugins();
         let available = width - if plugins { 32. } else { 0. } - if three { 32. } else { 0. };
-        let text = available >= if three { 750. } else { 640. };
+        let text = available >= if three { 810. } else { 640. };
         let mut bar = div()
             .h(px(36.))
             .flex_none()
@@ -689,18 +725,7 @@ impl Editor {
         bar = bar.child(button("Scene", "box", !scene.camera, |s| {
             s.camera = !s.camera
         }));
-        let options = tool(
-            kit,
-            "View options",
-            "aperture",
-            scene.diagnostics.active(),
-            false,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            let d = &mut this.workspace.scene.diagnostics;
-            d.open = !d.open;
-            cx.notify();
-        }));
+        let options = self.view_options(available >= 460., cx);
         if scene.camera {
             return bar.child(options).child(
                 div()
@@ -825,27 +850,30 @@ impl Editor {
                 .justify_center()
                 .child("Game runtime unavailable");
         };
-        let mut pane = if self.state["running"] == true {
-            pane
-        } else {
-            let editing = self.workspace.scene.tool == Tool::Plugin
-                && !self.workspace.scene.camera
-                && self.has_scene_plugins();
-            let options = self.workspace.scene.diagnostics.open;
-            let controls = div()
-                .id("scene-tool-settings")
-                .w_full()
-                .flex_none()
-                .max_h(relative(0.55))
-                .list_scroll_y(window, cx)
-                .when(options, |bar| bar.child(self.diagnostics_bar(cx)))
-                .when(editing, |bar| bar.child(self.plugin_tools_bar(window, cx)))
-                .when(self.brush_active(), |bar| bar.child(self.brush_bar(cx)))
-                .when(self.tiles_active(), |bar| {
-                    bar.child(self.tiles_bar(layout.game, cx))
-                });
-            pane.child(self.scene_bar(layout.game, cx)).child(controls)
-        };
+        let idle = self.state["running"] != true;
+        let scene = &self.workspace.scene;
+        let plugins =
+            idle && scene.tool == Tool::Plugin && !scene.camera && self.has_scene_plugins();
+        let controls = div()
+            .id("scene-tool-settings")
+            .w_full()
+            .flex_none()
+            .max_h(relative(0.55))
+            .list_scroll_y(window, cx)
+            .when(scene.diagnostics.open, |bar| {
+                bar.child(self.diagnostics_bar(cx))
+            })
+            .when(plugins, |bar| bar.child(self.plugin_tools_bar(window, cx)))
+            .when(idle && self.brush_active(), |bar| {
+                bar.child(self.brush_bar(cx))
+            })
+            .when(idle && self.tiles_active(), |bar| {
+                bar.child(self.tiles_bar(layout.game, cx))
+            });
+        let mut pane = pane
+            .child(self.game_toolbar(game.read(cx), layout.game, cx))
+            .when(idle, |pane| pane.child(self.scene_bar(layout.game, cx)))
+            .child(controls);
         if let Some(hint) = game.read(cx).hint {
             pane = pane.child(
                 div()
@@ -876,9 +904,17 @@ impl Editor {
         self.sync_tiles(window, cx);
         self.sync_plugin_tools(window, cx);
         self.sync_diagnostics(window, cx);
+        if !self.workspace.game_shown() || self.game.is_none() || self.modal.is_some() {
+            self.workspace.scene.diagnostics.menu = None;
+        }
         let visible = self.workspace.game_shown()
             && self.modal.is_none()
-            && self.workspace.scene_popup.is_none();
+            && self.workspace.scene_popup.is_none()
+            && !(self.workspace.scene.diagnostics.menu.is_some()
+                && self
+                    .game
+                    .as_ref()
+                    .is_some_and(|game| game.read(cx).direct()));
         if let Some(game) = &self.game
             && game.read(cx).parked == visible
         {
@@ -959,6 +995,9 @@ impl Editor {
             .child(row);
         if let Some(popup) = &self.workspace.scene_popup {
             page = page.child(popup.view());
+        }
+        if let Some(menu) = &self.workspace.scene.diagnostics.menu {
+            page = page.child(menu.clone());
         }
         // Keep servicing the runtime's frame socket while another tab has focus.
         if !self.workspace.game_shown()

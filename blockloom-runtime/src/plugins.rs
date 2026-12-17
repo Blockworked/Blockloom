@@ -1450,11 +1450,13 @@ mod tests {
                     |mut engine: NonSendMut<Engine>,
                      actors: Query<&Transform, With<crate::engine::ActorId>>| {
                         if engine.project.active_scene().name == "Menu" {
-                            crate::world::perform_scene_switch(
+                            let _ = crate::world::perform_scene_switch(
                                 &mut engine,
                                 &actors,
                                 "Game",
                                 "none",
+                                None,
+                                0.0,
                             );
                         }
                     },

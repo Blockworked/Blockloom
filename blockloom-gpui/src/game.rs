@@ -1,4 +1,3 @@
-#[cfg(target_os = "linux")]
 pub mod viewport;
 use crate::{
     backend::Command,
@@ -42,9 +41,8 @@ pub struct Game {
     escape_consumed: bool,
     #[cfg(target_os = "linux")]
     native: Option<crate::native::Native>,
-    #[cfg(target_os = "linux")]
     pub viewport: viewport::Request,
-    #[cfg(target_os = "linux")]
+    pub frame_info: Option<(u32, u32, u32)>,
     area: Rc<Cell<Bounds<Pixels>>>,
     #[cfg(target_os = "linux")]
     startup_retry: Option<crate::ring::Route>,
@@ -88,9 +86,8 @@ impl Game {
             idle_refresh: None,
             hint: None,
             escape_consumed: false,
-            #[cfg(target_os = "linux")]
             viewport: Default::default(),
-            #[cfg(target_os = "linux")]
+            frame_info: None,
             area: Default::default(),
             #[cfg(target_os = "linux")]
             native: crate::native::Native::new(window, _route).unwrap_or_else(|e| {
@@ -117,9 +114,17 @@ impl Game {
         self.native.as_ref().is_some_and(|n| n.direct())
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn render_size(&self) -> Option<viewport::Size> {
-        self.native.as_ref()?.size()
+    #[cfg(not(target_os = "linux"))]
+    pub fn direct(&self) -> bool {
+        false
+    }
+
+    fn render_size(&self) -> Option<viewport::Size> {
+        #[cfg(target_os = "linux")]
+        if self.direct() {
+            return self.native.as_ref()?.size();
+        }
+        self.frame.as_ref().map(|f| f.size)
     }
 
     pub fn set_mode(
@@ -154,6 +159,9 @@ impl Game {
         self.sync_touches(false);
         self.reader = None;
         self.port = port;
+        if !self.direct() {
+            self.viewport.sent = viewport::DEFAULT_VIEWPORT;
+        }
         self.drop_frame(window);
         self.bounds.set(Bounds::default());
         self.status = "Waiting for the game…".into();
@@ -205,7 +213,6 @@ impl Game {
         self.parked = parked;
         self.sync_refresh(cx);
         if parked {
-            #[cfg(target_os = "linux")]
             self.area.set(Bounds::default());
             self.focus_changed(false);
             self.bounds.set(Bounds::default());
@@ -445,6 +452,21 @@ impl Render for Game {
             // MJPEG may stop sending frames while paused. Service the guest queue.
             window.request_animation_frame();
         }
+        let previous = self.viewport.sent;
+        self.viewport.update(
+            self.area.get(),
+            window.scale_factor(),
+            std::time::Instant::now(),
+        );
+        if !self.direct() && self.port.is_some() {
+            if self.viewport.pending() {
+                window.request_animation_frame();
+            }
+            if self.viewport.sent != previous {
+                let (width, height, scale) = self.viewport.sent;
+                self.input(json!({"kind":"resize", "width":width, "height":height, "scale":scale}));
+            }
+        }
         #[cfg(target_os = "linux")]
         if let Some(native) = &mut self.native
             && native.direct()
@@ -452,12 +474,6 @@ impl Render for Game {
             if self.idle_refresh.is_none() {
                 window.request_animation_frame();
             }
-            let previous = native.size();
-            self.viewport.update(
-                self.area.get(),
-                window.scale_factor(),
-                std::time::Instant::now(),
-            );
             match native.present(self.bounds.get(), window.scale_factor(), self.viewport.sent) {
                 Ok(true) => {
                     self.startup_retry = None;
@@ -489,9 +505,6 @@ impl Render for Game {
                     let _ = self.commands.send(("close_runtime", json!({})));
                     let _ = self.commands.send(("show_game", json!({})));
                 }
-            }
-            if previous != self.render_size() || !self.direct() {
-                cx.emit(HintChanged);
             }
         }
         if self.parked {
@@ -603,39 +616,48 @@ impl Render for Game {
                     }),
                 );
         }
-        #[cfg(target_os = "linux")]
-        if self.direct() {
-            let bounds = self.bounds.clone();
-            let available = self.area.clone();
-            let sizing = self.viewport.sizing;
-            let dimensions = self.render_size().unwrap_or((960, 720));
-            return view.child(self.status.clone()).child(
-                canvas(
-                    |_, _, _| (),
-                    move |area, _, window, _| {
-                        available.set(area);
-                        bounds.set(sizing.bounds(area, window.scale_factor(), dimensions));
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+        let dimensions = self.render_size();
+        let sizing = self.viewport.sizing;
+        let info = dimensions.map(|(w, h)| {
+            let scale = window.scale_factor();
+            let rect = sizing.bounds(self.area.get(), scale, (w, h));
+            let percent = (100. * f32::from(rect.size.width) * scale / w as f32).round();
+            (w, h, percent.min(100.) as u32)
+        });
+        if self.frame_info != info {
+            self.frame_info = info;
+            cx.emit(HintChanged);
         }
-        let Some(frame) = &self.frame else {
-            return view.child(self.status.clone());
-        };
-        let pixels = frame.pixels.clone();
-        let aspect = frame.aspect;
         let bounds = self.bounds.clone();
+        let available = self.area.clone();
+        let pixels = self.frame.as_ref().map(|frame| frame.pixels.clone());
+        let direct = self.direct();
+        if dimensions.is_none() || direct {
+            view = view.child(self.status.clone());
+        }
         view.child(
             canvas(
                 |_, _, _| (),
                 move |area, _, window, _| {
-                    let fitted = fit(area, aspect);
+                    if available.replace(area) != area && !direct {
+                        window.request_animation_frame();
+                    }
+                    if dimensions.is_none() && !direct {
+                        return;
+                    }
+                    let fitted = sizing.bounds(
+                        area,
+                        window.scale_factor(),
+                        dimensions.unwrap_or(blockloom_protocol::GAME_SIZE),
+                    );
                     bounds.set(fitted);
-                    let _ = window.paint_image(area, fitted, Default::default(), pixels, 0, false);
+                    if !direct && let Some(pixels) = pixels {
+                        let _ =
+                            window.paint_image(area, fitted, Default::default(), pixels, 0, false);
+                    }
                 },
             )
+            .absolute()
             .size_full(),
         )
     }

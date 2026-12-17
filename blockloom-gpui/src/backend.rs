@@ -8,6 +8,8 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    Loom(u64, Result<Value, String>),
+    Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
     Interface(u64, Result<Value, String>),
@@ -173,6 +175,7 @@ pub fn start(
             Err(e) => error = Some(e),
         }
         let _ = blockloom_app::attach::serve_attach(backend.clone());
+        let mut mcp = blockloom_app::mcp::Host::start(backend.clone());
         let mut last_sync = Instant::now();
         let mut last_poll = Instant::now();
         loop {
@@ -301,6 +304,18 @@ pub fn start(
                         panel = Some(PanelReply::Player(token, result));
                     }
                 }
+                Ok(("_loom_snapshot", args)) if crate::publish::enabled() => {
+                    let token = args["token"].as_u64().unwrap_or_default();
+                    panel = Some(PanelReply::Loom(
+                        token,
+                        crate::publish::snapshot(&backend, &args),
+                    ));
+                }
+                Ok(("_gpui_mcp", args)) => {
+                    let token = args["token"].as_u64().unwrap_or_default();
+                    let result = mcp.request(&args);
+                    panel = Some(PanelReply::Mcp(token, result));
+                }
                 Ok(("read_problems", token)) => {
                     problems = Some((
                         token.as_u64().unwrap_or_default(),
@@ -360,6 +375,7 @@ pub fn start(
         if let Err(error) = backend.dispatch("close_project", json!({})) {
             eprintln!("{error}");
         }
+        drop(mcp);
         backend.shutdown();
     });
     (commands, replies, worker)

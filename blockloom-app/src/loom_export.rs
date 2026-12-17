@@ -1,0 +1,894 @@
+//! A disposable Loom document with bounded, embedded assets.
+mod models;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use blockloom_core::{assets, project::Project, scene::Mode};
+use image::{ImageFormat, ImageReader};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+const MIB: usize = 1024 * 1024;
+
+/// Snapshot unsaved edits without writing the project or updating its asset index.
+pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String> {
+    if !(1..=16).contains(&project.scenes.len())
+        || [&project.default_scene, &project.active_scene]
+            .iter()
+            .any(|id| !project.scenes.iter().any(|s| s.id == **id))
+    {
+        return Err(
+            "Invalid scene selection: keep 1 to 16 scenes and choose a start and active scene"
+                .into(),
+        );
+    }
+    // Use the file serializer's short f32 decimals. to_value widens them to f64.
+    let snapshot = |p: &Project| -> Result<Value, String> {
+        serde_json::to_vec(p)
+            .and_then(|bytes| serde_json::from_slice(&bytes))
+            .map_err(|e| format!("Cannot serialize the game ({e}): check the project data"))
+    };
+    let mut copy = snapshot(project)?;
+    let defaults = snapshot(&Project::starter("Defaults", Mode::TwoD))?;
+    let mut errors = Vec::new();
+    // Only accept the known preset in addition to plain projects. Never export
+    // arbitrary desktop input maps, plugin settings or external asset paths.
+    let preset = if project.scenes.iter().any(|s| s.world.mode.is_3d()) {
+        snapshot(&blockloom_core::physics::sample::build(
+            "third-person",
+            "Defaults",
+            Mode::ThreeD,
+        )?)?
+    } else {
+        Value::Null
+    };
+    for key in [
+        "android",
+        "icon",
+        "settings",
+        "physics",
+        "localization",
+        "multiplayer",
+        "plugin_resources",
+    ] {
+        if copy[key] != defaults[key]
+            && !(matches!(key, "settings" | "physics")
+                && !preset.is_null()
+                && copy[key] == preset[key])
+        {
+            errors.push(format!(
+                "Unsupported {key}: use the starter or third-person preset for Loom"
+            ));
+        }
+    }
+    // Bake the legacy material into each shape instead of transmitting a desktop library.
+    let material = copy["physics"]["materials"]["materials"][0].clone();
+    copy.as_object_mut().unwrap().remove("physics");
+    for field in ["globals", "global_lists", "global_dicts"] {
+        audit_blocks(&copy[field], field, &mut errors);
+    }
+    let mut images = Images::default();
+    let mut scene_ids = HashSet::new();
+    let mut names = HashSet::new();
+    let mut actors = HashSet::new();
+    if !valid_name(&project.name) || !valid_id(&project.id) {
+        errors.push("Invalid game name or ID: use a nonempty name up to 150 characters and a valid project ID".into());
+    }
+    for (scene, doc) in project
+        .scenes
+        .iter()
+        .zip(copy["scenes"].as_array_mut().unwrap())
+    {
+        let name = &scene.name;
+        if !valid_id(&scene.id)
+            || !scene_ids.insert(&scene.id)
+            || !names.insert(name.to_lowercase())
+            || !valid_name(name)
+            || name.encode_utf16().count() > 100
+            || name.trim() != name
+            || name.starts_with('.')
+            || name.ends_with('.')
+            || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || scene.path != format!("assets/scenes/{name}.blockscene")
+        {
+            errors.push(format!("Invalid scene {name}: rename it to a unique filename of up to 100 characters and save it"));
+        }
+        let mut expected = defaults["world"].clone();
+        let three = doc["world"]["mode"] == "ThreeD";
+        for key in ["mode", "background", "gravity"] {
+            expected[key] = doc["world"][key].clone();
+        }
+        for (key, value) in doc["world"].as_object().unwrap() {
+            if expected.get(key) != Some(value) {
+                errors.push(format!(
+                    "{name}, world {key}: use the starter world without custom screens or effects"
+                ));
+            }
+        }
+        if !color(&scene.world.background)
+            || scene.world.gravity.iter().any(|v| !(v.abs() <= 100_000.))
+        {
+            errors.push(format!(
+                "{name}: use a #RRGGBB background and gravity within ±100000"
+            ));
+        }
+        if !(1..=128).contains(&scene.actors.len())
+            || scene.actors.iter().map(|a| a.strands.len()).sum::<usize>() > 256
+        {
+            errors.push(format!(
+                "{name}: use 1 to 128 actors and up to 256 block stacks per scene"
+            ));
+        }
+        let mut cells = 0;
+        for (actor, data) in scene
+            .actors
+            .iter()
+            .zip(doc["actors"].as_array_mut().unwrap())
+        {
+            let at = format!("{name} / {}", actor.name);
+            if !valid_id(&actor.id) || !actors.insert(&actor.id) || !valid_name(&actor.name) {
+                errors.push(format!(
+                    "{at}: use a unique actor ID and a nonempty name up to 150 characters"
+                ));
+            }
+            if let Err(reason) = web_physics(data, &material, three, &preset) {
+                errors.push(format!("{at}: {reason}"));
+            }
+            let unsupported: Vec<_> = data["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|part| part["component"].as_str())
+                .filter(|kind| {
+                    !(three
+                        && matches!(
+                            *kind,
+                            "Camera"
+                                | "PlayerCamera"
+                                | "Rigidbody"
+                                | "Collider"
+                                | "CharacterController"
+                                | "CharacterMotor"
+                        ))
+                        && !matches!(
+                            *kind,
+                            "Place"
+                                | "Look"
+                                | "Render"
+                                | "Body"
+                                | "Room"
+                                | "Conveyor"
+                                | "Hazard"
+                                | "Animation"
+                        )
+                })
+                .collect();
+            if !unsupported.is_empty() {
+                errors.push(format!(
+                    "{at}: remove unsupported components {}",
+                    unsupported.join(", ")
+                ));
+            } else if let Err(reason) = convert_actor(data, root, &mut images, &mut cells, three) {
+                errors.push(format!("{at}: {reason}"));
+            }
+            audit_blocks(data, &at, &mut errors);
+        }
+        if cells > 4096 {
+            errors.push(format!("{name}: reduce the tilemaps to 4096 cells total"));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    let active = project
+        .scenes
+        .iter()
+        .position(|s| s.id == project.active_scene)
+        .unwrap();
+    copy["actors"] = copy["scenes"][active]["actors"].clone();
+    copy["world"] = copy["scenes"][active]["world"].clone();
+    let mut nodes = 100_000;
+    inspect(&copy, "game", 0, &mut nodes)?;
+    if !images.items.is_empty() {
+        images.nodes += 6;
+        copy["plugin_resources"] = json!([{"plugin":"com.blockworked.loom","type_id":"Library","schema_version":1,"payload":{}}]);
+        copy["plugin_resources"][0]["payload"] = Value::Object(images.items);
+    }
+    if !images.meshes.is_empty() {
+        let record = json!({"plugin":"com.blockworked.loom","type_id":"Meshes","schema_version":1,"payload":images.meshes});
+        copy.as_object_mut()
+            .unwrap()
+            .entry("plugin_resources")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .insert(0, record);
+    }
+    let mut size = ByteCount(0);
+    serde_json::to_writer(&mut size, &copy).map_err(|e| e.to_string())?;
+    let bytes = size.0;
+    if bytes > 128 * MIB || bytes - images.extra > 8 * MIB || nodes < images.nodes {
+        return Err("Loom project too large: simplify scripts or images to fit 8 MiB of scene data and 128 MiB total".into());
+    }
+    Ok(copy)
+}
+
+// Count the final JSON without allocating a second copy of the encoded pixels.
+struct ByteCount(usize);
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=100).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+fn valid_name(s: &str) -> bool {
+    !s.trim().is_empty() && s.encode_utf16().count() <= 150 && !s.chars().any(char::is_control)
+}
+fn color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+const HUMAN: &str = "mesh-2f931d7c703e485885e1116dcc333ce0";
+
+fn web_physics(
+    data: &mut Value,
+    material: &Value,
+    three: bool,
+    preset: &Value,
+) -> Result<(), String> {
+    if !three {
+        return Ok(());
+    }
+    let parts = data["components"].as_array_mut().unwrap();
+    let controller = parts
+        .iter()
+        .any(|p| p["component"] == "CharacterController");
+    // Only collapse the unmodified legacy pair. Never discard the user's
+    // extra triggers, body constraints or edited collision filters.
+    if controller {
+        let sample = preset["actors"][0]["components"].as_array();
+        for key in ["rigidbody", "collider"] {
+            let mut specs = parts.iter().filter_map(|p| p.get(key));
+            if let Some(spec) = specs.next() {
+                let matches = sample
+                    .and_then(|parts| parts.iter().find_map(|p| p.get(key)))
+                    .is_some_and(|base| {
+                        let mut expected = base.clone();
+                        expected["id"] = spec["id"].clone();
+                        *spec == expected
+                    });
+                if !matches || specs.next().is_some() {
+                    return Err(format!(
+                        "Use the preset {key} or just the controller capsule. Custom character physics cannot be combined with it on the web"
+                    ));
+                }
+            }
+        }
+    }
+    for p in parts.iter_mut() {
+        match p["component"].as_str() {
+            Some("Collider") => {
+                let c = &mut p["collider"];
+                if c["material"]["kind"] == "Asset" {
+                    if material.is_null()
+                        || c["material"]["id"] != material["id"]
+                        || c.get("material_overrides").is_some()
+                    {
+                        return Err("Use a built-in physics material on the collider".into());
+                    }
+                    c["material"] = json!({"kind":"Default"});
+                    let m = &material["material"];
+                    c["material_overrides"] = json!({"static_friction":m["static_friction"],"dynamic_friction":m["dynamic_friction"],"bounciness":m["bounciness"]});
+                }
+            }
+            Some("PlayerCamera") => {
+                if !preset["actors"][0]["components"]
+                    .as_array()
+                    .is_some_and(|parts| parts.contains(p))
+                {
+                    return Err("Use the third-person player camera preset for Loom".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    // The web controller creates its own kinematic capsule. A second
+    // FromLook shape would collide with the character's own mesh.
+    if controller {
+        parts.retain(|p| !matches!(p["component"].as_str(), Some("Rigidbody" | "Collider")));
+    }
+    Ok(())
+}
+
+fn convert_actor(
+    actor: &mut Value,
+    root: Option<&Path>,
+    images: &mut Images,
+    cells: &mut usize,
+    three: bool,
+) -> Result<(), String> {
+    let parts = actor["components"].as_array_mut().unwrap();
+    let mut seen = HashSet::new();
+    let mut sprite = None;
+    let mut model = false;
+    for part in parts.iter_mut() {
+        let kind = part["component"].as_str().unwrap_or_default().to_owned();
+        if !seen.insert(kind.clone()) && kind != "Collider" {
+            return Err(format!("Duplicate {kind}: keep one per actor"));
+        }
+        match kind.as_str() {
+            "Place" => {
+                let p = &part["placement"];
+                if !within(&p["scale"], -1000., 1000.)
+                    || p["stretch"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|n| !within(n, -1000., 1000.)))
+                    || ["position", "rotation"].iter().any(|key| {
+                        p[*key]
+                            .as_array()
+                            .is_some_and(|v| v.iter().any(|n| !within(n, -1e6, 1e6)))
+                    })
+                {
+                    return Err("Invalid transform: reduce the position, rotation or scale".into());
+                }
+            }
+            "Render" if !within(&part["layer"], -32767., 32767.) => {
+                return Err("Invalid render layer: use a layer within ±32767".into());
+            }
+            "Conveyor" if !within(&part["conveyor"]["speed"], -10000., 10000.) => {
+                return Err("Invalid conveyor speed: keep it within ±10000".into());
+            }
+            "Room" => {
+                let r = &part["room"];
+                if r["stream"] == true
+                    || !within(&r["depth"], 0.01, 1e6)
+                    || !within(&r["blend"], 0., 5.)
+                    || r["size"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|n| !within(n, 1., 1e6))
+                {
+                    return Err(
+                        "Unsupported room: disable streaming and check the size and blend time"
+                            .into(),
+                    );
+                }
+            }
+            "Hazard" => {
+                let h = &part["hazard"];
+                let message = h["message"].as_str().unwrap_or_default();
+                if !within(&h["knockback"], 0., 10000.)
+                    || !within(&h["lift"], 0., 1.)
+                    || !within(&h["invulnerability"], 0., 60.)
+                    || message.encode_utf16().count() > 150
+                    || message.chars().any(char::is_control)
+                {
+                    return Err(
+                        "Invalid hazard: check the knockback, lift, invulnerability and message"
+                            .into(),
+                    );
+                }
+            }
+            "Camera"
+            | "PlayerCamera"
+            | "Rigidbody"
+            | "Collider"
+            | "CharacterController"
+            | "CharacterMotor"
+                if three => {}
+            "Render" | "Animation" | "Conveyor" => {}
+            "Body" => {
+                let p = &part["physics"];
+                if p["body"] == "None"
+                    || p["character_controller"] != false
+                    || (p["one_way"] == true && p["body"] != "Static")
+                    || !within(&p["collision_layer"], 1., 8.)
+                    || !within(&p["density"], 0.001, 10000.)
+                    || !within(&p["friction"], 0., 10.)
+                    || !within(&p["restitution"], 0., 1.)
+                    || !within(&p["gravity_scale"], -100., 100.)
+                    || (!p["mass"].is_null() && !within(&p["mass"], 0.001, 1e6))
+                {
+                    return Err("Unsupported Body settings: reset the physics values and disable the legacy controller".into());
+                }
+            }
+            "Look" => {
+                let v = &mut part["visual"];
+                match v["shape"].as_str().unwrap_or_default() {
+                    "Model" if three => {
+                        let path = v["path"].as_str().unwrap_or_default();
+                        let (id, scale) = images.model(path, root)?;
+                        for (i, factor) in scale.into_iter().enumerate() {
+                            v["scale"][i] = json!(v["scale"][i].as_f64().unwrap() * factor);
+                        }
+                        v["path"] = json!(id);
+                        model = true;
+                    }
+                    "Cuboid" | "Sphere" | "Plane" | "Capsule" if three => {
+                        if !color(v["color"].as_str().unwrap_or_default()) {
+                            return Err("Invalid color: use #RRGGBB".into());
+                        }
+                    }
+                    "Rect" | "Circle" => {
+                        if !color(v["color"].as_str().unwrap_or_default()) {
+                            return Err("Invalid color: use #RRGGBB".into());
+                        }
+                    }
+                    "Image" => {
+                        let path = v["path"].as_str().unwrap_or_default().to_owned();
+                        let image = images.embed(&path, root)?;
+                        v["path"] = json!(image.id);
+                        sprite = Some((path, image));
+                    }
+                    "Tilemap" => {
+                        let m = &mut v["tilemap"];
+                        let image =
+                            images.embed(m["tileset"].as_str().unwrap_or_default(), root)?;
+                        let cols = integer(m, "sheet_columns");
+                        let rows = integer(m, "sheet_rows");
+                        let tiles = m["tiles"].as_array().unwrap();
+                        *cells += tiles.len();
+                        if !image.grid(cols, rows, 256)
+                            || cols * rows > 1024
+                            || ["animations", "autotiles", "regions"]
+                                .iter()
+                                .any(|k| m[*k] != json!([]))
+                            || m["passable"].as_array().unwrap().len() > (cols * rows) as usize
+                            || m["passable"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|n| !within(n, 0., (cols * rows - 1) as f64))
+                            || !(1..=256).contains(&integer(m, "width"))
+                            || !(1..=256).contains(&integer(m, "height"))
+                            || integer(m, "width") * integer(m, "height") != tiles.len() as u64
+                            || tiles
+                                .iter()
+                                .any(|n| !within(n, -1., (cols * rows - 1) as f64))
+                            || m["tile_size"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|n| !within(n, 1., 1024.))
+                        {
+                            return Err(
+                                "Unsupported tilemap: check the grid and indices and remove regions, autotiles and animated tiles"
+                                    .into(),
+                            );
+                        }
+                        m["tileset"] = json!(image.id);
+                    }
+                    other => {
+                        return Err(format!(
+                            "Unsupported visual {other}: use a rectangle, circle, tilemap or image"
+                        ));
+                    }
+                }
+                if v["size"]
+                    .as_array()
+                    .is_some_and(|s| s.iter().any(|n| !within(n, f64::MIN_POSITIVE, 1e5)))
+                    || (v["shape"] == "Circle" && !within(&v["radius"], f64::MIN_POSITIVE, 1e5))
+                {
+                    return Err("Invalid visual size: use positive dimensions up to 100000".into());
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "Unsupported component {kind}: remove it from the Loom version"
+                ));
+            }
+        }
+    }
+    if !seen.contains("Look") || !seen.contains("Place") {
+        return Err("Missing visual or placement: add Look and Place components".into());
+    }
+    if model {
+        let visual = parts.iter().find_map(|part| part.get("visual")).unwrap();
+        let mesh = &images.meshes[visual["path"].as_str().unwrap()];
+        let clips = mesh["clips"].as_array().unwrap();
+        if visual["animation"] != "" && !clips.iter().any(|c| c["name"] == visual["animation"]) {
+            return Err("Select an animation present in the model".into());
+        }
+        if let Some(spec) = parts.iter().find_map(|part| part.get("animation")) {
+            if let Some(rag) = spec.get("ragdoll") {
+                let names = mesh["skeleton"]["names"]
+                    .as_array()
+                    .ok_or("Ragdoll physics needs a skinned GLB")?;
+                let bones = rag["bones"].as_array().ok_or("Choose the ragdoll bones")?;
+                if !(2..=32).contains(&bones.len()) || bones.iter().any(|b| !names.contains(b)) {
+                    return Err("Choose 2 to 32 ragdoll bones from this model".into());
+                }
+            }
+            for clip in spec["clips"].as_array().unwrap() {
+                let name = if clip["rig_animation"] == "" {
+                    &clip["name"]
+                } else {
+                    &clip["rig_animation"]
+                };
+                if !clips.iter().any(|c| {
+                    c["name"] == *name
+                        && (c["duration"].as_f64().unwrap()
+                            - clip["seconds"].as_f64().unwrap_or(0.))
+                        .abs()
+                            < 0.0001
+                }) {
+                    return Err("Refresh the animation states to match this model’s clips".into());
+                }
+            }
+        }
+        return Ok(());
+    }
+    if let Some(part) = parts.iter_mut().find(|p| p["component"] == "Animation") {
+        let (path, image) = sprite.ok_or("Animation needs a sprite: use an image visual")?;
+        let a = &mut part["animation"];
+        if a["rig"] != ""
+            || a["skin"] != ""
+            || a["slot_tints"] != json!([])
+            || ["layers", "ik", "ragdoll"]
+                .iter()
+                .any(|k| a.get(k).is_some())
+            || !within(&a["crossfade"], 0., 10.)
+            || a["states"].as_array().unwrap().len() > 16
+            || !(1..=16).contains(&a["clips"].as_array().unwrap().len())
+        {
+            return Err(
+                "Unsupported animation: use up to 16 sprite clips and states without a rig".into(),
+            );
+        }
+        for clip in a["clips"].as_array_mut().unwrap() {
+            let s = &clip["sheet"];
+            let (cols, rows, count) = (
+                integer(s, "columns"),
+                integer(s, "rows"),
+                integer(s, "count"),
+            );
+            if !image.grid(cols, rows, 64)
+                || !(1..=128).contains(&count)
+                || integer(s, "first") + count > cols * rows
+                || s["image"] != path
+                || clip["frames"] != json!([])
+                || clip["rig_animation"] != ""
+                || clip["seconds"] != 0.0
+                || !within(&clip["fps"], 0.1, 60.)
+            {
+                return Err("Unsupported clip: use the actor's image in a matching sprite grid with up to 128 frames at 0.1 to 60 fps".into());
+            }
+            clip["sheet"]["image"] = json!(image.id);
+        }
+    }
+    Ok(())
+}
+
+fn integer(v: &Value, key: &str) -> u64 {
+    v[key].as_u64().unwrap_or_default()
+}
+fn within(n: &Value, min: f64, max: f64) -> bool {
+    n.as_f64().is_some_and(|x| (min..=max).contains(&x))
+}
+
+#[derive(Default)]
+struct Images {
+    meshes: serde_json::Map<String, Value>,
+    model_paths: HashMap<String, (String, [f64; 3])>,
+    paths: HashMap<String, Sprite>,
+    items: serde_json::Map<String, Value>,
+    area: u64,
+    extra: usize,
+    nodes: usize,
+}
+#[derive(Clone)]
+struct Sprite {
+    id: String,
+    width: u32,
+    height: u32,
+}
+impl Sprite {
+    fn grid(&self, cols: u64, rows: u64, max: u64) -> bool {
+        (1..=max).contains(&cols)
+            && (1..=max).contains(&rows)
+            && u64::from(self.width).is_multiple_of(cols)
+            && u64::from(self.height).is_multiple_of(rows)
+    }
+}
+
+impl Images {
+    fn embed(&mut self, path: &str, root: Option<&Path>) -> Result<Sprite, String> {
+        if let Some(sprite) = self.paths.get(path) {
+            return Ok(sprite.clone());
+        }
+        if self.items.len() >= 64 {
+            return Err("Too many images: use up to 64 distinct images".into());
+        }
+        let root = root.ok_or("Missing project folder: save the project with its images first")?;
+        let bytes = read_image(root, path)?;
+        let invalid = |e| format!("Invalid image {path} ({e}): reimport a still PNG, JPEG or WebP");
+        let format = image::guess_format(&bytes).map_err(invalid)?;
+        if !matches!(
+            format,
+            ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+        ) || ImageFormat::from_path(path).ok() != Some(format)
+        {
+            return Err(format!(
+                "Unsupported image {path}: use a PNG, JPEG or WebP with its correct extension"
+            ));
+        }
+        let reader = || ImageReader::with_format(Cursor::new(&bytes), format);
+        let (width, height) = reader().into_dimensions().map_err(invalid)?;
+        let area = u64::from(width) * u64::from(height);
+        if width > 8192
+            || height > 8192
+            || area > 16 * 1024 * 1024
+            || self.area + area > 32 * 1024 * 1024
+        {
+            return Err(format!(
+                "Oversized image {path}: keep each edge within 8192 pixels, each image within 16 Mi pixels and the game within 32 Mi pixels"
+            ));
+        }
+        let animated = match format {
+            ImageFormat::Png => image::codecs::png::PngDecoder::new(Cursor::new(&bytes))
+                .map_err(invalid)?
+                .is_apng()
+                .map_err(invalid)?,
+            ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(Cursor::new(&bytes))
+                .map_err(invalid)?
+                .has_animation(),
+            _ => false,
+        };
+        if animated {
+            return Err(format!(
+                "Animated image {path}: use a still sprite sheet instead"
+            ));
+        }
+        let image = reader().decode().map_err(invalid)?;
+        if image.color().bits_per_pixel() > 8 * u16::from(image.color().channel_count()) {
+            return Err(format!(
+                "High precision image {path}: convert to 8 bits per channel first"
+            ));
+        }
+        let name = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.encode_utf16().count() > 64 || private_text(name) {
+            return Err(format!(
+                "Unsupported image name {name}: use a short filename without links or credentials"
+            ));
+        }
+        // FNV-1a over the normalized path keeps IDs stable without writing assets.index.
+        let hash = path
+            .bytes()
+            .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
+                (h ^ u128::from(b)).wrapping_mul(0x1000000000000000000013b)
+            });
+        let id = format!("image-{hash:032x}");
+        if self.items.contains_key(&id) {
+            return Err(format!("Duplicate image ID for {path}: rename the file"));
+        }
+        let pixels = pack_image(image.into_rgba8().as_raw());
+        let chars: usize = pixels.iter().map(String::len).sum();
+        self.extra +=
+            chars + pixels.len() * 3 + 1 - json!(["media1", pixels.len(), chars]).to_string().len();
+        self.nodes += pixels.len() + 5;
+        self.area += area;
+        self.items.insert(
+            id.clone(),
+            json!({"name":name,"width":width,"height":height,"pixels":pixels}),
+        );
+        let sprite = Sprite { id, width, height };
+        self.paths.insert(path.to_string(), sprite.clone());
+        Ok(sprite)
+    }
+}
+
+fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let bad = || {
+        format!(
+            "Unsafe image path {path}: use an ordinary file under assets/ without hidden folders, links or traversal"
+        )
+    };
+    if !path.starts_with("assets/")
+        || assets::normalize(path).as_deref() != Some(path)
+        || path.split('/').any(|p| p.starts_with('.'))
+    {
+        return Err(bad());
+    }
+    let mut file = root
+        .canonicalize()
+        .map_err(|_| "Missing project folder: reopen the original project")?;
+    let base = file.join("assets");
+    for part in path.split('/') {
+        file.push(part);
+        let meta = file.symlink_metadata().map_err(|_| {
+            format!("Missing image {path}: restore it in the original project folder")
+        })?;
+        if meta.is_symlink() {
+            return Err(bad());
+        }
+    }
+    if !file.is_file() || !file.canonicalize().map_err(|_| bad())?.starts_with(base) {
+        return Err(bad());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(file)
+        .and_then(|f| f.take((64 * MIB + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|_| format!("Unreadable image {path}: check file permissions"))?;
+    if bytes.len() > 64 * MIB {
+        return Err(format!(
+            "Large image {path}: reduce the source file to 64 MiB or less"
+        ));
+    }
+    Ok(bytes)
+}
+
+// rgba1 accepts raw blocks when stored and decoded lengths match.
+fn pack_image(bytes: &[u8]) -> Vec<String> {
+    let mut data = (bytes.len() as u32).to_le_bytes().to_vec();
+    for block in bytes.chunks(65536) {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in block {
+            a = (a + u32::from(byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        data.extend((block.len() as u32).to_le_bytes());
+        data.extend(((b << 16) | a).to_le_bytes());
+        data.extend(block);
+    }
+    std::iter::once("rgba1".to_owned())
+        .chain(
+            data.chunks(6144)
+                .map(|chunk| STANDARD.encode(chunk).replace('/', ".")),
+        )
+        .collect()
+}
+
+// Allow only instructions implemented by Preview or the shared VM.
+const BLOCKS: &str = "WhenStarted WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or Random RoomContaining Round SceneNames Sub Tab TileAt Timer Touching True Velocity";
+
+fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(kind) = v["kind"]["type"].as_str()
+                && !BLOCKS.split_whitespace().any(|k| k == kind)
+                && !(kind == "Verb"
+                    && matches!(
+                        v["kind"]["verb"].as_str(),
+                        Some("go_limp" | "get_up" | "look_at" | "stop_looking")
+                    ))
+            {
+                errors.push(format!(
+                    "{at}: Loom does not support the {} block yet",
+                    v["kind"]["verb"].as_str().unwrap_or(kind)
+                ));
+            }
+            if v["kind"] == "Structured" {
+                errors.push(format!(
+                    "{at}: replace structured data with a number, text or boolean"
+                ));
+            }
+            if v["kind"] == "Op" && !REPORTERS.split_whitespace().any(|k| v["op"] == k) {
+                errors.push(format!("{at}: replace unsupported reporter {}", v["op"]));
+            }
+            for child in map.values() {
+                audit_blocks(child, at, errors);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                audit_blocks(child, at, errors);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn private_text(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    [
+        "http:",
+        "https:",
+        "file:",
+        "javascript:",
+        "data:",
+        "\\",
+        "../",
+        "assets/",
+        "<script",
+        "-----begin ",
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
+        || lower.split_whitespace().any(|w| {
+            (w.starts_with('/') && w.len() > 1)
+                || (w.contains('/') && w.rsplit('/').next().is_some_and(|t| t.contains('.')))
+                || (w.contains("sk-") && w.len() >= 15)
+                || (w.contains("akia") && w.len() >= 20)
+        })
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == "bearer")
+            && lower.contains(char::is_whitespace)
+        || [
+            "password", "token", "secret", "apikey", "api-key", "api_key", "api key",
+        ]
+        .iter()
+        .any(|key| {
+            lower
+                .match_indices(key)
+                .any(|(i, _)| lower[i + key.len()..].trim_start().starts_with([':', '=']))
+        })
+}
+
+fn inspect(v: &Value, at: &str, depth: usize, nodes: &mut usize) -> Result<(), String> {
+    if *nodes == 0 || depth > 48 {
+        return Err(format!(
+            "{at}: reduce block nesting or split up the project"
+        ));
+    }
+    *nodes -= 1;
+    match v {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key.encode_utf16().count() > 80
+                    || matches!(key.as_str(), "constructor" | "prototype" | "__proto__")
+                {
+                    return Err(format!("{at}: rename the reserved or oversized key"));
+                }
+                inspect(value, &format!("{at}.{key}"), depth + 1, nodes)?;
+            }
+        }
+        Value::Array(items) => {
+            let limit = match at.rsplit('.').next().unwrap_or_default() {
+                "tiles" => 4096,
+                "variables" | "lists" | "dicts" | "globals" | "global_lists" | "global_dicts"
+                | "block_defs" => 256,
+                "floating_values" | "comments" => 512,
+                "args" => 128,
+                "branches" | "transitions" | "points" => 16,
+                _ => 2048,
+            };
+            if items.len() > limit {
+                return Err(format!("{at}: keep at most {limit} items"));
+            }
+            for (i, item) in items.iter().enumerate() {
+                inspect(item, &format!("{at}[{i}]"), depth + 1, nodes)?;
+            }
+        }
+        Value::String(s) => {
+            let scene_path = depth == 3 && at.starts_with("game.scenes[") && at.ends_with("].path");
+            if s.encode_utf16().count() > 8192
+                || s.contains('\0')
+                || (!scene_path && private_text(s))
+            {
+                return Err(format!(
+                    "{at}: shorten the text and remove credentials, links or file paths before publishing"
+                ));
+            }
+        }
+        Value::Number(n) if n.as_f64().is_none_or(|x| x.abs() > 1e15) => {
+            return Err(format!("{at}: reduce the number to within ±1e15"));
+        }
+        _ => {}
+    }
+    Ok(())
+}

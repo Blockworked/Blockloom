@@ -366,6 +366,7 @@ pub fn interact(
     actors: Query<(&ActorId, &Visibility)>,
     mut posed: Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    target: Option<Res<crate::preview::PreviewTarget>>,
     terrains: Option<Res<crate::terrain::TerrainIndex>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
@@ -381,7 +382,7 @@ pub fn interact(
     let space = windows
         .single()
         .map(|window| Vec2::new(window.width(), window.height()))
-        .unwrap_or(Vec2::new(960.0, 720.0));
+        .unwrap_or_else(|_| target.map_or(crate::preview::SIZE, |t| t.size).as_vec2());
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let space = surface.map_or(space, |surface| surface.size());
     let px_scale = ui_scale.0.max(0.25);
@@ -466,8 +467,10 @@ pub fn interact(
                 editor.buttons = [false; 3];
                 editor.nav = None;
             }
-            PreviewInput::Focus { .. } | PreviewInput::Text { .. } | PreviewInput::Touch { .. } => {
-            }
+            PreviewInput::Resize { .. }
+            | PreviewInput::Focus { .. }
+            | PreviewInput::Text { .. }
+            | PreviewInput::Touch { .. } => {}
         }
     }
 
@@ -1766,6 +1769,7 @@ pub fn draw(
     actors: Query<(&ActorId, &Visibility)>,
     posed: Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    target: Option<Res<crate::preview::PreviewTarget>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -1782,7 +1786,7 @@ pub fn draw(
     let size = windows
         .single()
         .map(|window| Vec2::new(window.width(), window.height()))
-        .unwrap_or(Vec2::new(960.0, 720.0));
+        .unwrap_or_else(|_| target.map_or(crate::preview::SIZE, |t| t.size).as_vec2());
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let size = surface.map_or(size, |surface| surface.size());
     let mode = dimension.0;

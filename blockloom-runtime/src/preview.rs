@@ -12,7 +12,7 @@ use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use blockloom_protocol::PreviewInput;
+use blockloom_protocol::{GAME_SIZE, PreviewInput};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 // `std::time::Instant` panics on wasm (no OS clock there); `web_time` reads
@@ -38,9 +38,70 @@ pub struct EncodedFrame {
 #[derive(Component)]
 struct CaptureLayout(Option<blockloom_protocol::InterfaceLayout>);
 
+/// What the world draws at until the view says how big it is.
+pub(crate) const SIZE: UVec2 = UVec2::new(GAME_SIZE.0, GAME_SIZE.1);
+/// Bounds on a requested size, so a collapsed or huge view can't ask for
+/// an image nothing can allocate.
+pub(crate) const MIN_SIZE: u32 = 16;
+pub(crate) const MAX_SIZE: u32 = 8192;
+
+/// What the view shows the game at: physical pixels, and how many of them
+/// make one logical pixel, so a HiDPI view looks the size a player's window
+/// would rather than half of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Viewport {
+    pub size: UVec2,
+    pub scale: f32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            size: SIZE,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Viewport {
+    pub fn new(width: u32, height: u32, scale: f32) -> Self {
+        let size = UVec2::new(width, height).clamp(UVec2::splat(MIN_SIZE), UVec2::splat(MAX_SIZE));
+        let scale = if scale.is_finite() {
+            scale.clamp(0.25, 8.0)
+        } else {
+            1.0
+        };
+        Self { size, scale }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn fit(
+        self,
+        ui_scale: &mut ResMut<bevy::ui::UiScale>,
+        cameras: &mut Query<&mut Projection, With<crate::world::WorldCamera>>,
+    ) {
+        use bevy::camera::ScalingMode;
+        let Viewport { size, scale } = self;
+        if ui_scale.0 != scale {
+            ui_scale.0 = scale;
+        }
+        let height = size.y as f32 / scale;
+        for mut projection in cameras {
+            let fitted = matches!(&*projection, Projection::Orthographic(ortho)
+            if matches!(ortho.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
+            if !fitted && let Projection::Orthographic(ortho) = projection.as_mut() {
+                ortho.scaling_mode = ScalingMode::FixedVertical {
+                    viewport_height: height,
+                };
+            }
+        }
+    }
+}
+
 /// Preview streamer state on the main world.
 #[derive(Resource)]
 pub struct PreviewState {
+    pub viewport: Viewport,
     pub enabled: bool,
     /// Hides the OS window while the stream keeps rendering it. The window
     /// stays hidden only while the sidecar is enabled; turning preview off
@@ -54,6 +115,7 @@ pub struct PreviewState {
 impl Default for PreviewState {
     fn default() -> Self {
         Self {
+            viewport: Viewport::default(),
             enabled: false,
             headless: false,
             port: None,
@@ -303,7 +365,7 @@ pub fn apply_input(
                 *buttons = PreviewButtons::default();
             }
         }
-        PreviewInput::Text { .. } | PreviewInput::Touch { .. } => {}
+        PreviewInput::Resize { .. } | PreviewInput::Text { .. } | PreviewInput::Touch { .. } => {}
     }
 }
 
@@ -538,6 +600,7 @@ pub fn drain_preview_inputs(
     mut mouse_buttons: ResMut<ButtonInput<MouseButton>>,
     mut key_buttons: ResMut<ButtonInput<KeyCode>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    target: Option<Res<PreviewTarget>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -549,7 +612,7 @@ pub fn drain_preview_inputs(
     let window_size = windows
         .single()
         .map(|window| Vec2::new(window.width(), window.height()))
-        .unwrap_or(Vec2::new(960.0, 720.0));
+        .unwrap_or_else(|_| target.map_or(SIZE, |target| target.size).as_vec2());
     // Embedded, the pointer lands on the shared image rather than a window.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let window_size = surface.map_or(window_size, |surface| surface.size());
@@ -663,14 +726,33 @@ fn type_preview_text(
 }
 
 #[derive(Resource)]
-pub(crate) struct PreviewTarget(Handle<Image>);
+pub(crate) struct PreviewTarget {
+    image: Handle<Image>,
+    pub size: UVec2,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PreviewTarget {
+    fn new(images: &mut Assets<Image>, size: UVec2) -> Self {
+        let mut image = Image::new_target_texture(
+            size.x,
+            size.y,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+        Self {
+            image: images.add(image),
+            size,
+        }
+    }
+}
 
 /// Render to an image when the host owns the only window. Hidden window
 /// surfaces can disappear from the renderer or stay mapped on Wayland.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_offscreen(mode: blockloom_core::scene::Mode, engine: crate::engine::Engine) {
     use bevy::{app::ScheduleRunnerPlugin, window::ExitCondition};
-    use blockloom_protocol::GAME_SIZE;
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -686,28 +768,29 @@ pub(crate) fn run_offscreen(mode: blockloom_core::scene::Mode, engine: crate::en
         1.0 / 60.0,
     )));
     crate::add_world(&mut app, mode, engine);
-    let mut image = Image::new_target_texture(
-        GAME_SIZE.0,
-        GAME_SIZE.1,
-        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
-        None,
-    );
-    image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
-    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
-    app.insert_resource(PreviewTarget(target))
+    let target = PreviewTarget::new(&mut app.world_mut().resource_mut::<Assets<Image>>(), SIZE);
+    app.insert_resource(target)
         .add_systems(Update, aim_preview.after(crate::world::rebuild_world));
     app.run();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn aim_preview(
-    target: Res<PreviewTarget>,
+    state: Res<PreviewState>,
+    mut target: ResMut<PreviewTarget>,
+    mut images: ResMut<Assets<Image>>,
+    mut ui_scale: ResMut<bevy::ui::UiScale>,
+    mut projections: Query<&mut Projection, With<crate::world::WorldCamera>>,
     mut cameras: Query<&mut bevy::camera::RenderTarget, With<crate::world::WorldCamera>>,
 ) {
     use bevy::camera::RenderTarget;
+    if target.size != state.viewport.size {
+        *target = PreviewTarget::new(&mut images, state.viewport.size);
+    }
+    state.viewport.fit(&mut ui_scale, &mut projections);
     for mut current in &mut cameras {
-        if !matches!(&*current,RenderTarget::Image(image) if image.handle == target.0) {
-            *current = RenderTarget::from(target.0.clone());
+        if !matches!(&*current,RenderTarget::Image(image) if image.handle == target.image) {
+            *current = RenderTarget::from(target.image.clone());
         }
     }
 }
@@ -730,7 +813,7 @@ pub fn capture_preview_frame(
             target.map_or_else(
                 bevy::render::view::window::screenshot::Screenshot::primary_window,
                 |target| {
-                    bevy::render::view::window::screenshot::Screenshot::image(target.0.clone())
+                    bevy::render::view::window::screenshot::Screenshot::image(target.image.clone())
                 },
             ),
             CaptureLayout(design.last.clone()),
@@ -778,6 +861,53 @@ pub fn apply_preview_visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn offscreen_resize_updates_the_image_and_logical_camera_height() {
+        use crate::world::WorldCamera;
+        use bevy::camera::{RenderTarget, ScalingMode};
+
+        let mut app = App::new();
+        let mut images = Assets::default();
+        let target = PreviewTarget::new(&mut images, SIZE);
+        app.insert_resource(images)
+            .insert_resource(target)
+            .init_resource::<bevy::ui::UiScale>()
+            .init_resource::<PreviewState>()
+            .add_systems(Update, aim_preview);
+        let id = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Projection::Orthographic(OrthographicProjection::default_2d()),
+                RenderTarget::default(),
+            ))
+            .id();
+        for (width, height, scale) in [(798, 1768, 2.), (1280, 720, 1.), (1280, 720, 2.)] {
+            app.world_mut().resource_mut::<PreviewState>().viewport =
+                Viewport::new(width, height, scale);
+            app.update();
+            let world = app.world();
+            let target = world.resource::<PreviewTarget>();
+            let image = world
+                .resource::<Assets<Image>>()
+                .get(&target.image)
+                .unwrap();
+            assert_eq!(image.size(), UVec2::new(width, height));
+            assert_eq!(world.resource::<bevy::ui::UiScale>().0, scale);
+            let camera = world.entity(id);
+            assert!(
+                matches!(camera.get::<RenderTarget>(), Some(RenderTarget::Image(t)) if t.handle == target.image)
+            );
+            let Some(Projection::Orthographic(ortho)) = camera.get::<Projection>() else {
+                panic!()
+            };
+            assert!(
+                matches!(ortho.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height as f32 / scale)
+            );
+        }
+    }
 
     #[test]
     fn streamed_frame_carries_its_frozen_layout_even_for_identical_pixels() {

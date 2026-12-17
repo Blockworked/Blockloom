@@ -162,6 +162,7 @@ impl ServerLink for RemoteServer {
                 effects: Vec::new(),
                 poses,
                 roster,
+                ..Default::default()
             });
         }
         ticks

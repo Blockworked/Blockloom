@@ -416,10 +416,17 @@ impl Draft {
     }
 }
 
+// The first account snapshot can have different JSON formatting from Rust's.
+struct Checkpoint {
+    draft: Draft,
+    original: Option<String>,
+}
+
 pub struct Session {
     draft: Draft,
     saved: String,
-    undo: VecDeque<Draft>,
+    undo: VecDeque<Checkpoint>,
+    staged: Option<(Value, Draft)>,
     redo: Vec<Draft>,
 }
 
@@ -442,6 +449,7 @@ impl Session {
             draft,
             saved,
             undo: Default::default(),
+            staged: None,
             redo: vec![],
         })
     }
@@ -462,10 +470,40 @@ impl Session {
         !self.redo.is_empty()
     }
 
+    pub fn discard_agent(&mut self) {
+        self.staged = None;
+    }
+
+    pub fn stage_agent(&mut self, proposal: Value) -> Result<String, String> {
+        self.discard_agent();
+        if read_draft().map_err(|_| STORAGE_ERROR)?.as_ref() != Some(&self.saved) {
+            return Err("Draft changed: reload before reviewing this proposal".into());
+        }
+        let mut next = Draft {
+            project: blockloom_core::agent::stage(&self.draft.project, &proposal)?,
+            selected_actor: self.draft.selected_actor.clone(),
+        };
+        let preview = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        prefabs::sync(&mut next.project)?;
+        if serde_json::to_string(&next).map_err(|e| e.to_string())? != preview {
+            return Err("Prefab changes detected: update your prefabs before reviewing".into());
+        }
+        next.canvas()?;
+        self.staged = Some((proposal, next));
+        Ok(preview)
+    }
+
     pub fn apply(&mut self, command: Command) -> Result<crate::actor::ActorCanvas, String> {
         let name = command.0;
+        let staged = self.staged.take();
         let next = match name {
-            "undo" => self.undo.back().cloned().ok_or("Nothing to undo")?,
+            "apply_agent" => {
+                staged
+                    .filter(|(proposal, _)| proposal == &command.1)
+                    .ok_or("Proposal changed: review it again")?
+                    .1
+            }
+            "undo" => self.undo.back().ok_or("Nothing to undo")?.draft.clone(),
             "redo" => self.redo.last().cloned().ok_or("Nothing to redo")?,
             _ => {
                 let mut next = self.draft.clone();
@@ -478,7 +516,15 @@ impl Session {
         if read_draft().map_err(|_| STORAGE_ERROR)?.as_ref() != Some(&self.saved) {
             return Err("Draft changed in another tab: reload to continue".into());
         }
-        let saved = serde_json::to_string(&next).map_err(|e| e.to_string())?;
+        let original = if name == "undo" {
+            self.undo.back().and_then(|entry| entry.original.clone())
+        } else {
+            None
+        };
+        let saved = match original {
+            Some(saved) => saved,
+            None => serde_json::to_string(&next).map_err(|e| e.to_string())?,
+        };
         if saved.len() > DOCUMENT_BYTES
             && serde_json::to_vec(&next.project)
                 .map_err(|e| e.to_string())?
@@ -492,7 +538,7 @@ impl Session {
         if saved != self.saved {
             let limit = (80 * 1024 * 1024 / saved.len()).clamp(1, 40);
             write_draft(&saved, name, limit).map_err(|_| STORAGE_ERROR)?;
-            self.saved = saved;
+            let previous_bytes = std::mem::replace(&mut self.saved, saved);
             let previous = std::mem::replace(&mut self.draft, next);
             match name {
                 "undo" => {
@@ -506,7 +552,17 @@ impl Session {
                     } else {
                         self.redo.clear();
                     }
-                    self.undo.push_back(previous);
+                    let original = if matches!(name, "apply_agent" | "redo")
+                        && serde_json::to_string(&previous).ok().as_ref() != Some(&previous_bytes)
+                    {
+                        Some(previous_bytes)
+                    } else {
+                        None
+                    };
+                    self.undo.push_back(Checkpoint {
+                        draft: previous,
+                        original,
+                    });
                     // The host keeps immutable media outside the undo snapshots.
                     while self.undo.len() > limit {
                         self.undo.pop_front();

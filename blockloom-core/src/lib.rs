@@ -36,6 +36,7 @@
 
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
 
+pub mod agent;
 pub mod ai;
 pub mod android;
 pub mod animation;

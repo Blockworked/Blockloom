@@ -297,7 +297,10 @@ carries it and refuses a bad setting by field name (`check_player_camera`).
 
 `blockloom-runtime/src/player_camera.rs` installs it inside `world::drive_camera`.
 The stored `rig.pitch` is the look state, so `set camera pitch` blocks and look
-input share it; yaw lives in `RigState`. Mouse look applies only while
+input share it. Yaw lives in `RigState`. `look_turn` reports rightward input as
+positive and `turned` subtracts it from world yaw because positive Y rotation
+turns -Z toward -X. The web preview converts world yaw to clockwise degrees
+when emitting `orbitYaw`. Mouse look applies only while
 `mouse_locked`; sticks use the "rightstickx/y" axes (0.1 dead zone). Third-person
 pitch is elevation. Wall avoidance is a swept ball `QueryRequest::Cast` from the
 pivot that skips the target and triggers. `BodyFacing` (actor to yaw) is how a

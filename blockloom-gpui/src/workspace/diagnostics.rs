@@ -1,5 +1,6 @@
 //! Scene view settings live for the project session and never edit the world.
 mod blend;
+mod toolbar;
 use super::{Editor, tool};
 use blockloom_protocol::{DebugView as View, PathTracerView, PhysicsDebug, SceneView, VolumeDebug};
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
@@ -12,12 +13,11 @@ enum Page {
     Physics,
     Snapping,
     Lighting,
-    #[cfg(target_os = "linux")]
-    Frame,
 }
 
 pub(super) struct Diagnostics {
     pub open: bool,
+    pub menu: Option<Entity<blockstitch_gpui::popups::StitchMenu>>,
     page: Page,
     view: View,
     physics: PhysicsDebug,
@@ -35,6 +35,7 @@ impl Default for Diagnostics {
         let view = SceneView::default();
         Self {
             open: false,
+            menu: None,
             page: Page::Rendering,
             view: view.debug_view,
             physics: view.physics,
@@ -195,13 +196,13 @@ const LIGHTING: [Toggle; 4] = [
 impl Editor {
     pub(super) fn sync_diagnostics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let three = self.state["project"]["world"]["mode"] == "ThreeD";
-        let editing =
-            self.workspace.game_shown() && self.game.is_some() && self.state["running"] != true;
+        let shown = self.workspace.game_shown() && self.game.is_some();
+        let editing = shown && self.state["running"] != true;
         if self.workspace.scene.diagnostics.sync(three, editing) {
             self.apply_scene(cx);
         }
         let d = &mut self.workspace.scene.diagnostics;
-        if !editing || !d.open || !d.fields.is_empty() {
+        if !shown || !d.open || !d.fields.is_empty() {
             return;
         }
         for (number, label) in FIELDS {
@@ -234,99 +235,6 @@ impl Editor {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    fn frame_settings(&self, cx: &Context<Self>) -> Div {
-        use crate::game::viewport::{ASPECTS, RESOLUTIONS, Sizing};
-
-        let kit = &self.kit;
-        let Some(game) = self
-            .game
-            .as_ref()
-            .map(|game| game.read(cx))
-            .filter(|g| g.direct())
-        else {
-            return div()
-                .text_color(kit.c("textDim"))
-                .child("The MJPEG preview uses the runtime’s own frame size.");
-        };
-        let sizing = game.viewport.sizing;
-        let chip = |id: usize, label: String, selected: bool, next: Sizing| {
-            let hover = kit.c("hover");
-            div()
-                .id(("frame-size", id))
-                .role(Role::Button)
-                .aria_label(label.clone())
-                .flex_none()
-                .cursor_pointer()
-                .rounded(px(5.))
-                .px_2()
-                .py_1()
-                .when(selected, |s| {
-                    s.bg(kit.c("selection")).text_color(kit.c("accent"))
-                })
-                .when(!selected, |s| s.hover(move |h| h.bg(hover)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(game) = &this.game {
-                        game.update(cx, |game, cx| {
-                            game.viewport.sizing = next;
-                            cx.notify();
-                        });
-                        cx.notify();
-                    }
-                }))
-        };
-        let row = |title: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap_1()
-                .child(div().text_color(kit.c("textDim")).child(title))
-        };
-        let mut aspect = row("Aspect");
-        for (i, &(label, ratio)) in ASPECTS.iter().enumerate() {
-            aspect = aspect.child(chip(
-                i,
-                label.into(),
-                sizing.aspect == ratio,
-                sizing.with_aspect(ratio),
-            ));
-        }
-        let mut sizes = row("Resolution").child(chip(
-            ASPECTS.len(),
-            "Free".into(),
-            sizing.fixed.is_none(),
-            Sizing {
-                fixed: None,
-                ..sizing
-            },
-        ));
-        for (i, &(w, h)) in RESOLUTIONS.iter().enumerate() {
-            if sizing.matches((w, h)) {
-                let next = Sizing {
-                    fixed: Some((w, h)),
-                    ..sizing
-                };
-                sizes = sizes.child(chip(
-                    ASPECTS.len() + 1 + i,
-                    format!("{w} × {h}"),
-                    sizing == next,
-                    next,
-                ));
-            }
-        }
-        if let Some((w, h)) = game.render_size() {
-            aspect = aspect.child(
-                div()
-                    .ml_auto()
-                    .text_color(kit.c("textDim"))
-                    .child(format!("Drawing {w} × {h}")),
-            );
-        }
-        div().flex().flex_col().gap_1().child(aspect).child(sizes)
-    }
-
     pub(super) fn diagnostics_bar(&self, cx: &Context<Self>) -> Div {
         let d = &self.workspace.scene.diagnostics;
         let three = self.state["project"]["world"]["mode"] == "ThreeD";
@@ -338,8 +246,6 @@ impl Editor {
             (Page::Physics, "Physics", "box"),
             (Page::Snapping, "Snapping", "layout-grid"),
             (Page::Lighting, "Lighting", "sun"),
-            #[cfg(target_os = "linux")]
-            (Page::Frame, "Frame", "maximize"),
         ] {
             if page == Page::Lighting && !three {
                 continue;
@@ -360,8 +266,6 @@ impl Editor {
         );
         let mut options = row();
         match d.page {
-            #[cfg(target_os = "linux")]
-            Page::Frame => options = self.frame_settings(cx),
             Page::Rendering => {
                 for (mode, label) in MODES {
                     if !available(mode, three) {
@@ -403,6 +307,11 @@ impl Editor {
                     ..Default::default()
                 };
                 for &(name, get) in toggles {
+                    if self.state["running"] == true
+                        && matches!(name, "Path tracing" | "Freeze blend")
+                    {
+                        continue;
+                    }
                     let active = *get(&mut values);
                     options = options.child(
                         tool(

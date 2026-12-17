@@ -86,13 +86,31 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
     #[cfg(not(target_arch = "wasm32"))]
+    Mcp(Entity<crate::mcp_ui::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     Build(Entity<crate::build_game::BuildForm>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Publish(Entity<crate::publish::Form>),
     Form {
         body: Entity<Body>,
         action: Action,
     },
     Definition(Entity<StitchDefinition>),
     Details(Option<Value>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Modal {
+    pub(super) fn mcp_reply(
+        &self,
+        token: u64,
+        result: Result<Value, String>,
+        cx: &mut Context<Editor>,
+    ) {
+        if let Content::Mcp(body) = &self.content {
+            body.update(cx, |body, cx| body.receive(token, result, cx));
+        }
+    }
 }
 
 impl Render for blocks::Details {
@@ -243,6 +261,8 @@ impl Editor {
                     return;
                 };
                 match (event, &modal.content) {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Publish(form)) if form.read(cx).committing() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Build(form)) if form.read(cx).busy() => {}
                     #[cfg(not(target_arch = "wasm32"))]
@@ -484,6 +504,12 @@ impl Modal {
         }
     }
 
+    pub(super) fn loom_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Publish(form) = &self.content {
+            form.update(cx, |form, cx| form.receive(token, result, cx));
+        }
+    }
+
     pub(super) fn build_reply(&self, reply: crate::build_game::Reply, cx: &mut App) {
         if let Content::Build(form) = &self.content {
             form.update(cx, |form, cx| form.receive(reply, cx));
@@ -493,6 +519,39 @@ impl Modal {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Editor {
+    pub(super) fn open_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::publish::{Dismiss, Form};
+        if !crate::publish::enabled()
+            || self.modal.is_some()
+            || self.state["running"] == true
+            || !self.state["project_path"].is_string()
+        {
+            return;
+        }
+        let width =
+            (f64::from(window.viewport_size().width) - 2. * crate::frame::inset(window) - 32.)
+                .clamp(300., 560.);
+        let height =
+            (f64::from(window.viewport_size().height) - 2. * crate::frame::inset(window) - 132.)
+                .clamp(180., 452.);
+        let body = cx.new(|cx| Form::new(self, width - 44., window, cx));
+        let spec = Dialog {
+            title: "Publish to Loom".into(),
+            width,
+            show_close: false,
+            content_height: height,
+            buttons: vec![],
+        };
+        let view =
+            cx.new(|cx| StitchDialog::new(self.kit.clone(), spec, body.clone().into(), window, cx));
+        cx.subscribe_in(&body, window, |this, source, _: &Dismiss, window, cx| {
+            if matches!(this.modal.as_ref().map(|m| &m.content), Some(Content::Publish(active)) if active == source) {
+                this.dismiss_dialog(window, cx);
+            }
+        }).detach();
+        self.show_dialog(view, Content::Publish(body), window, cx);
+    }
+
     pub(super) fn open_build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::build_game::{BuildForm, Dismiss};
         if self.modal.is_some() || self.state["project"].is_null() {

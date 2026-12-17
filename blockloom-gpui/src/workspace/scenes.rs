@@ -160,7 +160,7 @@ fn rows(project: &Value, start: usize, height: f64) -> Vec<(Option<Action>, Menu
             i != index,
         );
         let default = if project["default_scene"] == scene["id"] {
-            "Default · "
+            "Default  "
         } else {
             ""
         };
@@ -232,7 +232,7 @@ impl Editor {
         };
         let scene = &scenes[i];
         let name = scene["name"].as_str().unwrap_or("Scene");
-        let label = format!("{name}  ·  {}", dimension(scene));
+        let label = format!("{name}  {}", dimension(scene));
         let enabled = editable(&self.state);
         let hover = self.kit.c("hover");
         let mut row = row.child(

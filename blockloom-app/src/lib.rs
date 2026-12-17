@@ -9,6 +9,8 @@ mod dispatch;
 mod engine_kit;
 mod history;
 pub mod keymap;
+pub mod loom_export;
+pub mod mcp;
 mod project_runtime;
 mod runtime;
 mod scaffold;

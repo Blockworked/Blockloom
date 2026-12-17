@@ -10,6 +10,11 @@ description = "Blockloom's backend: every command the editor issues, and the sta
 name = "blockloom-shell"
 path = "src/bin/shell.rs"
 
+# The stdio MCP bridge AI clients launch; it routes to the running editor.
+[[bin]]
+name = "blockloom-mcp"
+path = "src/bin/mcp.rs"
+
 [dependencies]
 blockloom-core = { path = "../blockloom-core" }
 blockloom-protocol = { path = "../blockloom-protocol" }
@@ -25,6 +30,10 @@ uuid.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process"] }
 image.workspace = true
 base64.workspace = true
+flate2 = "1"
+gltf = {version="1.4.1",default-features=false,features=["utils","names"]}
+glam.workspace = true
+sha2.workspace = true
 # The emulator's own screen and touch service (see `screen::grpc`): a
 # client only, no codegen, no TLS.
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }

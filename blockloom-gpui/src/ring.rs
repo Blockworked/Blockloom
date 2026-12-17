@@ -37,8 +37,7 @@ impl Route {
     }
 }
 
-pub type Viewport = (u32, u32, f32);
-pub const DEFAULT_VIEWPORT: Viewport = (960, 720, 1.);
+pub use crate::game::viewport::{DEFAULT_VIEWPORT, Viewport};
 
 pub struct Images {
     slots: Arc<Mutex<Slots>>,

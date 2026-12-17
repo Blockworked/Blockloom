@@ -237,7 +237,7 @@ impl Player {
         ))
     }
 
-    pub fn advance(&mut self, actor: &mut Actor, vm: &mut Vm, dt: f32) {
+    pub fn advance(&mut self, actor: &mut Actor, vm: &mut Vm, dt: f32, hold: bool) {
         let (Some(mut index), Some(spec)) = (self.index, actor.components.animation()) else {
             return;
         };
@@ -382,7 +382,7 @@ impl Player {
                 vm.variable_store().read(&actor.id, name).as_text()
             })
         };
-        if let Some(taken) = spec.transition_from(&self.state, &inputs, &read) {
+        if !hold && let Some(taken) = spec.transition_from(&self.state, &inputs, &read) {
             self.start(spec, Some(taken.state), &taken.state.clip, 1., taken.blend);
         }
         self.triggers.clear();

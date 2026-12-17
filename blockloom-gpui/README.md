@@ -342,7 +342,16 @@ Scale, Snap, Grid and Frame selected in the scene toolbar. With the scene
 focused, W, E and R select tools, G toggles the grid and F frames the
 selection.
 
-Use **View options** beside the grid to adjust snapping in pixels or metres,
+The toolbar above Game stays visible during Play and pause. **View** selects
+the render pass. **Aspect** and **Resolution** both start at **Free**, so
+the game fills the pane at the display's pixel density. Choose an aspect
+to fit that shape inside the pane and filter the resolution list. A fixed
+resolution uses one device pixel per game pixel when space allows and scales
+down in smaller panes. Changing aspect clears an incompatible resolution.
+The settings last until you close Game.
+
+Use **View options** (the aperture beside the grid, or beside the camera
+during Play) to adjust snapping in pixels or metres,
 rotation and scale. **Display** shows exposure, clipping, bloom and other
 render passes. **Physics** draws colliders, bounding boxes, contacts, joints
 and axes. In 3D, **Lighting** controls volume bounds, blend diagnostics
@@ -387,14 +396,6 @@ and timing groups during playback. Filter by name and pause sampling
 to inspect the latest, average and peak values over up to 30 samples.
 Run log, Problems and Profiler share the same panel space.
 
-On Wayland and X11, the Game view fits Bevy's shared Vulkan buffers to
-the available space. In **View options > Frame**, choose an aspect ratio
-and resolution. The default is 960 × 720. Fixed resolutions use one device
-pixel per game pixel when space allows and scale down in smaller panes.
-Choose **Free** resolution to follow the pane size. Selecting a different
-aspect clears an incompatible resolution. Changes apply to the current
-Game session. MJPEG keeps its own frame size.
-
 On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling
 go to the same GPUI controls on both systems.
@@ -418,7 +419,7 @@ After staging the debug binaries, run `tests/game_view.sh wayland` or
 `tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
 fallback. The test opens a temporary project in a private KWin session,
 checks keyboard and pointer input, switches tabs and exercises split view.
-On the direct GPU path it changes the resolution while the scene is open.
+It changes the resolution while the scene is open on both preview paths.
 It then closes and reopens Game and copies speech and project test results
 from the Run log. It checks the palette background with and without the actor
 tree. Before returning to the library, it edits an Interface button, changes

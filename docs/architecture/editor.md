@@ -19,6 +19,21 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
+The native editor shows Publish to Loom in the header and File palette by
+default. It targets Loom canary. Set `BLOCKLOOM_PUBLISH=0` to hide it.
+The sheet checks a local web copy without uploading. Test privately and Publish flush Save on the ordered worker,
+then verify the folder owner, revision and exported content before upload.
+Browser sign-in, export and network calls run off the UI thread. Only
+a public action with fresh source consent advances the private draft to a
+release. The game link opens the latest public version. Ordinary Save and
+autosave stay local.
+
+The third-person template exports its character as a sampled mesh. Loom
+uses a kinematic controller capsule for the player and preserves dynamic
+bodies on scenery. The sample’s collision triggers a baked fall and recovery.
+Full skeletal ragdoll simulation and arbitrary desktop models remain desktop
+features. Test the web copy privately before publishing.
+
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to
 named axes. The worker checks the project, scene, selected actor and
@@ -267,3 +282,33 @@ hash rate-limits 20 an hour, copies group by a signature of where and what
 (numbers left out), staff read them at support.blockworked.com/crashes, and
 they expire after 90 days. Native crashes (a signal, not a panic) write
 nothing yet.
+
+## AI and MCP
+
+The editor has no model client, provider keys or account bridge for inference.
+`blockloom-app/src/mcp` hosts an opt-in MCP server, and
+`blockloom-app/src/bin/mcp.rs` builds the `blockloom-mcp` stdio bridge AI
+clients launch. The AI toolbar button opens `blockloom-gpui/src/mcp_ui.rs`:
+the enable switch, access level (read, edit or full local access), connected
+clients, quick connect and a copyable JSON config. `Host::request` answers the
+worker's `_gpui_mcp` command; `Host::status` returns clients, quick-connect
+state and studio info.
+
+Settings persist in `<data dir>/mcp-server.json`, disabled by default with
+edit access. While enabled the host listens on
+`<data dir>/mcp/<studio_id>.sock`; the bridge speaks newline JSON
+`hello`/`info`/`call`/`ping`, discovers all such sockets, sends each editor the
+client name and version and routes every tool call by `studio_id`.
+`list_studios` runs in the bridge; `call_tool` checks the access level and runs
+every other tool in `blockloom-app/src/mcp/tools.rs` against the live
+`Backend`. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
+Code, Codex CLI, Cursor, Claude Desktop or VS Code configs and only removes
+its own entry. Tools cover project inspection, script/text reads and exact
+multi-edits, an allowlisted blockloom-shell authoring batch (`run_commands`),
+Play controls, input, tests, console and the built-in skills under `mcp/skills`.
+Publishing, account changes, builds, Android tools, plugins, crash reports and
+destructive project commands stay outside the tool catalog.
+
+The earlier collectible preview dialog and offline Codex probe are gone.
+`blockloom-core/src/agent.rs` remains the shared staged collectible recipe for
+the web Studio connected-agent experiment.

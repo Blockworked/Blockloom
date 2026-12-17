@@ -173,10 +173,8 @@ impl PlayerCameraSpec {
         out
     }
 
-    /// Look input to a turn: `mouse` counts this frame (down positive, as the
-    /// sensors give it) and `stick` deflection (up positive). Returns the yaw
-    /// and pitch change in degrees; right is positive yaw, looking up
-    /// positive pitch.
+    /// Look input in degrees, positive right and up. Mouse Y is positive
+    /// down and stick Y is positive up.
     pub fn look_turn(&self, mouse: [f32; 2], stick: [f32; 2], dt: f32) -> (f32, f32) {
         let yaw = mouse[0] * self.sensitivity + stick[0] * self.stick_speed * dt;
         let up = -mouse[1] * self.sensitivity + stick[1] * self.stick_speed * dt;
@@ -193,7 +191,8 @@ impl PlayerCameraSpec {
     /// stored pitch is the camera's elevation, which falls as the player
     /// looks up.
     pub fn turned(&self, view: CameraView, yaw: f32, pitch: f32, turn: (f32, f32)) -> (f32, f32) {
-        let yaw = wrap_degrees(yaw + turn.0);
+        // Positive Y rotation turns -Z toward -X (left).
+        let yaw = wrap_degrees(yaw - turn.0);
         let pitch = match view {
             CameraView::ThirdPerson => pitch - turn.1,
             _ => pitch + turn.1,
@@ -314,6 +313,28 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_look_turns_the_view_toward_the_input() {
+        use glam::{Quat, Vec3};
+
+        let spec = PlayerCameraSpec::default();
+        for view in [CameraView::FirstPerson, CameraView::ThirdPerson] {
+            for x in [-1.0, 1.0] {
+                for turn in [
+                    spec.look_turn([100.0 * x, 0.0], [0.0; 2], 0.016),
+                    spec.look_turn([0.0; 2], [x, 0.0], 0.016),
+                ] {
+                    let (yaw, _) = spec.turned(view, 0.0, 0.0, turn);
+                    let forward = Quat::from_rotation_y(yaw.to_radians()) * Vec3::NEG_Z;
+                    assert!(
+                        forward.x * x > 0.0,
+                        "{view:?} input {x}, forward {forward:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn looking_up_raises_a_first_person_pitch_and_lowers_a_third_person_one() {
         let spec = PlayerCameraSpec::default();
         let turn = spec.look_turn([0.0, -100.0], [0.0; 2], 0.016);
@@ -327,7 +348,7 @@ mod tests {
     #[test]
     fn pitch_stops_at_its_limits_and_yaw_wraps() {
         let spec = PlayerCameraSpec::default();
-        let (yaw, pitch) = spec.turned(CameraView::FirstPerson, 170.0, 70.0, (30.0, 40.0));
+        let (yaw, pitch) = spec.turned(CameraView::FirstPerson, 170.0, 70.0, (-30.0, 40.0));
         assert_eq!(pitch, spec.max_pitch);
         assert!((yaw - -160.0).abs() < 1e-4, "{yaw}");
     }

@@ -26,6 +26,8 @@ mod flat;
 mod native;
 #[path = "physics.rs"]
 mod physics;
+#[path = "ragdoll.rs"]
+mod ragdoll;
 #[path = "skeleton.rs"]
 mod skeleton;
 #[path = "surface.rs"]
@@ -39,6 +41,12 @@ const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and m
 #[derive(Default)]
 struct Motion {
     player: Player,
+    limp: bool,
+    doll: Option<ragdoll::Doll>,
+    previous_position: Option<[f32; 3]>,
+    travel: [f32; 3],
+    look_target: Option<String>,
+    orbit_yaw: Option<f32>,
     start: [f32; 3],
     checkpoint: Option<[f32; 3]>,
     velocity: [f32; 3],
@@ -85,6 +93,10 @@ struct FrameActor<'a> {
     name: &'a str,
     components: Vec<&'a ActorComponent>,
     say: &'a str,
+    #[serde(rename = "orbitYaw", skip_serializing_if = "Option::is_none")]
+    orbit_yaw: Option<f32>,
+    #[serde(rename = "lookTarget", skip_serializing_if = "Option::is_none")]
+    look_target: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sprite: Option<usize>,
     #[serde(rename = "spriteClip", skip_serializing_if = "Option::is_none")]
@@ -95,6 +107,8 @@ struct FrameActor<'a> {
     rig_pose: Option<skeleton::Pose>,
     #[serde(rename = "modelPose", skip_serializing_if = "Option::is_none")]
     model_pose: Option<Vec<(&'a str, f32, f32)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doll: Option<&'a ragdoll::Doll>,
     #[serde(rename = "tileTime", skip_serializing_if = "Option::is_none")]
     tile_time: Option<f64>,
 }
@@ -261,6 +275,55 @@ impl Preview {
         self.audio.snapshot(&self.project)
     }
 
+    /// Relative drag and scroll input. Movement uses the same yaw as the renderer.
+    pub fn orbit(&mut self, dx: f32, dy: f32, scroll: f32) {
+        if ![dx, dy, scroll].iter().all(|x| x.is_finite()) || self.vm.is_paused() {
+            return;
+        }
+        let Some(a) = self.project.actors.iter_mut().find(|a| {
+            a.components
+                .player_camera()
+                .is_some_and(|p| p.enabled && p.player == 0)
+        }) else {
+            return;
+        };
+        let (Some(rig), Some(mut camera)) =
+            (a.components.player_camera(), a.components.camera().copied())
+        else {
+            return;
+        };
+        if !rig.validate().is_empty() {
+            return;
+        }
+        let motion = self.motion.get_mut(&a.id).unwrap();
+        let turn = if rig.look {
+            rig.look_turn(
+                [dx.clamp(-4096., 4096.), dy.clamp(-4096., 4096.)],
+                [0., 0.],
+                0.,
+            )
+        } else {
+            (0., 0.)
+        };
+        let (yaw, pitch) = rig.turned(
+            camera.view,
+            motion.orbit_yaw.unwrap_or(0.),
+            camera.pitch,
+            turn,
+        );
+        camera.pitch = pitch;
+        camera.distance = rig.zoomed(camera.distance, scroll.clamp(-10., 10.));
+        motion.orbit_yaw = Some(yaw);
+        a.components.insert(ActorComponent::Camera { camera });
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let world = &mut self.project.world.camera;
+        world.position = [
+            world.look_at[0] + sin * camera.distance,
+            world.look_at[1],
+            world.look_at[2] + cos * camera.distance,
+        ];
+    }
+
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
         self.step_frame(seconds, keys, &[])
     }
@@ -383,11 +446,20 @@ impl Preview {
                         })
                         .collect(),
                     say: &motion.say,
+                    // The web renderer expects clockwise degrees for orbitYaw.
+                    orbit_yaw: motion.orbit_yaw.map(|yaw| -yaw).or_else(|| {
+                        a.components
+                            .player_camera()
+                            .filter(|c| c.enabled)
+                            .map(|_| 0.)
+                    }),
+                    look_target: motion.look_target.as_deref().filter(|_| !motion.limp),
                     sprite: motion.player.index.map(|_| motion.player.frame),
                     sprite_clip: motion.player.index,
                     sprite_fade: motion.player.fading(a),
                     rig_pose: motion.player.rig_pose(a),
                     model_pose: motion.player.model_pose(a),
+                    doll: motion.doll.as_ref(),
                     tile_time: match a.visual() {
                         Some(Visual::Tilemap { tilemap }) if !tilemap.animations.is_empty() => {
                             Some(self.time)
@@ -628,6 +700,22 @@ impl Preview {
         }
         use Effect::*;
         let id = match &effect {
+            Verb { actor, verb, args } => {
+                let Some(state) = self.motion.get_mut(actor) else {
+                    return;
+                };
+                match verb.as_str() {
+                    "look_at" => {
+                        state.look_target = args.first().and_then(|a| a.as_str()).map(str::to_owned)
+                    }
+                    "stop_looking" => state.look_target = None,
+                    "go_limp" | "get_up" => {
+                        self.toggle_doll(actor, verb == "go_limp");
+                    }
+                    _ => {}
+                }
+                return;
+            }
             SetCloudLayer {
                 layer,
                 property,
@@ -874,7 +962,9 @@ impl Preview {
         }
         for actor in &mut self.project.actors {
             let state = self.motion.get_mut(&actor.id).unwrap();
-            state.player.advance(actor, &mut self.vm, dt);
+            if !state.limp {
+                state.player.advance(actor, &mut self.vm, dt, state.limp);
+            }
         }
         if let Some(world) = self.physics.as_mut() {
             world.step(
@@ -884,6 +974,7 @@ impl Preview {
                 dt,
                 &self.maps,
             );
+            self.step_dolls(dt);
         } else if let Some(world) = self.flat.as_mut() {
             world.step(
                 &mut self.project,

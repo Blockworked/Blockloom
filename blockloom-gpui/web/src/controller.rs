@@ -88,6 +88,10 @@ impl Simulation {
             if spec.owner != MotorOwner::Player {
                 continue;
             }
+            if motion[&actor.id].limp {
+                motor::submit_input(&actor.id, [0.; 3], false, false, false, false);
+                continue;
+            }
             // The starter binds four direction actions. Guest seats supply arrow keys.
             sense::read(|s| {
                 let key = |code| s.player_key_down(f64::from(spec.player) + 1., code);
@@ -130,7 +134,13 @@ impl Simulation {
         });
     }
 
-    fn drive_motors(&mut self, project: &mut Project, vm: &mut Vm, dt: f32) {
+    fn drive_motors(
+        &mut self,
+        project: &mut Project,
+        vm: &mut Vm,
+        dt: f32,
+        motion: &std::collections::HashMap<String, super::Motion>,
+    ) {
         let camera = &project.world.camera;
         let forward = rapier3d::math::Vector::from(camera.look_at)
             - rapier3d::math::Vector::from(camera.position);
@@ -138,6 +148,10 @@ impl Simulation {
         for &i in &self.controllers.motors {
             let actor = &project.actors[i];
             let spec = actor.components.character_motor().unwrap();
+            if motion[&actor.id].limp {
+                self.controllers.contacts.retain(|&(a, _), _| a != i);
+                continue;
+            }
             let own_yaw = actor.placement().rotation[1].to_radians();
             let yaw = match spec.space {
                 MoveSpace::World => 0.,
@@ -195,9 +209,15 @@ impl Simulation {
         }
     }
 
-    pub(super) fn apply_controllers(&mut self, project: &mut Project, vm: &mut Vm, dt: f32) {
+    pub(super) fn apply_controllers(
+        &mut self,
+        project: &mut Project,
+        vm: &mut Vm,
+        dt: f32,
+        motion: &std::collections::HashMap<String, super::Motion>,
+    ) {
         if !self.controllers.motors.is_empty() {
-            self.drive_motors(project, vm, dt);
+            self.drive_motors(project, vm, dt, motion);
         }
         if self.controllers.specs.is_empty() {
             return;

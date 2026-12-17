@@ -179,6 +179,7 @@ impl Editor {
                 | "redo"
                 | "edit_interface"
                 | "scene_edit"
+                | "apply_agent"
                 | "add_actor"
                 | "rename_actor"
                 | "select_actor"

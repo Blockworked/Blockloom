@@ -151,26 +151,37 @@ if any command errors. Project folders carry an owner lock
 the attach socket (`blockloom-app/src/attach.rs`, served by the editor) so
 there is one copy at all.
 
-#### MCP server (`mcp/`)
+#### Built-in MCP server
 
-AI agents can also reach this through the Model Context Protocol: `mcp/` is a
-pnpm/Node package (`@blockworked/blockloom-mcp`, entry `src/index.ts`) that
-spawns `blockloom-shell --no-state` and exposes every `--specs` command as an
-MCP tool, with schemas derived from the same registry (see `src/registry.ts`,
-which maps every `ArgSpec.ty` prose string to a zod schema - a new prose type
-must be taught there). Tool calls are one shell line, responses are the
-`{ok, result, error}` shape, plus `blockloom://state` and `blockloom://blocks`
-resources. A project's plugin commands are tools too: after `open-project`, `plugin-*`
-and undo/redo the server re-reads `plugin-commands` and registers (or removes)
-one tool per command, named `plugin-id__name` with a schema built from the
-command's typed arguments (`src/plugins.ts`; a new plugin field type must be
-taught there). Each session is its own backend unless started with `--attach` (see
-above), so without it the window-and-shell sharing rules apply: the shell
-attaches to the live owner's files and follows their saves, and one MCP server
-process and the editor should still not write the same project at once. The shell resolves as `target/debug|release/blockloom-shell`
-beside the repo, `BLOCKLOOM_MCP_SHELL`, or `--shell`; `just mcp` builds
-everything and prints the client config line for the built `dist/index.js`.
-Build/test with `cd mcp && pnpm install && pnpm run build && pnpm test`.
+The desktop editor hosts an opt-in MCP server for AI clients. The AI button in
+the project toolbar opens `blockloom-gpui/src/mcp_ui.rs`: the enable switch,
+access level (read, edit or full local access), connected clients, quick
+connect for supported client configs and a copyable stdio config. Settings live
+in `<data dir>/mcp-server.json` (disabled by default, edit access first);
+while enabled the host listens on `<data dir>/mcp/<studio_id>.sock`.
+`blockloom-app/src/mcp/` owns the tool catalog (`mod.rs`), handlers
+(`tools.rs`), quick connect (`quick.rs`) and socket host (`host.rs`).
+`blockloom-app/src/bin/mcp.rs` builds the `blockloom-mcp` stdio bridge clients
+launch: it discovers enabled editors, sends each its hello (so the dialog shows
+connected clients) and routes every call by `studio_id`. `list_studios` runs in
+the bridge; the other curated tools run in the editor against the live backend
+and cover project inspection, script/text reads and exact `multi_edit` edits,
+an allowlisted blockloom-shell authoring batch (`run_commands`), Play controls,
+input, tests, console and built-in skills. Publishing, account changes,
+builds, plugins, crash reports and destructive project commands are not tools.
+The editor makes no model API calls or provider requests.
+
+The older `mcp/` pnpm/Node package (`@blockworked/blockloom-mcp`, entry
+`src/index.ts`) remains for headless operator automation: it spawns
+`blockloom-shell --no-state` (or `--attach`) and exposes every `--specs`
+command as an MCP tool, with schemas derived from the same registry (see
+`src/registry.ts`, which maps every `ArgSpec.ty` prose string to a zod schema -
+a new prose type must be taught there), plus `blockloom://state`, `blocks` and
+`types` resources. It is not wired to the editor's enable switch and is not the
+creator integration the AI dialog sets up. Build/test it with
+`cd mcp && pnpm install && pnpm run build && pnpm test`. `just mcp` builds
+`blockloom-mcp` and points at the editor's AI dialog; `just mcp-install` builds
+and installs only the bridge beside the editor.
 
 ## Architecture
 

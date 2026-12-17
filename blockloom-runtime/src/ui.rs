@@ -165,6 +165,8 @@ pub struct UiManager {
     focus: Option<String>,
     /// Elements whose entity still has to be built, in the order asked for.
     pending: Vec<String>,
+    /// Styles set on an element before it was shown, applied when it is made.
+    deferred_styles: HashMap<String, String>,
     /// Elements whose entity has to go.
     dropped: Vec<Entity>,
     theme: UiTheme,
@@ -542,6 +544,12 @@ impl UiManager {
                         fx_dirty: true,
                     },
                 );
+                if let Some(style) = self.deferred_styles.remove(&id)
+                    && let Some(node) = self.nodes.get_mut(&id)
+                    && let Ok(parsed) = serde_json::from_str::<UiStyles>(&style)
+                {
+                    node.styles = parsed;
+                }
                 self.pending.push(id);
                 true
             }
@@ -604,6 +612,7 @@ impl UiManager {
         self.order.clear();
         self.screens.clear();
         self.pending.clear();
+        self.deferred_styles.clear();
         self.focus = None;
         self.theme = UiTheme::default();
         self.navigation = None;
@@ -965,6 +974,13 @@ impl UiManager {
     /// Elements still waiting to be drawn, handed over once.
     pub fn take_pending(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending)
+    }
+
+    /// Keeps a style write for an element that hasn't been shown yet; `show`
+    /// applies it when the node is created.
+    pub fn defer_style(&mut self, id: &str, style: &str) {
+        self.deferred_styles
+            .insert(id.to_string(), style.to_string());
     }
 
     /// Marks an element's drawing out of date again - its entity wasn't in

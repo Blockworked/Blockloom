@@ -19,11 +19,13 @@ mod project_settings;
 mod workspace;
 use workspace::{Panels, Tab, Workspace};
 mod edits;
-use blockloom_gpui::frame;
+use blockloom_gpui::{frame, loom_auth, loom_publish};
 mod game;
 mod library;
+mod mcp_ui;
 #[cfg(target_os = "linux")]
 mod native;
+mod publish;
 #[cfg(target_os = "linux")]
 mod ring;
 #[cfg(not(target_os = "linux"))]
@@ -68,6 +70,7 @@ struct Editor {
     actor_width: SidebarWidth,
     palette_width: SidebarWidth,
     modal: Option<dialogs::Modal>,
+    loom_account: publish::Account,
     library: library::Library,
     route: ring::Route,
     game: Option<Entity<game::Game>>,
@@ -162,6 +165,16 @@ impl Editor {
                             panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::Loom(token, result)) => {
+                                if let Some(modal) = &this.modal {
+                                    modal.loom_reply(token, result, cx);
+                                }
+                            }
+                            Some(backend::PanelReply::Mcp(token, result)) => {
+                                if let Some(modal) = &this.modal {
+                                    modal.mcp_reply(token, result, cx);
+                                }
+                            }
                             Some(backend::PanelReply::Scripts(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.script_reply(token, result, cx);
@@ -285,6 +298,7 @@ impl Editor {
             actor_width: Default::default(),
             palette_width: Default::default(),
             modal: None,
+            loom_account: Default::default(),
             library: Default::default(),
             route,
             game: None,
@@ -557,7 +571,7 @@ impl Editor {
                 .is_some_and(|panel| panel.read(cx).editing(window, cx))
             || self.editing_plugin_options(window, cx)
             || self.editing_scene_field(window, cx)
-            || self.workspace.scene_popup_open()
+            || self.workspace.popup_open()
             || cx.has_active_drag()
             || (self.workspace.editor_shown()
                 && self

@@ -601,6 +601,17 @@ pub struct Engine {
     /// the outgoing scene on the wall clock first (see `transition`); the
     /// swap waits for cover.
     pub pending_scene: Option<(String, String, u8)>,
+    /// Bumped when a switch request is accepted, so a server can tell its
+    /// client to start the same transition.
+    pub scene_serial: u64,
+    /// The transition name of the latest accepted switch request.
+    pub scene_transition: String,
+    /// A server client's own script requests, forwarded in its next input.
+    pub client_scene_switches: Vec<(String, String)>,
+    /// How long a due switch has waited on the veil, and whether the stuck
+    /// warning has already gone out.
+    pub scene_switch_wait: f32,
+    pub scene_switch_warned: bool,
     /// Set by a scene switch: the interface recomposes for the new scene's screens.
     pub interface_stale: bool,
     /// The interface the run draws: the scene's own plus its screens and the game's.
@@ -718,6 +729,11 @@ impl Engine {
             preview_inputs: Vec::new(),
             pause_after_tick: false,
             pending_scene: None,
+            scene_serial: 0,
+            scene_transition: String::new(),
+            client_scene_switches: Vec::new(),
+            scene_switch_wait: 0.0,
+            scene_switch_warned: false,
             interface_stale: false,
             interface: Default::default(),
             veil: crate::transition::SceneVeil::default(),

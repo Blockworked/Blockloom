@@ -27,7 +27,7 @@ thread_local! {
 
 // Game commits through the same Session as GPUI. There is no second undo stack.
 #[wasm_bindgen]
-pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
+pub fn studio(command: &str, data: &str) -> Result<Option<String>, JsValue> {
     ROOT.with_borrow(|root| {
         let (app, editor) = root.as_ref().ok_or("Editor is still loading")?;
         app.update(|cx| {
@@ -37,8 +37,21 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
                     "layout" => {
                         this.layout = serde_json::from_str(data).map_err(|e| e.to_string())?;
                         cx.notify();
-                        return Ok(());
+                        return Ok(None);
                     }
+                    "stage_agent" => {
+                        let proposal = serde_json::from_str(data).map_err(|e| e.to_string())?;
+                        return this.session.stage_agent(proposal).map(Some);
+                    }
+                    "discard_agent" => {
+                        this.session.discard_agent();
+                        return Ok(None);
+                    }
+                    "apply_agent" => this.request(
+                        "apply_agent",
+                        serde_json::from_str(data).map_err(|e| e.to_string())?,
+                        cx,
+                    ),
                     "undo" => this.request("undo", Value::Null, cx),
                     "redo" => this.request("redo", Value::Null, cx),
                     "multiplayer" => this.request(
@@ -64,7 +77,7 @@ pub fn studio(command: &str, data: &str) -> Result<(), JsValue> {
                 if let Some(error) = &this.error {
                     return Err(error.clone());
                 }
-                Ok(())
+                Ok(None)
             })
         })
     })

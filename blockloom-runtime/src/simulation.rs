@@ -1184,4 +1184,360 @@ mod tests {
         assert_eq!(read(&app, "moves"), 3.0);
         assert_eq!(read(&app, "solved"), 1.0);
     }
+
+    fn switch_screen(name: &str, button: bool) -> blockloom_core::ui_tree::UiScreen {
+        use blockloom_core::ui::{UiAction, UiDo, UiEventKind, UiKind};
+        use blockloom_core::ui_tree::{UiNode, UiScreen, Widget};
+        let mut screen = UiScreen::default();
+        let mut node = UiNode::default();
+        node.name = name.into();
+        node.widget = Widget::blank(UiKind::VerticalBox);
+        if button {
+            let mut button = UiNode::default();
+            button.name = "pause_btn".into();
+            button.widget = Widget::Button {
+                caption: "Resume".into(),
+            };
+            button.actions.push(UiAction {
+                on: UiEventKind::Click,
+                run: UiDo::SetVariable {
+                    actor: String::new(),
+                    name: "btn_clicked".into(),
+                    value: "1".into(),
+                },
+            });
+            node.children.push(button);
+        }
+        screen.nodes.push(node);
+        screen
+    }
+
+    fn write_switch_screens(dir: &std::path::Path) {
+        use blockloom_core::ui_layers;
+        std::fs::create_dir_all(dir).unwrap();
+        ui_layers::write(
+            dir,
+            "assets/ui/title.blockui",
+            &switch_screen("title_root", false),
+        )
+        .unwrap();
+        ui_layers::write(
+            dir,
+            "assets/ui/pause.blockui",
+            &switch_screen("pause_root", true),
+        )
+        .unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    enum SwitchTrigger {
+        Message,
+        UiClick,
+        Script,
+    }
+
+    fn switch_project(_dir: &std::path::Path, transition: &str, trigger: SwitchTrigger) -> Project {
+        use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::ui_layers::UiLayer;
+        use blockloom_core::value::Value;
+
+        let mut project = Project::starter("switch-probe", Mode::TwoD);
+        project.scenes[0].name = "Title".into();
+        project.scenes[0].world.screens = vec![UiLayer::new("assets/ui/title.blockui")];
+        let arena = project.add_scene("Arena", Some(Mode::TwoD));
+        project.scene_mut(&arena).unwrap().world.screens = vec![UiLayer {
+            screen: "assets/ui/pause.blockui".into(),
+            open: false,
+            inputs: Default::default(),
+        }];
+        let title_id = project
+            .scenes
+            .iter()
+            .find(|s| s.name == "Title")
+            .unwrap()
+            .id
+            .clone();
+        let mut title_flow = Actor::new(
+            "TitleFlow",
+            Visual::Rect {
+                color: "#FFFFFF".into(),
+                size: [1., 1.],
+            },
+        );
+        match trigger {
+            SwitchTrigger::Message => title_flow.graph.strands.push(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(K::WhenMessage { name: "go".into() }),
+                    Instruction::new(K::SwitchScene {
+                        scene: Value::text("Arena"),
+                        transition: Value::text(transition),
+                    }),
+                ],
+            )),
+            SwitchTrigger::UiClick => title_flow.graph.strands.push(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(K::WhenUiClicked {
+                        element: "play_btn".into(),
+                    }),
+                    Instruction::new(K::SwitchScene {
+                        scene: Value::text("Arena"),
+                        transition: Value::text(transition),
+                    }),
+                ],
+            )),
+            SwitchTrigger::Script => {
+                title_flow.components.insert(ActorComponent::Script {
+                    path: "assets/scripts/switcher.rs".into(),
+                });
+            }
+        }
+        project
+            .scene_mut(&title_id)
+            .unwrap()
+            .actors
+            .push(title_flow);
+        let mut arena_flow = Actor::new(
+            "ArenaFlow",
+            Visual::Rect {
+                color: "#FFFFFF".into(),
+                size: [1., 1.],
+            },
+        );
+        arena_flow.graph.strands.push(Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(K::WhenSceneStarts),
+                Instruction::new(K::OpenScreen {
+                    screen: Value::text("pause"),
+                }),
+            ],
+        ));
+        project.scene_mut(&arena).unwrap().actors.push(arena_flow);
+        project.set_active_scene(&title_id).unwrap();
+        project
+    }
+
+    fn direct_switch_app(project: Project, dir: &std::path::Path) -> App {
+        blockloom_core::value::register_blockloom_operators();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::TwoD);
+        engine.project = project;
+        engine.project_dir = Some(dir.to_path_buf());
+        engine.vm.load(&engine.project);
+        let mut app = headless(engine, Mode::TwoD, true);
+        app.add_systems(Update, crate::transition::drive_veil);
+        app.add_systems(
+            FixedUpdate,
+            crate::overlay::apply_ui_effects
+                .after(SimStep::PluginFixed)
+                .before(SimStep::SavedData),
+        );
+        {
+            let mut manager =
+                std::mem::take(&mut *app.world_mut().resource_mut::<crate::ui::UiManager>());
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            crate::world::load_interface(&mut engine, &mut manager);
+            app.world_mut().insert_resource(manager);
+        }
+        app
+    }
+
+    fn assert_switched(app: &mut App) {
+        let engine = app.world().non_send::<Engine>();
+        assert_eq!(engine.project.active_scene().name, "Arena");
+        assert!(
+            !engine.running || !engine.veil.running(),
+            "the veil should finish: {:?}",
+            engine.veil
+        );
+        let manager = app.world().resource::<crate::ui::UiManager>();
+        assert!(
+            manager.get("pause_root").is_some(),
+            "incoming screen missing"
+        );
+        assert!(
+            manager.get("title_root").is_none(),
+            "outgoing screen still drawn"
+        );
+        assert_eq!(
+            manager.screen_states(),
+            vec![("assets/ui/pause.blockui".to_string(), true)],
+            "incoming WhenSceneStarts must have opened its screen on incoming screens"
+        );
+        assert!(
+            engine
+                .interface
+                .widgets
+                .iter()
+                .any(|w| w.element.id == "pause_root")
+        );
+        assert!(
+            !engine
+                .interface
+                .widgets
+                .iter()
+                .any(|w| w.element.id == "title_root")
+        );
+        // Native actions authored on .blockui nodes run from the composed document.
+        app.world_mut()
+            .non_send_mut::<Engine>()
+            .fire(blockloom_core::vm::Event::UiClicked {
+                id: "pause_btn".into(),
+            });
+        assert_eq!(
+            app.world()
+                .non_send::<Engine>()
+                .variables
+                .read("", "btn_clicked"),
+            blockloom_core::value::Evaluated::Number(1.0),
+            "the incoming .blockui button action did not run"
+        );
+    }
+
+    #[test]
+    fn direct_scene_switch_waits_for_fade_and_swaps_the_interface() {
+        let dir = std::env::temp_dir().join(format!("bloom-switch-direct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_switch_screens(&dir);
+        for transition in ["none", "fade", "wipe", "circle"] {
+            let project = switch_project(&dir, transition, SwitchTrigger::Message);
+            let mut app = direct_switch_app(project, &dir);
+            app.update();
+            app.world_mut()
+                .non_send_mut::<Engine>()
+                .fire(blockloom_core::vm::Event::Message("go".into()));
+            let mut switched_tick = None;
+            for tick in 0..180 {
+                app.update();
+                let engine = app.world().non_send::<Engine>();
+                if switched_tick.is_none() && engine.project.active_scene().name == "Arena" {
+                    switched_tick = Some(tick);
+                }
+            }
+            assert!(switched_tick.is_some(), "{transition}: never switched");
+            if transition == "fade" {
+                assert!(switched_tick.unwrap() >= 2, "fade swapped without covering");
+            }
+            assert_switched(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paused_ui_click_scene_switch_uses_incoming_screens() {
+        let dir = std::env::temp_dir().join(format!("bloom-switch-paused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_switch_screens(&dir);
+        for transition in ["none", "fade"] {
+            let project = switch_project(&dir, transition, SwitchTrigger::UiClick);
+            let mut app = direct_switch_app(project, &dir);
+            app.update();
+            {
+                let mut engine = app.world_mut().non_send_mut::<Engine>();
+                crate::world::set_paused(&mut engine, true, 0.0);
+                engine.fire(blockloom_core::vm::Event::UiClicked {
+                    id: "play_btn".into(),
+                });
+            }
+            for _ in 0..180 {
+                app.update();
+            }
+            assert_switched(&mut app);
+            assert!(
+                !app.world().non_send::<Engine>().paused,
+                "incoming scene stays frozen"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn script_switch_scene_completes_for_none_and_fade() {
+        let dir = std::env::temp_dir().join(format!("bloom-switch-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_switch_screens(&dir);
+        std::fs::create_dir_all(dir.join("assets/scripts")).unwrap();
+        std::fs::write(
+            dir.join("assets/scripts/switcher.rs"),
+            r#"use blockloom::*;
+
+fn start(me: &Actor) {
+    let transition = me.variable_text("next_transition");
+    me.switch_scene("Arena", &transition);
+}
+
+blockloom::export!(start = start);
+"#,
+        )
+        .unwrap();
+        if blockloom_core::script::toolchain_version().is_err() {
+            return;
+        }
+        blockloom_core::script::compile(&dir, "assets/scripts/switcher.rs")
+            .expect("compile the switch script");
+        for transition in ["none", "fade"] {
+            let project = switch_project(&dir, transition, SwitchTrigger::Script);
+            let mut app = direct_switch_app(project, &dir);
+            app.update();
+            app.world_mut().non_send_mut::<Engine>().variables.write(
+                "",
+                "next_transition",
+                blockloom_core::value::Evaluated::Text(transition.into()),
+            );
+            for _ in 0..180 {
+                app.update();
+            }
+            assert_switched(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scene_switch_diagnostics_report_missing_and_conflicting_requests() {
+        use blockloom_core::vm::Effect;
+        blockloom_core::value::register_blockloom_operators();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::TwoD);
+        let first = engine.project.active_scene.clone();
+        engine.project.rename_scene(&first, "Title").ok();
+        let arena = engine.project.add_scene("Arena", Some(Mode::TwoD));
+        let cave = engine.project.add_scene("Cave", Some(Mode::TwoD));
+        engine.project.set_active_scene(&first).unwrap();
+
+        let mut errors = Vec::new();
+        crate::world::request_scene_switch(&mut engine, "A", "Nowhere", "none", &mut errors);
+        assert!(matches!(
+            errors.as_slice(),
+            [Effect::Error { message, .. }] if message.contains("there's no scene named \"Nowhere\"")
+        ));
+        assert!(engine.pending_scene.is_none());
+
+        errors.clear();
+        crate::world::request_scene_switch(&mut engine, "A", "Arena", "fade", &mut errors);
+        assert!(errors.is_empty());
+        assert!(engine.pending_scene.is_some());
+        // The same scene asked again is the same in-flight switch, not an error.
+        crate::world::request_scene_switch(&mut engine, "A", "Arena", "fade", &mut errors);
+        assert!(errors.is_empty());
+        // A different scene while one is pending is dropped with a diagnostic.
+        crate::world::request_scene_switch(&mut engine, "A", "Cave", "none", &mut errors);
+        assert!(matches!(
+            errors.as_slice(),
+            [Effect::Error { message, .. }] if message.contains("already pending")
+        ));
+        assert_eq!(
+            engine
+                .pending_scene
+                .as_ref()
+                .map(|(scene, _, _)| scene.as_str()),
+            Some("Arena")
+        );
+        assert_ne!(arena, cave);
+    }
 }

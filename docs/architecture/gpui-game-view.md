@@ -1,7 +1,8 @@
 # A Linux Game view in GPUI
 
 The [GPUI preview](../../blockloom-gpui/README.md) runs Bevy in a
-windowless child. Both Linux hosts start with a 960 x 720 Vulkan ring.
+windowless child. Both Linux hosts use 960 × 720 as the initial
+target until the Game pane has been measured.
 The host offers tiled XB24 modifiers over the frame socket. The runtime
 sends dma-bufs via SCM_RIGHTS, using a linear copy when it cannot draw
 into a shared tiled image. The Game view takes the latest finished slot
@@ -11,6 +12,11 @@ Pacing alone never frees a displayed slot.
 Both hosts fit the picture to the same logical rectangle GPUI uses for
 mouse input. The native picture sits above the GPUI window, so controls
 must stay outside it. Neither host reads pixels back to the CPU.
+
+The Game toolbar in `workspace/diagnostics/toolbar.rs` controls the same
+`game::viewport::Request` during editing and playback. Aspect and resolution
+default to Free. The active aspect filters the resolution list and clears a
+conflicting preset. The readout follows the actual image dimensions.
 
 With a fixed resolution, resizing the window only scales the picture down
 to fit. Free resolution follows the visible pane and its device scale once
@@ -44,6 +50,9 @@ runtime to copy the rendered frame into a linear dma-buf on the GPU.
 If the second attempt fails or a working connection breaks, the viewer
 restarts the child with SDR MJPEG. A restart resets the simulation.
 Set `BLOCKLOOM_GPUI_MJPEG=1` to select the stream at launch.
+The offscreen MJPEG child takes the same size and scale via
+`PreviewInput::Resize`. Its reported size comes from the decoded image,
+so the host fits the previous frame until the new one arrives.
 The Qt host keeps its own frame exchange.
 
 For an X11 smoke test, use a GPU-backed X server with dma-buf import

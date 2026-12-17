@@ -100,50 +100,52 @@ PY
 }
 sleep 4
 "$input" key 63
-at_ball play 817
+at_ball play 829
 "$input" press 57 wait 240 release 57
-at_ball keyboard 927
-"$input" move 927 606 down wait 180 up
-at_ball click 845
+at_ball keyboard 989
+"$input" move 989 615 down wait 180 up
+at_ball click 869
 if [[ $platform == x11 ]]; then
     win=$(xdotool search --onlyvisible --name '^Blockloom$' | head -1)
     xdotool windowsize "$win" 930 640
     sleep .8
     spectacle --background --nonotify --fullscreen --output "$out/resized.png"
     xdotool windowsize "$win" 1156 796
-    at_ball restored 845
+    at_ball restored 869
 fi
 # The same game must survive a round trip to Code, including its last move.
 "$input" press 29 key 2 release 29 wait 500
 spectacle --background --nonotify --fullscreen --output "$out/parked.png"
 "$input" press 29 key 3 release 29
-at_ball resumed 845
+at_ball resumed 869
 "$input" press 29 key 43 release 29 wait 600
 spectacle --background --nonotify --fullscreen --output "$out/split.png"
 "$input" press 29 key 43 release 29 wait 500 press 42 key 63 release 42 wait 900
 spectacle --background --nonotify --fullscreen --output "$out/scene.png"
+# The same controls resize the native target and the compatibility stream.
+"$input" click 865 280 wait 350 click 860 351 wait 500 click 1030 280 wait 350 click 1030 351
 if [[ $mode == direct ]]; then
-    # Reallocate the Vulkan targets on the same connection. A stretched
-    # 4:3 frame or a fallback to the stream must not pass this check.
-    "$input" click 1069 279 wait 350 click 759 316 wait 400 click 578 349 wait 470 click 614 380
     for attempt in {1..30}; do
         grep -Eq 'imported .*dma-bufs, .*1280x720$' app.log && break
         sleep .2
     done
     grep -Eq 'imported .*dma-bufs, .*1280x720$' app.log || { tail app.log; exit 1; }
-    sleep .8
-    spectacle --background --nonotify --fullscreen --output "$out/wide.png"
-    python3 - <<'WIDE'
+fi
+sleep 1
+spectacle --background --nonotify --fullscreen --output "$out/wide.png"
+python3 - <<'WIDE'
 import numpy as np
 from PIL import Image
-r, g, b = np.asarray(Image.open("wide.png").convert("RGB"))[605:720,730:854].transpose(2,0,1)
-if ((r>170) & (g>90) & (b<95)).sum() < 250:
-    raise SystemExit("The Game view lost its 2D scene after switching to 1280 x 720")
+r, g, b = np.asarray(Image.open("wide.png").convert("RGB"))[585:680,730:854].transpose(2,0,1)
+ys, xs = np.where((r>170) & (g>90) & (b<95))
+# Ignore isolated pixels along the scene grid.
+xs = np.flatnonzero(np.bincount(xs) > 3)
+# The ball is 60 game pixels wide, shown at 656 / 1280 scale.
+if len(ys) < 250 or not len(xs) or not 25 <= np.ptp(xs) <= 33:
+    raise SystemExit("Expected a 1280 x 720 scene scaled to the Game pane")
 WIDE
-    "$input" click 1069 279 wait 400
-fi
 "$input" click 1123 196 wait 900 key 63
-at_ball reopened 817
+at_ball reopened 829
 # Verify the text forwarded by the integrated simulation and the test runner
 # through the editor's own Copy button, using only this session's clipboard.
 copy_first_line() {

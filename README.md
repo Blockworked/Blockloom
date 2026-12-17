@@ -122,8 +122,9 @@ QML is compiled into the optional Qt editor. For live QML iteration,
 use the preview workflow below.
 For QML tests, put Qt 6's `qmltestrunner` on PATH or set `QMLTESTRUNNER`
 to its executable.
-Node.js is not needed to build the Qt editor (only for the optional MCP
-server in `mcp/`).
+Node.js is not needed to build the Qt editor (only for the optional
+shell-backed MCP package in `mcp/`). The built-in desktop MCP server ships as
+`blockloom-mcp` beside the editor and is set up from the AI dialog.
 
 ### Build Cache Budget
 

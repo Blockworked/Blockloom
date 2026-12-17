@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+
+const loom = new URL("../../../blockworked.com/apps/loom/", import.meta.url);
+const { validateProject } = await import(new URL("src/validate.js", loom));
+const { measure, withinBudget, parts, joinMedia } = await import(new URL("public/media.js", loom));
+const { decodeImage } = await import(new URL("public/image-codec.js", loom));
+globalThis.document = { getElementById: () => null };
+const { default: init, Preview } = await import(new URL("public/blockloom_web.js", loom));
+await init({ module_or_path: gunzipSync(readFileSync(new URL("public/blockloom_web.bin", loom))) });
+for (const project of JSON.parse(readFileSync(0, "utf8"))) {
+  validateProject(project);
+  validateProject(project, { publish: true });
+  const pack = measure(project);
+  withinBudget(pack);
+  validateProject(pack.manifest, { publish: true, detached: true });
+  const restored = joinMedia(structuredClone(pack.manifest), [...parts(pack.media)]);
+  assert.deepEqual(restored, project);
+  if (project.world.mode === "ThreeD") {
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const step = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)));
+      const position = (a) => a.components.find(c => c.component === "Place").placement.position;
+      let frame = step();
+      if (!frame.some(a => a.name === "Boulder")) continue;
+      assert.equal(frame[0].lookTarget, frame[2].id);
+      for (let i = 0; i < 120; i++) frame = step();
+      assert.ok(position(frame[2])[1] < 1);
+      const model=Object.values(project.plugin_resources[0].payload)[0];
+      assert.equal(frame[0].doll?.transforms.length,model.skeleton.names.length);
+      const {modelGeometry,animateModel}=await import(new URL("src/model-geometry.js",loom));
+      const visual=project.actors[0].components.find(c=>c.component==="Look").visual;
+      const geometry=modelGeometry(visual,project.plugin_resources);
+      const mesh={geometry,material:{}};
+      animateModel(mesh,visual,2000,frame[0].modelPose,null,frame[0]);
+      assert.ok(geometry.attributes.position.array.every(Number.isFinite));
+      const firstPose=geometry.attributes.position.array.slice();
+      const impact=frame[0].doll.transforms;
+      assert.ok(new Set(impact.map(t=>JSON.stringify(t.slice(3)))).size>=9);
+      for(let i=0;i<15;i++) frame=step();
+      assert.notDeepEqual(impact,frame[0].doll.transforms);
+      animateModel(mesh,visual,2250,frame[0].modelPose,null,frame[0]);
+      assert.notDeepEqual(firstPose,geometry.attributes.position.array);
+      geometry.dispose();
+      assert.equal(frame[0].lookTarget, undefined);
+      for (let i = 0; i < 130; i++) frame = step();
+      assert.equal(frame[0].lookTarget, frame[2].id);
+      assert.ok(frame[0].modelPose.some(([name]) => name === "Idle"));
+      vm.orbit(750, 50, 1);
+      const startX=position(frame[0])[0];
+      assert.equal(frame[0].doll,undefined);
+      for(let i=0;i<45;i++) frame=step(["KeyW"]);
+      assert.equal(frame[0].orbitYaw, 90);
+      const camera = frame[0].components.find(c => c.component === "Camera").camera;
+      assert.equal(camera.distance, 4);
+      assert.equal(camera.pitch, 21);
+      assert.ok(position(frame[0])[0] - startX > 2, JSON.stringify(position(frame[0])));
+      assert.ok(frame[0].modelPose.some(([name]) => name === "Walk"));
+      for (let i = 0; i < 15; i++) frame = step(["Space"]);
+      assert.ok(position(frame[0])[1] > 1.7);
+    } finally { vm.free(); }
+    continue;
+  }
+  for (const chunks of pack.media.values()) {
+    const pixels = decodeImage(chunks);
+    assert.equal(pixels.length, 256 * 128 * 4);
+    for (let i = 0; i < pixels.length; i++) {
+      assert.equal(pixels[i], [(i >> 2) & 255, i >> 10, 255, 128][i % 4]);
+    }
+  }
+  const vm = new Preview(JSON.stringify(pack.manifest));
+  try {
+    const first = JSON.parse(vm.step(1 / 60, "[]"))[0];
+    if (project.actors[0].strands.length) assert.equal(first.say, "Hello");
+    const step = () => JSON.parse(vm.step(1 / 60, "[]"))[0].components
+      .find((c) => c.component === "Place").placement.position[1];
+    const start = step();
+    for (let i = 0; i < 30; i++) step();
+    assert.ok(step() < start - 10);
+    for (let i = 0; i < 120; i++) step();
+    const landed = step();
+    assert.ok(Math.abs(landed + 170) < 2, String(landed));
+    assert.ok(Math.abs(step() - landed) < 0.1);
+  } finally {
+    vm.free();
+  }
+}

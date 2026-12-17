@@ -118,4 +118,11 @@ IME editing.
 The same backend commands are available through the shell and generated MCP
 registry: `set-interface document={...}`, `save-interface-asset name=menu.json`
 and `load-interface-asset path=assets/ui/menu.json`. Invalid hierarchy cycles,
-missing parents and duplicate IDs are rejected before saving.
+missing parents and duplicate IDs are rejected before saving. The desktop
+editor's built-in creator MCP server exposes a curated tool set over the same
+backend: interface edits run through `run_commands` with the allowlisted
+commands (`begin-interface-edit`, `update-interface-edit`,
+`commit-interface-edit`, `cancel-interface-edit`, `set-interface`,
+`save-interface-asset`, `load-interface-asset`), while read tools inspect the
+project and actors. `create-screen`, `create-style`, `write-screen` and
+`add-screen-layer` are in the same authoring allowlist.

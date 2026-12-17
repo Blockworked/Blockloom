@@ -384,14 +384,27 @@ corpus *args:
 perf *args: build
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/perf.py {{args}}
 
-# An MCP server standing on `blockloom-shell`: every backend command becomes
-# an MCP tool, so an agent can drive a project the way a user does. Builds the
-# workspace first so the shell is current, then wires an MCP client to it.
+# Build the built-in MCP stdio bridge. Enable Blockloom as MCP server from the
+# editor's AI dialog; Quick connect fills in your client config.
 mcp:
-    just build
-    cd mcp && pnpm install && pnpm run build
-    echo Wire your MCP client to:
-    echo {"command":"node","args":["{{ justfile_directory() }}\\mcp\\dist\\index.js"]}
+    cargo build --release -p blockloom-app --bin blockloom-mcp
+    @echo 'Open Blockloom, choose AI, turn on Enable Blockloom as MCP server, then Quick connect or copy the config.'
+
+# Build and install only the MCP stdio bridge beside the editor.
+[linux]
+mcp-install: prepare-patched-deps
+    cargo build --release -p blockloom-app --bin blockloom-mcp
+    sudo install -Dm0755 target/release/blockloom-mcp {{LIBDIR}}/blockloom-mcp
+
+[windows]
+mcp-install: prepare-patched-deps
+    cargo build --release -p blockloom-app --bin blockloom-mcp
+    python scripts/install-windows.py mcp-install
+
+[macos]
+mcp-install: prepare-patched-deps
+    cargo build --release -p blockloom-app --bin blockloom-mcp
+    @echo 'MCP bridge is in target/release/blockloom-mcp - point your client at it.'
 
 clean:
     cargo clean
@@ -423,6 +436,8 @@ install:
     sudo install -Dm0755 target/release/blockloom-runtime {{LIBDIR}}/blockloom-runtime
     # Native plugins load in this worker when BLOCKLOOM_PLUGIN_ISOLATION is set.
     sudo install -Dm0755 target/release/blockloom-plugin-worker {{LIBDIR}}/blockloom-plugin-worker
+    # The AI dialog launches this stdio bridge beside the editor.
+    sudo install -Dm0755 target/release/blockloom-mcp {{LIBDIR}}/blockloom-mcp
     sudo ln -sf {{LIBDIR}}/blockloom /usr/bin/blockloom
     sudo install -Dm0644 res/blockloom.desktop /usr/share/applications/com.blockworked.Blockloom.desktop
     sudo install -Dm0644 res/icons/blockloom.png /usr/share/icons/hicolor/256x256/apps/blockloom.png

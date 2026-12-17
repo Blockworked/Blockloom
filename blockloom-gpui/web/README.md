@@ -32,6 +32,32 @@ transforms and interface edits go through the same in-memory Session and
 undo history. A standalone Code host remains at `/code` for regression tests.
 Account drafts stay in the studio until the user saves them.
 
+## Connected agents (local experiment)
+
+Rebuild the editor and use the sibling Loom Worker with its local agent
+migrations. From `blockworked.com/apps/loom`, run
+`LOOM_CONNECTED_AGENTS=1 node scripts/agent-demo.mjs` for a disposable
+Platformer account. The default Worker has no agent controls. Grant access
+only to the local test client you started. In Studio, open **Connected agents**
+in the header to review proposals or revoke access.
+
+A private review link opens a single-scene 2D collectible proposal. Press
+Right in the preview to collect the sample coin. The sandboxed player runs
+a copy. **Apply to editor** checks the grant and saved revision again and
+commits the reviewed copy to the GPUI session as one edit. Undo and Redo
+stay local. Use **Save** explicitly to update the account.
+
+For an isolated build that preserves an existing browser bundle, from this
+web directory run:
+
+```sh
+bundle=$(mktemp -d)
+cp ../../../blockworked.com/apps/loom/public/browser.js "$bundle/"
+LOOM_PUBLIC_DIR="$bundle" ./build.sh
+cd ../../../blockworked.com/apps/loom
+LOOM_TEST_WEB_DIR="$bundle" node --test test-browser/agents.test.js
+```
+
 ## What runs
 
 - `../src/web.rs` is a host for the native `actor`, `palette`, `dialogs` and `edits`

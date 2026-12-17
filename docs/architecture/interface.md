@@ -105,9 +105,14 @@ scene's own interface, then its screens, then the game's, each file once,
 lowered and merged (a widget id another layer took, or a style, component or
 animation of the same name that differs, skips that layer with an error; the
 others still draw). A closed layer's roots start hidden. Play and every
-`switch scene to` compose it again (`world::load_interface`, kept as
-`Engine::interface`, which widget actions read). The files aren't in
-the document, so `write-screen` marks the world stale to redraw it.
+`switch scene to` compose it again (`world::load_interface` and
+`world::load_scene_interface`, kept as `Engine::interface`, which widget
+actions read). A scene switch loads the incoming scene's interface
+synchronously before its `when scene starts` strands run or its first frame
+draws; a following client does the same when the server's scene notice
+arrives. A style write for an element not shown yet is kept and applied when
+`show` creates the node. The files aren't in the document, so `write-screen`
+marks the world stale to redraw it.
 Commands: `create-screen` (`fromInterface` moves the scene's interface into
 the file), `read-screen`, `write-screen`, `add-screen-layer`,
 `remove-screen-layer` (`commands/screens.rs`); the Problems panel lists

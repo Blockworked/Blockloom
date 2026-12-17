@@ -43,6 +43,7 @@ pub(super) const ACTIONS: &[Action] = &[
         "File",
         "settings",
     ),
+    action("editor.publish", "Publish to Loom…", "File", "upload"),
     action("editor.appSettings", "App settings…", "Edit", "settings"),
     action("editor.import", "Import a project…", "File", "upload"),
     action("editor.export", "Export this project…", "File", "download"),
@@ -98,6 +99,7 @@ pub(super) const ACTIONS: &[Action] = &[
 fn enabled(id: &str, state: &Value, game: bool) -> bool {
     let running = state["running"] == true;
     match id {
+        "editor.publish" => crate::publish::enabled() && !running,
         "undo" => state["can_undo"] == true,
         "redo" => state["can_redo"] == true,
         "run_project" => !running,
@@ -121,6 +123,7 @@ impl Editor {
             "editor.palette" | "editor.shortcuts" => {
                 self.open_commands(id == "editor.shortcuts", window, cx)
             }
+            "editor.publish" => self.open_publish(window, cx),
             "editor.build" => self.open_build(window, cx),
             "editor.appSettings" => self.open_app_settings(window, cx),
             "editor.projectSettings" => self.open_project_settings(window, cx),
@@ -324,6 +327,7 @@ impl Picker {
         .detach();
         let entries: Vec<_> = ACTIONS
             .iter()
+            .filter(|a| a.id != "editor.publish" || (!editing && crate::publish::enabled()))
             .map(|action| {
                 Entry::new(
                     *action,
@@ -615,6 +619,11 @@ mod tests {
                 .map(|i| entries[i].action.id)
                 .collect::<Vec<_>>()
         };
+        if std::env::var_os("BLOCKLOOM_PUBLISH").is_none() {
+            assert_eq!(ids("Publish to Loom", false), ["editor.publish"]);
+            assert!(enabled("editor.publish", &json!({"running": false}), false));
+        }
+        assert!(!enabled("editor.publish", &json!({"running": true}), false));
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
         assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);

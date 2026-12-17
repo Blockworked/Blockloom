@@ -153,7 +153,6 @@ pub fn step_scripts(
         engine.fire(Event::Message(message));
     }
     script_lifetimes(&mut engine, &mut asked);
-    let mut switch_request: Option<(String, String)> = None;
     for effect in &asked.effects {
         // Says and errors go to the editor the same way the VM's do.
         match effect {
@@ -172,29 +171,8 @@ pub fn step_scripts(
                 actor,
                 scene,
                 transition,
-            } if switch_request.is_none() && engine.pending_scene.is_none() => {
-                switch_request = Some((scene.clone(), transition.clone()));
-                // A script's ask names who asked only for the log line;
-                // the switch itself is window-global.
-                let _ = actor;
-            }
+            } => request_scene_switch(&mut engine, actor, scene, transition, &mut effects.0),
             _ => {}
-        }
-    }
-    if let Some((scene, transition)) = switch_request {
-        // Scripts report through the same validation as blocks: a typo
-        // reports on the tick it was asked.
-        match resolve_scene(&engine, &scene) {
-            None => bridge::send(&RuntimeMessage::Error {
-                actor: String::new(),
-                message: format!("there's no scene named \"{scene}\""),
-            }),
-            Some(target) if target == engine.project.active_scene => {}
-            Some(_) => {
-                engine.fire(Event::SceneEnded);
-                engine.veil.start(&transition);
-                engine.pending_scene = Some((scene, transition, 2));
-            }
         }
     }
     effects.0.append(&mut asked.effects);
@@ -288,10 +266,28 @@ pub fn step_scripts_frame_ui(
                     text: text.clone(),
                 });
             }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
+            Effect::Error { actor, message } => {
+                bridge::send(&RuntimeMessage::Error {
+                    actor: actor.clone(),
+                    message: message.clone(),
+                });
+            }
+            Effect::SwitchScene {
+                actor,
+                scene,
+                transition,
+            } => {
+                if engine.authority {
+                    request_scene_switch(&mut engine, actor, scene, transition, &mut effects.0);
+                } else {
+                    // The UI script callbacks of a paused client run here, not
+                    // on the headless server: hand the request to the server
+                    // with the next input.
+                    engine
+                        .client_scene_switches
+                        .push((scene.trim().to_string(), transition.trim().to_string()));
+                }
+            }
             _ => {}
         }
     }

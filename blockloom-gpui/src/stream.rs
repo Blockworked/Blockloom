@@ -10,7 +10,7 @@ use std::time::Duration;
 
 pub struct Preview {
     pub pixels: Arc<RenderImage>,
-    pub aspect: f32,
+    pub size: (u32, u32),
     // Retain the interface geometry with the pixels for the design overlay.
     pub _layout: String,
 }
@@ -97,13 +97,13 @@ fn read_frame(reader: &mut impl BufRead) -> Result<Preview> {
     limits.max_alloc = Some(256 * 1024 * 1024);
     decoder.limits(limits);
     let mut rgba = decoder.decode()?.into_rgba8();
-    let aspect = rgba.width() as f32 / rgba.height() as f32;
+    let size = rgba.dimensions();
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
     Ok(Preview {
         pixels: Arc::new(RenderImage::new(vec![Frame::new(rgba)])),
-        aspect,
+        size,
         _layout: layout,
     })
 }
@@ -142,7 +142,7 @@ mod tests {
         .into_bytes();
         part.extend(jpeg);
         let f = read_frame(&mut part.as_slice()).unwrap();
-        assert_eq!(f.aspect, 2.);
+        assert_eq!(f.size, (2, 1));
         assert_eq!(f._layout, r#"{"revision":4}"#);
         let bytes = f.pixels.as_bytes(0).unwrap();
         assert!(bytes[0] < 5 && bytes[2] > 250 && bytes[3] == 255);

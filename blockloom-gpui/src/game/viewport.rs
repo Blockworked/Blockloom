@@ -1,8 +1,10 @@
 //! The GPU target uses device pixels, while GPUI places the frame in logical pixels.
-use crate::ring::{DEFAULT_VIEWPORT, Viewport};
+use blockloom_protocol::GAME_SIZE;
 use gpui::{Bounds, Pixels, px};
 use std::time::{Duration, Instant};
 
+pub type Viewport = (u32, u32, f32);
+pub const DEFAULT_VIEWPORT: Viewport = (GAME_SIZE.0, GAME_SIZE.1, 1.);
 pub type Size = (u32, u32);
 pub const ASPECTS: &[(&str, Option<Size>)] = &[
     ("Free", None),
@@ -32,23 +34,24 @@ pub const RESOLUTIONS: &[Size] = &[
     (1080, 1080),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sizing {
     pub aspect: Option<Size>,
     pub fixed: Option<Size>,
 }
 
-impl Default for Sizing {
-    fn default() -> Self {
-        Self {
-            aspect: None,
-            fixed: Some((960, 720)),
-        }
-    }
-}
-
 impl Sizing {
-    pub fn matches(self, (w, h): Size) -> bool {
+    pub fn resolutions(self) -> impl Iterator<Item = Option<Size>> {
+        std::iter::once(None).chain(
+            RESOLUTIONS
+                .iter()
+                .copied()
+                .filter(move |&s| self.matches(s))
+                .map(Some),
+        )
+    }
+
+    fn matches(self, (w, h): Size) -> bool {
         match self.aspect {
             None => true,
             // Both marketed ultrawide resolutions deviate slightly from 21:9.
@@ -113,6 +116,10 @@ impl Default for Request {
 }
 
 impl Request {
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     // Keep scaling the last frame during divider drags. Reallocate once the pane settles.
     pub fn update(&mut self, area: Bounds<Pixels>, scale: f32, now: Instant) {
         let Some(target) = self.sizing.target(area, scale).filter(|v| *v != self.sent) else {
@@ -146,9 +153,25 @@ mod tests {
     }
 
     #[test]
+    fn free_by_default_follows_the_whole_pane_at_device_scale() {
+        let sizing = Sizing::default();
+        assert_eq!(sizing.aspect, None);
+        assert_eq!(sizing.fixed, None);
+        assert_eq!(sizing.target(area(399., 884.), 2.), Some((798, 1768, 2.)));
+        assert_eq!(sizing.target(area(912., 884.), 2.), Some((1824, 1768, 2.)));
+        assert_eq!(sizing.resolutions().count(), RESOLUTIONS.len() + 1);
+    }
+
+    #[test]
     fn every_filter_has_presets_and_changing_ratio_clears_conflicting_sizes() {
         for &(_, ratio) in ASPECTS {
-            let selection = Sizing::default().with_aspect(ratio);
+            let selection = Sizing {
+                fixed: Some((960, 720)),
+                ..Default::default()
+            }
+            .with_aspect(ratio);
+            assert_eq!(selection.resolutions().next(), Some(None));
+            assert!(selection.resolutions().skip(1).all(|v| v.is_some()));
             assert!(RESOLUTIONS.iter().any(|&size| selection.matches(size)));
             assert_eq!(
                 selection.fixed.is_some(),
@@ -165,7 +188,10 @@ mod tests {
 
     #[test]
     fn fixed_frames_map_one_device_pixel_and_scale_down_to_fit() {
-        let sizing = Sizing::default();
+        let sizing = Sizing {
+            fixed: Some((960, 720)),
+            ..Default::default()
+        };
         let pane = area(1200., 700.);
         assert_eq!(sizing.target(pane, 2.), Some((960, 720, 1.)));
         let b = sizing.bounds(pane, 2., (960, 720));

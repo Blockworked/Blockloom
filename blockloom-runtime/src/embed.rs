@@ -28,7 +28,7 @@ use bevy::app::{PluginsState, TerminalCtrlCHandlerPlugin};
 use bevy::camera::ManualTextureViewHandle;
 #[cfg(target_os = "linux")]
 use bevy::camera::NormalizedRenderTarget;
-use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 #[cfg(target_os = "linux")]
 use bevy::render::camera::ExtractedCamera;
@@ -49,7 +49,7 @@ use bevy::window::ExitCondition;
 use blockloom_core::scene::Mode;
 #[cfg(target_os = "linux")]
 use blockloom_core::scene::OutputSpace;
-use blockloom_protocol::{EditorMessage, GAME_SIZE, RuntimeMessage};
+use blockloom_protocol::{EditorMessage, RuntimeMessage};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -71,12 +71,9 @@ pub mod remote;
 #[cfg(target_os = "windows")]
 #[path = "embed_windows.rs"]
 mod windows;
-/// What the world draws at until the view says how big it is.
-const SIZE: UVec2 = UVec2::new(GAME_SIZE.0, GAME_SIZE.1);
-/// Bounds on a requested size, so a collapsed or huge view can't ask for
-/// an image nothing can allocate.
-const MIN_SIZE: u32 = 16;
-const MAX_SIZE: u32 = 8192;
+pub use crate::preview::Viewport;
+#[cfg(test)]
+use crate::preview::{MAX_SIZE, MIN_SIZE, SIZE};
 /// The longest a world waits for the display: a hidden view presents
 /// nothing, and the world still has to keep hearing the editor.
 const PACE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -304,24 +301,6 @@ pub struct FrameExchange {
     watch: Mutex<Option<(u64, remote::Watch)>>,
 }
 
-/// What the view shows the game at: physical pixels, and how many of them
-/// make one logical pixel, so a HiDPI view looks the size a player's window
-/// would rather than half of it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Viewport {
-    pub size: UVec2,
-    pub scale: f32,
-}
-
-impl Default for Viewport {
-    fn default() -> Self {
-        Self {
-            size: SIZE,
-            scale: 1.0,
-        }
-    }
-}
-
 /// The tiled modifiers the viewer can sample as a plain texture. Each change
 /// bumps `version`, which is the world's cue to reconsider its ring.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -406,17 +385,12 @@ impl FrameExchange {
     /// The view is `width` x `height` physical pixels at `scale` per logical
     /// one. The world draws at that size from its next frame. Any thread.
     pub fn resize(&self, width: u32, height: u32, scale: f32) {
-        let size = UVec2::new(width, height).clamp(UVec2::splat(MIN_SIZE), UVec2::splat(MAX_SIZE));
-        let scale = if scale.is_finite() {
-            scale.clamp(0.25, 8.0)
-        } else {
-            1.0
-        };
+        let viewport = Viewport::new(width, height, scale);
         if let Ok(mut wanted) = self.wanted.lock() {
-            *wanted = Viewport { size, scale };
+            *wanted = viewport;
         }
         #[cfg(target_os = "linux")]
-        self.notify(remote::ViewEvent::Viewport(Viewport { size, scale }));
+        self.notify(remote::ViewEvent::Viewport(viewport));
     }
 
     fn wanted(&self) -> Viewport {
@@ -884,20 +858,7 @@ fn fit_cameras(
     mut ui_scale: ResMut<UiScale>,
     mut cameras: Query<&mut Projection, With<WorldCamera>>,
 ) {
-    let Viewport { size, scale } = surface.viewport;
-    if ui_scale.0 != scale {
-        ui_scale.0 = scale;
-    }
-    let height = size.y as f32 / scale;
-    for mut projection in &mut cameras {
-        let fitted = matches!(&*projection, Projection::Orthographic(ortho)
-            if matches!(ortho.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
-        if !fitted && let Projection::Orthographic(ortho) = projection.as_mut() {
-            ortho.scaling_mode = ScalingMode::FixedVertical {
-                viewport_height: height,
-            };
-        }
-    }
+    surface.viewport.fit(&mut ui_scale, &mut cameras);
 }
 
 // ─── Read-back frames (no GPU sharing) ──────────────────────────────────────

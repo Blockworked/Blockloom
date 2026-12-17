@@ -20,7 +20,7 @@ mod queries;
 #[derive(Default)]
 pub(crate) struct Simulation {
     pub(crate) joints: joints::Links,
-    world: PhysicsWorld,
+    pub(crate) world: PhysicsWorld,
     hooks: native::Hooks,
     controllers: controller::Controllers,
     records: blockloom_core::physics::query::QueryState,
@@ -59,6 +59,9 @@ impl Simulation {
             let state = motion.get_mut(&a.id).unwrap();
             state.grounded = false;
             state.touching.clear();
+            if state.limp {
+                continue;
+            }
             let mut props = native::properties(a);
             let mut kind = match a.components.terrain() {
                 Some(spec) if spec.collision => BodyKind::Static,
@@ -225,7 +228,7 @@ impl Simulation {
         dt: f32,
         maps: &Maps,
     ) {
-        self.apply_controllers(project, vm, dt);
+        self.apply_controllers(project, vm, dt, motion);
         self.sync_bodies(project, motion, dt, Some(maps));
         let world = &mut self.world;
         self.joints.sync(world, &self.bodies, vm);
@@ -276,8 +279,15 @@ impl Simulation {
         for pair in world.contact_pairs().filter(|p| p.has_any_active_contact()) {
             let i = world.colliders[pair.collider1].user_data as usize;
             let j = world.colliders[pair.collider2].user_data as usize;
-            let relative =
-                world.bodies[self.bodies[&i].0].linvel() - world.bodies[self.bodies[&j].0].linvel();
+            if i == j {
+                continue;
+            }
+            let velocity = |c: ColliderHandle| {
+                world.colliders[c]
+                    .parent()
+                    .map_or(Vector::ZERO, |h| world.bodies[h].linvel())
+            };
+            let relative = velocity(pair.collider1) - velocity(pair.collider2);
             for (a, b, sign) in [(i, j, -1.), (j, i, 1.)] {
                 if self.controllers.contacts.contains_key(&(a, b)) {
                     continue;
