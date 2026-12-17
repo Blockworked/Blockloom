@@ -617,12 +617,22 @@ impl Preview {
             world.joints.publish(&self.project.actors);
         }
         let mut effects = Vec::new();
-        // The VM also enforces its own STEP_BUDGET per strand.
-        let run = || self.vm.tick_at(self.time, self.wall, &mut effects);
+        let mut asks = self.audio.asks(&self.project);
+        // The VM also enforces its own STEP_BUDGET per strand. Sounds ask after
+        // the blocks so the blocks' own queries come first.
+        let run = || {
+            self.vm.tick_at(self.time, self.wall, &mut effects);
+            if let Some(asks) = &mut asks {
+                asks.answer();
+            }
+        };
         if let Some(world) = self.physics.as_mut() {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
         } else if let Some(world) = &mut self.flat {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
+        }
+        if let Some(asks) = asks {
+            self.audio.heard(asks);
         }
         if effects.len() > 4096 || self.vm.pending_events().len() > 128 {
             self.vm.stop_all();
