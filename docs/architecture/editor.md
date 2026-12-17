@@ -48,6 +48,10 @@ Project settings keep custom input actions (known key, button and axis
 names only) and sound volumes, while quality and display reset to the
 browser's own. A physics material library and layer matrix export as they
 are, and a collider's library material must be one made for its world.
+A `PlayerCamera` exports with any values its own checks allow, given a
+`Camera` on the same actor. The browser player starts the view behind the
+body, turns the body in first person when asked, and Loom's renderer trails
+the eye by the camera's smoothing.
 
 The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to

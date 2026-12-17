@@ -23,6 +23,17 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       const step = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)));
       const position = (a) => a.components.find(c => c.component === "Place").placement.position;
       let frame = step();
+      if (frame[0].name === "Looker") {
+        // A mouse turn moves the first-person view and, with turn_body, the body too.
+        vm.orbit(100, 0, 0);
+        frame = step();
+        const rig = frame[0].components.find(c => c.component === "PlayerCamera").player_camera;
+        const yaw = -100 * rig.sensitivity;
+        assert.ok(Math.abs(frame[0].orbitYaw + yaw) < 1e-3, "the view turns");
+        const turned = frame[0].components.find(c => c.component === "Place").placement.rotation[1];
+        assert.ok(Math.abs(turned - yaw) < 1e-3, "the body turns with the view");
+        continue;
+      }
       const lamp = frame.find(a => a.name === "Lantern");
       if (lamp) {
         const start = position(lamp)[1];

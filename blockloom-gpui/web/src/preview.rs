@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use blockloom_core::{
     animation::TweenEasing,
-    components::ActorComponent,
+    components::{ActorComponent, CameraView},
     input::{ActionSense, LiveInput, normalize_action},
     project::{Actor, Project, Scene},
     scene::{BodyKind, Visual},
@@ -301,24 +301,26 @@ impl Preview {
             return;
         }
         let motion = self.motion.get_mut(&a.id).unwrap();
-        let turn = if rig.look {
-            rig.look_turn(
-                [dx.clamp(-4096., 4096.), dy.clamp(-4096., 4096.)],
-                [0., 0.],
-                0.,
-            )
-        } else {
-            (0., 0.)
-        };
-        let (yaw, pitch) = rig.turned(
-            camera.view,
-            motion.orbit_yaw.unwrap_or(0.),
-            camera.pitch,
-            turn,
-        );
-        camera.pitch = pitch;
         camera.distance = rig.zoomed(camera.distance, scroll.clamp(-10., 10.));
+        if !rig.look {
+            // The view stays behind the body, as on desktop.
+            a.components.insert(ActorComponent::Camera { camera });
+            return;
+        }
+        let turn = rig.look_turn(
+            [dx.clamp(-4096., 4096.), dy.clamp(-4096., 4096.)],
+            [0., 0.],
+            0.,
+        );
+        let start = motion
+            .orbit_yaw
+            .unwrap_or_else(|| a.components.placement().rotation[1]);
+        let (yaw, pitch) = rig.turned(camera.view, start, camera.pitch, turn);
+        camera.pitch = pitch;
         motion.orbit_yaw = Some(yaw);
+        if rig.turn_body && camera.view == CameraView::FirstPerson {
+            a.components.placement_mut().rotation = [0., yaw, 0.];
+        }
         a.components.insert(ActorComponent::Camera { camera });
         let (sin, cos) = yaw.to_radians().sin_cos();
         let world = &mut self.project.world.camera;
@@ -452,12 +454,11 @@ impl Preview {
                         .collect(),
                     say: &motion.say,
                     // The web renderer expects clockwise degrees for orbitYaw.
-                    orbit_yaw: motion.orbit_yaw.map(|yaw| -yaw).or_else(|| {
-                        a.components
-                            .player_camera()
-                            .filter(|c| c.enabled)
-                            .map(|_| 0.)
-                    }),
+                    orbit_yaw: a
+                        .components
+                        .player_camera()
+                        .filter(|c| c.enabled && c.look)
+                        .map(|_| -motion.orbit_yaw.unwrap_or(a.placement().rotation[1])),
                     look_target: motion.look_target.as_deref().filter(|_| !motion.limp),
                     sprite: motion.player.index.map(|_| motion.player.frame),
                     sprite_clip: motion.player.index,

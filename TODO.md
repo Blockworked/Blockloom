@@ -71,8 +71,10 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       paths. Still to do: clouds and the settings Loom lacks.
 - [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
       custom camera. Check the view when switching scenes.
-      Exporter keeps the world camera. Still to do: the custom Player camera
-      and the scene switch check.
+      Exporter keeps the world camera and any valid Player camera. The
+      browser turns, zooms, smooths, turns the body and pulls in from walls.
+      Still to do: gamepad look (with the camera input item below), the
+      crouch eye drop, and checking Arena's camera and the scene switch.
 
 ### Models and components
 

@@ -176,6 +176,7 @@ fn loom_worker_and_preview() {
         web_copy(&lit(), None).unwrap(),
         web_copy(&lantern(), None).unwrap(),
         web_copy(&tuned(), None).unwrap(),
+        web_copy(&looker(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
@@ -553,6 +554,56 @@ fn tuned() -> Project {
         .insert(ActorComponent::Collider { collider });
     p.actors.push(floor);
     p
+}
+
+/// A first-person player whose camera turns the body and trails a little.
+fn looker() -> Project {
+    use blockloom_core::components::{CameraAttach, CameraView};
+    use blockloom_core::player_camera::PlayerCameraSpec;
+    let mut p = Project::starter("Looker", Mode::ThreeD);
+    p.actors[0].name = "Looker".into();
+    p.actors[0].components.insert(ActorComponent::Camera {
+        camera: CameraAttach {
+            view: CameraView::FirstPerson,
+            ..CameraAttach::default()
+        },
+    });
+    p.actors[0].components.insert(ActorComponent::PlayerCamera {
+        player_camera: PlayerCameraSpec {
+            turn_body: true,
+            smoothing: 0.3,
+            sensitivity: 0.2,
+            ..PlayerCameraSpec::default()
+        },
+    });
+    p
+}
+
+#[test]
+fn keeps_custom_player_cameras() {
+    let out = web_copy(&looker(), None).unwrap();
+    let rig = out["actors"][0]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["component"] == "PlayerCamera")
+        .unwrap();
+    assert_eq!(rig["player_camera"]["turn_body"], true);
+    let mut tilted = looker();
+    let mut no_camera = looker();
+    for c in tilted.actors[0].components.0.iter_mut() {
+        if let ActorComponent::PlayerCamera { player_camera } = c {
+            player_camera.min_pitch = 60.;
+            player_camera.max_pitch = 10.;
+        }
+    }
+    no_camera.actors[0]
+        .components
+        .0
+        .retain(|c| !matches!(c, ActorComponent::Camera { .. }));
+    for p in [tilted, no_camera] {
+        assert!(web_copy(&p, None).unwrap_err().contains("player camera"));
+    }
 }
 
 #[test]

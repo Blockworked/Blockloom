@@ -461,6 +461,7 @@ fn web_physics(
     let controller = parts
         .iter()
         .any(|p| p["component"] == "CharacterController");
+    let camera = parts.iter().any(|p| p["component"] == "Camera");
     // Only collapse the unmodified legacy pair. Never discard the user's
     // extra triggers, body constraints or edited collision filters.
     if controller {
@@ -514,14 +515,7 @@ fn web_physics(
                     c["material_overrides"] = json!({"static_friction":m["static_friction"],"dynamic_friction":m["dynamic_friction"],"bounciness":m["bounciness"]});
                 }
             }
-            Some("PlayerCamera") => {
-                if !preset["actors"][0]["components"]
-                    .as_array()
-                    .is_some_and(|parts| parts.contains(p))
-                {
-                    return Err("Use the third-person player camera preset for Loom".into());
-                }
-            }
+            Some("PlayerCamera") => web_player_camera(&p["player_camera"], camera)?,
             _ => {}
         }
     }
@@ -931,6 +925,49 @@ fn web_library(physics: &Value) -> Result<(), String> {
                 m["name"]
             ));
         }
+    }
+    Ok(())
+}
+
+/// Checks a player camera the browser can turn, zoom and pull in from walls.
+fn web_player_camera(rig: &Value, camera: bool) -> Result<(), String> {
+    let flags = [
+        "enabled",
+        "look",
+        "invert_y",
+        "turn_body",
+        "collision",
+        "zoom",
+        "eye_follows_stance",
+    ];
+    let ranges = [
+        ("player", 0., 7.),
+        ("sensitivity", 0., 100.),
+        ("stick_speed", 0., 10_000.),
+        ("min_pitch", -89., 89.),
+        ("max_pitch", -89., 89.),
+        ("smoothing", 0., 10.),
+        ("collision_radius", 0., 100.),
+        ("min_distance", 0., 1000.),
+        ("zoom_min", 0.1, 1000.),
+        ("zoom_max", 0.1, 1000.),
+        ("zoom_speed", 0., 1000.),
+        ("look_ahead", 0., 1000.),
+        ("look_ahead_smoothing", 0., 10.),
+    ];
+    let fine = camera
+        && flags.iter().all(|k| rig[*k].is_boolean())
+        && ranges
+            .iter()
+            .all(|(k, low, high)| within(&rig[*k], *low, *high))
+        && rig["player"].is_u64()
+        && rig["min_pitch"].as_f64() <= rig["max_pitch"].as_f64()
+        && (rig["zoom"] == false || rig["zoom_min"].as_f64() <= rig["zoom_max"].as_f64())
+        && rig["dead_zone"]
+            .as_array()
+            .is_some_and(|d| d.len() == 2 && d.iter().all(|n| within(n, 0., 1000.)));
+    if !fine {
+        return Err("Invalid player camera: give the actor a Camera and keep pitch within -89 to 89 and zoom within 0.1 to 1000".into());
     }
     Ok(())
 }
