@@ -91,7 +91,8 @@ fn damaged_or_incompatible_checkpoints_leave_live_terrain_unchanged() {
             .unwrap(),
     )
     .unwrap();
-    checkpoint["grid"]["cells"] = json!([[[1, 2, 3], 0], [[16, 0, 0], 255]]);
+    // A page that stops short of its section.
+    checkpoint["grid"]["pages"][0]["runs"] = json!([[1, 0], [1, 5]]);
     store
         .commit(&[BlobOp::Write {
             key: format!("{ID}/voxel/mine.json"),
@@ -584,13 +585,12 @@ fn streamed_gpu_fracture_checkpoints_match_in_the_portable_player() {
             portable.call_json("world.restore", &state).unwrap(),
             native.call_json("world.restore", &state).unwrap()
         );
-        let mut legacy = native.call_json("world.save", &json!({})).unwrap();
-        legacy["state"]["version"] = json!(1);
-        legacy["state"]["grid"] = json!({"size":[48,48,48],"generator":null,
-            "cells":[[[32,32,32],1]],"shapes":[],"densities":[]});
+        // A save from before signed cells is refused the same way.
+        let mut old = native.call_json("world.save", &json!({})).unwrap();
+        old["state"]["version"] = json!(2);
         assert_eq!(
-            portable.call_json("world.restore", &legacy).unwrap(),
-            native.call_json("world.restore", &legacy).unwrap()
+            portable.call_json("world.restore", &old).is_err(),
+            native.call_json("world.restore", &old).is_err()
         );
         assert_eq!(
             portable.call_json("world.save", &json!({})).unwrap(),
@@ -654,37 +654,38 @@ fn streamed_fracture_waits_for_source_collider_replacements() {
 }
 
 #[test]
-fn legacy_pages_migrate_by_cell_coordinate_and_keep_shapes_and_density() {
+fn cells_below_zero_keep_shapes_and_density_through_a_save() {
     let a = module(Arc::new(MemoryStore::new()));
     start(
         &a,
-        json!({"preset":"empty","size":[65,100,33],"surface":"smooth"}),
+        json!({"preset":"empty","size":[64,96,32],"min_cell":[-32,-64,0],"surface":"smooth"}),
     );
-    let mut state = a.call_json("world.save", &json!({})).unwrap();
-    state["state"]["version"] = json!(1);
-    state["state"]["grid"] = json!({
-        "size":[80,112,48], "generator":null,
-        "pages":[{"chunk":[2,6,2],"runs":[[50,0],[1,2],[1,1],[14,0],[1,3],[4029,0]]}],
-        "shapes":[[[35,99,32],"slab"]],
-        "densities":[[[34,99,32],-64]]
-    });
-    state["state"]["fragments"] = json!([{
-        "id":1,"grid":{"size":[16,16,16],"generator":null,
-            "cells":[[[1,2,3],1]],"shapes":[],"densities":[]},
-        "origin":[1,2,3],"rotation":[0,0,0,1],"velocity":[0,0,0]
-    }]);
-    a.call_json("world.restore", &state).unwrap();
-    assert_eq!(material(&a, [35, 99, 32])["material"], 1);
-    assert_eq!(material(&a, [35, 99, 32])["shape"], "slab");
-    assert_eq!(material(&a, [34, 99, 32])["density"], -0.25);
-    assert_eq!(material(&a, [34, 100, 32])["material"], 0);
-    let upgraded = a.call_json("world.save", &json!({})).unwrap();
-    assert_eq!(upgraded["state"]["version"], 2);
-    assert_eq!(upgraded["state"]["fragments"][0]["grid"]["page_size"], 32);
-    assert_eq!(upgraded["state"]["grid"]["page_size"], 32);
-    assert_eq!(upgraded["state"]["grid"]["size"], json!([65, 100, 33]));
-    a.call_json("world.restore", &upgraded).unwrap();
-    assert_eq!(material(&a, [35, 99, 32])["material"], 1);
+    a.call_json("set", &json!({"x":-20,"y":-50,"z":3,"material":"stone"}))
+        .unwrap();
+    a.call_json("shape", &json!({"x":-20,"y":-50,"z":3,"shape":"slab"}))
+        .unwrap();
+    a.call_json("set", &json!({"x":-30,"y":-64,"z":0,"material":"wood"}))
+        .unwrap();
+    let outside = a
+        .call_json("set", &json!({"x":-33,"y":0,"z":0,"material":"wood"}))
+        .unwrap();
+    assert_eq!(outside["changed"], 0, "west of the box");
+    assert_eq!(material(&a, [-20, -50, 3])["shape"], "slab");
+    let saved = a.call_json("world.save", &json!({})).unwrap();
+    assert_eq!(saved["state"]["version"], 3);
+    assert_eq!(saved["state"]["grid"]["min"], json!([-32, -64, 0]));
+    a.call_json("set", &json!({"x":-20,"y":-50,"z":3,"material":"air"}))
+        .unwrap();
+    a.call_json("world.restore", &saved).unwrap();
+    assert_eq!(material(&a, [-20, -50, 3])["material"], 1);
+    assert_eq!(material(&a, [-20, -50, 3])["shape"], "slab");
+    assert_eq!(material(&a, [-30, -64, 0])["material"], 5);
+    assert_eq!(material(&a, [-33, 0, 0])["material"], 0);
+    // A save made for other bounds is refused and the world stays.
+    let mut moved = saved.clone();
+    moved["state"]["grid"]["min"] = json!([0, -64, 0]);
+    assert!(a.call_json("world.restore", &moved).is_err());
+    assert_eq!(material(&a, [-30, -64, 0])["material"], 5);
 }
 
 #[test]

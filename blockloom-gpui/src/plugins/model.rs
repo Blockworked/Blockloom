@@ -89,6 +89,12 @@ pub(super) enum Request {
     },
     Preview(Change),
     Apply(Change),
+    /// Save a board's draft over its file.
+    WriteText {
+        board: String,
+        path: String,
+        text: String,
+    },
 }
 
 impl Request {
@@ -112,6 +118,9 @@ impl Request {
             Self::Inspect { path, .. } => ("plugin_inspect", json!({"path":path})),
             Self::Preview(change) => change.command(true),
             Self::Apply(change) => change.command(false),
+            Self::WriteText { path, text, .. } => {
+                ("write_text_asset", json!({"path": path, "text": text}))
+            }
         }
     }
 

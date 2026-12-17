@@ -1,8 +1,9 @@
 //! Authoritative cells in sparse 32-cell sections, grouped into full-height columns.
 //!
-//! A section that holds only air is not allocated. Cell coordinates are signed
-//! and start at zero in one corner; anything outside the box reads as air and
-//! ignores writes.
+//! A section that holds only air is not allocated. Cell coordinates are signed:
+//! the box runs from `min` (a multiple of the section width, below zero if the
+//! world reaches down there) for `size` cells, and anything outside it reads
+//! as air and ignores writes.
 
 pub use crate::shape::Shape;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 pub const SECTION: i32 = 32;
-const LEGACY_PAGE: i32 = 16;
 pub type ColumnAddress = [i32; 2];
 pub type SectionAddress = [i32; 3];
 pub const SECTION_CELLS: usize = (SECTION * SECTION * SECTION) as usize;
@@ -19,22 +19,31 @@ pub const SECTION_CELLS: usize = (SECTION * SECTION * SECTION) as usize;
 pub type Block = u16;
 pub const MAX_BLOCK: Block = u16::MAX - 1;
 pub const KEEP: Block = u16::MAX;
-/// What a checkpoint written before 16-bit ids used for `KEEP`.
-const LEGACY_KEEP: u16 = 256;
 
 pub type Cells = crate::section::Packed;
 
+/// Cubic graph pages kept for cells read before their page loads; an air
+/// page is kept as an empty buffer, so a tall sky costs almost nothing.
+const GRAPH_PAGES: usize = 1024;
+/// How far under a graph world's top `height_at` looks for ground.
+pub const GROUND_SEARCH: i32 = 2048;
+/// How far from zero a world's lowest corner may sit on each axis.
+pub const MAX_MIN: i32 = 1 << 24;
+
 pub struct Grid {
+    /// The lowest cell on each axis, a multiple of `SECTION`.
+    min: [i32; 3],
     /// Exact logical bounds in cells; section padding is air.
     size: [i32; 3],
     sections: BTreeMap<SectionAddress, Box<Cells>>,
     resident: BTreeSet<SectionAddress>,
     generator: Option<(String, i64)>,
-    generator_size: Option<[i32; 3]>,
     /// Infinite config for the `infinite` preset (noise, biomes, features).
     worldgen: Option<crate::worldgen::Worldgen>,
-    /// The `.blockgen` a `graph` preset samples.
+    /// The `.blockgen` a `graph` preset samples, one cubic page per section.
     graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    /// Recent cubic pages, for cells read before their page is resident.
+    graph_pages: Mutex<BTreeMap<SectionAddress, std::sync::Arc<Vec<Block>>>>,
     /// Registry block names to ids for infinite sampling.
     block_ids: BTreeMap<String, Block>,
     columns: Mutex<BTreeMap<ColumnAddress, crate::worldgen::Column>>,
@@ -73,15 +82,22 @@ fn local(cell: [i32; 3]) -> usize {
 
 impl Grid {
     pub fn new(size: [i32; 3]) -> Grid {
+        Grid::with_bounds([0; 3], size)
+    }
+
+    /// A box of `size` cells whose lowest corner is `min`, which is rounded
+    /// down to a section boundary.
+    pub fn with_bounds(min: [i32; 3], size: [i32; 3]) -> Grid {
         let size = size.map(|s| s.max(1));
         Grid {
+            min: min.map(|m| m.div_euclid(SECTION) * SECTION),
             size,
             sections: BTreeMap::new(),
             resident: BTreeSet::new(),
             generator: None,
-            generator_size: None,
             worldgen: None,
             graph: None,
+            graph_pages: Mutex::new(BTreeMap::new()),
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
@@ -99,6 +115,33 @@ impl Grid {
 
     pub fn size(&self) -> [i32; 3] {
         self.size
+    }
+
+    /// The lowest cell on each axis.
+    pub fn min(&self) -> [i32; 3] {
+        self.min
+    }
+
+    /// One past the highest cell on each axis.
+    pub fn max(&self) -> [i32; 3] {
+        [0, 1, 2].map(|a| self.min[a] + self.size[a])
+    }
+
+    /// The first section on each axis and one past the last.
+    pub fn section_bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let max = self.max();
+        (
+            self.min.map(|m| m.div_euclid(SECTION)),
+            max.map(|m| (m + SECTION - 1).div_euclid(SECTION)),
+        )
+    }
+
+    /// Every section address inside the bounds, x fastest.
+    pub fn section_addresses(&self) -> impl Iterator<Item = SectionAddress> + use<> {
+        let (lo, hi) = self.section_bounds();
+        (lo[2]..hi[2]).flat_map(move |z| {
+            (lo[1]..hi[1]).flat_map(move |y| (lo[0]..hi[0]).map(move |x| [x, y, z]))
+        })
     }
 
     pub fn procedural_infinite(&self) -> bool {
@@ -124,6 +167,7 @@ impl Grid {
     }
 
     /// Build only requested samples; full-detail section residency is independent.
+    /// LOD cells count from the world's lowest corner, so they start at zero.
     pub fn lod_sample(&mut self, level: u8, cell: [i32; 3]) -> Result<crate::lod::Sample, String> {
         if level > crate::lod::MAX_LEVEL {
             return Err("voxel LOD level must be between 0 and 4".into());
@@ -136,6 +180,7 @@ impl Grid {
             });
         }
         if level == 0 {
+            let cell = [0, 1, 2].map(|a| cell[a] + self.min[a]);
             return Ok(crate::lod::Sample::base(self, cell));
         }
         let address = crate::lod::Address { level, cell };
@@ -156,14 +201,10 @@ impl Grid {
         Ok(sample)
     }
 
-    /// How many sections intersect the logical bounds on each axis.
-    pub fn section_counts(&self) -> [i32; 3] {
-        self.size.map(|s| (s + SECTION - 1) / SECTION)
-    }
-
+    /// How many section columns the bounds span on x and z.
     pub fn column_counts(&self) -> ColumnAddress {
-        let n = self.section_counts();
-        [n[0], n[2]]
+        let (lo, hi) = self.section_bounds();
+        [hi[0] - lo[0], hi[2] - lo[2]]
     }
 
     pub fn resident_columns(&self) -> usize {
@@ -180,12 +221,14 @@ impl Grid {
     }
 
     pub fn contains(&self, cell: [i32; 3]) -> bool {
-        (0..3).all(|a| (0..self.size[a]).contains(&cell[a]))
+        (0..3).all(|a| (self.min[a]..self.min[a] + self.size[a]).contains(&cell[a]))
     }
 
     fn slot(&self, chunk: [i32; 3]) -> Option<()> {
-        let n = self.section_counts();
-        (0..3).all(|a| (0..n[a]).contains(&chunk[a])).then_some(())
+        let (lo, hi) = self.section_bounds();
+        (0..3)
+            .all(|a| (lo[a]..hi[a]).contains(&chunk[a]))
+            .then_some(())
     }
 
     pub fn section(&self, chunk: [i32; 3]) -> Option<&Cells> {
@@ -330,13 +373,15 @@ impl Grid {
     fn dirty_sample(&mut self, cell: [i32; 3]) {
         self.revision = self.revision.wrapping_add(1);
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
-        self.lod.invalidate(cell);
-        let (lo, hi) = self.lod_changes.get_or_insert((cell, cell));
+        // The LOD tree counts from the lowest corner.
+        let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
+        self.lod.invalidate(at);
+        let (lo, hi) = self.lod_changes.get_or_insert((at, at));
         for a in 0..3 {
-            lo[a] = lo[a].min(cell[a]);
-            hi[a] = hi[a].max(cell[a]);
+            lo[a] = lo[a].min(at[a]);
+            hi[a] = hi[a].max(at[a]);
         }
-        let lo = cell.map(|v| (v - 2).max(0).div_euclid(SECTION));
+        let lo = cell.map(|v| (v - 2).div_euclid(SECTION));
         let hi = cell.map(|v| (v + 1).div_euclid(SECTION));
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
@@ -420,16 +465,35 @@ impl Grid {
         }
     }
 
+    /// The graph's cubic page for a section: section `[x, y, z]` is page
+    /// `[x, y, z]`, below zero as much as above.
+    fn graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
+        let graph = self.graph.as_ref()?;
+        let (_, seed) = self.generator.as_ref()?;
+        if let Some(page) = self.graph_pages.lock().unwrap().get(&chunk) {
+            return Some(page.clone());
+        }
+        // A graph that cannot make pages was refused when it was loaded.
+        let blocks = graph
+            .page(crate::worldgen::seed32(*seed), chunk)
+            .map_or_else(|_| Vec::new(), |p| p.blocks);
+        let air = blocks.iter().all(|b| *b == 0);
+        let page = std::sync::Arc::new(if air { Vec::new() } else { blocks });
+        let mut pages = self.graph_pages.lock().unwrap();
+        if pages.len() >= GRAPH_PAGES {
+            pages.pop_first();
+        }
+        pages.insert(chunk, page.clone());
+        Some(page)
+    }
+
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
             if preset == "graph" {
-                let height = self.generator_size.unwrap_or(self.size)[1];
-                return self.graph.as_ref().map_or(0, |g| {
-                    g.column(crate::worldgen::seed32(*seed), cell[0], cell[2], height)
-                        .get(cell[1] as usize)
-                        .copied()
-                        .unwrap_or(0)
-                });
+                return self
+                    .graph_page(cell.map(|c| c.div_euclid(SECTION)))
+                    .and_then(|page| page.get(local(cell)).copied())
+                    .unwrap_or(0);
             }
             if preset == "infinite" {
                 if let Some(wg) = &self.worldgen {
@@ -460,12 +524,7 @@ impl Grid {
                 }
                 return 0;
             }
-            crate::terrain::sample(
-                self.generator_size.unwrap_or(self.size),
-                preset,
-                *seed,
-                cell,
-            )
+            crate::terrain::sample(self.size, preset, *seed, cell)
         })
     }
 
@@ -477,6 +536,7 @@ impl Grid {
 
     pub fn set_graph(&mut self, graph: std::sync::Arc<crate::graphgen::Graph>) {
         self.graph = Some(graph);
+        self.graph_pages.get_mut().unwrap().clear();
     }
 
     /// Registry names for infinite sampling; built-ins fill the gaps.
@@ -501,7 +561,19 @@ impl Grid {
             return;
         }
         let mut cells = vec![0 as Block; SECTION_CELLS];
-        if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
+        let cubic = self
+            .generator
+            .as_ref()
+            .is_some_and(|(preset, _)| preset == "graph")
+            .then(|| self.graph_page(chunk))
+            .flatten();
+        if let Some(page) = cubic {
+            if !page.is_empty() {
+                cells.copy_from_slice(&page);
+            }
+            self.graph_pages.get_mut().unwrap().remove(&chunk);
+            self.lay_edits(chunk, &mut cells);
+        } else if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
             && preset == "infinite"
         {
             // One bulk fill beats 32k canonical samples; sparse edits land
@@ -521,13 +593,7 @@ impl Grid {
                 (&mut cells[..]).try_into().unwrap(),
                 &mut self.columns.lock().unwrap(),
             );
-            let lo = chunk.map(|c| c * SECTION);
-            let hi = lo.map(|c| c + SECTION);
-            for (cell, material) in &self.edits {
-                if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
-                    cells[local(*cell)] = *material;
-                }
-            }
+            self.lay_edits(chunk, &mut cells);
         } else {
             for z in 0..SECTION {
                 for y in 0..SECTION {
@@ -546,6 +612,17 @@ impl Grid {
         if cells.iter().any(|m| *m != 0) {
             self.sections
                 .insert(chunk, Box::new(Cells::from_cells(&cells)));
+        }
+    }
+
+    /// Sparse edits over a freshly generated page, exactly as `get` answers them.
+    fn lay_edits(&self, chunk: SectionAddress, cells: &mut [Block]) {
+        let lo = chunk.map(|c| c * SECTION);
+        let hi = lo.map(|c| c + SECTION);
+        for (cell, material) in self.edits.range(lo..[hi[0], hi[1], hi[2]]) {
+            if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
+                cells[local(*cell)] = *material;
+            }
         }
     }
 
@@ -585,11 +662,9 @@ impl Grid {
         }
         Snapshot {
             page_size: SECTION,
+            min: self.min,
             size: self.size,
-            keep: KEEP,
             generator: self.generator.clone(),
-            generator_size: self.generator_size,
-            cells: Vec::new(),
             pages: pages
                 .into_iter()
                 .map(|(chunk, data)| {
@@ -612,41 +687,32 @@ impl Grid {
     }
 
     pub fn restore(snapshot: Snapshot, palette_len: Block) -> Result<Self, String> {
-        let width = snapshot.page_size;
-        if ![LEGACY_PAGE, SECTION].contains(&width) {
+        if snapshot.page_size != SECTION {
             return Err("unsupported voxel checkpoint page size".into());
         }
-        let page_cells = (width * width * width) as usize;
+        let page_cells = SECTION_CELLS;
         if snapshot.size.iter().any(|s| *s <= 0 || *s > 1048576)
-            || snapshot.cells.len() > 4194304
+            || snapshot
+                .min
+                .iter()
+                .any(|m| m.rem_euclid(SECTION) != 0 || m.abs() > MAX_MIN)
             || snapshot.pages.len() > 262144
-            || (!snapshot.pages.is_empty() && !snapshot.cells.is_empty())
             || snapshot.densities.len() > 4194304
         {
             return Err("invalid voxel checkpoint bounds".into());
         }
-        let mut grid = Grid::new(snapshot.size);
+        let mut grid = Grid::with_bounds(snapshot.min, snapshot.size);
         if let Some((preset, seed)) = snapshot.generator {
             if !crate::terrain::PRESETS.contains(&preset.as_str()) {
                 return Err("unknown checkpoint generator".into());
             }
             grid.stream(&preset, seed);
         }
-        if let Some(size) = snapshot.generator_size {
-            if grid.generator.is_none() || size.iter().any(|s| *s <= 0 || *s > 1048576) {
-                return Err("invalid checkpoint generator bounds".into());
-            }
-            grid.generator_size = Some(size);
-        }
-        let keep = snapshot.keep;
-        if ![LEGACY_KEEP, KEEP].contains(&keep) {
-            return Err("unsupported voxel checkpoint keep marker".into());
-        }
+        let keep = KEEP;
         let mut written = 0usize;
         let mut seen = BTreeSet::new();
         for page in snapshot.pages {
-            if !(0..3)
-                .all(|a| page.chunk[a] >= 0 && page.chunk[a] < (grid.size[a] + width - 1) / width)
+            if grid.slot(page.chunk).is_none()
                 || !seen.insert(page.chunk)
                 || page.runs.len() > page_cells
             {
@@ -664,7 +730,7 @@ impl Grid {
                 }
                 if material != keep {
                     for i in offset..offset + count {
-                        let cell = decoded_cell(page.chunk, i, width);
+                        let cell = decoded_cell(page.chunk, i, SECTION);
                         if !grid.contains(cell) {
                             if material != 0 {
                                 return Err("non-air checkpoint padding".into());
@@ -675,7 +741,14 @@ impl Grid {
                         if written > 4194304 {
                             return Err("voxel checkpoint edit budget exceeded".into());
                         }
-                        grid.set(cell, material);
+                        if grid.generator.is_some() {
+                            // The generator is attached after restore, so
+                            // `set` can't tell a dug cell from the air it
+                            // would compare against: keep the edit as saved.
+                            grid.edits.insert(cell, material);
+                        } else {
+                            grid.set(cell, material);
+                        }
                     }
                 }
                 offset += count;
@@ -683,12 +756,6 @@ impl Grid {
             if offset != page_cells {
                 return Err("incomplete checkpoint page".into());
             }
-        }
-        for (cell, m) in snapshot.cells {
-            if !grid.contains(cell) || Block::from(m) > palette_len {
-                return Err("invalid checkpoint cell".into());
-            }
-            grid.set(cell, Block::from(m));
         }
         for (cell, shape) in snapshot.shapes {
             let shape = Shape::from_name(&shape)?;
@@ -810,49 +877,13 @@ impl Grid {
         Ok(written)
     }
 
-    pub fn clip_legacy(&mut self, size: [i32; 3]) {
-        self.lod = crate::lod::Cache::default();
-        self.revision = self.revision.wrapping_add(1);
-        self.lod_changes = Some(([0; 3], self.size.map(|s| s - 1)));
-        if self.generator.is_some() {
-            self.generator_size = Some(self.size);
-        }
-        self.size = size;
-        self.edits
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.shapes
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.densities
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.sections.retain(|section, data| {
-            for i in 0..SECTION_CELLS {
-                let cell = decoded_cell(*section, i, SECTION);
-                if (0..3).any(|a| cell[a] >= size[a]) {
-                    data.set(i, 0);
-                }
-            }
-            data.compact();
-            !data.is_uniform(0)
-        });
-        self.dirty.clear();
-        if self.generator.is_none() {
-            self.mark_all_dirty();
-        }
-    }
-
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
         std::mem::take(&mut self.dirty).into_iter().collect()
     }
 
     pub fn mark_all_dirty(&mut self) {
-        let n = self.section_counts();
-        for z in 0..n[2] {
-            for y in 0..n[1] {
-                for x in 0..n[0] {
-                    self.dirty.insert([x, y, z]);
-                }
-            }
-        }
+        let all: Vec<_> = self.section_addresses().collect();
+        self.dirty.extend(all);
     }
 
     pub fn clear(&mut self) {
@@ -863,9 +894,9 @@ impl Grid {
         self.resident.clear();
         self.edits.clear();
         self.generator = None;
-        self.generator_size = None;
         self.worldgen = None;
         self.graph = None;
+        self.graph_pages.get_mut().unwrap().clear();
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
         self.shapes.clear();
@@ -925,7 +956,7 @@ impl Grid {
         palette_len: Block,
     ) -> Result<(), String> {
         let chunk = record.chunk;
-        if !(0..3).all(|a| chunk[a] >= 0 && chunk[a] < (self.size[a] + SECTION - 1) / SECTION) {
+        if self.slot(chunk).is_none() {
             return Err("a synced section is outside the world".into());
         }
         let streamed = self.generator.is_some();
@@ -985,65 +1016,98 @@ impl Grid {
 
     /// The highest solid cell in a column, if there is one.
     pub fn height_at(&self, x: i32, z: i32) -> Option<i32> {
-        if x < 0 || z < 0 || x >= self.size[0] || z >= self.size[2] {
+        let [lo, hi] = [self.min, self.max()];
+        if x < lo[0] || z < lo[2] || x >= hi[0] || z >= hi[2] {
             return None;
         }
         let top = if let Some((preset, seed)) = &self.generator {
-            let base = if preset == "graph" {
-                // Props may stand above the terrain; a tree is never taller than this.
-                let height = self.generator_size.unwrap_or(self.size)[1];
-                self.graph.as_ref().map_or(-1, |g| {
-                    (g.surface(crate::worldgen::seed32(*seed), x, z, height) + 24).min(height - 1)
-                })
-            } else if preset == "infinite" {
+            if preset == "graph" && self.graph.is_some() {
+                return self.graph_height_at(x, z);
+            }
+            let base = if preset == "infinite" {
                 self.worldgen.as_ref().map_or(-1, |wg| {
                     crate::worldgen::height_bound_infinite(wg, *seed, x, z)
                 })
             } else {
-                crate::terrain::height_bound(
-                    self.generator_size.unwrap_or(self.size),
-                    preset,
-                    *seed,
-                    x,
-                    z,
-                )
+                crate::terrain::height_bound(self.size, preset, *seed, x, z)
             };
             self.edits
                 .iter()
                 .filter(|(c, m)| c[0] == x && c[2] == z && **m != 0)
                 .map(|(c, _)| c[1])
                 .max()
-                .unwrap_or(-1)
+                .unwrap_or(lo[1] - 1)
                 .max(base)
+                .min(hi[1] - 1)
         } else {
-            self.size[1] - 1
+            hi[1] - 1
         };
-        (0..=top).rev().find(|&y| self.get([x, y, z]) != 0)
+        (lo[1]..=top).rev().find(|&y| self.get([x, y, z]) != 0)
     }
 }
 
-fn legacy_page_size() -> i32 {
-    LEGACY_PAGE
-}
+impl Grid {
+    /// For a graph world, the first height from `from` up to the world's top
+    /// where generation or an edit might put a block into columns `lo..=hi`
+    /// (x and z), or one past the top when nothing can. `None` for any other
+    /// world.
+    pub fn graph_air_until(&self, lo: [i32; 2], hi: [i32; 2], from: i32) -> Option<i32> {
+        let graph = self.graph.as_ref()?;
+        if self
+            .generator
+            .as_ref()
+            .is_none_or(|(preset, _)| preset != "graph")
+        {
+            return None;
+        }
+        let top = self.max()[1] - 1;
+        let generated = graph.air_until(lo, hi, i64::from(from), i64::from(top));
+        let edited = self
+            .edits
+            .range([lo[0], i32::MIN, i32::MIN]..=[hi[0], i32::MAX, i32::MAX])
+            .filter(|(c, m)| **m != 0 && (lo[1]..=hi[1]).contains(&c[2]) && c[1] >= from)
+            .map(|(c, _)| i64::from(c[1]))
+            .min()
+            .unwrap_or(i64::MAX);
+        Some(generated.min(edited).min(i64::from(top) + 1) as i32)
+    }
 
-fn legacy_keep() -> u16 {
-    LEGACY_KEEP
+    /// Graph pages made and kept so far, for tests that count them.
+    #[cfg(test)]
+    pub(crate) fn cached_graph_pages(&self) -> Vec<SectionAddress> {
+        self.graph_pages.lock().unwrap().keys().copied().collect()
+    }
+
+    /// `height_at` for a graph world: a page at a time down from the top,
+    /// looking no further than `GROUND_SEARCH` cells under it.
+    fn graph_height_at(&self, x: i32, z: i32) -> Option<i32> {
+        let top = self.max()[1] - 1;
+        let lowest = (top + 1 - GROUND_SEARCH).max(self.min[1]);
+        let mut y = top;
+        while y >= lowest {
+            let page_low = (y.div_euclid(SECTION) * SECTION).max(lowest);
+            if let Some(found) = (page_low..=y).rev().find(|&y| self.get([x, y, z]) != 0) {
+                return Some(found);
+            }
+            y = page_low - 1;
+        }
+        // Below the search, only an edit is cheap enough to find.
+        self.edits
+            .iter()
+            .filter(|(c, m)| c[0] == x && c[2] == z && c[1] < lowest && **m != 0)
+            .map(|(c, _)| c[1])
+            .max()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Snapshot {
-    #[serde(default = "legacy_page_size")]
     pub page_size: i32,
+    /// The lowest cell on each axis.
+    pub min: [i32; 3],
     pub size: [i32; 3],
-    /// What a page run says for "keep the generated cell".
-    #[serde(default = "legacy_keep")]
-    pub keep: u16,
     pub generator: Option<(String, i64)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generator_size: Option<[i32; 3]>,
-    #[serde(default)]
-    pub cells: Vec<([i32; 3], u8)>,
-    #[serde(default)]
+    /// Page runs, where `KEEP` keeps the generated cell.
     pub pages: Vec<Page>,
     pub shapes: Vec<([i32; 3], String)>,
     pub densities: Vec<([i32; 3], i16)>,
@@ -1071,29 +1135,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn block_ids_past_255_store_and_restore_and_old_checkpoints_still_read() {
+    fn block_ids_past_255_store_and_restore() {
         let mut grid = Grid::new([40, 8, 8]);
         grid.set([1, 1, 1], 300);
         grid.set([33, 2, 2], 65_000);
         assert_eq!(grid.get([1, 1, 1]), 300);
         let restored = Grid::restore(grid.snapshot(), 65_000).unwrap();
         assert_eq!(restored.solid_cells(), grid.solid_cells());
-        // Runs written before 16-bit ids said 256 for "keep".
+    }
+
+    #[test]
+    fn cells_below_zero_read_write_and_save() {
+        let mut grid = Grid::with_bounds([-32, -64, 0], [64, 96, 32]);
+        assert_eq!(grid.min(), [-32, -64, 0]);
+        assert_eq!(grid.max(), [32, 32, 32]);
+        assert_eq!(grid.section_bounds(), ([-1, -2, 0], [1, 1, 1]));
+        assert_eq!(grid.section_addresses().count(), 6);
+        assert!(grid.set([-20, -50, 3], 4));
+        assert!(!grid.set([-33, 0, 0], 4), "west of the box");
+        assert!(!grid.set([0, -65, 0], 4), "under the box");
+        assert_eq!(grid.get([-20, -50, 3]), 4);
+        assert_eq!(grid.take_dirty(), [[-1, -2, 0]]);
+        assert_eq!(grid.height_at(-20, 3), Some(-50));
+        assert_eq!(grid.height_at(-33, 3), None);
+        // LOD cells count from the lowest corner.
+        assert_eq!(grid.lod_sample(0, [12, 14, 3]).unwrap().material, 4);
+        assert_eq!(grid.take_lod_changes(), Some(([12, 14, 3], [12, 14, 3])));
+        let restored = Grid::restore(grid.snapshot(), 4).unwrap();
+        assert_eq!(restored.min(), [-32, -64, 0]);
+        assert_eq!(restored.solid_cells(), [([-20, -50, 3], 4)]);
+        let mut bad = grid.snapshot();
+        bad.min = [-16, 0, 0];
+        assert!(
+            Grid::restore(bad, 4).is_err(),
+            "a corner off the section grid"
+        );
+    }
+
+    #[test]
+    fn generated_cells_keep_through_a_save() {
         let mut generated = Grid::new([32, 8, 32]);
         generated.stream("flat", 1);
         let flat = generated.get([0, 0, 0]);
-        let mut old = Snapshot {
-            keep: 256,
-            ..generated.snapshot()
-        };
-        let runs = vec![(1u16, 5u16), (SECTION_CELLS as u16 - 1, 256)];
-        old.pages = vec![Page {
+        let mut saved = generated.snapshot();
+        let runs = vec![(1u16, 5u16), (SECTION_CELLS as u16 - 1, KEEP)];
+        saved.pages = vec![Page {
             chunk: [0, 0, 0],
             runs,
         }];
-        let old = Grid::restore(old, 7).unwrap();
-        assert_eq!(old.get([0, 0, 0]), 5);
-        assert_eq!(old.get([0, 0, 1]), generated.get([0, 0, 1]));
+        let saved = Grid::restore(saved, 7).unwrap();
+        assert_eq!(saved.get([0, 0, 0]), 5);
+        assert_eq!(saved.get([0, 0, 1]), generated.get([0, 0, 1]));
         assert_ne!(flat, 5);
     }
 
@@ -1102,7 +1194,7 @@ mod tests {
         for height in [1, 31, 33, 100] {
             let mut grid = Grid::new([33, height, 31]);
             assert_eq!(grid.column_counts(), [2, 1]);
-            assert_eq!(grid.section_counts(), [2, (height + 31) / 32, 1]);
+            assert_eq!(grid.section_bounds(), ([0; 3], [2, (height + 31) / 32, 1]));
             assert!(grid.set([32, height - 1, 30], 1));
             assert!(!grid.set([32, height, 30], 1));
             assert!(!grid.set([33, height - 1, 30], 1));
@@ -1111,18 +1203,6 @@ mod tests {
             assert_eq!(restored.size(), [33, height, 31]);
             assert_eq!(restored.solid_cells(), grid.solid_cells());
         }
-    }
-
-    #[test]
-    fn legacy_procedural_bounds_survive_clipping_and_resaving() {
-        let mut grid = Grid::new([48, 112, 48]);
-        grid.stream("island", 42);
-        let before = grid.get([20, 30, 20]);
-        grid.clip_legacy([33, 100, 33]);
-        assert_eq!(grid.get([20, 30, 20]), before);
-        let restored = Grid::restore(grid.snapshot(), 7).unwrap();
-        assert_eq!(restored.get([20, 30, 20]), before);
-        assert_eq!(restored.get([33, 30, 20]), 0);
     }
 
     #[test]
@@ -1141,7 +1221,7 @@ mod tests {
     fn sizes_keep_exact_bounds() {
         let grid = Grid::new([17, 1, 32]);
         assert_eq!(grid.size(), [17, 1, 32]);
-        assert_eq!(grid.section_counts(), [1, 1, 1]);
+        assert_eq!(grid.section_bounds(), ([0; 3], [1, 1, 1]));
     }
 
     #[test]

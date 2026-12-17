@@ -71,6 +71,7 @@ impl Publisher {
     }
 
     pub fn request_effect(&mut self, world: &World) -> Option<Value> {
+        let origin = world.lod_origin();
         let tiles = self
             .build
             .as_ref()
@@ -86,8 +87,8 @@ impl Publisher {
                         }
                         Some(Tile {
                             id: tile_id(key),
-                            min: [0, 1, 2].map(|a| world.origin[a] + lo[a] as f32 * world.voxel),
-                            max: [0, 1, 2].map(|a| world.origin[a] + hi[a] as f32 * world.voxel),
+                            min: [0, 1, 2].map(|a| origin[a] + lo[a] as f32 * world.voxel),
+                            max: [0, 1, 2].map(|a| origin[a] + hi[a] as f32 * world.voxel),
                         })
                     })
                     .collect()
@@ -403,7 +404,7 @@ impl Publisher {
                     normals: group.normals,
                     colors: group.colors,
                     indices: group.indices,
-                    origin: [0, 1, 2].map(|a| world.origin[a] + base[a] as f32 * world.voxel),
+                    origin: [0, 1, 2].map(|a| world.lod_origin()[a] + base[a] as f32 * world.voxel),
                     emission: glow
                         .and_then(|m| world.palette.get(m))
                         .map(|m| m.color.map(|c| c * m.emission)),

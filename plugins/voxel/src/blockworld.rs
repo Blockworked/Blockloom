@@ -1,7 +1,7 @@
 //! `.blockworld`: a world's edits as binary regions over its generated terrain.
 //!
 //! Layout, little endian: `BLKWORLD`, a u32 version, a u32 length and that
-//! many bytes of JSON header (`page_size`, `size`, `preset`, `seed`), then
+//! many bytes of JSON header (`page_size`, `min`, `size`, `preset`, `seed`), then
 //! u32 page count and per page its section `i32 x3`, a u32 run count and
 //! `(u16 count, u16 block)` runs over the section's cells, where 65535 keeps
 //! the generated cell. Then u32 shape count, per shape `i32 x3`, a u8 length
@@ -24,8 +24,8 @@ pub struct Regions {
 }
 
 /// The header a world writes: what it was generated as, to check on load.
-pub fn header(size: [i32; 3], preset: &str, seed: i64) -> Value {
-    json!({"page_size": SECTION, "size": size, "preset": preset, "seed": seed})
+pub fn header(min: [i32; 3], size: [i32; 3], preset: &str, seed: i64) -> Value {
+    json!({"page_size": SECTION, "min": min, "size": size, "preset": preset, "seed": seed})
 }
 
 pub fn encode(regions: &Regions, header: &Value) -> Vec<u8> {
@@ -211,7 +211,7 @@ mod tests {
             shapes: vec![([33, 1, 64], "stair west".into())],
             densities: vec![([40, 2, 70], -128)],
         };
-        let bytes = encode(&regions, &header([64, 32, 96], "flat", 7));
+        let bytes = encode(&regions, &header([0; 3], [64, 32, 96], "flat", 7));
         let (head, back) = decode(&bytes).unwrap();
         assert_eq!(back, regions);
         assert_eq!(head["preset"], "flat");

@@ -180,6 +180,8 @@ fn a_native_plugin_command_runs_in_its_module() {
         json!({"command": "com.example.native/echo", "args": {"word": "loom"}}),
     );
     assert_eq!(answer["word"], "loom");
+    // With no running world, a module also sees its plugin's own resources.
+    assert_eq!(answer["$project"], json!({"resources": []}));
     // A panic in the module comes back as an error, not a dead editor.
     assert!(
         backend

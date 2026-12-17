@@ -170,16 +170,18 @@ fn the_mini_survival_sample_mines_builds_stores_flows_and_turns_to_night() {
         .count();
     assert!(spread > 4, "water spread to {spread} cells");
 
-    // Random ticks grow the wheat the graph planted.
-    if let Some(crop) = crops.first() {
-        let before = at(&m, *crop);
-        for tick in 0..400 {
+    // Random ticks grow the wheat the graph planted. A crop grows about
+    // once in 1700 steps, so watch every crop, for long enough.
+    if !crops.is_empty() {
+        let before: Vec<_> = crops.iter().map(|c| at(&m, *c)).collect();
+        let grown = || crops.iter().zip(&before).any(|(c, b)| at(&m, *c) != *b);
+        for tick in 0..1500 {
             call(&m, "hook.tick", json!({"tick":ticks + tick}));
-            if at(&m, *crop) != before {
+            if grown() {
                 break;
             }
         }
-        assert_ne!(at(&m, *crop), before, "wheat at {crop:?} grew");
+        assert!(grown(), "some of the {} wheat crops grew", crops.len());
     }
 
     // Night relights the world; asking again for the same level does nothing.

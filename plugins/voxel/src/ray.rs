@@ -28,8 +28,8 @@ pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<
         origin,
         dir,
         reach,
-        [0; 3],
-        grid.size(),
+        grid.min(),
+        grid.max(),
         |cell, t, _, normal, _| {
             grid.stops(cell).then_some(Hit {
                 cell,
@@ -125,8 +125,8 @@ pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> 
         origin.map(|v| v - 0.5),
         dir,
         reach,
-        [-1; 3],
-        grid.size(),
+        grid.min().map(|m| m - 1),
+        grid.max(),
         |cell, start, end, _, dir| {
             let mut hit: Option<Hit> = None;
             let mut test = |points, normal: [f32; 3], solid| {

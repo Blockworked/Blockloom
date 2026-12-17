@@ -1474,9 +1474,34 @@ pub(crate) fn plugin_call(
             Ok(json!({ "resource": name, "field": field }))
         }
         CommandAction::Module { op } => {
+            // A module has no running world in the editor, so it also sees
+            // the plugin's own resources, under a key no argument can take.
+            let mut args = args;
+            args["$project"] = own_resources(state, &plugin)?;
             with_module(state, app, &plugin, |module| module.call_json(&op, &args))
         }
     }
+}
+
+/// `plugin`'s project resources, shaped as `world.start` takes them.
+fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
+    let s = lock(state)?;
+    let project = s
+        .project()
+        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let resources: Vec<Value> = project
+        .plugin_resources
+        .iter()
+        .filter(|r| r.plugin == plugin)
+        .map(|r| {
+            json!({
+                "type_id": r.type_id,
+                "schema_version": r.schema_version,
+                "payload": r.payload,
+            })
+        })
+        .collect();
+    Ok(json!({ "resources": resources }))
 }
 
 /// Runs `f` against `plugin`'s module, loading it on first use, then puts

@@ -18,6 +18,8 @@ mod entities;
 const MAX_BLOCK_LINES: usize = 4096;
 mod fracture;
 mod gpu_mesh;
+mod graph_preview;
+mod graph_source;
 mod graphgen;
 mod grid;
 mod light;
@@ -50,6 +52,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The most cells a world may hold: generation and meshing both cost this.
 const MAX_CELLS: i64 = 4_194_304;
+/// What a save's `version` says; saves from before signed cells don't load.
+const CHECKPOINT_VERSION: u64 = 3;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -70,6 +74,10 @@ struct Settings {
     block_set: String,
     /// The `.blockgen` worldgen graph the `graph` preset generates from.
     worldgen_file: String,
+    /// The world's lowest cell on each axis, a multiple of 32: cells run
+    /// from here for `size` cells, below zero too. Only graph and empty
+    /// worlds move it.
+    min_cell: [f64; 3],
     /// Edits laid over the generated terrain, oldest first (see `apply_edit`).
     edits: Vec<String>,
     persistent: bool,
@@ -158,6 +166,7 @@ impl Default for Settings {
             world_file: String::new(),
             block_set: String::new(),
             worldgen_file: String::new(),
+            min_cell: [0.0; 3],
             edits: Vec::new(),
             persistent: false,
             save_slot: "world".into(),
@@ -197,8 +206,9 @@ impl Default for Settings {
 
 impl Settings {
     fn identity(&self) -> Value {
-        json!({"seed":self.seed,"size":self.size,"voxel_size":self.voxel_size,"origin":self.origin,
-            "preset":self.preset,"surface":self.surface,"edits":self.edits,"streamed":self.streamed})
+        json!({"seed":self.seed,"min_cell":self.min_cell,"size":self.size,
+            "voxel_size":self.voxel_size,"origin":self.origin,"preset":self.preset,
+            "surface":self.surface,"edits":self.edits,"streamed":self.streamed})
     }
 }
 
@@ -347,8 +357,22 @@ impl World {
         Ok(effects)
     }
 
+    /// Where the LOD tree's cell 0, the world's lowest corner, sits.
+    fn lod_origin(&self) -> [f32; 3] {
+        let min = self.grid.min();
+        [0, 1, 2].map(|a| self.origin[a] + min[a] as f32 * self.voxel)
+    }
+
+    /// The generator id of the world's `.blockgen` graph, if it has one: a
+    /// save or a LAN host made with another graph would not match its land.
+    fn worldgen_id(&self) -> Value {
+        self.graph.as_ref().map_or(Value::Null, |graph| {
+            format!("{:016x}", graph.generator_id()).into()
+        })
+    }
+
     fn checkpoint(&self) -> Value {
-        json!({"version":2,"settings":self.settings,"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        json!({"version":CHECKPOINT_VERSION,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
     }
 
@@ -374,8 +398,7 @@ type Checkpoint = (
 );
 
 fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
-    let version = value["version"].as_u64().unwrap_or(0);
-    if ![1, 2].contains(&version) {
+    if value["version"].as_u64() != Some(CHECKPOINT_VERSION) {
         return Err(Error::new("unsupported voxel checkpoint version"));
     }
     let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
@@ -384,22 +407,19 @@ fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
             "voxel checkpoint belongs to different world settings",
         ));
     }
+    if value["worldgen"] != world.worldgen_id() {
+        return Err(Error::new(
+            "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
+        ));
+    }
     let snapshot: grid::Snapshot = serde_json_from(value["grid"].clone()).map_err(Error::new)?;
-    let expected = if version == 1 {
-        world.settings.size.map(|s| (s as i32 + 15) / 16 * 16)
-    } else {
-        world.grid.size()
-    };
-    if snapshot.size != expected
-        || snapshot.page_size != if version == 1 { 16 } else { SECTION }
+    if snapshot.size != world.grid.size()
+        || snapshot.min != world.grid.min()
         || snapshot.generator.is_some() != world.settings.streamed
     {
         return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
     }
-    let mut grid = Grid::restore(snapshot, world.palette.len()).map_err(Error::new)?;
-    if version == 1 {
-        grid.clip_legacy(world.grid.size());
-    }
+    let grid = Grid::restore(snapshot, world.palette.len()).map_err(Error::new)?;
     let fragments: Vec<fracture::Fragment> =
         serde_json_from(value.get("fragments").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
@@ -605,7 +625,25 @@ impl World {
                 "the infinite preset streams pages near the player; turn streamed on".into(),
             );
         }
-        let mut grid = Grid::new(size);
+        let min = settings.min_cell.map(|m| m as i32);
+        if (0..3).any(|a| {
+            f64::from(min[a]) != settings.min_cell[a]
+                || min[a] % SECTION != 0
+                || min[a].abs() > grid::MAX_MIN
+        }) {
+            return Err(format!(
+                "min_cell must be multiples of {SECTION} within {} of 0, not {:?}",
+                grid::MAX_MIN,
+                settings.min_cell
+            ));
+        }
+        if min != [0; 3] && !["graph", "empty"].contains(&settings.preset.as_str()) {
+            return Err(format!(
+                "the {} preset starts at cell 0; min_cell moves graph and empty worlds",
+                settings.preset
+            ));
+        }
+        let mut grid = Grid::with_bounds(min, size);
         if settings.preset == "infinite" {
             grid.stream(&settings.preset, settings.seed);
         }
@@ -747,9 +785,8 @@ impl World {
         } else if self.settings.streamed {
             self.visible.iter().copied().collect()
         } else {
-            let n = self.grid.section_counts();
-            (0..n[0])
-                .flat_map(|x| (0..n[1]).flat_map(move |y| (0..n[2]).map(move |z| [x, y, z])))
+            self.grid
+                .section_addresses()
                 .filter(|c| self.grid.section(*c).is_some())
                 .collect()
         };
@@ -827,6 +864,11 @@ impl World {
     fn load_graph(&mut self, text: &str, seed: i64) -> Result<(), String> {
         let registry = &self.registry;
         let graph = graphgen::parse(text, seed, &|name| registry.state_id(name))?;
+        // Say now what would stop a page, not as a hole in the world later.
+        let (lo, _) = self.grid.section_bounds();
+        graph
+            .page(worldgen::seed32(seed), lo)
+            .map_err(|e| format!("the graph can't make pages: {e}"))?;
         self.graph = Some(std::sync::Arc::new(graph));
         Ok(())
     }
@@ -846,6 +888,12 @@ impl World {
         if preset == "graph" && self.graph.is_none() {
             return Err("the graph preset needs a worldgen_file (.blockgen)".into());
         }
+        if self.grid.min() != [0; 3] && !["graph", "empty"].contains(&preset) {
+            return Err(format!(
+                "the {preset} preset starts at cell 0; this world's min_cell is {:?}",
+                self.grid.min()
+            ));
+        }
         self.reset_lod_meshes();
         if self.settings.streamed {
             self.grid.stream(preset, seed);
@@ -856,16 +904,21 @@ impl World {
             }
             self.pending.extend(&self.visible);
         } else if let Some(graph) = self.graph.clone().filter(|_| preset == "graph") {
+            // The same cubic pages a streamed world loads, so both agree.
             self.grid.clear();
-            let [sx, sy, sz] = self.grid.size();
             let s = worldgen::seed32(seed);
-            for x in 0..sx {
-                for z in 0..sz {
-                    let column = graph.column(s, x, z, sy);
-                    for (y, block) in column.iter().enumerate() {
-                        if *block != 0 {
-                            self.grid.set([x, y as i32, z], *block);
-                        }
+            for chunk in self.grid.section_addresses().collect::<Vec<_>>() {
+                let page = graph.page(s, chunk)?;
+                let lo = chunk.map(|c| c * SECTION);
+                for (i, block) in page.blocks.iter().enumerate() {
+                    if *block != 0 {
+                        let i = i as i32;
+                        let cell = [
+                            lo[0] + i % SECTION,
+                            lo[1] + i / SECTION % SECTION,
+                            lo[2] + i / (SECTION * SECTION),
+                        ];
+                        self.grid.set(cell, *block);
                     }
                 }
             }
@@ -883,8 +936,8 @@ impl World {
     }
 
     fn sync_identity(&self) -> Value {
-        json!({"settings":self.settings.identity(),"seed":self.seed,"preset":self.sync.preset,
-            "generation":self.sync.generation})
+        json!({"settings":self.settings.identity(),"worldgen":self.worldgen_id(),"seed":self.seed,
+            "preset":self.sync.preset,"generation":self.sync.generation})
     }
 
     /// The sections edited since `since` in `generation` (all of them for
@@ -924,6 +977,9 @@ impl World {
             if identity["settings"] != self.settings.identity() {
                 return Err("the host's voxel world has different settings".into());
             }
+            if identity["worldgen"] != self.worldgen_id() {
+                return Err("the host's voxel world uses a different worldgen graph".into());
+            }
             let generation = identity["generation"].as_u64().unwrap_or(0);
             let seed = identity["seed"].as_i64().unwrap_or(self.seed);
             let preset = identity["preset"].as_str().unwrap_or("").to_string();
@@ -953,8 +1009,9 @@ impl World {
     }
 
     fn invoker_section(&self, point: [f64; 3]) -> [i32; 3] {
-        let mut cell = [0, 1, 2]
-            .map(|a| ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)) as i32);
+        let mut cell = [0, 1, 2].map(|a| {
+            ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)).floor() as i32
+        });
         if self.grid.procedural_infinite() {
             // Load the ground first when an authored spawn is below the surface.
             if let Some(height) = self.grid.height_at(cell[0], cell[2]) {
@@ -971,7 +1028,7 @@ impl World {
         if lo.iter().chain(&hi).any(|n| !n.is_finite()) {
             return false;
         }
-        let pages = self.grid.section_counts();
+        let (first, last) = self.grid.section_bounds();
         let bounds = |point: [f64; 3]| {
             [0, 1, 2].map(|a| {
                 ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel * SECTION as f32))
@@ -980,8 +1037,8 @@ impl World {
         };
         let a = bounds(lo);
         let b = bounds(hi);
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(0));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(pages[i] - 1));
+        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(first[i]));
+        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(last[i] - 1));
         let count: i64 = (0..3)
             .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
             .product();
@@ -1016,7 +1073,7 @@ impl World {
         if !self.settings.streamed {
             return Vec::new();
         }
-        let n = self.grid.section_counts();
+        let (first, last) = self.grid.section_bounds();
         // Near render distance steps by chunk: 256 blocks is 8 sections.
         let radius = if self.settings.preset == "infinite" {
             worldgen::stream_radius_for(self.settings.render_distance)
@@ -1044,7 +1101,7 @@ impl World {
                 for y in -self.settings.vertical_radius..=self.settings.vertical_radius {
                     for x in -radius..=radius {
                         let page = [centre[0] + x, centre[1] + y, centre[2] + z];
-                        if (0..3).all(|a| page[a] >= 0 && page[a] < n[a]) {
+                        if (0..3).all(|a| page[a] >= first[a] && page[a] < last[a]) {
                             candidates.insert(page);
                         }
                     }
@@ -1118,9 +1175,9 @@ impl World {
         b: [i32; 3],
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let size = self.grid.size();
-        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(0));
-        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(size[i] - 1));
+        let (min, max) = (self.grid.min(), self.grid.max());
+        let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
+        let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {
@@ -1140,10 +1197,10 @@ impl World {
         radius: f64,
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let size = self.grid.size();
+        let (min, max) = (self.grid.min(), self.grid.max());
         let reach = radius.ceil() as i32 + i32::from(self.surface == Surface::Smooth);
-        let lo = [0, 1, 2].map(|i| (centre[i] - reach).max(0));
-        let hi = [0, 1, 2].map(|i| (centre[i] + reach).min(size[i] - 1));
+        let lo = [0, 1, 2].map(|i| (centre[i] - reach).max(min[i]));
+        let hi = [0, 1, 2].map(|i| (centre[i] + reach).min(max[i] - 1));
         check_edit_bounds(lo, hi)?;
         let mut changed = 0;
         for z in lo[2]..=hi[2] {
@@ -1266,8 +1323,12 @@ impl World {
             input["merge_pixels"] = json!(self.settings.lod_merge_pixels);
             let result = serde_json_from::<lod_select::View>(input)
                 .and_then(|view| {
-                    self.visual_selector
-                        .select(self.grid.size(), self.origin, self.voxel, view)
+                    self.visual_selector.select(
+                        self.grid.size(),
+                        self.lod_origin(),
+                        self.voxel,
+                        view,
+                    )
                 })
                 .and_then(|selection| {
                     let mut keys: Vec<_> = selection
@@ -1342,16 +1403,15 @@ impl World {
     /// An edit changes light up to 15 cells away, and the sky's shadow all
     /// the way down, so lit worlds remesh the neighbours and every chunk below them.
     fn light_reach(&self, dirty: Vec<[i32; 3]>) -> Vec<[i32; 3]> {
-        let size = self.grid.size();
-        let chunks = size.map(|s| (s + SECTION - 1) / SECTION);
+        let (first, last) = self.grid.section_bounds();
         let bounded = self.settings.preset != "infinite";
         let mut out = BTreeSet::new();
         for c in dirty {
             for dz in -1..=1 {
                 for dx in -1..=1 {
-                    for y in 0..=c[1] + 1 {
+                    for y in first[1]..=c[1] + 1 {
                         let n = [c[0] + dx, y, c[2] + dz];
-                        if bounded && (0..3).any(|a| n[a] < 0 || n[a] >= chunks[a]) {
+                        if bounded && (0..3).any(|a| n[a] < first[a] || n[a] >= last[a]) {
                             continue;
                         }
                         out.insert(n);
@@ -1479,7 +1539,7 @@ impl World {
                         let tile = [x, y, z];
                         let base = [0, 1, 2].map(|a| chunk[a] * SECTION + tile[a] * tile_width);
                         let extent =
-                            [0, 1, 2].map(|a| (self.grid.size()[a] - base[a]).clamp(0, tile_width));
+                            [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
                         if extent.contains(&0) {
                             if sliced {
                                 next += 1;
@@ -1721,36 +1781,7 @@ impl Voxel {
 
     fn start(&mut self, host: &Host, args: &Value) -> Result<Value, Error> {
         self.render_enabled = args["mode"].as_str() != Some("TwoD");
-        let payload = args["resources"]
-            .as_array()
-            .and_then(|all| all.iter().find(|r| r["type_id"] == "world"))
-            .map(|r| r["payload"].clone())
-            .unwrap_or(Value::Null);
-        let mut settings: Settings = if payload.is_null() {
-            Settings::default()
-        } else {
-            serde_json_from(payload).map_err(|e| Error::new(format!("the world resource: {e}")))?
-        };
-        // A Voxel world component hangs the world off its actor: the origin
-        // is then measured from where that actor starts.
-        if let Some(anchor) = args["records"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|r| r["type_id"] == "voxel_world")
-            .and_then(|r| serde_json_from::<[f64; 3]>(r["position"].clone()).ok())
-        {
-            for (o, a) in settings.origin.iter_mut().zip(anchor) {
-                *o += a;
-            }
-        }
-        if !settings.block_set.is_empty() {
-            let mut lines = load_block_set(host, &settings.block_set).map_err(|why| {
-                Error::new(format!("voxel block set {}: {why}", settings.block_set))
-            })?;
-            lines.append(&mut settings.blocks);
-            settings.blocks = lines;
-        }
+        let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
         world.lod_generation = self.lod_generation;
         if !settings.worldgen_file.is_empty() {
@@ -2014,6 +2045,24 @@ impl Voxel {
     }
 }
 
+/// The `.blockgen` draft a worldgen op works on: the editor's unsaved
+/// `text`, else the named `file` (or the world's `worldgen_file`) as saved.
+fn worldgen_text(host: &Host, args: &Value, world_file: &str) -> Result<String, Error> {
+    if let Some(text) = args["text"].as_str().filter(|t| !t.is_empty()) {
+        return Ok(text.to_string());
+    }
+    let file = args["file"]
+        .as_str()
+        .filter(|f| !f.is_empty())
+        .unwrap_or(world_file);
+    if file.is_empty() {
+        return Err(Error::bad_argument(
+            "name a .blockgen file: this world has no worldgen_file",
+        ));
+    }
+    read_asset(host, file).map_err(Error::bad_argument)
+}
+
 fn read_asset(host: &Host, path: &str) -> Result<String, String> {
     let answer = host
         .call_json("assets.read", &json!({"path": path, "as": "text"}))
@@ -2097,7 +2146,12 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
         }
     }
     let regions = edited.grid.edit_regions(&base.grid);
-    let header = blockworld::header(edited.grid.size(), &settings.preset, settings.seed);
+    let header = blockworld::header(
+        edited.grid.min(),
+        edited.grid.size(),
+        &settings.preset,
+        settings.seed,
+    );
     let sections = regions.pages.len();
     Ok((blockworld::encode(&regions, &header), sections, skipped))
 }
@@ -2105,6 +2159,41 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
 fn serde_json_from<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, String> {
     // The SDK re-exports `serde_json` only as a module path, not its `from_value`.
     blockloom_plugin_sdk::serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+/// The world resource from a `world.start` style argument (`resources` and
+/// `records`), with the anchor's offset and the block set folded in.
+fn settings_of(host: &Host, args: &Value) -> Result<Settings, Error> {
+    let payload = args["resources"]
+        .as_array()
+        .and_then(|all| all.iter().find(|r| r["type_id"] == "world"))
+        .map(|r| r["payload"].clone())
+        .unwrap_or(Value::Null);
+    let mut settings: Settings = if payload.is_null() {
+        Settings::default()
+    } else {
+        serde_json_from(payload).map_err(|e| Error::new(format!("the world resource: {e}")))?
+    };
+    // A Voxel world component hangs the world off its actor: the origin
+    // is then measured from where that actor starts.
+    if let Some(anchor) = args["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["type_id"] == "voxel_world")
+        .and_then(|r| serde_json_from::<[f64; 3]>(r["position"].clone()).ok())
+    {
+        for (o, a) in settings.origin.iter_mut().zip(anchor) {
+            *o += a;
+        }
+    }
+    if !settings.block_set.is_empty() {
+        let mut lines = load_block_set(host, &settings.block_set)
+            .map_err(|why| Error::new(format!("voxel block set {}: {why}", settings.block_set)))?;
+        lines.append(&mut settings.blocks);
+        settings.blocks = lines;
+    }
+    Ok(settings)
 }
 
 impl Plugin for Voxel {
@@ -2402,10 +2491,7 @@ impl Plugin for Voxel {
                     if world.settings.streamed {
                         world.relight.extend(&world.visible);
                     } else {
-                        let n = world.grid.section_counts();
-                        world.relight.extend((0..n[0]).flat_map(|x| {
-                            (0..n[1]).flat_map(move |y| (0..n[2]).map(move |z| [x, y, z]))
-                        }));
+                        world.relight.extend(world.grid.section_addresses());
                     }
                 }
                 let effects = world.flush();
@@ -2507,7 +2593,7 @@ impl Plugin for Voxel {
                 let world = self.world()?;
                 let selection = world
                     .lod_selector
-                    .select(world.grid.size(), world.origin, world.voxel, view)
+                    .select(world.grid.size(), world.lod_origin(), world.voxel, view)
                     .map_err(Error::bad_argument)?;
                 Ok(
                     json!({"selection":selection, "generation":world.lod_generation,
@@ -2525,6 +2611,7 @@ impl Plugin for Voxel {
                 }
                 let world = self.world()?;
                 world.invalidate_lod_changes();
+                let lod_origin = world.lod_origin();
                 let result = world
                     .lod_meshes
                     .poll(
@@ -2552,7 +2639,7 @@ impl Plugin for Voxel {
                         colors: group.colors.clone(),
                         indices: group.indices.clone(),
                         origin: [0, 1, 2].map(|a| {
-                            world.origin[a]
+                            lod_origin[a]
                                 + result.base[a] as f32 * (1 << level) as f32 * world.voxel
                         }),
                         emission: glow
@@ -2659,6 +2746,75 @@ impl Plugin for Voxel {
                         .filter_map(|id| world.registry.get(id).map(|d| json!(d.name))),
                 );
                 Ok(json!({"blocks": names}))
+            }
+            "worldgen.preview" => {
+                // The running world, else one built from the project's world
+                // resource, which the editor passes as `$project`.
+                let built;
+                let world = match &self.world {
+                    Some(world) => world,
+                    None => {
+                        let settings = settings_of(host, &args["$project"])?;
+                        built = World::new(&settings).map_err(Error::new)?;
+                        &built
+                    }
+                };
+                let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
+            }
+            "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
+                let built;
+                let world = match &self.world {
+                    Some(world) => world,
+                    None => {
+                        let settings = settings_of(host, &args["$project"])?;
+                        built = World::new(&settings).map_err(Error::new)?;
+                        &built
+                    }
+                };
+                let mut text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
+                if op == "worldgen.set" {
+                    let path = args["path"].as_str().unwrap_or("");
+                    let spelled = args["value"]
+                        .as_str()
+                        .ok_or_else(|| Error::bad_argument("value is the new value as text"))?;
+                    // `64`, `true` and `"64"` read as JSON; a bare word is a word.
+                    let value = blockloom_plugin_sdk::serde_json::from_str::<Value>(spelled)
+                        .unwrap_or_else(|_| Value::String(spelled.to_string()));
+                    text = graph_source::set(&text, path, &value).map_err(Error::bad_argument)?;
+                }
+                if op == "worldgen.expose" {
+                    let path = args["path"].as_str().unwrap_or("");
+                    let name = args["name"].as_str().unwrap_or("");
+                    text = graph_source::expose(&text, path, name).map_err(Error::bad_argument)?;
+                }
+                let source = graph_source::read(&text).map_err(Error::bad_argument)?;
+                let mut answer = graph_source::outline(&source);
+                // A draft may be half done: the outline still answers, with
+                // what stops it from generating.
+                let registry = &world.registry;
+                match graphgen::parse(&text, world.seed, &|name| registry.state_id(name)) {
+                    Ok(graph) => {
+                        answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
+                        answer["problem"] = Value::Null;
+                    }
+                    Err(problem) => {
+                        answer["generator"] = Value::Null;
+                        answer["problem"] = json!(problem);
+                    }
+                }
+                if op != "worldgen.outline" {
+                    answer["text"] = json!(text);
+                }
+                // How the editor sets a value on a card, and where it saves.
+                let file = args["file"]
+                    .as_str()
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or(&world.settings.worldgen_file);
+                answer["edit"] = json!({"command": "set_worldgen_value",
+                    "expose": "expose_worldgen_value", "file": file});
+                answer["token"] = args["token"].clone();
+                Ok(answer)
             }
             "blocks" => {
                 let world = self.world()?;
@@ -2953,6 +3109,127 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    fn deep(min_y: i32, height: f64) -> World {
+        let settings = Settings {
+            preset: "graph".into(),
+            size: [64.0, height, 64.0],
+            min_cell: [0.0, f64::from(min_y), 0.0],
+            streamed: true,
+            worldgen_file: "assets/hills.blockgen".into(),
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        world.load_graph(GEN, settings.seed).unwrap();
+        world.generate("graph", settings.seed).unwrap();
+        world
+    }
+
+    #[test]
+    fn a_world_reaching_below_zero_is_the_same_world_with_rock_under_it() {
+        let shallow = world(true);
+        let mut deep = deep(-256, 1024.0);
+        assert_eq!(deep.grid.min(), [0, -256, 0]);
+        let stone = deep.registry.id_of("stone").unwrap();
+        let mut trees = 0;
+        for x in 0..64 {
+            for z in 0..64 {
+                for y in 0..32 {
+                    let cell = [x, y, z];
+                    assert_eq!(shallow.grid.get(cell), deep.grid.get(cell), "{cell:?}");
+                    trees += usize::from(deep.grid.get(cell) == 5);
+                }
+                let top = (-256..96).rev().find(|&y| deep.grid.get([x, y, z]) != 0);
+                assert_eq!(deep.grid.height_at(x, z), top, "{x} {z}");
+                assert_eq!(deep.grid.get([x, -253, z]), stone, "rock under zero");
+            }
+        }
+        assert!(trees > 20, "trees grew: {trees}");
+        // The bottom page loads alone, without the 1024-cell column above it.
+        deep.grid.load_page([1, -8, 1]);
+        assert_eq!(deep.grid.get([40, -256, 40]), stone);
+        assert_eq!(deep.grid.resident_pages(), 1);
+        assert_eq!(deep.grid.get([40, -257, 40]), 0, "nothing under the box");
+    }
+
+    #[test]
+    fn a_dug_cell_in_a_streamed_graph_world_survives_a_save() {
+        let mut world = world(true);
+        let top = world.grid.height_at(9, 9).unwrap();
+        world.grid.set([9, top, 9], 0);
+        world.grid = Grid::restore(world.grid.snapshot(), world.palette.len()).unwrap();
+        world.attach_generator();
+        assert_eq!(world.grid.get([9, top, 9]), 0);
+    }
+
+    #[test]
+    fn saves_and_hosts_from_another_graph_are_refused_by_name() {
+        let first = world(true);
+        let saved = first.checkpoint();
+        let sections = first.sync_identity();
+        let mut same = world(true);
+        assert!(decode_checkpoint(&same, saved.clone()).is_ok());
+        let mut other = world(true);
+        other
+            .load_graph(&GEN.replace("\"h\"}, 5]", "\"h\"}, 9]"), other.seed)
+            .unwrap();
+        assert_ne!(other.worldgen_id(), first.worldgen_id());
+        let why = decode_checkpoint(&other, saved).err().unwrap().to_string();
+        assert!(why.contains("another worldgen graph"), "{why}");
+        let host = json!({"identity": sections, "sections": []});
+        assert!(same.sync_apply(&host).is_ok());
+        let why = other.sync_apply(&host).unwrap_err();
+        assert!(why.contains("different worldgen graph"), "{why}");
+    }
+
+    #[test]
+    fn edits_below_zero_survive_a_save() {
+        let mut world = deep(-1024, 2048.0);
+        world.grid.set([5, -984, 6], 0);
+        world.grid.set([5, 476, 6], 1);
+        let restored = Grid::restore(world.grid.snapshot(), world.palette.len()).unwrap();
+        world.grid = restored;
+        world.attach_generator();
+        assert_eq!(world.grid.min(), [0, -1024, 0]);
+        assert_eq!(world.grid.get([5, -984, 6]), 0);
+        assert_eq!(world.grid.get([5, 476, 6]), 1);
+        assert_eq!(world.grid.height_at(5, 6), Some(476));
+        let stone = world.registry.id_of("stone").unwrap();
+        assert_eq!(world.grid.get([5, -983, 6]), stone);
+    }
+
+    #[test]
+    fn min_cell_says_what_is_wrong() {
+        let base = Settings {
+            preset: "graph".into(),
+            streamed: true,
+            min_cell: [0.0, -64.0, 0.0],
+            ..Settings::default()
+        };
+        assert!(World::new(&base).is_ok());
+        let bad = |settings: Settings| World::new(&settings).err().unwrap_or_default();
+        let at = |y: f64| Settings {
+            min_cell: [0.0, y, 0.0],
+            ..base.clone()
+        };
+        assert!(bad(at(-40.0)).contains("multiple"));
+        assert!(bad(at(-64.5)).contains("multiple"));
+        assert!(bad(at(-f64::from(1 << 25))).contains("within"));
+        let island = Settings {
+            preset: "island".into(),
+            ..base.clone()
+        };
+        assert!(bad(island).contains("graph and empty"));
+        for preset in ["empty", "graph"] {
+            let whole = Settings {
+                preset: preset.into(),
+                streamed: false,
+                ..base.clone()
+            };
+            assert!(World::new(&whole).is_ok(), "{preset}");
+        }
+        assert_eq!(base.identity()["min_cell"], json!([0.0, -64.0, 0.0]));
     }
 
     #[test]

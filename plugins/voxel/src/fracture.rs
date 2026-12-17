@@ -45,43 +45,35 @@ impl Fragment {
                 .unwrap_or(1000.0);
             mass += density as f32 * volume * world.voxel.powi(3);
         }
-        let n = grid.section_counts();
-        for z in 0..n[2] {
-            for y in 0..n[1] {
-                for x in 0..n[0] {
-                    let groups = match world.surface {
-                        Surface::Cubes => {
-                            mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
-                        }
-                        Surface::Smooth => {
-                            smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
-                        }
-                    };
-                    for (glow, group) in groups {
-                        let base = merged.positions.len() as u32 / 3;
-                        for p in group.positions.as_chunks::<3>().0 {
-                            merged.positions.extend([
-                                p[0] + (x * grid::SECTION) as f32 * world.voxel,
-                                p[1] + (y * grid::SECTION) as f32 * world.voxel,
-                                p[2] + (z * grid::SECTION) as f32 * world.voxel,
-                            ]);
-                        }
-                        if let Some(m) = glow
-                            && let Some(look) = world.palette.get(m)
-                        {
-                            for (a, color) in look.color.iter().enumerate() {
-                                emission[a] +=
-                                    color * look.emission * group.normals.len() as f32 / 3.0;
-                            }
-                            glowing += group.normals.len() / 3;
-                        }
-                        merged.normals.extend(group.normals);
-                        merged.colors.extend(group.colors);
-                        merged
-                            .indices
-                            .extend(group.indices.iter().map(|i| i + base));
-                    }
+        for [x, y, z] in grid.section_addresses() {
+            let groups = match world.surface {
+                Surface::Cubes => mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+                Surface::Smooth => {
+                    smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
                 }
+            };
+            for (glow, group) in groups {
+                let base = merged.positions.len() as u32 / 3;
+                for p in group.positions.as_chunks::<3>().0 {
+                    merged.positions.extend([
+                        p[0] + (x * grid::SECTION) as f32 * world.voxel,
+                        p[1] + (y * grid::SECTION) as f32 * world.voxel,
+                        p[2] + (z * grid::SECTION) as f32 * world.voxel,
+                    ]);
+                }
+                if let Some(m) = glow
+                    && let Some(look) = world.palette.get(m)
+                {
+                    for (a, color) in look.color.iter().enumerate() {
+                        emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
+                    }
+                    glowing += group.normals.len() / 3;
+                }
+                merged.normals.extend(group.normals);
+                merged.colors.extend(group.colors);
+                merged
+                    .indices
+                    .extend(group.indices.iter().map(|i| i + base));
             }
         }
         let count = merged.positions.len() / 3;
@@ -121,8 +113,9 @@ impl Fragment {
 }
 
 pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Error> {
-    let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(0));
-    let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(world.grid.size()[i] - 1));
+    let (min, max) = (world.grid.min(), world.grid.max());
+    let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
+    let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
     let volume: i64 = (0..3)
         .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
         .product();

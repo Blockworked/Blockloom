@@ -25,6 +25,7 @@ mod library;
 mod mcp_ui;
 #[cfg(target_os = "linux")]
 mod native;
+mod node_canvas;
 mod publish;
 #[cfg(target_os = "linux")]
 mod ring;

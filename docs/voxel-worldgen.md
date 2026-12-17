@@ -43,11 +43,221 @@ cells, since a cell depends only on its coordinates, the seed and the graph.
 ## World structure
 
 - `constants`: named numbers (`base_height` and `horizontal` read them).
+- `parameters`: numbers to tune without opening the graph, each
+  `{"value", "min", "max", "unit", "help"}` (all but `value` optional).
+  Anywhere a number goes, `{"parameter": "name"}` reads its value. A value
+  outside its own range, or a reference to a parameter that isn't listed,
+  stops the graph with a message naming it.
 - `exports`: named density trees; `{"type": "import", "name": ...}` copies one in.
 - `biome_map`: a density read at y 0 for each column.
 - `biomes`: each has `min`/`max` over the biome map, a `terrain`, `materials`
   and `props`. `default_biome` answers where no range does.
 - `transition`: cells over which neighbouring biomes' terrain densities blend.
+
+### Climate charts (version 2)
+
+Set `"version": 2` to pick biomes from two climate fields instead of one
+map. `climate` holds a `temperature` and a `moisture` density, both read at
+y 0 like `biome_map`. Each biome draws its preferred rectangle on that chart
+with `temperature` and `moisture` as `[low, high]`; leave one out to accept
+any value on that axis.
+
+```json
+{
+  "version": 2,
+  "climate": {
+    "temperature": {"type": "noise2d", "scale": 400, "seed": "temperature"},
+    "moisture": {"type": "noise2d", "scale": 300, "seed": "moisture"}
+  },
+  "biomes": [
+    {"name": "dunes", "temperature": [0.2, 1], "moisture": [-1, -0.3], ...},
+    {"name": "meadow", "temperature": [-0.4, 0.6], "moisture": [0, 1], ...},
+    {"name": "swamp", "temperature": [0.3, 1], "moisture": [0.6, 1], "priority": 1, ...}
+  ]
+}
+```
+
+A column goes to the nearest rectangle: on each axis the distance to the
+nearest edge (0 inside), squared and summed. An exact tie goes to the higher
+`priority` (a whole number, default 0), then to the name that sorts first,
+so reordering the list never changes the world. Every point has a winner, so
+there is no `default_biome`; a gap between rectangles is split between its
+neighbours, and a small rectangle alone in a large gap wins much of it.
+Names must differ. `transition` blends terrain across the chart's borders
+the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
+before; `climate`, `temperature`, `moisture` and `priority` need version 2,
+and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
+
+### Stacked surfaces (version 2)
+
+`domains` stacks up to 8 named surfaces at the same x and z: a valley
+floor, a floating island over it and a cavern under it, each with its own
+`climate`, `biomes` and `transition`. A graph with `domains` keeps those
+three inside its domains, not at the root; `caves`, `constants` and
+`exports` stay shared.
+
+```json
+{
+  "version": 2,
+  "domains": [
+    {"name": "ground", "priority": 0,
+     "climate": {"temperature": {"type": "noise2d", "scale": 400, "seed": "t"}, "moisture": 0},
+     "biomes": [{"name": "meadow", ...}, {"name": "dunes", ...}]},
+    {"name": "island", "priority": 2,
+     "climate": {"temperature": -1, "moisture": 0},
+     "biomes": [{"name": "frost", ...}]}
+  ]
+}
+```
+
+Each domain picks its own biome from its own climate and fills its own
+terrain. Where two domains are solid in the same cell, the higher
+`priority` owns it, so priorities must differ. Materials count depth and
+space within the owning domain's run: the top of each domain is its own
+surface, and `min_space` counts only open cells, not another domain's rock.
+Open cells take the lowest-priority domain's `empty` material. Biome names
+are unique across the whole graph. A prop belongs to the biome of the
+domain whose floor it stands on, so an island grows its own props over a
+valley of different ones. Cubic pages grow props on every floor; a full
+column, the reference path, grows them on its top floor only. The board
+draws each domain as a card holding its climate and biomes.
+
+### Overlays (version 2)
+
+`overlays` lists up to 8 bands of cells that take another biome's
+materials and props without changing the terrain: snow on high land, lush
+walls in caves under deep ground. The first overlay that holds at a cell
+wins; otherwise the cell keeps its biome. Each overlay has a `name` (unique
+among all biomes), `materials`, optional `props`, and any of:
+
+- `altitude`: `[low, high]` on the cell's y.
+- `height`: `[low, high]` on the column's `surface`.
+- `depth`: `[low, high]` on `surface - y`, how far the cell is under the
+  land.
+- `where`: a density that must be positive at the cell.
+
+Either end of a band may be `null` for open. `height` and `depth` need a
+`surface` density beside the overlays: a 2D height read once per column at
+y 0, which must not read y, so whole columns and pages measure from the same
+land. Materials still count depth and space through the domain's own runs.
+A prop belongs to the overlay that holds at the floor it stands on, so an
+overlay with no props keeps trees off a summit. In a graph with `domains`,
+each domain has its own `surface` and `overlays`.
+
+```json
+"surface": {"type": "import", "name": "height"},
+"overlays": [
+  {"name": "summit", "altitude": [72, null], "height": [62, null],
+   "materials": {"type": "solidity", "solid": "snow"}},
+  {"name": "lush", "altitude": [20, 40], "depth": [32, null],
+   "materials": {"type": "solidity", "solid": "moss"}}
+]
+```
+
+A band on altitude alone would also put snow on a tall pillar rising from
+low ground; `height` is what limits the summit to high land.
+
+### Cave routes (version 2)
+
+`caves` lists up to 64 routes, each a tunnel through `points` (2 to 64
+`[x, y, z]` cells) that is sure to connect them, from a sink at the surface
+to a spring or a deep outlet.
+
+```json
+"caves": [
+  {"points": [[63, 48, -1], [63, -70, -1], [127, -70, 65]],
+   "radius": 3, "wander": 0.5, "seed": "upper", "water": {"level": -72}}
+]
+```
+
+- `radius`: 2 to 16 cells (default 3).
+- `wander`: 0 to 1 (default 0.5). Each stretch is cut where it crosses a
+  64-cell region and bends once inside each region, by up to this share of
+  its half length. The cuts sit on region faces, so neighbours always meet
+  and any page carves its part without generating the rock in between.
+- `water`: `level` and an optional `block` (default `water`). Cells of the
+  route at or below the level are that block, the rest air. This is static
+  fill for the generator; flowing water is still the fluid ticks' job.
+
+Caves only hollow out terrain that would be solid, so a route through open
+sky adds nothing. Where two routes overlap, water wins. Full columns and
+cubic pages carve the same cells. Routes are authored, so a world has the
+tunnels you list; `cave_networks` generates them.
+
+### Cave networks (version 2)
+
+`cave_networks` lists up to 8 networks that fill whole 64-cell layers
+between `bottom` and `top` (1 to 16 layers) with a chamber in every cube,
+joined by tunnels to the cubes next to it.
+
+```json
+"cave_networks": [
+  {"top": -1, "bottom": -320, "seed": "deep", "radius": [2, 4], "chambers": [0, 6],
+   "links": 0.3, "wander": 0.5, "entrances": 0.2, "entrance_top": 96,
+   "water": {"level": -200}}
+]
+```
+
+- `radius`: tunnel radius, 2 to 8 (default `[2, 4]`).
+- `chambers`: chamber radius, 0 to 12 (default `[0, 6]`); under 2 leaves
+  just the tunnels meeting.
+- `links`: 0 to 1 (default 0.3), the chance of each extra tunnel. Every
+  chamber reaches every other with `links` at 0; extra tunnels close loops.
+- `wander`: 0 to 1 (default 0.5), how far a tunnel bends from straight.
+- `entrances`: 0 to 1 (default 0), the chance a top-layer chamber has a
+  shaft up to `entrance_top`, which opens wherever it meets the surface.
+- `water`: static fill as for routes.
+
+Rows of tunnels run unbroken along x every fourth cube in z, every other
+cube is joined toward a row, and every fourth cube in x those joins cross
+to the next row; where a row meets a crossing, tunnels join the layers
+above and below. Whether two cubes are joined, and where the tunnel bends,
+comes from the lower cube alone, and a tunnel never leaves the two cubes it
+joins, so a page carves its part from the cubes in its own column and needs
+nothing in between. The pieces of up to 1024 columns of cubes are kept
+between pages. Aquifers that fill by topology from a spill level, and
+outlets tied to the surface's watershed, are not generated yet.
+
+### Rivers (version 2)
+
+`rivers` lists up to 4 river networks. Each reads `height`, the land's
+height in cells (a density that does not read y, usually the same one the
+terrain compares y with), and runs streams down it to `sea`.
+
+```json
+"rivers": [
+  {"height": {"type": "sum", "inputs": [30, {"type": "multiply", "inputs": [{"type": "x"}, 0.08]}]},
+   "sea": 0, "spacing": 64, "seed": "rivers", "width": [2, 8], "flow": 32,
+   "depth": 3, "water": {"depth": 2}, "bed": "sand", "bank": 1, "cut": 24, "wander": 0.5}
+]
+```
+
+- `spacing`: 16 to 512 (default 64). A node sits somewhere in each square
+  cell this many cells across, and a stream starts halfway below every node.
+- `width`: narrowest and widest, 1 to 32 cells (default `[2, 8]`). A
+  stretch widens with the nodes that drain through it, counted up to 6
+  steps upstream, and is widest from `flow` of them (2 to 160, default 32).
+- `depth`: 1 to 32 (default 3), how far the bed sits under the height.
+- `water`: an optional `depth` (0 to the river's depth) and `block`
+  (default `water`) filling the channel above the bed.
+- `bed`: an optional block for the two cells under the channel.
+- `bank`: 0 to 4 (default 1), how many cells the channel widens for each
+  cell above the bed, and `cut`: 1 to 64 (default 24), how high above the
+  bed it carves. A ridge taller than that between two nodes leaves a
+  tunnel.
+- `wander`: 0 to 1 (default 0.5), how far each stretch bends.
+
+Each node drains to whichever of the eight around it it falls to most
+steeply, so a stream only runs downhill, never crosses a divide, and ends
+at the sea or in a hollow with no lower neighbour (no lake fills it yet).
+Streams join where their nodes drain to the same one, and the beds agree
+there. Everything a stretch needs comes from nodes a few cells around it,
+so any page draws its part alone and full columns carve the same cells.
+
+Like caves, rivers only change cells the terrain made solid: the channel
+becomes air or water, so where the land dips below the water line between
+two nodes the stream runs dry rather than float. Water there is static fill
+for the generator; flowing water is still the fluid ticks' job.
 
 ## Density nodes
 
@@ -108,12 +318,225 @@ positive, and belongs to the biome at its anchor. Props fill air only.
 A prop reaches at most 16 cells from its anchor, and a graph holds at most
 4096 nodes after imports are expanded.
 
+## Cubic pages
+
+`Graph::page` (`graphgen/cubic.rs`) generates one signed 32-cell cube
+without the columns above or below it: page -1 covers cells -32 to -1, so
+a world has no floor at y 0 and a cave 4000 cells down costs the same as
+the surface. The biome plan is read once per column and density only
+through the cube plus the reach its `depth` providers need: a floor stack
+of thickness T with `min_space` A reads T + A - 1 cells above, a ceiling
+stack of thickness T reads T below. A page reading more than 1024 cells
+past itself is refused. Away from a v1 world's floor and ceiling a page's
+terrain matches `column` cell for cell.
+
+Props in a page stand on every floor (a solid cell under air), not only on
+a column's highest one, so an island, the valley under it and a cave each
+grow their own; use `on` and `where` to pick floors. A page finds every
+anchor whose prop can reach it, so a tree across a page corner comes out
+whole whichever page loads first. In a cubic world a prop reaches at most
+64 cells above or below its anchor. Worlds and previews use pages; the
+canvas doesn't yet.
+
+## Worlds below zero
+
+Graph worlds fill their grid from cubic pages, streamed or whole: grid
+section `[x, y, z]` is page `[x, y, z]`, so a whole world, a streamed one
+and a preview agree cell for cell. A world's cells run from `min_cell`, a
+multiple of 32 on each axis within 16777216 of 0, for `size` cells, so
+
+```json
+{"preset": "graph", "worldgen_file": "assets/karst.blockgen", "streamed": true,
+ "size": [65536, 6144, 65536], "min_cell": [-32768, -4096, -32768]}
+```
+
+runs from 4096 cells under height 0 to 2048 above it and is centred on
+x and z 0. Cell coordinates are the graph's own, below zero too, and a
+page loads alone, so a cave far down costs what the surface does. The
+ground height `ground_height` reads looks at most 2048 cells under the
+world's top, so keep the top that close to the ground. Lighting doesn't
+use it: see sky light below.
+
+Only graph and empty worlds move `min_cell`; the other presets start at
+cell 0. A world's identity includes `min_cell`, so a save made for other
+bounds won't load into it. A graph world checks its graph can make pages,
+so a prop taller than 64 cells or a depth stack reading past 1024 cells is
+refused when the world loads.
+
+Saves are checkpoint version 3: each holds its world's `min_cell`, and
+saves from before signed cells don't load. A `.blockworld` header carries
+`min` too.
+
+## Sky light
+
+A light field over part of a graph world needs to know whether anything
+opaque stands above it, up to the world's top, without generating the
+pages between. `graphgen/bounds.rs` works out a range for every density
+node over a box of cells: noise stays within its octaves' amplitude, `y`
+runs to infinity, a `less` or `greater` whose inputs can't cross is 0 or 1,
+a warp widens x and z by its strength, and ends that rounding could move
+are pushed one step outward. The ranges are loose but never miss a value
+a node can take.
+
+Cells are proven air when no domain's biome can be solid in a box around
+them, widened sideways by the farthest prop and down by the tallest one,
+and when no material of the lowest domain or its overlays can fill air
+there (a sea under its level fills air, so it is not open). Above the
+field the light reads cells only where the proof fails, a page at a time,
+and asks the proof again after each page of air. Edits count where they
+stand. A column whose cells stay unproven for 2048 cells is taken as
+shaded, never as open sky nobody has seen.
+
+So a field 300 cells under a floating island is dark without the pages
+between them being made, and a field under open sky is lit without any
+page above it. A graph whose terrain is bounded in y, such as
+`base_height` plus noise, proves open sky from its highest possible land
+plus its tallest prop. Other presets still scan down from their own
+height bound.
+
+## Structures (version 2)
+
+Towers, ruins and dungeons are too big for a prop, so a version 2 graph
+lists up to 8 of them under `structures`. Each is a list of pieces, boxes
+and chests, up to 256 cells a side, placed either at fixed `points` or once
+per square region `spacing` cells across (32 to 4096):
+
+```json
+"structures": [
+  {"name": "tower", "seed": "towers", "spacing": 256, "chance": 0.5,
+   "floor": [-40, 120], "rotate": true, "priority": 1,
+   "pieces": [
+     {"type": "box", "from": [-2, 0, -2], "to": [2, 20, 2], "material": "basalt", "hollow": true},
+     {"type": "box", "from": [0, 1, -2], "to": [0, 2, -2], "material": "air"},
+     {"type": "chest", "at": [0, 1, 0], "material": "wood"}]}
+]
+```
+
+`y` puts a structure's anchor anywhere in a range; `floor` puts it one
+above the highest floor (a solid cell under air) in that range of the
+anchor's column, searching at most 512 cells, and places nothing where
+there is none. `rotate` turns each plan a random number of quarter turns.
+Pieces write in order, so a later box (here the door of air) cuts an
+earlier one. With `replace` false a structure only fills air, so a ruin
+can sit in a hillside without carving it out.
+
+Every plan comes from the world seed and its own region alone, so a page
+finds each plan whose box meets it and stamps its part without making any
+page around it: a dungeon across 18 pages comes out whole whichever page
+loads first. Where two plans overlap, each cell goes to the higher
+`priority`, then the structure listed first, then the anchor with the
+lower x, y and z in that order, never to whichever page or worker came
+first. Props don't grow into a structure's cells.
+
+Each chest is reported on its page with its owner: the plan and the
+chest's place in that plan's list. Two pages that both see a chest name the
+same owner, so inventories and loot can key off it later. The sky light
+proof counts a structure as possibly anywhere in its range (a `floor`
+range counts whole), so open sky stops at the highest cell a structure
+could reach. Structures come out in cubic pages only, so the v1 `column`
+path and old-style previews don't show them.
+
+## Preview and identity
+
+Every compiled graph has a generator id: a stable hash of the evaluator
+version, the graph's JSON with key order and whitespace ignored, the seed
+and the block each name resolved to. Moving a node's text around changes
+nothing; changing a number, the seed or the block palette changes the id,
+and undo returns the old one.
+Parameters are read in before the id is taken, so turning a number into a
+parameter with the same value keeps the id, and a parameter's unit, range
+and help never change it.
+
+A live view takes a fresh request token for every edit, undo or teleport,
+and installs a reply only if its token and generator id are the newest, so
+a slow reply to an older graph never replaces a newer picture, even when
+undo brings the same graph back.
+
+`sample_box` and `sample_map` build preview boxes, vertical slices and
+overhead maps from the same cubic pages, so they agree with generation
+cell for cell.
+
+The `preview_worldgen` command (module op `worldgen.preview`) is how the
+editor asks for a picture. It takes an unsaved draft as `text`, or a
+`.blockgen` file, or else the world's own `worldgen_file`, and answers with
+the draft's generator id, the caller's `token`, and either a `map` (the
+height and top block of every column in `x0..x1` by `z0..z1`) or a `slice`
+(the cells of `x0..x1` by `y0..y1` at `z`, rows top down), plus a color and
+name for every block it shows. It samples a fresh grid with the world's
+own bounds, so it works below zero, and never touches the live world or its
+saves. An answer holds at most 65,536 columns or cells. The test
+`plugins/voxel/tests/edit_terrain.rs` checks that a draft with taller
+meadow hills previews exactly what Play then builds, that the dunes stay
+put, that undo and a layout-only reformat give back the old generator id,
+and that a world reaching below zero previews, digs and saves its cells.
+
+Each answer also carries a `picture` that the editor's World generation
+panel draws under its Preview button: the map lit from the west, so a
+column above its western neighbour shows brighter, and the slice in block
+colors with empty cells dark. In the editor no game is running, so the
+preview builds its bounds, seed and blocks from the project's world
+resource, which `plugin_call` passes as `$project`.
+The Preview seed box takes another whole number to preview with. It
+changes only that preview, never the world or its saves; left empty, the
+preview uses the world's seed.
+
+Saves and LAN guests are pinned to the graph by its generator id. A
+checkpoint records the id as `worldgen`, and a world whose graph has another
+id (the `.blockgen` text, its seed or the blocks it names changed) refuses
+it rather than laying old edits over different land. A LAN host sends the id
+in its identity, and a guest with another graph refuses the host's
+sections. Worlds without a graph record no id.
+
+## Cards and one-value edits
+
+The node editor reads a draft through `outline_worldgen` (op
+`worldgen.outline`). Every object in the file is a card named by its JSON
+pointer, such as `/biomes/0/terrain`, with its `type`, a `family` (density,
+material, prop, positions, or a part like biome, rule or layer), its
+`fields` (each value's name, pointer and value) and its `inputs` (the cards
+wired into it, by port). A bare number where a density goes, like the `6`
+in `"inputs": [{"type": "import", "name": "hills"}, 6]`, is a constant card
+marked `literal`. Each export is a card labeled with its name, and every
+import of it is wired from that card, or names the export it misses. The
+root card is `""`. Cards come children first. A draft that can't generate
+still outlines: the answer's `problem` says why and `generator` is null;
+otherwise `generator` is the id a preview and Play would use.
+
+`set_worldgen_value` (op `worldgen.set`) takes a pointer to one number, word
+or switch and a new value (`64`, `true` or `"64"` as JSON; a bare word is a
+word) and answers the new text with its outline. Only that value's bytes
+change, so spacing, key order, unknown fields and a seed spelled `1.0` stay
+as written, and setting the value already there returns the file byte for
+byte. It refuses a pointer to a card or to nothing, and a file that names a
+key twice.
+
+In the editor, the World generation panel's Graph button draws the outline
+as a node board: each card one column left of what it feeds, exports left
+of their imports, a missing export named on the import's row, and what
+stops the draft from generating above the board.
+
+Selecting a card lists its values in boxes, one per number, word or switch
+(a list opens into one box per item). Set values sends each changed box
+through `set_worldgen_value` in turn, so the board redraws from the edited
+text and keeps it as an unsaved draft. Undo steps back through the drafts,
+Discard draft returns to the saved file, and Save draft writes the draft
+over the `.blockgen` file. Preview uses the unsaved draft while there is
+one, so the map and slice show the edit before it is saved.
+
+The board lists the graph's parameters above the selected card, as boxes
+named with their units, and Set parameters sets the ones that changed. Next
+to each number on the selected card, Expose (`expose_worldgen_value`) turns
+it into a parameter named after the card and field, such as `hills_scale`,
+with that number as its value: the number becomes a reference, the entry
+goes after the last parameter written, and the cells stay the same.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain
 density plus material provider plus props, `Exported`/`Imported` densities,
 `BaseHeight` with named constants, `SpaceAndDepth` layering, `Queue` and
 `Solidity` providers, and props placed by position providers on a floor
-pattern. Not here yet: the node editor, environments and tints, framework
+pattern. Named surface domains stack terrain at one x and z the way study 063
+describes. Not here yet: environments and tints, framework
 positions, scanners and patterns beyond the floor, prefab props, caves made
 from carving densities, and cell noise in 3D.
