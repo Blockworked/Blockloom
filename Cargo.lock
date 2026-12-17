@@ -2852,6 +2852,7 @@ name = "blockloom-app"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blockloom-collab",
  "blockloom-core",
  "blockloom-plugin-api",
  "blockloom-plugin-host",

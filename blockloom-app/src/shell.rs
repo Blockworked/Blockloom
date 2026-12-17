@@ -3124,6 +3124,42 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "share-edit",
+        cmd: "share_edit",
+        aliases: &["share_edit"],
+        summary: "Share the open project for editing on the LAN; answers the invite to send.",
+        args: &[ArgSpec {
+            name: "bind",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "join-edit",
+        cmd: "join_edit",
+        aliases: &["join_edit"],
+        summary: "Join a shared project from its invite; the open project becomes the shared one.",
+        args: &[ArgSpec {
+            name: "invite",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "stop-edit",
+        cmd: "stop_edit",
+        aliases: &["stop_edit"],
+        summary: "Stop sharing or leave a shared project, keeping the project as it is.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "coedit-status",
+        cmd: "coedit_status",
+        aliases: &["coedit_status"],
+        summary: "Who is editing together: role, invite and people connected.",
+        args: &[],
+    },
+    CommandSpec {
         name: "kick-guest",
         cmd: "kick_guest",
         aliases: &["kick_guest"],

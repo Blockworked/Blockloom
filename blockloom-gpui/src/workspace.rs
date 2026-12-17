@@ -381,6 +381,42 @@ impl Editor {
         cx.notify();
     }
 
+    /// Share for editing and Join, or who is editing together and Stop.
+    fn coedit_tools(&self, row: Div, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let coedit = &self.state["coedit"];
+        let button = |label: &'static str, glyph: &str, id: &'static str| {
+            tool(kit, label, glyph, false, true)
+                .on_click(cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)))
+        };
+        match coedit["role"].as_str() {
+            None => row
+                .child(button("Share for editing", "radio", "editor.shareEdit"))
+                .child(button("Join", "link", "editor.joinEdit")),
+            Some("host") => {
+                let label = match coedit["peers"].as_u64().unwrap_or(0) {
+                    0 => "Shared: invite",
+                    1 => "1 editing with you",
+                    _ => "Editing together",
+                };
+                row.child(tool(kit, label, "radio", true, true).on_click(cx.listener(
+                    |this, _, window, cx| this.run_action("editor.shareEdit", window, cx),
+                )))
+                .child(button("Stop sharing", "unplug", "stop_edit"))
+            }
+            Some(_) => {
+                let label = if coedit["joined"] == true {
+                    "Editing together"
+                } else {
+                    "Joining…"
+                };
+                row.child(tool(kit, label, "link", true, true))
+                    .child(button("Leave", "unplug", "stop_edit"))
+            }
+        }
+        .child(divider(kit))
+    }
+
     fn header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
         let name = self.state["project"]["name"]
@@ -464,6 +500,7 @@ impl Editor {
                 )
             })
             .child(divider(kit));
+        row = self.coedit_tools(row, cx);
         if self.game.is_some() {
             row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
                 cx.listener(|this, _, window, cx| {
