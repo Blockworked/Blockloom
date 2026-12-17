@@ -521,10 +521,6 @@ fn round(v: f32) -> f64 {
     (f64::from(v) * 1e5).round() / 1e5
 }
 
-fn floats(values: &[f32]) -> Vec<f64> {
-    values.iter().map(|&v| round(v)).collect()
-}
-
 fn chunk_name(chunk: [i32; 3], glow: Option<crate::grid::Block>, texture: Option<&str>) -> String {
     let [x, y, z] = chunk;
     let mut name = match glow {
@@ -1994,14 +1990,16 @@ impl World {
     }
 }
 
-/// A mesh as JSON with its numbers short enough to keep a call's answer small.
+/// A mesh as JSON with its vertex lists packed as base64 bytes: a byte copy
+/// each way instead of a decimal written and parsed per number.
 fn serde_value(mesh: &MeshData) -> Value {
+    use blockloom_plugin_api::packed::{f32s_to_string, u32s_to_string};
     json!({
         "name": mesh.name,
-        "positions": floats(&mesh.positions),
-        "normals": floats(&mesh.normals),
-        "colors": floats(&mesh.colors),
-        "indices": mesh.indices,
+        "positions": f32s_to_string(&mesh.positions),
+        "normals": f32s_to_string(&mesh.normals),
+        "colors": f32s_to_string(&mesh.colors),
+        "indices": u32s_to_string(&mesh.indices),
         "origin": mesh.origin.map(round),
         "emission": mesh.emission.map(|e| e.map(round)),
         "roughness": mesh.roughness,
@@ -2009,13 +2007,19 @@ fn serde_value(mesh: &MeshData) -> Value {
         "collider": mesh.collider,
         "collider_kind": mesh.collider_kind,
         "blend": mesh.blend,
-        "uvs": mesh.uvs,
+        "uvs": f32s_to_string(&mesh.uvs),
         "texture": mesh.texture,
         "texture_layers": mesh.texture_layers,
-        "layers": mesh.layers,
+        "layers": u32s_to_string(&mesh.layers),
         "gpu": mesh.gpu,
         "body": mesh.body,
     })
+}
+
+/// A mesh effect read back the way a host reads it.
+#[cfg(test)]
+pub(crate) fn unpack(effect: &Value) -> MeshData {
+    serde_json::from_value(effect.clone()).unwrap()
 }
 
 #[derive(Default)]
@@ -3422,12 +3426,11 @@ mod lighting_tests {
             if effect["effect"] != "mesh" {
                 continue;
             }
-            let positions = effect["positions"].as_array().unwrap();
-            let colors = effect["colors"].as_array().unwrap();
-            for v in 0..positions.len() / 3 {
-                let normal_up = effect["normals"][v * 3 + 1].as_f64() == Some(1.0);
-                if positions[v * 3 + 1].as_f64() == Some(1.0) && normal_up {
-                    let red = colors[v * 4].as_f64().unwrap();
+            let mesh = unpack(&effect);
+            for v in 0..mesh.positions.len() / 3 {
+                let normal_up = mesh.normals[v * 3 + 1] == 1.0;
+                if mesh.positions[v * 3 + 1] == 1.0 && normal_up {
+                    let red = f64::from(mesh.colors[v * 4]);
                     lo = lo.min(red);
                     hi = hi.max(red);
                 }
@@ -3523,12 +3526,12 @@ mod lighting_tests {
         }
         let mut red = 0;
         for mesh in meshes.values() {
-            let colors = mesh["colors"].as_array().unwrap();
-            for v in 0..mesh["positions"].as_array().unwrap().len() / 3 {
-                let up = mesh["normals"][v * 3 + 1].as_f64() == Some(1.0);
-                let r = colors[v * 4].as_f64().unwrap();
-                let g = colors[v * 4 + 1].as_f64().unwrap();
-                if up && mesh["positions"][v * 3 + 1].as_f64() == Some(1.0) && r > g * 2.0 {
+            let mesh = unpack(mesh);
+            for v in 0..mesh.positions.len() / 3 {
+                let up = mesh.normals[v * 3 + 1] == 1.0;
+                let r = mesh.colors[v * 4];
+                let g = mesh.colors[v * 4 + 1];
+                if up && mesh.positions[v * 3 + 1] == 1.0 && r > g * 2.0 {
                     red += 1;
                 }
             }

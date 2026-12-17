@@ -51,13 +51,18 @@ pub struct MeshData {
     /// Names the mesh within its plugin; a later mesh with the same name
     /// replaces this one.
     pub name: String,
-    /// x, y, z per vertex, in the mesh's own frame.
+    /// x, y, z per vertex, in the mesh's own frame. This and the other
+    /// vertex lists read as JSON numbers or as packed base64 (`packed`).
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub positions: Vec<f32>,
     /// x, y, z per vertex, unit length.
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub normals: Vec<f32>,
     /// Linear r, g, b, a per vertex, multiplied into the surface color.
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub colors: Vec<f32>,
     /// Three per triangle, counter-clockwise from the front.
+    #[serde(deserialize_with = "crate::packed::u32s")]
     pub indices: Vec<u32>,
     /// Where the mesh's origin stands in the world.
     #[serde(default)]
@@ -83,7 +88,11 @@ pub struct MeshData {
     #[serde(default, skip_serializing_if = "MeshBlend::is_opaque")]
     pub blend: MeshBlend,
     /// x, y per vertex, into `texture` when one is set. Empty when untextured.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::packed::f32s",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub uvs: Vec<f32>,
     /// Project asset path of the texture the uvs read (for example
     /// `assets/textures/grass_top.png`). The world loads it as the
@@ -95,7 +104,11 @@ pub struct MeshData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texture_layers: Vec<String>,
     /// The `texture_layers` index per vertex. Empty without an array.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::packed::u32s",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub layers: Vec<u32>,
     /// Compute triangle output or persistent compact quads for direct rendering.
     /// CPU arrays remain the collision mesh and the rendering fallback.

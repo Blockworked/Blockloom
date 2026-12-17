@@ -33,13 +33,18 @@ fn solid_sections(payload: Value) -> Vec<Value> {
         .collect()
 }
 
+fn unpack(mesh: &Value) -> blockloom_plugin_api::mesh::MeshData {
+    serde_json::from_value(mesh.clone()).unwrap()
+}
+
 fn floats(mesh: &Value, key: &str) -> Vec<f64> {
-    mesh[key]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_f64().unwrap())
-        .collect()
+    let data = unpack(mesh);
+    let list = match key {
+        "positions" => data.positions,
+        "normals" => data.normals,
+        _ => data.colors,
+    };
+    list.into_iter().map(f64::from).collect()
 }
 
 #[test]
@@ -52,8 +57,8 @@ fn solid_sections_collide_as_terrain_with_faces_turned_outward() {
             let p = floats(mesh, "positions");
             let n = floats(mesh, "normals");
             let at = |i: usize| [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
-            for t in mesh["indices"].as_array().unwrap().chunks(3) {
-                let [a, b, c] = [0, 1, 2].map(|k| t[k].as_u64().unwrap() as usize);
+            for t in unpack(mesh).indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| t[k] as usize);
                 let (pa, pb, pc) = (at(a), at(b), at(c));
                 let e1 = [0, 1, 2].map(|k| pb[k] - pa[k]);
                 let e2 = [0, 1, 2].map(|k| pc[k] - pa[k]);

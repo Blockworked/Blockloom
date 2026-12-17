@@ -70,7 +70,29 @@ Mini-survival sample nightfall: 14 ms a frame before, 4 ms now.
 GPU-meshed sections still redraw whole sections, because their GPU
 buffers are kept per section.
 
+## Packed mesh answers
+
+VOXEL now writes a mesh's vertex lists (positions, normals, colors,
+indices, uvs, layers) as base64 of their little-endian bytes instead of
+JSON numbers. `MeshData` reads either form (`blockloom_plugin_api::packed`),
+so other plugins may keep sending arrays. Answers stay about the same size
+(base64 of an f32 against a five-place decimal), but writing and parsing
+them is a byte copy. Same bench, median ms:
+
+| mode | cell | before | packed |
+|---|---|---|---|
+| cubes | mid-tile | 1.7 | 1.3 |
+| cubes | section edge | 8.0 | 5.1 |
+| cubes | six edits, one frame | 11.2 | 7.7 |
+| cubes, lit | mid-tile | 5.3 | 3.9 |
+| cubes, lit | section edge | 25.2 | 15.6 |
+| smooth | mid-tile | 3.7 | 1.6 |
+| smooth | section edge | 26.2 | 9.6 |
+| cubes, GPU meshing | section edge, place | 46.3 | 24.4 |
+
+Positions are no longer rounded to five places on the way out, so meshes
+arrive exactly as meshed.
+
 ## Next
 
-1. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
-2. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
+1. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.

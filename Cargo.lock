@@ -3017,6 +3017,7 @@ dependencies = [
 name = "blockloom-plugin-api"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "semver",
  "serde",
  "serde_json",
