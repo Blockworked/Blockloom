@@ -1143,6 +1143,7 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
                 arg::<Option<String>>(&args, "path")?,
+                arg(&args, "language").ok().flatten(),
             )?),
             "remove_script" => to_json(commands::remove_script(
                 state,

@@ -25,6 +25,18 @@ def copy_tree(source, destination, symlinks=False):
                     ignore=shutil.ignore_patterns("*.a", "*.lib", "*.o", "*.obj", "*.pdb", "*.prl", "*.debug"))
 
 
+def stage_script_guest(source, destination):
+    """Copy the script guest kit the editor builds non-Rust scripts with.
+
+    `lang::guest_kit` looks for `script-guest/` beside the editor. Only the
+    build scripts, bindings, WIT and templates go; the toolchains stay the
+    user's own.
+    """
+    shutil.copytree(source, destination, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("target", ".gradle", "build", "node_modules",
+                                                  "__pycache__", "*.wasm.tmp"))
+
+
 def elf_type(path):
     """Return the ELF e_type of a file, or None if it has no ELF header."""
     with open(path, "rb") as stream:
@@ -298,6 +310,7 @@ def main():
         rust = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
         channel = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
         bundle_rust(rust, directory / "tools/rust", channel)
+        stage_script_guest(Path("blockloom-script-guest"), directory / "script-guest")
         build_engine_kit(directory)
         manifest = {"kind": "release", "version": version, "target": target,
                     "tools": {"rust": {"channel": channel}, "android-rust-targets": list(hub.ANDROID_TARGETS)},

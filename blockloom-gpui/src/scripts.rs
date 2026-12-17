@@ -5,7 +5,7 @@ mod search;
 mod tests;
 mod view;
 use crate::{Editor, dialogs::Content, frame};
-use blockloom_core::script::{complete::Completion, ide::ScriptDiagnostic};
+use blockloom_core::script::{complete::Completion, ide::ScriptDiagnostic, lang::Language};
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
     popups::StitchDialog,
@@ -41,7 +41,7 @@ enum Tool {
 enum Intent {
     Close,
     Select(usize),
-    New,
+    New(Language),
     Detach,
     Reload,
 }
@@ -102,6 +102,10 @@ pub(crate) struct Scripts {
     help: String,
     tool_token: u64,
     toolchain: String,
+    /// A guest script's toolchain line; Rust keeps `toolchain`.
+    guest_toolchain: Option<String>,
+    /// The "New script" language row is showing.
+    picking: bool,
 }
 
 impl EventEmitter<Action> for Scripts {}
@@ -112,7 +116,7 @@ impl Editor {
             return;
         }
         let Some(target) = Target::selected(&self.state) else {
-            self.error = Some("Select an actor before opening Rust scripts.".into());
+            self.error = Some("Select an actor before opening scripts.".into());
             cx.notify();
             return;
         };
@@ -121,7 +125,7 @@ impl Editor {
         let height = (f64::from(window.viewport_size().height) - 2. * frame::inset(window) - 128.)
             .clamp(240., 620.);
         let title = format!(
-            "Rust scripts · {}",
+            "Scripts · {}",
             target.name.chars().take(32).collect::<String>()
         );
         let body = cx.new(|cx| Scripts::new(target, self.kit.clone(), width - 44., window, cx));
@@ -178,7 +182,7 @@ impl Scripts {
                 window,
                 cx,
             );
-            field.set_accessible_name(Some("Rust source".into()), cx);
+            field.set_accessible_name(Some("Script source".into()), cx);
             field
         });
         cx.subscribe_in(
@@ -209,18 +213,13 @@ impl Scripts {
             },
         )
         .detach();
-        let index = target
-            .paths
-            .iter()
-            .position(|s| s.ends_with(".rs"))
-            .unwrap_or(0);
         Self {
             target,
+            index: 0,
             search: search::Search::new(&kit, window, cx),
             kit,
             width,
             source,
-            index,
             saved: None,
             dirty: false,
             pending: None,
@@ -239,7 +238,14 @@ impl Scripts {
             help: String::new(),
             tool_token: token(),
             toolchain: String::new(),
+            guest_toolchain: None,
+            picking: false,
         }
+    }
+
+    /// The open script's language; Rust when it names none.
+    fn language(&self) -> Language {
+        Language::of(self.path()).unwrap_or(Language::Rust)
     }
 
     fn path(&self) -> &str {
@@ -278,6 +284,12 @@ impl Scripts {
         self.saved = None;
         self.diagnostics.clear();
         self.clear_suggestions();
+        self.picking = false;
+        let language = self.language();
+        self.guest_toolchain = (!language.is_rust()).then(|| match language.available() {
+            Ok(()) => format!("{} toolchain found", language.name()),
+            Err(missing) => missing,
+        });
         if !self.path().is_empty() {
             self.request("read_script", self.args(), Pending::Load, cx);
         }
@@ -313,13 +325,15 @@ impl Scripts {
                 self.index = i;
                 self.open(cx);
             }
-            Intent::New => {
+            Intent::New(language) => {
+                self.picking = false;
                 let name = if self.target.paths.is_empty() {
                     "create_script"
                 } else {
                     "add_script"
                 };
-                self.request(name, json!({"actorId":self.target.id}), Pending::Create, cx);
+                let args = json!({"actorId":self.target.id,"language":language.extension()});
+                self.request(name, args, Pending::Create, cx);
             }
             Intent::Reload => self.open(cx),
             Intent::Detach => self.request("remove_script", self.args(), Pending::Remove, cx),
@@ -428,7 +442,7 @@ impl Scripts {
             value
                 .as_str()
                 .map(String::from)
-                .ok_or("Unexpected script response. Reopen Rust scripts.")
+                .ok_or("Unexpected script response. Reopen scripts.")
         };
         match task {
             Pending::Create => {
@@ -459,7 +473,7 @@ impl Scripts {
             }
             Pending::Tool(Tool::Check) => {
                 self.note = match value["stage"].as_str() {
-                    Some("built") => "Compiled".into(),
+                    Some("built") => "Built".into(),
                     _ => value["error"]
                         .as_str()
                         .unwrap_or("Check finished. See the run log for details.")

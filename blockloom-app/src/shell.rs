@@ -2872,11 +2872,16 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "add-script",
         cmd: "add_script",
         aliases: &["add_script"],
-        summary: "Attach another script to an actor; scripts run in component order.",
+        summary: "Attach another script to an actor; scripts run in component order. A new file is in `language` (Rust by default).",
         args: &[
             A,
             ArgSpec {
                 name: "path",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "language",
                 ty: "string",
                 required: false,
             },
