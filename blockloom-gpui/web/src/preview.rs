@@ -208,6 +208,8 @@ pub struct Preview {
     wall: f64,
     remainder: f64,
     speed: f64,
+    /// Drawn frames left to hold the world still after `hitstop`.
+    hitstop: u32,
     /// One fixed step: the world's fixed rate when play began, as desktop
     /// sets its clock once.
     dt: f64,
@@ -302,6 +304,7 @@ impl Preview {
             wall: 0.,
             remainder: 0.,
             speed: 1.,
+            hitstop: 0,
             dt: 0.,
         };
         let rate = preview.project.world.fixed_rate;
@@ -682,12 +685,21 @@ impl Preview {
         let keys: HashSet<_> = codes.iter().take(64).map(|s| key_name(s)).collect();
         // Never simulate a hidden tab's entire backlog on the next frame.
         self.remainder = (self.remainder + seconds.max(0.)).min((4. * self.dt).max(4. / 60.));
+        // A hitstop holds every world step for its frames, as desktop stops
+        // its virtual clock, and drops the time it held.
+        if self.hitstop > 0 {
+            self.hitstop -= 1;
+            self.remainder = 0.;
+        }
         while self.remainder >= self.dt {
             self.remainder -= self.dt;
             let mut controllers = std::mem::take(&mut self.controllers);
             let result = controllers.scope(|| self.tick(&keys, guests));
             self.controllers = controllers;
             result?;
+            if self.hitstop > 0 {
+                self.remainder = 0.;
+            }
         }
         // Plugins see each drawn frame, paused or not, as on desktop.
         let paused = self.vm.is_paused();
@@ -1278,7 +1290,28 @@ impl Preview {
                 return;
             }
             SetTimeScale { scale } => {
-                self.speed = f64::from(scale.clamp(0., 4.));
+                if scale.is_finite() {
+                    self.speed = f64::from(scale.clamp(0., 2.));
+                }
+                return;
+            }
+            Hitstop { frames } => {
+                if frames.is_finite() {
+                    self.hitstop = frames.clamp(0., 600.).floor() as u32;
+                }
+                return;
+            }
+            // A 3D world's wind is the director's; a 2D one's only blows
+            // particles, so the block writes it straight in.
+            SetWind { property, value } => {
+                let mut over = blockloom_core::wind::WindOverrides::default();
+                over.set(*property, *value);
+                let wind = &mut self.project.world.wind;
+                let dials = wind.dials(&over);
+                wind.direction = dials.direction;
+                wind.speed = dials.speed;
+                wind.gust = dials.gust;
+                wind.storm = dials.storm;
                 return;
             }
             SetParent { actor, parent } => {

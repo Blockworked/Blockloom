@@ -220,6 +220,33 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Weatherman") {
+    // The world blocks reach the page's environment, half time slows the
+    // timer, and a hitstop holds it for its frames.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const step = (keys = []) => JSON.parse(vm.step(1 / 60, JSON.stringify(keys)));
+      let frame;
+      for (let i = 0; i < 60; i++) frame = step();
+      const timer = Number(frame[0].say);
+      assert.ok(timer > 0.4 && timer < 0.6, "half time: " + timer);
+      const [post, fog, , director] = JSON.parse(vm.environment());
+      assert.equal(post.exposure_ev, 3);
+      assert.ok(fog.height.enabled && Math.abs(fog.height.distance - 20) < 1e-3, JSON.stringify(fog.height));
+      assert.equal(director[6], 12);
+      step(["KeyH"]);
+      const held = Number(step()[0].say);
+      for (let i = 0; i < 20; i++) frame = step();
+      assert.equal(Number(frame[0].say), held, "the hitstop holds the timer");
+      for (let i = 0; i < 20; i++) frame = step();
+      assert.ok(Number(frame[0].say) > held, "time runs again after the hitstop");
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Stepper") {
     // The world steps 30 times a second, so a second of 60 Hz frames runs
     // its forever loop about 30 times, not 60.

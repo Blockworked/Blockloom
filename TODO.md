@@ -233,6 +233,15 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 - [x] Run the scale, rotation and color tween blocks in the browser,
       eased as on the desktop, with a color tween easing out of the color
       showing. `is tweening` and `stop tweens` cover them too.
+- [x] Export the world setting blocks the browser already runs: exposure,
+      fog density, wind, light intensity, glow, time of day, advance time,
+      blend weather and its hat, clouds, cloud layers, ray tracing and its
+      bounces and samples, set parent, time scale and hitstop. The web
+      now clamps time scale to 0 to 2 as desktop does, holds the world for
+      a hitstop's frames, and lets a 2D world's wind blow its particles.
+      Still refused: set precipitation (the web draws no rain or snow, and
+      blended weather shows its sky, fog and wind without them), cloud
+      drift and light shadows.
 
 ### End-to-end checks
 

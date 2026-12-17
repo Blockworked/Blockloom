@@ -230,6 +230,7 @@ fn loom_worker_and_preview() {
         web_copy(&stepper(), None).unwrap(),
         web_copy(&walker(), None).unwrap(),
         web_copy(&tweener(), None).unwrap(),
+        web_copy(&weatherman(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -835,6 +836,53 @@ fn tweener() -> Project {
                 text: Slot::op(Op::from_name("IsTweening"), vec![]),
             })],
         }),
+    ]);
+    p
+}
+
+/// A 3D actor that brightens the camera, thickens the fog, raises the wind
+/// and halves time, saying the timer; the h key holds the world still.
+fn weatherman() -> Project {
+    use blockloom_core::wind::WindProperty;
+    let mut p = Project::starter("Weather", Mode::ThreeD);
+    let actor = &mut p.actors[0];
+    actor.name = "Weatherman".into();
+    actor.strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetExposure {
+                    ev: Slot::number(3.),
+                }),
+                Instruction::new(InstructionKind::SetFogDensity {
+                    density: Slot::number(0.05),
+                }),
+                Instruction::new(InstructionKind::SetWind {
+                    property: WindProperty::Speed,
+                    value: Slot::number(12.),
+                }),
+                Instruction::new(InstructionKind::SetTimeScale {
+                    scale: Slot::number(0.5),
+                }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say {
+                        text: Slot::op(Op::from_name("Timer"), vec![]),
+                    })],
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenKeyPressed { key: "h".into() }),
+                Instruction::new(InstructionKind::Hitstop {
+                    frames: Slot::number(30.),
+                }),
+            ],
+        ),
     ]);
     p
 }
