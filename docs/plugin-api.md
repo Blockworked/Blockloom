@@ -139,7 +139,9 @@ asks the world to act, in order. A plugin never touches the world itself.
 
 A mesh is checked (array lengths, indices in range, finite, at most
 `MAX_VERTICES`). `collider: true` makes the mesh solid; `collider_kind` is `trimesh` (exact, for
-fixed things), `convex_hull` or `aabb` (cheaper, for movers).
+fixed things), `terrain` (a trimesh whose inner seams are smoothed, for ground
+built from many faces such as voxel sections), `convex_hull` or `aabb` (cheaper,
+for movers).
 
 `world.save` answers `{"state": ...}`; `world.restore` receives that same state
 under `state`. This is module hot reload, separate from player save storage.

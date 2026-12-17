@@ -19,6 +19,11 @@ pub const MAX_TEXTURE_LAYERS: usize = 256;
 pub enum ColliderKind {
     #[default]
     Trimesh,
+    /// A trimesh for ground built from many pieces, like voxel sections. Its
+    /// shared inner edges are smoothed so a body sliding over a seam between
+    /// two faces does not catch on it. It is one-sided: faces must wind
+    /// counter-clockwise seen from outside, or things pass through them.
+    Terrain,
     ConvexHull,
     /// The mesh's axis-aligned bounding box.
     Aabb,
@@ -204,7 +209,10 @@ impl MeshData {
                     .any(|v| !v.is_finite())
                 || body.rotation.iter().any(|v| !v.is_finite())
                 || (body.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
-                || self.collider_kind == ColliderKind::Trimesh
+                || matches!(
+                    self.collider_kind,
+                    ColliderKind::Trimesh | ColliderKind::Terrain
+                )
                 || !self.collider)
         {
             return Err(format!(
