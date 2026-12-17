@@ -183,6 +183,7 @@ fn loom_worker_and_preview() {
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&saver(), None).unwrap(),
+        web_copy(&gazer(), None).unwrap(),
     ];
     child
         .stdin
@@ -822,6 +823,58 @@ fn looker() -> Project {
             ],
         ),
     ]);
+    p
+}
+
+/// A first-person look rig that says its mouse delta, right stick, gamepad
+/// state and camera heading. Start narrows the lens and tilts the view up.
+fn gazer() -> Project {
+    use blockloom_core::components::{CameraAttach, CameraView};
+    use blockloom_core::player_camera::PlayerCameraSpec;
+    let mut p = Project::starter("Gazer", Mode::ThreeD);
+    p.actors[0].name = "Gazer".into();
+    p.actors[0].components.insert(ActorComponent::Camera {
+        camera: CameraAttach {
+            view: CameraView::FirstPerson,
+            ..CameraAttach::default()
+        },
+    });
+    p.actors[0].components.insert(ActorComponent::PlayerCamera {
+        player_camera: PlayerCameraSpec {
+            sensitivity: 0.2,
+            ..PlayerCameraSpec::default()
+        },
+    });
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let parts = [
+        op("MouseDeltaX", vec![]),
+        op("GamepadAxis", vec![Slot::text("rightstickx")]),
+        op("GamepadButtonDown", vec![Slot::text("south")]),
+        op("GamepadConnected", vec![]),
+        op("CameraDirection", vec![Slot::text("x")]),
+        op("CameraDirection", vec![Slot::text("y")]),
+        op("CameraDirection", vec![Slot::text("z")]),
+    ];
+    let shown = parts
+        .into_iter()
+        .reduce(|a, b| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]))
+        .unwrap();
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetCameraFov {
+                fov: Slot::number(70.),
+            }),
+            Instruction::new(InstructionKind::SetCameraPitch {
+                degrees: Slot::number(10.),
+            }),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+            }),
+        ],
+    ));
     p
 }
 

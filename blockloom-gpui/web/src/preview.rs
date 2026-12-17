@@ -40,9 +40,16 @@ mod skeleton;
 mod surface;
 #[path = "tilemap.rs"]
 mod tilemap;
+#[path = "view.rs"]
+mod view;
 
 const DT: f64 = 1. / 60.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
+
+struct Pad {
+    axes: HashMap<String, f32>,
+    buttons: HashSet<String>,
+}
 
 #[derive(Default)]
 struct Motion {
@@ -146,6 +153,10 @@ pub struct Preview {
     touch_started: bool,
     pointer: PointerLock,
     saves: saves::Saves,
+    /// Pointer motion since the last tick, in pixels, y down.
+    mouse_delta: [f32; 2],
+    /// The first standard gamepad, as the page last sampled it.
+    pad: Option<Pad>,
     /// What `set render setting` and `set shadow distance` chose this run.
     quality: blockloom_core::quality::Settings,
     shadow_distance: Option<f32>,
@@ -212,6 +223,8 @@ impl Preview {
             tracing_available: false,
             pointer: PointerLock::default(),
             saves: Default::default(),
+            mouse_delta: [0.; 2],
+            pad: None,
             quality: {
                 let mut quality = project.settings.quality.clone();
                 quality.normalize();
@@ -339,53 +352,55 @@ impl Preview {
 
     /// Relative drag and scroll input. Movement uses the same yaw as the renderer.
     pub fn orbit(&mut self, dx: f32, dy: f32, scroll: f32) {
-        if ![dx, dy, scroll].iter().all(|x| x.is_finite()) || self.vm.is_paused() {
+        if ![dx, dy, scroll].iter().all(|x| x.is_finite()) {
             return;
         }
-        let Some(a) = self.project.actors.iter_mut().find(|a| {
-            a.components
-                .player_camera()
-                .is_some_and(|p| p.enabled && p.player == 0)
-        }) else {
-            return;
-        };
-        let (Some(rig), Some(mut camera)) =
-            (a.components.player_camera(), a.components.camera().copied())
-        else {
-            return;
-        };
-        if !rig.validate().is_empty() {
-            return;
-        }
-        let motion = self.motion.get_mut(&a.id).unwrap();
-        camera.distance = rig.zoomed(camera.distance, scroll.clamp(-10., 10.));
-        if !rig.look {
-            // The view stays behind the body, as on desktop.
-            a.components.insert(ActorComponent::Camera { camera });
-            return;
-        }
-        let turn = rig.look_turn(
-            [dx.clamp(-4096., 4096.), dy.clamp(-4096., 4096.)],
-            [0., 0.],
-            0.,
-        );
-        let start = motion
-            .orbit_yaw
-            .unwrap_or_else(|| a.components.placement().rotation[1]);
-        let (yaw, pitch) = rig.turned(camera.view, start, camera.pitch, turn);
-        camera.pitch = pitch;
-        motion.orbit_yaw = Some(yaw);
-        if rig.turn_body && camera.view == CameraView::FirstPerson {
-            a.components.placement_mut().rotation = [0., yaw, 0.];
-        }
-        a.components.insert(ActorComponent::Camera { camera });
-        let (sin, cos) = yaw.to_radians().sin_cos();
-        let world = &mut self.project.world.camera;
-        world.position = [
-            world.look_at[0] + sin * camera.distance,
-            world.look_at[1],
-            world.look_at[2] + cos * camera.distance,
+        let (dx, dy) = (dx.clamp(-4096., 4096.), dy.clamp(-4096., 4096.));
+        // `mouse delta` reads motion even while paused, for menus.
+        self.mouse_delta = [
+            (self.mouse_delta[0] + dx).clamp(-4096., 4096.),
+            (self.mouse_delta[1] + dy).clamp(-4096., 4096.),
         ];
+        if !self.vm.is_paused() {
+            self.look([dx, dy], [0.; 2], 0., scroll);
+        }
+    }
+
+    /// The first standard gamepad: `{"axes": {"leftstickx": 0.5, ...},
+    /// "buttons": ["south", ...]}` in the desktop's names with stick Y up,
+    /// or `null` with none connected.
+    #[wasm_bindgen(js_name = setGamepad)]
+    pub fn set_gamepad(&mut self, sample: &str) -> Result<(), JsValue> {
+        const INVALID: &str = "Invalid gamepad input: restart the preview";
+        if sample.len() > 2048 {
+            return Err(INVALID.into());
+        }
+        #[derive(serde::Deserialize)]
+        struct Sample {
+            axes: HashMap<String, f32>,
+            buttons: Vec<String>,
+        }
+        let sample: Option<Sample> =
+            serde_json::from_str(sample).map_err(|_| JsValue::from_str(INVALID))?;
+        self.pad = match sample {
+            None => None,
+            Some(sample) => {
+                use blockloom_core::input::{GAMEPAD_AXES, GAMEPAD_BUTTONS};
+                let axes = sample
+                    .axes
+                    .into_iter()
+                    .filter(|(name, v)| GAMEPAD_AXES.contains(&name.as_str()) && v.is_finite())
+                    .map(|(name, v)| (name, v.clamp(-1., 1.)))
+                    .collect();
+                let buttons = sample
+                    .buttons
+                    .into_iter()
+                    .filter(|name| GAMEPAD_BUTTONS.contains(&name.as_str()))
+                    .collect();
+                Some(Pad { axes, buttons })
+            }
+        };
+        Ok(())
     }
 
     pub fn step(&mut self, seconds: f64, keys: &str) -> Result<String, JsValue> {
@@ -479,6 +494,66 @@ fn parse_guest(codes: Option<Vec<String>>) -> Option<Option<HashSet<String>>> {
 }
 
 impl Preview {
+    /// Turns and zooms the first player's camera rig: mouse in pixels with
+    /// y down, the stick with y up over `dt` seconds.
+    fn look(&mut self, mouse: [f32; 2], stick: [f32; 2], dt: f32, scroll: f32) {
+        let Some(a) = self.project.actors.iter_mut().find(|a| {
+            a.components
+                .player_camera()
+                .is_some_and(|p| p.enabled && p.player == 0)
+        }) else {
+            return;
+        };
+        let (Some(rig), Some(mut camera)) =
+            (a.components.player_camera(), a.components.camera().copied())
+        else {
+            return;
+        };
+        if !rig.validate().is_empty() {
+            return;
+        }
+        let motion = self.motion.get_mut(&a.id).unwrap();
+        camera.distance = rig.zoomed(camera.distance, scroll.clamp(-10., 10.));
+        if !rig.look {
+            // The view stays behind the body, as on desktop.
+            a.components.insert(ActorComponent::Camera { camera });
+            return;
+        }
+        let turn = rig.look_turn(mouse, stick, dt);
+        let start = motion
+            .orbit_yaw
+            .unwrap_or_else(|| a.components.placement().rotation[1]);
+        let (yaw, pitch) = rig.turned(camera.view, start, camera.pitch, turn);
+        camera.pitch = pitch;
+        motion.orbit_yaw = Some(yaw);
+        if rig.turn_body && camera.view == CameraView::FirstPerson {
+            a.components.placement_mut().rotation = [0., yaw, 0.];
+        }
+        a.components.insert(ActorComponent::Camera { camera });
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        let world = &mut self.project.world.camera;
+        world.position = [
+            world.look_at[0] + sin * camera.distance,
+            world.look_at[1],
+            world.look_at[2] + cos * camera.distance,
+        ];
+    }
+
+
+    /// A look rig's view yaw in degrees, apart from the body's own turn.
+    fn look_yaw(&self, id: &str) -> Option<f32> {
+        let a = self.project.actor(id)?;
+        a.components
+            .player_camera()
+            .filter(|rig| rig.enabled && rig.look)?;
+        Some(
+            self.motion
+                .get(id)
+                .and_then(|m| m.orbit_yaw)
+                .unwrap_or(a.placement().rotation[1]),
+        )
+    }
+
     fn step_frame(
         &mut self,
         seconds: f64,
@@ -596,6 +671,14 @@ impl Preview {
             wall_time: self.wall,
             paused: self.vm.is_paused(),
             mouse_locked: self.pointer.wanted && self.pointer.held,
+            mouse_delta: std::mem::take(&mut self.mouse_delta),
+            gamepad_connected: self.pad.is_some(),
+            gamepad_axes: self.pad.as_ref().map(|p| p.axes.clone()).unwrap_or_default(),
+            gamepad_buttons: self
+                .pad
+                .as_ref()
+                .map(|p| p.buttons.clone())
+                .unwrap_or_default(),
             performance: blockloom_core::quality::Sample {
                 quality: self.quality.preset,
                 ..Default::default()
@@ -614,17 +697,28 @@ impl Preview {
             sensors.atmosphere.ray_tracing_available = self.tracing_available;
             sensors.atmosphere.ray_tracing =
                 self.tracing_available && self.project.world.lighting.ray_tracing.enabled;
-            let camera = &self.project.world.camera;
-            use rapier3d::math::Vector;
-            sensors.camera.position = camera.position;
-            sensors.camera.forward = (Vector::from(camera.look_at) - Vector::from(camera.position))
-                .normalize_or_zero()
-                .to_array();
+            let (position, forward) = view::sense(&self.project, |id| self.look_yaw(id));
+            sensors.camera.position = position;
+            sensors.camera.forward = forward;
         }
         let input = LiveInput {
             keys: keys.clone(),
+            pad_buttons: sensors.gamepad_buttons.clone(),
+            axes: sensors.gamepad_axes.clone(),
+            mouse_delta: [sensors.mouse_delta[0], -sensors.mouse_delta[1]],
             ..Default::default()
         };
+        // The right stick turns a look camera, as on desktop.
+        if dt > 0. {
+            let axis = |name: &str| {
+                let v = sensors.gamepad_axes.get(name).copied().unwrap_or(0.);
+                if v.abs() < 0.1 { 0. } else { v }
+            };
+            let stick = [axis("rightstickx"), axis("rightsticky")];
+            if stick != [0.; 2] {
+                self.look([0.; 2], stick, dt as f32, 0.);
+            }
+        }
         for (index, connected) in self.connected.iter_mut().enumerate() {
             let player = index as u8 + 2;
             let guest = guests.get(index).and_then(Option::as_ref);

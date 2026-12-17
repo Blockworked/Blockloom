@@ -149,10 +149,18 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 
 ### Player, movement and plugins
 
-- [ ] Feed `MouseDeltaX`, `MouseDeltaY` and `GamepadAxis` into camera
+- [x] Feed `MouseDeltaX`, `MouseDeltaY` and `GamepadAxis` into camera
       controls. Apply `SetCameraFov` and `SetCameraPitch` and expose the
       active view through `CameraDirection` and `CameraPosition` to Player
       and World.
+      Progress: Loom's player now samples the first standard gamepad each
+      frame in the desktop's names, and the right stick turns a look
+      camera as on desktop. Mouse delta reads the pointer's motion while it
+      is held or dragged (a browser reports no motion for a plain hover
+      over the game). The camera view, fov and pitch blocks export, and
+      camera position and direction read the view the page draws, before
+      its smoothing and wall clearance. The crouch eye drop is still
+      desktop only.
 - [ ] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
       `ActionValue`. Test a single press, a held action and analog input.
 - [ ] Support `MotorAct` and `MotorNumber` for the player controller.

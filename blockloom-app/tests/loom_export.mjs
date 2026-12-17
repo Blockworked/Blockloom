@@ -17,6 +17,46 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
   validateProject(pack.manifest, { publish: true, detached: true });
   const restored = joinMedia(structuredClone(pack.manifest), [...parts(pack.media)]);
   assert.deepEqual(restored, project);
+  if (project.actors[0].name === "Gazer") {
+    // Mouse moves, the right stick and the camera heading reach the blocks.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const said = () => {
+        const [delta, stick, south, connected, ...heading] = JSON.parse(vm.step(1 / 60, "[]"))[0].say.split(" ");
+        return { delta: Number(delta), stick: Number(stick), south, connected, heading: heading.map(Number) };
+      };
+      vm.step(1 / 60, "[]");
+      let now = said();
+      assert.deepEqual([now.delta, now.stick, now.south, now.connected], [0, 0, "false", "false"]);
+      // The fov and pitch blocks reach the camera the page draws.
+      let camera = JSON.parse(vm.step(1 / 60, "[]"))[0].components.find((c) => c.component === "Camera").camera;
+      assert.deepEqual([camera.fov, camera.pitch], [70, 10]);
+      // Looking 10 degrees up and straight ahead along -Z.
+      now = said();
+      const up = Math.sin((10 * Math.PI) / 180);
+      assert.ok(Math.abs(now.heading[0]) < 1e-3 && Math.abs(now.heading[1] - up) < 1e-3 && now.heading[2] < -0.9, String(now.heading));
+      // A mouse move reads once, then the view has turned right by its sensitivity.
+      vm.orbit(50, 0, 0);
+      assert.equal(said().delta, 50);
+      now = said();
+      assert.equal(now.delta, 0);
+      assert.ok(now.heading[0] > 0.1, "the heading turned right: " + now.heading);
+      // A held right stick keeps turning the view and reads through the blocks.
+      vm.setGamepad(JSON.stringify({ axes: { rightstickx: 1, leftstickx: 9, bogus: 1 }, buttons: ["south", "bogus"] }));
+      const before = now.heading[0];
+      now = said();
+      assert.deepEqual([now.stick, now.south, now.connected], [1, "true", "true"]);
+      for (let i = 0; i < 10; i++) now = said();
+      assert.ok(now.heading[0] > before + 0.05, "the stick turned the view: " + now.heading);
+      vm.setGamepad("null");
+      now = said();
+      assert.deepEqual([now.stick, now.south, now.connected], [0, "false", "false"]);
+      assert.throws(() => vm.setGamepad("{}"));
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Saver") {
     // Saves leave through takeSaves and come back through loadSaves, as
     // the page keeps them across reloads.
