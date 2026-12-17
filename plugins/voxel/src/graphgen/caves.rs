@@ -2,9 +2,12 @@
 //! that winds inside each 64-cell region but always meets its neighbours, so
 //! any page carves it alone without asking for the volume in between.
 
+use super::network::{self, Network};
 use super::{hash, unit};
 use crate::grid::Block;
 use blockloom_plugin_sdk::serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 /// Routes bend once inside each cube of this size.
 pub const CELL: i32 = 64;
@@ -22,9 +25,9 @@ pub enum Carve {
     Water(Block),
 }
 
-/// One straight stretch of tunnel.
-#[derive(Debug)]
-struct Piece {
+/// One straight stretch of tunnel, or a round chamber when both ends meet.
+#[derive(Clone, Debug)]
+pub struct Piece {
     a: [f64; 3],
     b: [f64; 3],
     r2: f64,
@@ -34,7 +37,7 @@ struct Piece {
 }
 
 impl Piece {
-    fn new(a: [f64; 3], b: [f64; 3], radius: f64, water: Option<(f64, Block)>) -> Piece {
+    pub(super) fn new(a: [f64; 3], b: [f64; 3], radius: f64, water: Option<(f64, Block)>) -> Piece {
         let lo = [0, 1, 2].map(|i| a[i].min(b[i]) - radius);
         let hi = [0, 1, 2].map(|i| a[i].max(b[i]) + radius);
         Piece {
@@ -45,6 +48,11 @@ impl Piece {
             lo,
             hi,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        (self.lo, self.hi)
     }
 
     fn holds(&self, p: [f64; 3]) -> bool {
@@ -60,10 +68,44 @@ impl Piece {
     }
 }
 
-/// Every route of a graph, cut into pieces when it is read.
+/// An optional `water` level and block: cells of a tunnel at or below the
+/// level are that block.
+pub(super) fn water(
+    v: &Value,
+    block: &dyn Fn(&Value) -> Result<Block, String>,
+) -> Result<Option<(f64, Block)>, String> {
+    match v.get("water") {
+        None | Some(Value::Null) => Ok(None),
+        Some(w) => {
+            let level = w["level"]
+                .as_f64()
+                .filter(|l| l.is_finite())
+                .ok_or("water needs a level")?;
+            let fluid = match w.get("block") {
+                None | Some(Value::Null) => block(&Value::from("water")),
+                Some(b) => block(b),
+            }?;
+            if fluid == 0 {
+                return Err("water fills with a block: name one that is not air".into());
+            }
+            Ok(Some((level, fluid)))
+        }
+    }
+}
+
+/// Columns of cubes whose network pieces are kept.
+const CACHED_CUBES: usize = 1024;
+
+/// Network pieces by network and column of cubes.
+type Cubes = BTreeMap<(usize, i32, i32), Arc<Vec<Piece>>>;
+
+/// Every route of a graph, cut into pieces when it is read, and every
+/// network, whose pieces are made for each column of cubes as it is asked.
 #[derive(Debug, Default)]
 pub struct Caves {
     pieces: Vec<Piece>,
+    networks: Vec<Network>,
+    cubes: Mutex<Cubes>,
 }
 
 impl Caves {
@@ -96,24 +138,7 @@ impl Caves {
             if !(0.0..=1.0).contains(&wander) {
                 return Err(at("wander is 0 to 1"));
             }
-            let water = match route.get("water") {
-                None | Some(Value::Null) => None,
-                Some(w) => {
-                    let level = w["level"]
-                        .as_f64()
-                        .filter(|l| l.is_finite())
-                        .ok_or_else(|| at("water needs a level"))?;
-                    let fluid = match w.get("block") {
-                        None | Some(Value::Null) => block(&Value::from("water")),
-                        Some(b) => block(b),
-                    }
-                    .map_err(|e| at(&e))?;
-                    if fluid == 0 {
-                        return Err(at("water fills with a block: name one that is not air"));
-                    }
-                    Some((level, fluid))
-                }
-            };
+            let water = water(route, block).map_err(|e| at(&e))?;
             let route_seed = seed(route);
             for (k, pair) in points.windows(2).enumerate() {
                 for (a, b) in split(pair[0], pair[1]) {
@@ -129,25 +154,55 @@ impl Caves {
                 }
             }
         }
-        Ok(Caves { pieces })
+        Ok(Caves {
+            pieces,
+            ..Caves::default()
+        })
+    }
+
+    /// Adds `cave_networks`.
+    pub fn add_networks(
+        &mut self,
+        list: &Value,
+        seed: &dyn Fn(&Value) -> u32,
+        block: &dyn Fn(&Value) -> Result<Block, String>,
+    ) -> Result<(), String> {
+        self.networks = network::parse(list, seed, block)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn network(&self, n: usize) -> &Network {
+        &self.networks[n]
     }
 
     /// The pieces that can touch column `x`, `z`.
-    pub fn near(&self, x: i32, z: i32) -> Vec<usize> {
-        let (x, z) = (f64::from(x), f64::from(z));
-        (0..self.pieces.len())
-            .filter(|&i| {
-                let p = &self.pieces[i];
-                (p.lo[0]..=p.hi[0]).contains(&x) && (p.lo[2]..=p.hi[2]).contains(&z)
-            })
-            .collect()
+    pub fn near(&self, x: i32, z: i32) -> Vec<Piece> {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let hits =
+            |p: &&Piece| (p.lo[0]..=p.hi[0]).contains(&fx) && (p.lo[2]..=p.hi[2]).contains(&fz);
+        let mut near: Vec<Piece> = self.pieces.iter().filter(hits).cloned().collect();
+        for (n, network) in self.networks.iter().enumerate() {
+            let key = (n, x.div_euclid(CELL), z.div_euclid(CELL));
+            let cached = self.cubes.lock().unwrap().get(&key).cloned();
+            let pieces = cached.unwrap_or_else(|| {
+                let pieces = Arc::new(network.pieces(key.1, key.2));
+                let mut cubes = self.cubes.lock().unwrap();
+                if cubes.len() >= CACHED_CUBES {
+                    cubes.pop_first();
+                }
+                cubes.insert(key, pieces.clone());
+                pieces
+            });
+            near.extend(pieces.iter().filter(hits).cloned());
+        }
+        near
     }
 
     /// What the caves in `near` do to cell `p`: water wins over air.
-    pub fn at(&self, near: &[usize], p: [f64; 3]) -> Carve {
+    pub fn at(&self, near: &[Piece], p: [f64; 3]) -> Carve {
         let mut carve = Carve::Rock;
-        for &i in near {
-            let piece = &self.pieces[i];
+        for piece in near {
             if !(piece.lo[1]..=piece.hi[1]).contains(&p[1]) || !piece.holds(p) {
                 continue;
             }

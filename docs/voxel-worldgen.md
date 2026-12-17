@@ -147,8 +147,41 @@ to a spring or a deep outlet.
 Caves only hollow out terrain that would be solid, so a route through open
 sky adds nothing. Where two routes overlap, water wins. Full columns and
 cubic pages carve the same cells. Routes are authored, so a world has the
-tunnels you list; procedural cave networks and shared aquifers are not
-generated yet.
+tunnels you list; `cave_networks` generates them.
+
+### Cave networks (version 2)
+
+`cave_networks` lists up to 8 networks that fill whole 64-cell layers
+between `bottom` and `top` (1 to 16 layers) with a chamber in every cube,
+joined by tunnels to the cubes next to it.
+
+```json
+"cave_networks": [
+  {"top": -1, "bottom": -320, "seed": "deep", "radius": [2, 4], "chambers": [0, 6],
+   "links": 0.3, "wander": 0.5, "entrances": 0.2, "entrance_top": 96,
+   "water": {"level": -200}}
+]
+```
+
+- `radius`: tunnel radius, 2 to 8 (default `[2, 4]`).
+- `chambers`: chamber radius, 0 to 12 (default `[0, 6]`); under 2 leaves
+  just the tunnels meeting.
+- `links`: 0 to 1 (default 0.3), the chance of each extra tunnel. Every
+  chamber reaches every other with `links` at 0; extra tunnels close loops.
+- `wander`: 0 to 1 (default 0.5), how far a tunnel bends from straight.
+- `entrances`: 0 to 1 (default 0), the chance a top-layer chamber has a
+  shaft up to `entrance_top`, which opens wherever it meets the surface.
+- `water`: static fill as for routes.
+
+Rows of tunnels run unbroken along x every fourth cube in z, every other
+cube is joined toward a row, and every fourth cube in x those joins cross
+to the next row; where a row meets a crossing, tunnels join the layers
+above and below. Whether two cubes are joined, and where the tunnel bends,
+comes from the lower cube alone, and a tunnel never leaves the two cubes it
+joins, so a page carves its part from the cubes in its own column and needs
+nothing in between. The pieces of up to 1024 columns of cubes are kept
+between pages. Aquifers that fill by topology from a spill level, and
+outlets tied to the surface's watershed, are not generated yet.
 
 ## Density nodes
 

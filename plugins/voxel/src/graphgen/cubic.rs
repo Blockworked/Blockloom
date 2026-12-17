@@ -377,6 +377,7 @@ fn classify(owner: &[Option<usize>], i: usize, reach: Reach, [x, y, z]: [i32; 3]
 
 #[cfg(test)]
 mod tests {
+    use super::super::caves::CELL;
     use super::super::parse;
     use super::super::tests::{PLAINS, blocks};
     use super::*;
@@ -994,6 +995,132 @@ mod tests {
         assert_eq!(page.get([0, 5, 0]), Some(20), "the shaft in rock fills");
         assert_eq!(page.get([0, 20, 0]), Some(0), "the sky stays air");
         assert_eq!(page.get([9, 5, 0]), Some(1));
+    }
+
+    /// Solid rock below 48 with a network three layers deep under it.
+    fn network(extra: &str) -> Graph {
+        let text = format!(
+            r#"{{"version": 2, "transition": 0,
+                "climate": {{"temperature": 0, "moisture": 0}},
+                "cave_networks": [{{"top": -1, "bottom": -192, "seed": "net", "links": 0{extra}}}],
+                "biomes": [{{"name": "rock",
+                  "terrain": {{"type": "less", "inputs": [{{"type": "y"}}, 48]}},
+                  "materials": {{"type": "solidity", "solid": "stone"}}}}]}}"#
+        );
+        parse(&text, 9, &blocks).unwrap()
+    }
+
+    fn chamber(g: &Graph, c: [i32; 3]) -> [i32; 3] {
+        g.caves.network(0).node(c).map(|v| v as i32)
+    }
+
+    #[test]
+    fn a_cave_network_joins_its_chambers_through_isolated_pages() {
+        let g = network("");
+        // Walk from one chamber, generating only the pages the walk enters,
+        // and keep to a box of 4 by 4 cubes on the lattice.
+        let [ox, oz] = g.caves.network(0).lattice();
+        let lo = [ox * CELL, -192, oz * CELL];
+        let hi = [(ox + 4) * CELL, 0, (oz + 4) * CELL];
+        let mut pages: BTreeMap<[i32; 3], Page> = BTreeMap::new();
+        let mut open = |c: [i32; 3]| {
+            let page = c.map(|v| v.div_euclid(SECTION));
+            pages
+                .entry(page)
+                .or_insert_with(|| g.page(3, page).unwrap())
+                .get(c)
+                .unwrap()
+                == 0
+        };
+        let from = chamber(&g, [ox, -2, oz]);
+        assert!(open(from), "start in a chamber");
+        let mut seen = BTreeSet::from([from]);
+        let mut todo = vec![from];
+        while let Some(c) = todo.pop() {
+            for d in [
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                if (0..3).all(|i| lo[i] <= n[i] && n[i] < hi[i]) && !seen.contains(&n) && open(n) {
+                    seen.insert(n);
+                    todo.push(n);
+                }
+            }
+        }
+        for x in ox..ox + 4 {
+            for y in -3..=-1 {
+                for z in oz..oz + 4 {
+                    assert!(
+                        seen.contains(&chamber(&g, [x, y, z])),
+                        "chamber {x} {y} {z}"
+                    );
+                }
+            }
+        }
+        // The box is 4 by 3 by 4 cubes, 384 pages; the walk keeps to the
+        // tunnels and the pages beside them.
+        assert!(pages.len() < 256, "{} pages", pages.len());
+        // A fresh graph asked for one page alone agrees cell for cell.
+        let page = from.map(|v| v.div_euclid(SECTION));
+        assert_eq!(
+            g.page(3, page).unwrap().blocks,
+            network("").page(3, page).unwrap().blocks
+        );
+        // No entrances: the rock above the network is whole.
+        assert!((0..48).all(|y| {
+            g.page(3, [0, y / SECTION, 0])
+                .unwrap()
+                .get([from[0], y, from[2]])
+                != Some(0)
+        }));
+    }
+
+    #[test]
+    fn network_entrances_open_to_the_sky_and_water_fills_below_its_level() {
+        let g = network(r#", "entrances": 1, "entrance_top": 60, "water": {"level": -100}"#);
+        let at = |c: [i32; 3]| {
+            g.page(3, c.map(|v| v.div_euclid(SECTION)))
+                .unwrap()
+                .get(c)
+                .unwrap()
+        };
+        let top = chamber(&g, [0, -1, 0]);
+        // The shaft climbs from the top layer's chamber through the surface.
+        for y in [top[1], -1, 0, 47] {
+            assert_eq!(at([top[0], y, top[2]]), 0, "shaft at {y}");
+        }
+        assert_eq!(at([top[0] + 20, 47, top[2]]), 1, "rock beside it");
+        // Chambers below the level hold water; above it, air.
+        let deep = chamber(&g, [0, -3, 0]);
+        assert!(deep[1] <= -100);
+        assert_eq!(at(deep), 20);
+        assert_eq!(at(top), 0);
+    }
+
+    #[test]
+    fn cave_networks_need_version_2() {
+        let text = r#"{"biomes": [{"name": "a", "terrain": 1, "materials": "stone"}],
+            "cave_networks": [{"top": -1, "bottom": -64}]}"#;
+        assert!(
+            parse(text, 1, &blocks)
+                .err()
+                .unwrap()
+                .contains("set version to 2")
+        );
+        let text = r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
+            "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}],
+            "cave_networks": [{"top": -1}]}"#;
+        assert!(
+            parse(text, 1, &blocks)
+                .err()
+                .unwrap()
+                .starts_with("cave network 1: give it a top and a bottom")
+        );
     }
 
     #[test]

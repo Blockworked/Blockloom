@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex};
 mod cubic;
 
 mod caves;
-use caves::{Carve, Caves};
+mod network;
+use caves::{Carve, Caves, Piece};
 
 pub mod parameters;
 // Not called yet: the editor's preview and the grid will ask through it.
@@ -459,7 +460,7 @@ impl Graph {
 
     /// Terrain solidity after caves, and the fluid a wet cave leaves.
     /// Caves only hollow out rock, so a tunnel above ground adds nothing.
-    fn after_caves(&self, near: &[usize], p: [f64; 3], solid: bool) -> (bool, Option<Block>) {
+    fn after_caves(&self, near: &[Piece], p: [f64; 3], solid: bool) -> (bool, Option<Block>) {
         if !solid || near.is_empty() {
             return (solid, None);
         }
@@ -544,7 +545,7 @@ impl Graph {
     fn owner(
         &self,
         plan: &Plan,
-        near: &[usize],
+        near: &[Piece],
         p: [f64; 3],
         cache: &mut Cache,
     ) -> (Option<usize>, Option<Block>) {
@@ -993,11 +994,16 @@ pub fn parse(
             domains.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)));
         }
     }
-    let caves = match doc.get("caves") {
+    let mut caves = match doc.get("caves") {
         None | Some(Value::Null) => Caves::default(),
         Some(_) if !chart => return Err("caves are version 2: set version to 2".into()),
         Some(list) => Caves::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
     };
+    match doc.get("cave_networks") {
+        None | Some(Value::Null) => {}
+        Some(_) if !chart => return Err("cave networks are version 2: set version to 2".into()),
+        Some(list) => caves.add_networks(list, &|v| b.seed_of(v), &|v| b.block(v))?,
+    }
     let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
     let id = preview::digest(&doc, seed, &b.used.borrow());
     Ok(Graph {
