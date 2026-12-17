@@ -3,7 +3,7 @@
 
 mod common;
 
-use blockloom_collab::Session;
+use blockloom_collab::{Session, Step};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::project::Project;
 use blockloom_core::terrain::TerrainSpec;
@@ -144,4 +144,78 @@ fn a_long_session_converges() {
         b.receive(&bytes);
     }
     assert_eq!(shared(&a.project), shared(&b.project));
+}
+
+impl Editor {
+    fn undo(&mut self, back: bool) {
+        let change = self.session.step(back).unwrap().expect("a step");
+        change.apply(&mut self.project, true);
+        assert_eq!(shared(&self.project), shared(self.session.project()));
+    }
+}
+
+/// Undo takes back this person's own edit, even in an actor a teammate
+/// changed since, and keeps the teammate's edit.
+#[test]
+fn undo_leaves_a_teammates_edit() {
+    let (mut a, mut b) = pair();
+    let name = first_actor(&mut a.project).name.clone();
+    first_actor(&mut a.project).name = "Mine".into();
+    let from_a = a.send().unwrap();
+    b.receive(&from_a);
+    let theirs = mov("theirs".into(), 2.0);
+    first_actor(&mut b.project).graph.strands[0]
+        .instructions
+        .push(theirs);
+    let from_b = b.send().unwrap();
+    a.receive(&from_b);
+
+    assert!(a.session.can_undo());
+    a.undo(true);
+    let actor = first_actor(&mut a.project);
+    assert_eq!(actor.name, name, "my rename is undone");
+    let ids = |a: &blockloom_core::project::Actor| -> Vec<String> {
+        a.graph.strands[0]
+            .instructions
+            .iter()
+            .map(|i| i.id.clone())
+            .collect()
+    };
+    assert!(
+        ids(actor).contains(&"theirs".to_string()),
+        "their block stays"
+    );
+
+    // The undo is an edit like any other: it reaches the teammate.
+    let undo = a.session.outgoing().unwrap();
+    b.receive(&undo);
+    assert_eq!(shared(&a.project), shared(&b.project));
+    // The teammate's own step is still theirs to undo.
+    b.undo(true);
+    assert!(!ids(first_actor(&mut b.project)).contains(&"theirs".to_string()));
+    assert_eq!(first_actor(&mut b.project).name, name);
+
+    a.undo(false);
+    assert_eq!(
+        first_actor(&mut a.project).name,
+        "Mine",
+        "redo puts it back"
+    );
+}
+
+/// A run of keystrokes is one step, and housekeeping isn't undoable.
+#[test]
+fn keystrokes_join_one_step() {
+    let (mut a, _) = pair();
+    let name = first_actor(&mut a.project).name.clone();
+    for (n, step) in [Step::New, Step::Join, Step::Join].into_iter().enumerate() {
+        first_actor(&mut a.project).name = format!("Typing{n}");
+        assert!(a.session.local_step(&a.project, step));
+    }
+    a.project.scenes[0].world.background = "#123456".into();
+    assert!(a.session.local_step(&a.project, Step::Quiet));
+    a.undo(true);
+    assert_eq!(first_actor(&mut a.project).name, name);
+    assert_eq!(a.project.scenes[0].world.background, "#123456");
+    assert!(!a.session.can_undo());
 }

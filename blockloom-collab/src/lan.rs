@@ -6,7 +6,7 @@
 //! send their edits as Loro updates. The host passes each guest's updates on
 //! to the other guests. Nothing blocks: call `poll` from the editor's loop.
 
-use crate::{Incoming, Session};
+use crate::{Incoming, Session, Step};
 use blockloom_core::change::Change;
 use blockloom_core::project::Project;
 use blockloom_net::{
@@ -173,13 +173,33 @@ impl EditHost {
 
     /// Records the host's own edit and sends it to every guest.
     pub fn local_edit(&mut self, project: &Project) -> bool {
-        if !self.session.local_edit(project) {
+        self.local_step(project, Step::New)
+    }
+
+    /// [`EditHost::local_edit`], saying how it joins the host's undo history.
+    pub fn local_step(&mut self, project: &Project, step: Step) -> bool {
+        if !self.session.local_step(project, step) {
             return false;
         }
+        self.flush();
+        true
+    }
+
+    /// Undoes (`back`) or redoes the host's own last step and sends it.
+    pub fn step(&mut self, back: bool) -> Result<Option<Change>, String> {
+        let change = self.session.step(back)?;
+        self.flush();
+        Ok(change)
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    fn flush(&mut self) {
         if let Some(update) = self.session.outgoing() {
             self.broadcast(None, &update);
         }
-        true
     }
 
     fn broadcast(&mut self, except: Option<PeerId>, update: &[u8]) {
@@ -309,18 +329,42 @@ impl EditGuest {
 
     /// Records this editor's edit and sends it to the host.
     pub fn local_edit(&mut self, project: &Project) -> Result<bool, String> {
+        self.local_step(project, Step::New)
+    }
+
+    /// [`EditGuest::local_edit`], saying how it joins this editor's undo history.
+    pub fn local_step(&mut self, project: &Project, step: Step) -> Result<bool, String> {
         let Some(session) = &mut self.session else {
             return Ok(false);
         };
-        if !session.local_edit(project) {
+        if !session.local_step(project, step) {
             return Ok(false);
         }
-        if let Some(update) = session.outgoing() {
+        self.flush()?;
+        Ok(true)
+    }
+
+    /// Undoes (`back`) or redoes this editor's own last step and sends it.
+    pub fn step(&mut self, back: bool) -> Result<Option<Change>, String> {
+        let Some(session) = &mut self.session else {
+            return Ok(None);
+        };
+        let change = session.step(back)?;
+        self.flush()?;
+        Ok(change)
+    }
+
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        if let Some(update) = self.session.as_mut().and_then(Session::outgoing) {
             self.client
                 .send_stream(STREAM, &frame(UPDATE, &update)?, false)
                 .map_err(|e| e.to_string())?;
         }
-        Ok(true)
+        Ok(())
     }
 
     pub fn poll(&mut self) -> Vec<GuestEvent> {
@@ -369,3 +413,118 @@ impl EditGuest {
         Ok(())
     }
 }
+
+/// One editor's side of co-editing, sharing or joined.
+pub enum CoEdit {
+    Host(Box<EditHost>),
+    Guest(Box<EditGuest>),
+}
+
+/// What the editor does with [`CoEdit::poll`].
+#[derive(Debug)]
+pub enum CoEditEvent {
+    /// Apply to the editor's project, outside its undo history.
+    Apply(Box<Change>),
+    /// Someone joined (`true`) or left.
+    Peer(bool),
+    /// The link is gone; the editor keeps its copy.
+    Closed(String),
+}
+
+/// For the editor's status line and Share dialog.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct CoEditStatus {
+    /// "host" or "guest".
+    pub role: &'static str,
+    /// The host's invite, for the Share dialog.
+    pub invite: Option<String>,
+    /// Others editing now.
+    pub peers: usize,
+    /// A guest has the shared project.
+    pub joined: bool,
+}
+
+impl CoEdit {
+    pub fn share(bind: SocketAddr, project: &Project) -> Result<Self, String> {
+        EditHost::open(bind, project).map(|h| Self::Host(Box::new(h)))
+    }
+
+    pub fn join(invite: &str, local: &Project) -> Result<Self, String> {
+        EditGuest::connect(invite, local).map(|g| Self::Guest(Box::new(g)))
+    }
+
+    fn session(&self) -> Option<&Session> {
+        match self {
+            Self::Host(h) => Some(h.session()),
+            Self::Guest(g) => g.session(),
+        }
+    }
+
+    pub fn status(&self) -> CoEditStatus {
+        match self {
+            Self::Host(h) => CoEditStatus {
+                role: "host",
+                invite: Some(h.invite()),
+                peers: h.guests(),
+                joined: true,
+            },
+            Self::Guest(g) => CoEditStatus {
+                role: "guest",
+                invite: None,
+                peers: usize::from(g.session().is_some()),
+                joined: g.session().is_some(),
+            },
+        }
+    }
+
+    pub fn local_step(&mut self, project: &Project, step: Step) -> Result<bool, String> {
+        match self {
+            Self::Host(h) => Ok(h.local_step(project, step)),
+            Self::Guest(g) => g.local_step(project, step),
+        }
+    }
+
+    pub fn can_step(&self, back: bool) -> bool {
+        self.session()
+            .is_some_and(|s| if back { s.can_undo() } else { s.can_redo() })
+    }
+
+    pub fn step(&mut self, back: bool) -> Result<Option<Change>, String> {
+        match self {
+            Self::Host(h) => h.step(back),
+            Self::Guest(g) => g.step(back),
+        }
+    }
+
+    pub fn poll(&mut self) -> Vec<CoEditEvent> {
+        match self {
+            Self::Host(h) => h
+                .poll()
+                .into_iter()
+                .map(|e| match e {
+                    HostEvent::Joined(_) => CoEditEvent::Peer(true),
+                    HostEvent::Left(_) => CoEditEvent::Peer(false),
+                    HostEvent::Edit(i) => CoEditEvent::Apply(Box::new(i.change)),
+                })
+                .collect(),
+            Self::Guest(g) => g
+                .poll()
+                .into_iter()
+                .map(|e| match e {
+                    GuestEvent::Joined(c) => CoEditEvent::Apply(c),
+                    GuestEvent::Edit(i) => CoEditEvent::Apply(Box::new(i.change)),
+                    GuestEvent::Closed(why) => CoEditEvent::Closed(why),
+                })
+                .collect(),
+        }
+    }
+}
+
+// The editor keeps it behind its state's mutex.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<CoEdit>();
+};
+
+/// This machine's LAN address, for a share that names no interface.
+pub use blockloom_net::announce::lan_address;

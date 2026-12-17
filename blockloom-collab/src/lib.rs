@@ -10,7 +10,10 @@ mod replica;
 mod session;
 
 pub use replica::{Conflict, MergeReport, Replica};
-pub use session::{Incoming, Session};
+pub use session::{Incoming, Session, Step};
+
+/// Undo steps each editor keeps, as the editor does on its own.
+pub const UNDO_STEPS: usize = 50;
 
 /// What reading the merged document found that a person should hear about.
 #[derive(Debug, Default, Clone, PartialEq)]

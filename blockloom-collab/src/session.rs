@@ -7,10 +7,27 @@
 use crate::{MergeReport, Replica, Report};
 use blockloom_core::change::{self, Change};
 use blockloom_core::project::Project;
-use loro::VersionVector;
+use loro::{UndoManager, VersionVector};
+
+/// How a local edit joins this person's undo history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Starts a new undo step.
+    New,
+    /// Joins the step in progress (a run of keystrokes).
+    Join,
+    /// Not undoable (housekeeping, a load from disk).
+    Quiet,
+}
+
+/// Commits with this origin stay out of undo.
+const QUIET: &str = "quiet";
 
 pub struct Session {
     replica: Replica,
+    /// This person's own edits only: undo never reverts a teammate's.
+    undo: UndoManager,
+    grouping: bool,
     /// The project as last written to or read from the document.
     shadow: Project,
     /// What has been handed to [`Session::outgoing`] already.
@@ -31,8 +48,11 @@ impl Session {
         let replica = Replica::new(project, peer);
         let (shadow, _) = replica.project(project);
         let sent = replica.version();
+        let undo = undo_for(&replica);
         Self {
             replica,
+            undo,
+            grouping: false,
             shadow,
             sent,
         }
@@ -50,9 +70,12 @@ impl Session {
         let (shadow, report) = replica.project(local);
         let change = change::diff(local, &shadow);
         let sent = replica.version();
+        let undo = undo_for(&replica);
         Ok((
             Self {
                 replica,
+                undo,
+                grouping: false,
                 shadow,
                 sent,
             },
@@ -70,17 +93,67 @@ impl Session {
         &self.shadow
     }
 
-    /// Records the editor's project as this person's next edit. Call it
-    /// after each commit, and before [`Session::incoming`] so nothing
+    /// Records the editor's project as this person's next undo step. Call
+    /// it after each commit, and before [`Session::incoming`] so nothing
     /// uncommitted is overwritten. Answers whether anything changed.
     pub fn local_edit(&mut self, project: &Project) -> bool {
+        self.local_step(project, Step::New)
+    }
+
+    /// [`Session::local_edit`], saying how it joins the undo history.
+    pub fn local_step(&mut self, project: &Project, step: Step) -> bool {
         let change = change::diff(&self.shadow, project);
         if change.is_empty() {
             return false;
         }
+        match step {
+            Step::New => {
+                self.end_group();
+                self.grouping = self.undo.group_start().is_ok();
+            }
+            Step::Join if self.grouping => {}
+            Step::Join => self.grouping = self.undo.group_start().is_ok(),
+            Step::Quiet => {
+                self.end_group();
+                self.replica.doc().set_next_commit_origin(QUIET);
+            }
+        }
         self.replica.commit_change(project, &change);
         change.apply(&mut self.shadow, true);
         true
+    }
+
+    fn end_group(&mut self) {
+        if std::mem::take(&mut self.grouping) {
+            self.undo.group_end();
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    /// Undoes (`back`) or redoes this person's last step, leaving
+    /// teammates' edits alone. The change brings the editor's project along.
+    pub fn step(&mut self, back: bool) -> Result<Option<Change>, String> {
+        self.end_group();
+        let did = if back {
+            self.undo.undo()
+        } else {
+            self.undo.redo()
+        }
+        .map_err(|e| format!("Couldn't {}: {e}", if back { "undo" } else { "redo" }))?;
+        if !did {
+            return Ok(None);
+        }
+        let (merged, _) = self.replica.project(&self.shadow);
+        let change = change::diff(&self.shadow, &merged);
+        self.shadow = merged;
+        Ok(Some(change))
     }
 
     /// This person's edits not yet sent, as one update for the others.
@@ -115,4 +188,11 @@ impl Session {
             },
         })
     }
+}
+
+fn undo_for(replica: &Replica) -> UndoManager {
+    let mut undo = UndoManager::new(replica.doc());
+    undo.add_exclude_origin_prefix(QUIET);
+    undo.set_max_undo_steps(crate::UNDO_STEPS);
+    undo
 }
