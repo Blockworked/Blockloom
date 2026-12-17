@@ -26,8 +26,10 @@ mod cubic;
 mod bounds;
 mod caves;
 mod network;
+mod rivers;
 mod structures;
 use caves::{Carve, Caves, Piece};
+use rivers::{Cut, Rivers, Stretch};
 pub use structures::Chest;
 use structures::Structures;
 
@@ -236,6 +238,7 @@ pub struct Graph {
     /// Highest priority first, then by name.
     domains: Vec<Domain>,
     caves: Caves,
+    rivers: Rivers,
     structures: Structures,
     id: u64,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -253,6 +256,12 @@ impl std::fmt::Debug for Graph {
             self.biomes.len()
         )
     }
+}
+
+/// What can cut into one column's terrain.
+struct Near {
+    caves: Vec<Piece>,
+    rivers: Vec<Stretch>,
 }
 
 fn name_seed(seed: u32, name: &str) -> u32 {
@@ -479,16 +488,37 @@ impl Graph {
         }
     }
 
-    /// Terrain solidity after caves, and the fluid a wet cave leaves.
+    /// Terrain solidity after caves and rivers, and the block a wet cave,
+    /// a river or its bed leaves in place of the materials.
     /// Caves only hollow out rock, so a tunnel above ground adds nothing.
-    fn after_caves(&self, near: &[Piece], p: [f64; 3], solid: bool) -> (bool, Option<Block>) {
-        if !solid || near.is_empty() {
-            return (solid, None);
+    fn after_caves(&self, near: &Near, p: [f64; 3], solid: bool) -> (bool, Option<Block>) {
+        if !solid {
+            return (false, None);
         }
-        match self.caves.at(near, p) {
-            Carve::Rock => (true, None),
-            Carve::Air => (false, None),
-            Carve::Water(b) => (false, Some(b)),
+        if !near.caves.is_empty() {
+            match self.caves.at(&near.caves, p) {
+                Carve::Rock => {}
+                Carve::Air => return (false, None),
+                Carve::Water(b) => return (false, Some(b)),
+            }
+        }
+        match self.river_cut(&near.rivers, p) {
+            Cut::Rock => (true, None),
+            Cut::Bed(b) => (true, Some(b)),
+            Cut::Air => (false, None),
+            Cut::Water(b) => (false, Some(b)),
+        }
+    }
+
+    /// The cave pieces and river stretches that can touch column `x`, `z`.
+    fn near(&self, x: i32, z: i32) -> Near {
+        Near {
+            caves: self.caves.near(x, z),
+            rivers: if self.rivers.is_empty() {
+                Vec::new()
+            } else {
+                self.rivers_near(x, z)
+            },
         }
     }
 
@@ -588,7 +618,7 @@ impl Graph {
     fn owner(
         &self,
         plan: &Plan,
-        near: &[Piece],
+        near: &Near,
         p: [f64; 3],
         cache: &mut Cache,
     ) -> (Option<usize>, Option<Block>) {
@@ -665,7 +695,7 @@ impl Graph {
         let plan = self.plan(x, z);
         let mut cache = Cache::new(self.d.len());
         let h = height.max(0) as usize;
-        let near = self.caves.near(x, z);
+        let near = self.near(x, z);
         let (owner, wet): (Vec<Option<usize>>, Vec<Option<Block>>) = (0..h)
             .map(|y| {
                 self.owner(
@@ -1056,6 +1086,35 @@ pub fn parse(
         Some(_) if !chart => return Err("cave networks are version 2: set version to 2".into()),
         Some(list) => caves.add_networks(list, &|v| b.seed_of(v), &|v| b.block(v))?,
     }
+    let mut rivers = Rivers::default();
+    match doc.get("rivers") {
+        None | Some(Value::Null) => {}
+        Some(_) if !chart => return Err("rivers are version 2: set version to 2".into()),
+        Some(list) => {
+            let list = list
+                .as_array()
+                .filter(|l| !l.is_empty())
+                .ok_or("rivers lists 1 to 4 networks")?;
+            for (n, v) in list.iter().enumerate() {
+                let at = |e: String| format!("river network {}: {e}", n + 1);
+                let height = match v.get("height") {
+                    None | Some(Value::Null) => {
+                        return Err(at("give it a height: the land's height in cells".into()));
+                    }
+                    Some(h) => b.density(h).map_err(|e| at(format!("height: {e}")))?,
+                };
+                if depends_y(&b.d, height) {
+                    return Err(at(
+                        "height is read once per node: give it a density that does not read y"
+                            .into(),
+                    ));
+                }
+                let rule =
+                    Graph::river_rule(v, height, b.seed_of(v), &|v| b.block(v)).map_err(at)?;
+                rivers.push(rule)?;
+            }
+        }
+    }
     let structures = match doc.get("structures") {
         None | Some(Value::Null) => Structures::default(),
         Some(_) if !chart => return Err("structures are version 2: set version to 2".into()),
@@ -1072,6 +1131,7 @@ pub fn parse(
         biomes,
         domains,
         caves,
+        rivers,
         structures,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),

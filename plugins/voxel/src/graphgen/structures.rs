@@ -356,7 +356,7 @@ impl Graph {
         }
         let (xi, zi) = (x as i32, z as i32);
         let plan = self.plan(xi, zi);
-        let near = self.caves.near(xi, zi);
+        let near = self.near(xi, zi);
         let mut cache = Cache::new(self.d.len());
         let mut solid = |y: i64| {
             let p = [x as f64, y as f64, z as f64];

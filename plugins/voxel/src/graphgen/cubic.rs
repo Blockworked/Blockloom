@@ -241,7 +241,7 @@ impl Graph {
         let above = reach.above().max(1);
         let plan = self.plan(x, z);
         let mut cache = Cache::new(self.d.len());
-        let near = self.caves.near(x, z);
+        let near = self.near(x, z);
         let (owner, wet): (Vec<Option<usize>>, Vec<Option<Block>>) = (from - below..to + above)
             .map(|y| {
                 self.owner(

@@ -218,6 +218,47 @@ nothing in between. The pieces of up to 1024 columns of cubes are kept
 between pages. Aquifers that fill by topology from a spill level, and
 outlets tied to the surface's watershed, are not generated yet.
 
+### Rivers (version 2)
+
+`rivers` lists up to 4 river networks. Each reads `height`, the land's
+height in cells (a density that does not read y, usually the same one the
+terrain compares y with), and runs streams down it to `sea`.
+
+```json
+"rivers": [
+  {"height": {"type": "sum", "inputs": [30, {"type": "multiply", "inputs": [{"type": "x"}, 0.08]}]},
+   "sea": 0, "spacing": 64, "seed": "rivers", "width": [2, 8], "flow": 32,
+   "depth": 3, "water": {"depth": 2}, "bed": "sand", "bank": 1, "cut": 24, "wander": 0.5}
+]
+```
+
+- `spacing`: 16 to 512 (default 64). A node sits somewhere in each square
+  cell this many cells across, and a stream starts halfway below every node.
+- `width`: narrowest and widest, 1 to 32 cells (default `[2, 8]`). A
+  stretch widens with the nodes that drain through it, counted up to 6
+  steps upstream, and is widest from `flow` of them (2 to 160, default 32).
+- `depth`: 1 to 32 (default 3), how far the bed sits under the height.
+- `water`: an optional `depth` (0 to the river's depth) and `block`
+  (default `water`) filling the channel above the bed.
+- `bed`: an optional block for the two cells under the channel.
+- `bank`: 0 to 4 (default 1), how many cells the channel widens for each
+  cell above the bed, and `cut`: 1 to 64 (default 24), how high above the
+  bed it carves. A ridge taller than that between two nodes leaves a
+  tunnel.
+- `wander`: 0 to 1 (default 0.5), how far each stretch bends.
+
+Each node drains to whichever of the eight around it it falls to most
+steeply, so a stream only runs downhill, never crosses a divide, and ends
+at the sea or in a hollow with no lower neighbour (no lake fills it yet).
+Streams join where their nodes drain to the same one, and the beds agree
+there. Everything a stretch needs comes from nodes a few cells around it,
+so any page draws its part alone and full columns carve the same cells.
+
+Like caves, rivers only change cells the terrain made solid: the channel
+becomes air or water, so where the land dips below the water line between
+two nodes the stream runs dry rather than float. Water there is static fill
+for the generator; flowing water is still the fluid ticks' job.
+
 ## Density nodes
 
 A density is a number or `{"type": ..., "inputs": [...]}` (or one `input`).

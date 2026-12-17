@@ -362,7 +362,8 @@ const DENSITY_PORTS: &[&str] = &[
 /// Whether `key` on a `fam` card holds a density. A biome's temperature
 /// and moisture are climate ranges, not densities.
 fn density_port(fam: &str, key: &str) -> bool {
-    DENSITY_PORTS.contains(&key) && !(fam == "biome" && matches!(key, "temperature" | "moisture"))
+    (DENSITY_PORTS.contains(&key) && !(fam == "biome" && matches!(key, "temperature" | "moisture")))
+        || (fam == "river" && key == "height")
 }
 
 /// What a card at `key` under a `parent` card is: density, material, prop,
@@ -378,6 +379,7 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         "domains" => return "domain",
         "overlays" => return "overlay",
         "structures" => return "structure",
+        "rivers" => return "river",
         "pieces" if parent == "structure" => return "piece",
         "climate" if parent == "graph" || parent == "domain" => return "climate",
         "constants" => return "group",
@@ -725,6 +727,12 @@ mod tests {
         let o = outline(&read(text).unwrap());
         assert_eq!(node(&o, "/structures/0")["family"], "structure");
         assert_eq!(node(&o, "/structures/0/pieces/0")["family"], "piece");
+        let text = r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
+            "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}],
+            "rivers": [{"height": {"type": "x"}, "sea": 0}]}"#;
+        let o = outline(&read(text).unwrap());
+        assert_eq!(node(&o, "/rivers/0")["family"], "river");
+        assert_eq!(node(&o, "/rivers/0/height")["family"], "density");
     }
 
     #[test]
