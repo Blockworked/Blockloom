@@ -349,8 +349,10 @@ fn the_open_actor_is_the_size_the_study_names() {
 }
 
 // Recorded on the control build (blockstitch with plain strands). A change
-// here means the workload or the documents it produces changed.
-const EXPECTED: u64 = 0x61d9_3b8a_4353_863d;
+// here means the workload or the documents it produces changed. Re-recorded
+// when a scene's interface became a UI v2 tree (study 091), which changes
+// every project's JSON.
+const EXPECTED: u64 = 0xba14_0cc6_8f4f_ad9f;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {
