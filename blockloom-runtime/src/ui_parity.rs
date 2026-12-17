@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::text::TextLayoutInfo;
 use bevy::ui::{ComputedNode, UiGlobalTransform};
 use blockloom_core::scene::Mode;
-use blockloom_core::ui::{UiDocument, UiScale};
+use blockloom_core::ui::UiDocument;
 use blockloom_core::ui_tree::UiScreen;
 use serde_json::json;
 
@@ -173,25 +173,38 @@ pub(crate) fn widgets(manager: &UiManager) -> Vec<blockloom_ui::Widget> {
         .collect()
 }
 
-pub(crate) fn frame(manager: &UiManager) -> blockloom_ui::Frame {
-    let document = &manager.document;
-    blockloom_ui::Frame {
-        insets: blockloom_core::ui::effective_safe_area(document.safe_area, [0.; 4]),
-        reference_size: document.reference_size,
-        scale_with_size: document.scale == UiScale::ScaleWithSize,
+/// The core's own screen model, run from the document alone, with the same
+/// text scale the player's harness writes.
+pub(crate) fn screen_model(document: &UiDocument, setup: Setup) -> blockloom_ui::Screen {
+    let mut screen = blockloom_ui::Screen::default();
+    screen.load(document);
+    if setup.text_scale != 1. {
+        for id in screen.ids().to_vec() {
+            let node = screen.get(&id).unwrap();
+            let size = screen
+                .paint(node)
+                .text_size
+                .unwrap_or(blockloom_ui::widget::TEXT_SIZE);
+            screen.set(
+                &id,
+                blockloom_core::ui::UiProp::TextSize,
+                &blockloom_core::value::Evaluated::Number((size * setup.text_scale) as f64),
+            );
+        }
     }
+    screen
 }
 
-pub(crate) fn core(manager: &UiManager, setup: Setup) -> Vec<Seen> {
-    let mut interface = blockloom_ui::Interface::new(
-        widgets(manager),
-        frame(manager),
+/// Lays a document out with the core alone: its screen model, then layout.
+pub(crate) fn core_alone(document: &UiDocument, setup: Setup) -> Vec<Seen> {
+    let mut screen = screen_model(document, setup);
+    let mut interface = screen.lay_out(
         blockloom_ui::Viewport {
             physical: setup.physical(),
             scale_factor: setup.scale_factor,
         },
+        [0.; 4],
     );
-    interface.compute();
     interface
         .placed()
         .into_iter()
@@ -427,8 +440,8 @@ fn the_core_lays_every_fixture_out_where_the_player_does() {
     let mut worst: Vec<(f32, String)> = Vec::new();
     for (name, document) in fixtures() {
         for setup in setups() {
-            let (manager, player) = player(&document, setup);
-            let core = core(&manager, setup);
+            let (_, player) = player(&document, setup);
+            let core = core_alone(&document, setup);
             let core: std::collections::HashMap<_, _> =
                 core.into_iter().map(|s| (s.id.clone(), s)).collect();
             for seen in &player {
@@ -482,4 +495,83 @@ fn the_core_lays_every_fixture_out_where_the_player_does() {
     }
     assert!(total > 1000, "{total}");
     assert!(share >= 0.98 && line_misses == 0, "{share}");
+}
+
+#[test]
+fn the_core_screen_model_holds_what_the_player_holds() {
+    for (name, document) in fixtures() {
+        for setup in setups() {
+            let (manager, _) = player(&document, setup);
+            let mut screen = screen_model(&document, setup);
+            screen.lay_out(
+                blockloom_ui::Viewport {
+                    physical: setup.physical(),
+                    scale_factor: setup.scale_factor,
+                },
+                [0.; 4],
+            );
+            let ours = screen.widgets();
+            let theirs = widgets(&manager);
+            assert_eq!(
+                ours.iter().map(|w| &w.id).collect::<Vec<_>>(),
+                theirs.iter().map(|w| &w.id).collect::<Vec<_>>(),
+                "{name} {setup:?}: widget order"
+            );
+            for (a, b) in ours.iter().zip(&theirs) {
+                assert_eq!(a, b, "{name} {setup:?}");
+            }
+            for id in manager.ids() {
+                let (node, other) = (manager.get(id).unwrap(), screen.get(id).unwrap());
+                assert_eq!(
+                    manager.paint(node),
+                    screen.paint(other),
+                    "{name} {id} paint"
+                );
+                assert_eq!(
+                    manager.shown(node),
+                    screen.shown(other),
+                    "{name} {id} shown"
+                );
+                assert_eq!(node.value, other.value, "{name} {id} value");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_core_palette_matches_the_players() {
+    use blockloom_core::ui::{UiKind, UiTheme, UiTokens};
+    let rgba = |c: Color| c.to_srgba().to_f32_array();
+    let close = |a: [f32; 4], b: [f32; 4]| (0..4).all(|i| (a[i] - b[i]).abs() < 1e-6);
+    let tokens = UiTokens {
+        panel: Some("#123456".into()),
+        input_focused: Some("#abc".into()),
+        text: Some("#ffffff80".into()),
+        track: Some("nonsense".into()),
+        accent: Some("#00ff00".into()),
+        ..Default::default()
+    };
+    for base in [UiTheme::Dark, UiTheme::Light, UiTheme::HighContrast] {
+        let player = crate::ui::Palette::new(base, tokens.clone());
+        let core = blockloom_ui::paint::Palette::new(base, tokens.clone());
+        for theme in [UiTheme::Dark, UiTheme::Light, UiTheme::HighContrast] {
+            for kind in (0..23).map(UiKind::from_index) {
+                for focused in [false, true] {
+                    assert!(close(
+                        rgba(player.background(theme, kind, focused)),
+                        core.background(theme, kind, focused)
+                    ));
+                }
+            }
+            assert!(close(rgba(player.text(theme)), core.text(theme)));
+            assert!(close(rgba(player.track(theme)), core.track(theme)));
+            assert!(close(rgba(player.accent(theme)), core.accent(theme)));
+            for on in [false, true] {
+                assert!(close(
+                    rgba(player.toggle(theme, on)),
+                    core.toggle(theme, on)
+                ));
+            }
+        }
+    }
 }

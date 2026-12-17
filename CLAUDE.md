@@ -221,8 +221,9 @@ and installs only the bridge beside the editor.
   `src/player.rs` is the whole of the difference (see Building a game in `docs/architecture/shipping.md`).
 - **`blockloom-ui`** - the interface core with no renderer: it lays a game's
   screens out with the same Taffy and Parley the player uses, so the
-  designer, the player and Loom can share one layout. `src/bind.rs` is the
-  dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
+  designer, the player and Loom can share one layout. `src/tree.rs` is the
+  running screen model (the pure half of `UiManager`), `src/paint.rs` the
+  theme palette, `src/bind.rs` the dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
   the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No

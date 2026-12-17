@@ -27,6 +27,36 @@ impl Default for Frame {
     }
 }
 
+impl Frame {
+    /// The canvas a screen lays out on in logical pixels, and the scale it
+    /// is then drawn at: the window less its insets, divided by how much the
+    /// screen scales with it.
+    pub fn canvas(&self, viewport: Viewport) -> ([f32; 2], f32) {
+        let sf = viewport.scale_factor;
+        let size = [
+            viewport.physical[0] as f32 / sf,
+            viewport.physical[1] as f32 / sf,
+        ];
+        let [left, top, right, bottom] = self.insets;
+        let available = [
+            (size[0] - left - right).max(1.),
+            (size[1] - top - bottom).max(1.),
+        ];
+        let reference = [
+            self.reference_size[0].max(1.),
+            self.reference_size[1].max(1.),
+        ];
+        let scale = if self.scale_with_size {
+            (available[0] / reference[0])
+                .min(available[1] / reference[1])
+                .max(0.01)
+        } else {
+            1.
+        };
+        ([available[0] / scale, available[1] / scale], scale)
+    }
+}
+
 /// The window in physical pixels, and how many of them make a logical one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
@@ -173,27 +203,9 @@ impl Interface {
     /// screen scales with the window, then scaled back up about its centre.
     fn fit(&mut self) {
         let sf = self.sf();
-        let size = [
-            self.viewport.physical[0] as f32 / sf,
-            self.viewport.physical[1] as f32 / sf,
-        ];
-        let [left, top, right, bottom] = self.frame.insets;
-        let available = [
-            (size[0] - left - right).max(1.),
-            (size[1] - top - bottom).max(1.),
-        ];
-        let reference = [
-            self.frame.reference_size[0].max(1.),
-            self.frame.reference_size[1].max(1.),
-        ];
-        self.scale = if self.frame.scale_with_size {
-            (available[0] / reference[0])
-                .min(available[1] / reference[1])
-                .max(0.01)
-        } else {
-            1.
-        };
-        let logical = [available[0] / self.scale, available[1] / self.scale];
+        let [left, top, ..] = self.frame.insets;
+        let (logical, scale) = self.frame.canvas(self.viewport);
+        self.scale = scale;
         let node = Node {
             absolute: true,
             width: Val::Px(logical[0]),

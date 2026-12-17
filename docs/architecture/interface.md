@@ -235,3 +235,15 @@ that it is missing), so neither breaks Japanese by dictionary. Taffy's rounding 
 does it with Taffy's own formula, so a one-label relayout doesn't walk the
 whole tree. Nothing draws from the core yet; the player
 still lays out through `bevy_ui`.
+
+`tree.rs` is the screen as it runs: `Screen` holds each widget's live state
+(the pure half of `UiManager`: `show`, `set`, `hide`, `delete`, visibility up
+the parent chain, paint states, variants, two-way binding writes) and
+`Screen::settle` does what `ui_systems::collections` does (tab pages, a
+scrollbar's span, pooled `::row:` widgets). `Screen::lay_out` settles,
+lays out, then settles again with the laid-out heights until nothing moves.
+`paint.rs` is the theme palette as sRGB arrays. The drift test now runs the
+core from the document alone, and
+`ui_parity::the_core_screen_model_holds_what_the_player_holds` wants every
+widget, paint, value and visibility equal to the player's after its systems
+run. `tests/gates.rs` holds the Phase 5 gate screens against the core.
