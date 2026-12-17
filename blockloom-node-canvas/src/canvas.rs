@@ -173,6 +173,13 @@ impl Canvas {
         self.raise_selected();
     }
 
+    /// Select a card, put the keyboard cursor on it and scroll it into view.
+    pub fn reveal(&mut self, id: &str) {
+        self.select(Some(id.to_string()));
+        self.cursor = Cursor::Card(id.to_string());
+        self.reveal_cursor();
+    }
+
     /// Arrange every card from scratch, then keep that as each card's place.
     pub fn arrange(&mut self, doc: &mut impl CanvasDocument) {
         self.placement.arrange(&self.view);

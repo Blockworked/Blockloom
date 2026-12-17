@@ -2,9 +2,7 @@
 //! keep string ids while nodes stay in asset order, so removing a node
 //! reindexes the graph but no card changes identity. Positions live only
 //! here: the saved graph and its WESL are exactly what the material board
-//! writes. Not mounted yet: the material panel keeps its board until it
-//! adopts the canvas, so outside tests nothing here is called.
-#![cfg_attr(not(test), allow(dead_code))]
+//! writes. The material panel opens it with Show canvas.
 use super::{Node, ShaderGraph, connect, inputs, palette, remove, title};
 use blockloom_node_canvas::{
     Applied, CanvasDocument, CanvasEdit, Endpoint, GraphView, History, Link, Memo, NodeCard,
@@ -17,11 +15,11 @@ use std::sync::Arc;
 
 /// The board's own limit, kept here so both refuse the same graphs.
 const MAX: usize = 128;
-const OUT: &str = "Out";
-const CHANNELS: [&str; 4] = ["Red", "Green", "Blue", "Alpha"];
+pub(super) const OUT: &str = "Out";
+pub(super) const CHANNELS: [&str; 4] = ["Red", "Green", "Blue", "Alpha"];
 
 /// A node type's catalogue name, stable across releases.
-fn kind(node: &Node) -> &'static str {
+pub(super) fn kind(node: &Node) -> &'static str {
     match node {
         Node::Const { .. } => "const",
         Node::Time => "time",
@@ -107,6 +105,11 @@ impl MaterialDocument {
 
     pub(crate) fn graph(&self) -> &ShaderGraph {
         &self.state.graph
+    }
+
+    /// The card for a node index.
+    pub(crate) fn id(&self, index: usize) -> Option<&NodeId> {
+        self.state.ids.get(index)
     }
 
     /// The node index behind a card.

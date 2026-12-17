@@ -121,9 +121,17 @@ control). `scene_tools/graph/document.rs` is the `CanvasDocument` over
 `ShaderGraph` for that move: card ids stay stable while removal reindexes
 nodes, positions stay out of the saved graph, edits reuse the board's own
 connect and remove checks so the graph and WESL match the board's byte for
-byte, and it keeps undo. It is not mounted yet; adopting the canvas means
-putting it in the material panel, not keyboard or zoom fixes to the old board. The world generation board (`node_canvas.rs` on its
-branch) should become a read-only adapter onto this canvas once both merge.
+byte, and it keeps undo. Show canvas in the material panel swaps the board
+for this canvas (`scene_tools/graph/canvas.rs`). The side panel's colour
+values, Use as output, Remove node and the node list all go through the
+document as canvas edits, and each change is copied back into the draft, so
+Apply writes exactly what the document holds. Moving cards does not dirty the
+draft. The colour fields are rebuilt only when they no longer show the
+selected node, so typing keeps focus and undo still shows the old value.
+Added cards read the output and the base colour, as the document's Add
+does, and are relinked on the canvas. The world generation board
+(`node_canvas.rs` on its branch) should become a read-only adapter onto this
+canvas once both merge.
 
 ### Multiplayer blocks
 
