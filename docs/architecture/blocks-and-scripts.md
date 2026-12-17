@@ -166,10 +166,16 @@ on it and `ScriptBackend` loads a component under wasmtime or a core module
 under wasmi. Compiled components are cached per process and under
 `.blockloom/build/components` (first load of CPython or QuickJS is seconds),
 and `wasi:http` is defined as traps. Without wasmtime, the web and Android
-players open Rust scripts only: a web or Android build refuses any other
-language up front (`build::check_script_languages`), before its long steps,
-naming the script. A desktop build builds each guest script through
-`lang::build_guest`, as Play does, and ships its module (`copy_scripts`).
+players can't open a component. The web player runs any core wasm module as
+the browser's own WebAssembly, so a web build ships a C script's module, or a
+prebuilt core `.wasm`, flat in `.blockloom/build/` under the name a Rust
+script of that name would have, where `web::script_module` finds it, with
+the work budget (`meter::instrument`) the player needs, and refuses a prebuilt
+component there. Android loads Rust's native library only.
+A web or Android build refuses every language its player can't run up front
+(`build::check_script_languages`), before its long steps, naming the script.
+A desktop build builds each guest script through `lang::build_guest`, as Play
+does, and ships its module (`copy_scripts`).
 
 A script's language is its extension (`blockloom-core/src/script/lang.rs`):
 `.rs`, `.c`, `.py`, `.ts`, `.mjs`, `.go`, `.cs`, `.kt`, plus `.wasm` for one
@@ -236,9 +242,10 @@ builds through `build_guest` like an actor's guest script, and a missing
 toolchain is an error with its install hint. The build copies each module
 (`copy_system_modules`), and a prebuilt `.wasm` rides along in `assets/`. A
 desktop runs a system sandboxed under wasmi, or under wasmtime when its module
-is a component; a web build puts a Rust system flat in `.blockloom/build/`,
-where the page compiles it like an actor's script, and the player opens it the
-same way. Android builds and hosted Loom publishing refuse a project with
+is a component; a web build puts a Rust, C or prebuilt core system flat in
+`.blockloom/build/`, metered, where the page compiles it like an actor's
+script, and the player opens it the same way. A component language's system
+is refused up front, as its scripts are. Android builds and hosted Loom publishing refuse a project with
 enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
