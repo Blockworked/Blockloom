@@ -441,11 +441,18 @@ pub fn compile_for_with_linker(
         wanted.push_str(&format!("linker {}\n", linker.display()));
     }
     if library.is_file()
-        && std::fs::read_to_string(&stamp).is_ok_and(|previous| previous == wanted)
+        && std::fs::read_to_string(&stamp).is_ok_and(|previous| {
+            previous
+                .strip_prefix(wanted.as_str())
+                .is_some_and(modules_unchanged)
+        })
         && is_newer(&library, &source_path)
     {
         return Ok(library);
     }
+    // rustc lists every file the crate read, so a module outside the shared
+    // tree (a sibling `mod`, a `#[path]` anywhere) is in the stamp too.
+    let dep_info = build.join(format!("{}.d", crate_name(relative)));
 
     let rlib = build_prelude(&build, project_dir, &toolchain, target)?;
     let mut command = rustc_command();
@@ -479,6 +486,8 @@ pub fn compile_for_with_linker(
             .arg(format!("blockloom={}", rlib.display()))
             .arg("-C")
             .arg("opt-level=2")
+            .arg("--emit")
+            .arg(format!("dep-info={},link", dep_info.display()))
             .arg("-o")
             .arg(&library)
             .arg(&source_path),
@@ -490,8 +499,77 @@ pub fn compile_for_with_linker(
         let _ = std::fs::remove_file(&stamp);
         return Err(String::from_utf8_lossy(&status.stderr).trim().to_string());
     }
+    let modules = std::fs::read_to_string(&dep_info)
+        .map(|text| module_files(&text, &source_path))
+        .unwrap_or_default();
+    wanted.push_str(&modules_stamp(&modules));
     std::fs::write(&stamp, wanted).map_err(|e| format!("{}: {e}", stamp.display()))?;
     Ok(library)
+}
+
+/// The files besides the entry that rustc says it read, from its dep-info:
+/// the first rule's prerequisites, with `\ ` unescaped.
+fn module_files(dep_info: &str, entry: &Path) -> Vec<PathBuf> {
+    let Some(line) = dep_info.lines().find(|line| line.contains(": ")) else {
+        return Vec::new();
+    };
+    let Some((_, prerequisites)) = line.split_once(": ") else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    let mut current = String::new();
+    let mut chars = prerequisites.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&' ') => {
+                current.push(' ');
+                chars.next();
+            }
+            ' ' => {
+                if !current.is_empty() {
+                    files.push(PathBuf::from(std::mem::take(&mut current)));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        files.push(PathBuf::from(current));
+    }
+    files.retain(|file| file != entry);
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// One line per module file: its path, length and content hash. A missing
+/// file hashes as empty, so deleting a module rebuilds too.
+fn modules_stamp(files: &[PathBuf]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut out = String::new();
+    for file in files {
+        let content = std::fs::read(file).unwrap_or_default();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        content.hash(&mut hash);
+        out.push_str(&format!(
+            "module\t{}\t{}\t{:016x}\n",
+            file.display(),
+            content.len(),
+            hash.finish()
+        ));
+    }
+    out
+}
+
+/// Whether the module files a stamp recorded still read the same.
+fn modules_unchanged(recorded: &str) -> bool {
+    let files: Vec<PathBuf> = recorded
+        .lines()
+        .filter_map(|line| line.strip_prefix("module\t"))
+        .filter_map(|rest| rest.split('\t').next())
+        .map(PathBuf::from)
+        .collect();
+    modules_stamp(&files) == recorded
 }
 
 /// Builds (or reuses) the `blockloom` crate every script links against. It
@@ -771,6 +849,59 @@ mod tests {
         assert!(has(abi::SYM_TICK));
         assert!(has(abi::SYM_EVENT));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_or_delete_of_any_module_file_rebuilds_the_script() {
+        const WEB: &str = "wasm32-unknown-unknown";
+        if toolchain_version().is_err() || target_installed(WEB).is_err() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blockloom-module-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let relative = "assets/scripts/systems/director.rs";
+        let module = dir.join("assets/scripts/systems/director/pace.rs");
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(
+            source_path(&dir, relative),
+            "use blockloom::*;\n#[path = \"director/pace.rs\"]\nmod pace;\n\
+             fn tick(game: &System, _dt: f32) {\n    game.set_data(\"pace\", pace::PACE);\n}\n\
+             blockloom::export_system!(tick = tick);\n",
+        )
+        .unwrap();
+        std::fs::write(&module, "pub const PACE: f64 = 1.0;\n").unwrap();
+        let stamp = || std::fs::read_to_string(stamp_path(&dir, relative, Some(WEB))).unwrap();
+
+        compile_for(&dir, relative, Some(WEB)).unwrap();
+        let first = stamp();
+        assert!(first.contains("pace.rs"), "{first}");
+        compile_for(&dir, relative, Some(WEB)).unwrap();
+        assert_eq!(stamp(), first, "nothing changed, so the build is reused");
+
+        std::fs::write(&module, "pub const PACE: f64 = 2.0;\n").unwrap();
+        compile_for(&dir, relative, Some(WEB)).unwrap();
+        assert_ne!(
+            stamp(),
+            first,
+            "an edit to a module outside the shared tree rebuilds"
+        );
+
+        std::fs::remove_file(&module).unwrap();
+        let error = compile_for(&dir, relative, Some(WEB)).unwrap_err();
+        assert!(error.contains("pace"), "deleting it rebuilds too: {error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dep_info_lists_every_module_but_the_entry() {
+        let entry = Path::new("/p/assets/scripts/a.rs");
+        let text = "/p/build/a.wasm: /p/assets/scripts/a.rs /p/my\\ files/b.rs /p/c.rs\n\n\
+                    /p/assets/scripts/a.rs:\n";
+        assert_eq!(
+            module_files(text, entry),
+            [PathBuf::from("/p/c.rs"), PathBuf::from("/p/my files/b.rs")]
+        );
     }
 
     #[test]
