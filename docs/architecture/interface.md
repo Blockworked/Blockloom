@@ -262,3 +262,21 @@ radial bar is the same 64 turned dots, a toggle's lamp follows its border
 color, and everything fades by `opacity_of`.
 `ui_parity::the_core_draws_the_fills_the_player_paints` wants every visible
 box the player fills to carry the same color in the core's list.
+`a11y.rs` is what a screen reader sees: `Screen::access` answers an AccessKit
+`TreeUpdate` with one node per shown widget (spacers fold away) under a window
+node, each with its role, label, value or range, toggled or expanded state,
+tooltip as its description, physical bounds and the actions it takes, the
+topmost modal marked modal, and focus on the typing or D-pad focus.
+`Screen::act` turns an AccessKit request back into the same `Fired` list:
+click activates, focus moves the D-pad focus, increment and decrement step a
+slider (a twentieth of its range with no step), set value types or slides.
+Node ids are FNV-1a of the widget's name, so they survive a relayout. The
+player doesn't hand the tree to a platform adapter yet (stage 6).
+`anim.rs` is motion. `Screen::play_animation`, `step_animations` and
+`sample_animation` run the document's keyed animations through `set`, as
+`UiManager` does. A widget's `transition` is a pass over the draw list:
+`Motion::apply` eases its own fill from what it showed last frame with the
+player's smoothstep, grows it in about its centre when it comes back into
+view and keeps its last draws to shrink it away when it leaves. `DrawList`
+carries a `Span` per widget for this. Unlike the player, a transition doesn't
+tween a size change: the core lays the new size out at once.

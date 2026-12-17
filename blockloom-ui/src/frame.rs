@@ -70,11 +70,22 @@ pub enum Draw {
     Unclip,
 }
 
+/// Where one widget's draws sit in a list: its whole subtree, and its own
+/// box's rect if it paints one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub range: std::ops::Range<usize>,
+    pub own: Option<usize>,
+    /// Its box centre on screen, physical pixels.
+    pub centre: [f32; 2],
+}
+
 /// A screen's paint, back to front.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DrawList {
     pub scale_factor: f32,
     pub items: Vec<Draw>,
+    pub spans: HashMap<String, Span>,
 }
 
 impl DrawList {
@@ -134,6 +145,7 @@ struct Painter<'a> {
     sf: f32,
     focused: &'a str,
     out: Vec<Draw>,
+    spans: HashMap<String, Span>,
 }
 
 impl Painter<'_> {
@@ -147,7 +159,12 @@ impl Painter<'_> {
         if !(node.visible && node.projected && node.tab_active) {
             return;
         }
+        let start = self.out.len();
         self.widget(id, parts);
+        let own = self.out[start..]
+            .first()
+            .filter(|d| matches!(d, Draw::Rect { at, .. } if at.size == parts.placed.size))
+            .map(|_| start);
         let clip = node.kind.scrollable() && parts.placed.size[0] > 0.;
         if clip {
             let border = parts.widget.border * self.sf;
@@ -169,6 +186,14 @@ impl Painter<'_> {
         if clip {
             self.out.push(Draw::Unclip);
         }
+        self.spans.insert(
+            id.to_string(),
+            Span {
+                range: start..self.out.len(),
+                own,
+                centre: [parts.placed.transform[4], parts.placed.transform[5]],
+            },
+        );
     }
 
     fn widget(&mut self, id: &str, parts: &Parts) {
@@ -364,6 +389,7 @@ impl Screen {
             sf,
             focused: self.focus().unwrap_or_default(),
             out: Vec::new(),
+            spans: HashMap::new(),
         };
         let roots: Vec<&str> = all
             .iter()
@@ -376,6 +402,7 @@ impl Screen {
         DrawList {
             scale_factor: sf,
             items: painter.out,
+            spans: painter.spans,
         }
     }
 }

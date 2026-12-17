@@ -11,6 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 # The versions Bevy 0.20 lays out and shapes with, so the core and the player agree.
 taffy = { version = "=0.14.0", default-features = false, features = ["std", "block_layout", "flexbox", "grid", "content_size", "taffy_tree"] }
+# The accessibility tree the desktop adapter and Loom's DOM mirror read.
+accesskit = { version = "=0.24.1", default-features = false, features = ["serde"] }
 parley = { version = "=0.11.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

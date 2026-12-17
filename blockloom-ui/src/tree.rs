@@ -205,6 +205,8 @@ pub struct Screen {
     deferred_styles: HashMap<String, String>,
     /// Two-way bindings a person's change has to write back.
     pub binding_writes: Vec<(UiBinding, Evaluated)>,
+    /// The document animations running, by name, and how far in.
+    pub(crate) playing: Vec<(String, f32)>,
 }
 
 impl Screen {

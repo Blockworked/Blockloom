@@ -225,6 +225,8 @@ and installs only the bridge beside the editor.
   running screen model (the pure half of `UiManager`), `src/paint.rs` the
   theme palette, `src/input.rs` the hit test, pointer, D-pad and
   activation rules, `src/frame.rs` the draw list every target paints from,
+  `src/a11y.rs` the AccessKit tree and its actions,
+  `src/anim.rs` keyed animations and transitions,
   `src/bind.rs` the dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
   the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
