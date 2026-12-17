@@ -345,7 +345,7 @@ mod tests {
             "title": "Noise",
             "params": [
                 {"name": "scale", "type": "number", "default": 4},
-                {"name": "seed", "type": "integer", "default": 1}
+                {"name": "seed", "type": "int", "default": 1}
             ],
             "outputs": [{"name": "out", "type": "number"}]
         }]);

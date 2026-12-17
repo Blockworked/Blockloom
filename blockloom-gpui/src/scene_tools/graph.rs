@@ -618,7 +618,73 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, GraphEffect, Node, ShaderGraph, connect, inputs, palette, remove};
+    use super::{Draft, GraphEffect, Node, ShaderGraph, Sheet, connect, inputs, palette, remove};
+    use blockloom_core::{project::Project, scene::Mode};
+    use serde_json::json;
+
+    // Study 048 controls: what the material board does today, so a canvas
+    // adapter can be held to it.
+    #[test]
+    fn applying_writes_the_graph_and_refuses_a_missing_graph_or_changed_wesl_path() {
+        let mut project = json!(Project::starter("Test", Mode::ThreeD));
+        project["actors"] = json!([{"id":"a","name":"Player","components":[]}]);
+        let state = json!({"project":project,"selected_actor":"a"});
+        let sheet = Sheet::new("editor.material", &state).unwrap();
+        let effect = sheet.effect().unwrap();
+        let data = || sheet.data().unwrap();
+        let mut draft = Draft::default();
+        assert_eq!(
+            draft.command(&sheet, data()).unwrap_err(),
+            "Choose a shader graph."
+        );
+        draft.reset(effect.starter_graph(), effect.clone());
+        let (_, args) = draft.command(&sheet, data()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&args["_shader_graph"]).unwrap(),
+            serde_json::to_string(&effect.starter_graph()).unwrap()
+        );
+        draft.effect.source = "assets/other.wesl".into();
+        assert!(
+            draft
+                .command(&sheet, data())
+                .unwrap_err()
+                .contains("WESL path changed")
+        );
+    }
+
+    #[test]
+    fn a_link_waits_for_a_source_and_has_no_undo_once_made() {
+        let mut draft = Draft::default();
+        draft.reset(
+            ShaderGraph {
+                nodes: vec![Node::Base, Node::Sin { x: 0 }],
+                output: 1,
+            },
+            GraphEffect::default(),
+        );
+        let before = draft.graph.clone().unwrap();
+        assert_eq!(draft.finish_link(0).unwrap_err(), "Choose an input.");
+        let (target, slot) = (1, 0);
+        draft.begin_link(target, slot);
+        assert_eq!(draft.port, Some(slot));
+        // Cancel link is `port = None` in the panel; the graph stays as it was.
+        draft.port = None;
+        assert_eq!(draft.graph.as_ref(), Some(&before));
+        assert!(!draft.dirty);
+        // A made link can only be undone by linking back by hand: the
+        // board keeps no history.
+        let mut graph = draft.graph.clone().unwrap();
+        graph.nodes.push(Node::Time);
+        draft.graph = Some(graph);
+        let time = before.nodes.len();
+        draft.begin_link(target, slot);
+        draft.finish_link(time).unwrap();
+        assert!(draft.dirty);
+        assert_eq!(
+            draft.graph.as_ref().unwrap().nodes[target].refs()[slot],
+            time
+        );
+    }
 
     #[test]
     fn canvas_rewiring_retries_cycles_without_dirtying_or_losing_the_target() {

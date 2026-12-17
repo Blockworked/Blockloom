@@ -380,6 +380,44 @@ mod tests {
         }
     }
 
+    /// Study 048's cheapest falsification: the material layout alone on a
+    /// generated 4,096-node graph. The board then builds one element per card
+    /// with no culling, which this does not time.
+    #[test]
+    fn a_4096_node_graph_lays_out_with_every_card_and_wire() {
+        let mut nodes = vec![Node::Time, Node::Uv, Node::Base, Node::Secondary];
+        for i in 4..4096 {
+            nodes.push(match i % 3 {
+                0 => Node::Add { a: i - 1, b: i - 4 },
+                1 => Node::Mix {
+                    a: i - 1,
+                    b: i / 2,
+                    t: i - 3,
+                },
+                _ => Node::Sin { x: i - 2 },
+            });
+        }
+        let graph = ShaderGraph {
+            nodes,
+            output: 4095,
+        };
+        graph.validate().unwrap();
+        let wires: usize = graph.nodes.iter().map(|n| n.refs().len()).sum();
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let map = diagram(&graph);
+            times.push(start.elapsed());
+            assert_eq!(map.cards.len(), 4096);
+            assert_eq!(map.wires.len(), wires);
+        }
+        times.sort();
+        eprintln!(
+            "material diagram, 4096 nodes, {wires} wires: median {:?}",
+            times[2]
+        );
+    }
+
     #[test]
     fn forward_shared_repeated_and_detached_nodes_keep_their_asset_ids() {
         let graph = ShaderGraph {
