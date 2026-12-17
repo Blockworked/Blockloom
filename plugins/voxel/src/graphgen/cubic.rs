@@ -91,14 +91,16 @@ pub(super) struct Bounds {
 struct Strip {
     from: i32,
     below: i32,
-    centre: usize,
-    solid: Vec<bool>,
+    /// Each domain's centre biome.
+    centres: Vec<usize>,
+    owner: Vec<Option<usize>>,
     blocks: Vec<Block>,
 }
 
 impl Strip {
-    fn solid(&self, y: i32) -> bool {
-        self.solid[(y - self.from + self.below) as usize]
+    /// The domain that owns the cell, if it is solid.
+    fn owner(&self, y: i32) -> Option<usize> {
+        self.owner[(y - self.from + self.below) as usize]
     }
 
     fn block(&self, y: i32) -> Block {
@@ -221,34 +223,35 @@ impl Graph {
     fn strip(&self, x: i32, z: i32, from: i32, to: i32, reach: Reach, samples: &mut u64) -> Strip {
         let below = reach.below().max(1);
         let above = reach.above().max(1);
-        let (centre, weights) = self.biome_weights(x, z);
+        let plan = self.plan(x, z);
         let mut cache = Cache::new(self.d.len());
         let near = self.caves.near(x, z);
-        let (solid, wet): (Vec<bool>, Vec<Option<Block>>) = (from - below..to + above)
+        let (owner, wet): (Vec<Option<usize>>, Vec<Option<Block>>) = (from - below..to + above)
             .map(|y| {
-                let p = [f64::from(x), f64::from(y), f64::from(z)];
-                let solid = weights
-                    .iter()
-                    .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, &mut cache))
-                    .sum::<f64>()
-                    > 0.0;
-                self.after_caves(&near, p, solid)
+                self.owner(
+                    &plan,
+                    &near,
+                    [f64::from(x), f64::from(y), f64::from(z)],
+                    &mut cache,
+                )
             })
             .unzip();
-        *samples += solid.len() as u64;
-        let material = self.biomes[centre].material;
+        *samples += owner.len() as u64;
         let blocks = (from..to)
             .map(|y| {
                 let i = (y - from + below) as usize;
-                let here = classify(&solid, i, reach, [x, y, z]);
+                let here = classify(&owner, i, reach, [x, y, z]);
+                // Air takes the lowest domain's materials, such as its sea.
+                let o = owner[i].unwrap_or(plan.len() - 1);
+                let material = self.biomes[plan[o].0].material;
                 wet[i].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
         Strip {
             from,
             below,
-            centre,
-            solid,
+            centres: plan.iter().map(|(c, _)| *c).collect(),
+            owner,
             blocks,
         }
     }
@@ -294,16 +297,17 @@ impl Graph {
                 let strip = strips
                     .entry([ax, az])
                     .or_insert_with(|| self.strip(ax, az, floor_lo, floor_hi, b.reach, samples));
-                // A prop belongs to the biome at its anchor.
-                if !self.biomes[strip.centre]
-                    .props
-                    .iter()
-                    .any(|r| std::ptr::eq(r, rule))
-                {
-                    continue;
-                }
                 for fy in (floor_lo..floor_hi).rev() {
-                    if !strip.solid(fy) || strip.solid(fy + 1) {
+                    // A floor is a solid cell under air; its prop belongs to
+                    // the biome of the domain that owns it.
+                    let Some(o) = strip.owner(fy).filter(|_| strip.owner(fy + 1).is_none()) else {
+                        continue;
+                    };
+                    if !self.biomes[strip.centres[o]]
+                        .props
+                        .iter()
+                        .any(|r| std::ptr::eq(r, rule))
+                    {
                         continue;
                     }
                     let ground = strip.block(fy);
@@ -335,9 +339,10 @@ impl Graph {
 
 /// Depth, ceiling depth and clearance for one cell from bounded reads.
 /// A count past what any provider asks is clamped: it can't change a result.
-fn classify(solid: &[bool], i: usize, reach: Reach, [x, y, z]: [i32; 3]) -> Here {
+/// Depth runs through one domain's cells only.
+fn classify(owner: &[Option<usize>], i: usize, reach: Reach, [x, y, z]: [i32; 3]) -> Here {
     let p = [f64::from(x), f64::from(y), f64::from(z)];
-    if !solid[i] {
+    let Some(o) = owner[i] else {
         return Here {
             p,
             solid: false,
@@ -345,20 +350,21 @@ fn classify(solid: &[bool], i: usize, reach: Reach, [x, y, z]: [i32; 3]) -> Here
             depth_up: 0,
             space: 0,
         };
-    }
+    };
+    let same = |j: usize| owner[j] == Some(o);
     let depth = (1..=reach.floor)
-        .find(|k| !solid[i + *k as usize])
+        .find(|k| !same(i + *k as usize))
         .unwrap_or(reach.floor + 1);
     let space = if depth <= reach.floor {
         let top = i + depth as usize;
         (0..reach.space)
-            .take_while(|j| !solid[top + *j as usize])
+            .take_while(|j| owner[top + *j as usize].is_none())
             .count() as i32
     } else {
         0
     };
     let depth_up = (1..=reach.ceiling)
-        .find(|k| !solid[i - *k as usize])
+        .find(|k| !same(i - *k as usize))
         .unwrap_or(reach.ceiling + 1);
     Here {
         p,
@@ -673,6 +679,183 @@ mod tests {
         }
         // Not under the island: the ground's post stops long before it.
         assert_eq!(at(95), 0);
+    }
+
+    /// Study 063's shape: three named surfaces at one XZ. Ground is solid
+    /// 26..60 with a climate that runs with x; caverns are solid below 30
+    /// around a hollow at 11..19 and win the overlap at 26..29; a cold
+    /// island floats at 96..104 with a climate of its own.
+    const DOMAINS: &str = r#"{
+      "version": 2,
+      "domains": [
+        {"name": "ground", "priority": 0, "transition": 0,
+         "climate": {"temperature": {"type": "x"}, "moisture": 0},
+         "biomes": [
+           {"name": "meadow", "temperature": [-1000, 50],
+            "terrain": {"type": "multiply", "inputs": [
+              {"type": "less", "inputs": [{"type": "y"}, 60]},
+              {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+            "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+              {"type": "depth", "layers": [{"thickness": 1, "material": "grass"}, {"thickness": 3, "material": "dirt"}], "min_space": 4},
+              "stone"]}},
+            "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["grass", "snow", "moss"], "chance": 1,
+                       "prop": {"type": "column", "material": "wood", "height": 3}}]},
+           {"name": "dunes", "temperature": [50, 1000],
+            "terrain": {"type": "multiply", "inputs": [
+              {"type": "less", "inputs": [{"type": "y"}, 60]},
+              {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+            "materials": {"type": "solidity", "solid": "sand"}}]},
+        {"name": "caverns", "priority": 1, "transition": 0,
+         "climate": {"temperature": 0, "moisture": 0},
+         "biomes": [
+           {"name": "glow",
+            "terrain": {"type": "multiply", "inputs": [
+              {"type": "less", "inputs": [{"type": "y"}, 30]},
+              {"type": "greater", "inputs": [
+                {"type": "abs", "input": {"type": "sum", "inputs": [{"type": "y"}, -15]}}, 4]}]},
+            "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+              {"type": "depth", "layers": [{"thickness": 1, "material": "moss"}], "min_space": 4},
+              "basalt"]}},
+            "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["moss"], "chance": 1,
+                       "prop": {"type": "column", "material": "wood", "height": 2}}]}]},
+        {"name": "island", "priority": 2, "transition": 0,
+         "climate": {"temperature": -50, "moisture": 0},
+         "biomes": [
+           {"name": "frost", "temperature": [-1000, 0],
+            "terrain": {"type": "multiply", "inputs": [
+              {"type": "greater", "inputs": [{"type": "y"}, 95]},
+              {"type": "less", "inputs": [{"type": "y"}, 104]}]},
+            "materials": {"type": "solidity", "solid": {"type": "queue", "queue": [
+              {"type": "depth", "layers": [{"thickness": 1, "material": "snow"}]}, "stone"]}},
+            "props": [{"positions": {"type": "list", "points": [[5, 5]]}, "on": ["snow"], "chance": 1,
+                       "prop": {"type": "column", "material": "leaves", "height": 2}}]},
+           {"name": "thaw", "temperature": [0, 1000],
+            "terrain": 0, "materials": "sand"}]}
+      ]
+    }"#;
+
+    #[test]
+    fn stacked_domains_keep_their_own_climate_materials_and_props() {
+        let g = parse(DOMAINS, 1, &blocks).unwrap();
+        let col = |x: i32| g.column(1, x, 5, 128);
+        let (cold, warm) = (col(5), col(100));
+        for c in [&cold, &warm] {
+            // The island's own climate is always cold, even where the
+            // ground below has turned to dunes.
+            assert_eq!(c[103], 7, "snow caps the island");
+            assert_eq!(c[96], 1, "stone under the snow");
+            // Caverns: basalt, a hollow, and moss only on the open floor.
+            assert_eq!(c[10], 8, "moss on the cavern floor");
+            assert_eq!(c[9], 9);
+            assert_eq!(c[20], 9, "the roof is basalt");
+            assert!(c[11..=19].iter().all(|&b| b == 0), "the hollow");
+            // Caverns outrank the ground where both are solid, and the
+            // ground counts its depth from its own top.
+            for y in 26..30 {
+                assert_eq!(c[y], 9, "caverns own {y}");
+            }
+            assert_eq!(c[30], if std::ptr::eq(c, &cold) { 1 } else { 4 });
+        }
+        assert_eq!(cold[59], 3, "meadow grass");
+        assert_eq!(cold[56], 2);
+        assert_eq!(cold[55], 1);
+        assert_eq!(warm[59], 4, "dunes");
+        // Full columns grow props on the top floor only: the island's.
+        assert_eq!(&cold[104..107], &[6, 6, 0], "leaves on the island");
+        assert_eq!(cold[60], 0);
+        assert_eq!(
+            g.biome_at(100, 5),
+            "frost",
+            "biome_at reads the highest priority domain"
+        );
+        // Pages agree with the columns cell for cell.
+        let height = 128;
+        let reach = g.reach();
+        for page in [[0, 0, 0], [3, 0, 0], [0, 1, 0], [3, 1, 0], [0, 3, 0]] {
+            let cube = g.page_with(1, page, terrain(reach)).unwrap();
+            let o = cube.origin();
+            for lz in 0..SECTION {
+                for lx in 0..SECTION {
+                    let col = g.terrain_column(1, o[0] + lx, o[2] + lz, height);
+                    for ly in 0..SECTION {
+                        let y = o[1] + ly;
+                        if y < reach.below() || y + reach.above() >= height {
+                            continue;
+                        }
+                        assert_eq!(
+                            cube.local([lx, ly, lz]),
+                            col.blocks[y as usize],
+                            "page {page:?} cell {:?}",
+                            [o[0] + lx, y, o[2] + lz]
+                        );
+                    }
+                }
+            }
+        }
+        // Pages grow props on every floor, each from the domain whose floor
+        // it is: the ground's rule would plant wood on snow and moss too.
+        let at = |x: i32, y: i32| {
+            g.page(1, [x.div_euclid(SECTION), y.div_euclid(SECTION), 0])
+                .unwrap()
+                .get([x, y, 5])
+                .unwrap()
+        };
+        assert_eq!(at(100, 60), 0, "nothing grows on the dunes");
+        for (y, block) in [
+            (10, 8),
+            (11, 5),
+            (12, 5),
+            (13, 0),
+            (60, 5),
+            (62, 5),
+            (63, 0),
+            (103, 7),
+            (104, 6),
+            (105, 6),
+            (106, 0),
+        ] {
+            assert_eq!(at(5, y), block, "page cell at {y}");
+        }
+    }
+
+    #[test]
+    fn bad_domains_say_what_is_wrong() {
+        let bad = |text: &str| parse(text, 1, &blocks).err().unwrap();
+        let one = |name: &str, priority: i32| {
+            format!(
+                r#"{{"name": "{name}", "priority": {priority}, "climate": {{"temperature": 0, "moisture": 0}},
+                   "biomes": [{{"name": "{name}_b", "terrain": 1, "materials": "stone"}}]}}"#
+            )
+        };
+        let graph = |list: &str| format!(r#"{{"version": 2, "domains": [{list}]}}"#);
+        assert!(parse(&graph(&one("a", 0)), 1, &blocks).is_ok());
+        assert!(
+            bad(&graph(&format!("{}, {}", one("a", 1), one("b", 1))))
+                .contains("domains a and b share priority 1")
+        );
+        assert!(
+            bad(&graph(&format!("{}, {}", one("a", 1), one("a", 2))))
+                .contains("two domains are named a")
+        );
+        assert!(bad(&graph("")).contains("1 to 8"));
+        assert!(bad(&format!(r#"{{"domains": [{}]}}"#, one("a", 0))).contains("set version to 2"));
+        assert!(
+            bad(&graph(&one("a", 0)).replace(
+                r#"{"version": 2,"#,
+                r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},"#
+            ))
+            .contains("move it into a domain")
+        );
+        assert!(
+            bad(&graph(
+                r#"{"name": "a", "biomes": [{"name": "b", "terrain": 1, "materials": "stone"}]}"#
+            ))
+            .starts_with("domain a: version 2 needs a climate")
+        );
+        assert!(
+            bad(&graph(r#"{"climate": {"temperature": 0, "moisture": 0}, "biomes": [{"name": "b", "terrain": 1, "materials": "stone"}]}"#))
+                .contains("domain 1 needs a name")
+        );
     }
 
     /// The page above a tree still gets the crown that pokes into it.

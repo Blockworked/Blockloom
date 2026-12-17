@@ -375,7 +375,8 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         "layers" => return "layer",
         "ranges" => return "range",
         "caves" => return "cave",
-        "climate" if parent == "graph" => return "climate",
+        "domains" => return "domain",
+        "climate" if parent == "graph" || parent == "domain" => return "climate",
         "constants" => return "group",
         "prop" => return "prop",
         "positions" => return "positions",
@@ -692,6 +693,21 @@ mod tests {
         assert_eq!(biome["family"], "biome");
         assert_eq!(node(&o, "/biomes/0/terrain")["family"], "density");
         assert_eq!(node(&o, "/biomes/0/materials")["family"], "material");
+    }
+
+    #[test]
+    fn domains_outline_as_cards_holding_their_own_climate_and_biomes() {
+        let text = r#"{"version": 2, "domains": [{"name": "island", "priority": 1,
+            "climate": {"temperature": {"type": "x"}, "moisture": 0},
+            "biomes": [{"name": "frost", "terrain": 1, "materials": "stone"}]}]}"#;
+        let o = outline(&read(text).unwrap());
+        assert_eq!(node(&o, "/domains/0")["family"], "domain");
+        assert_eq!(node(&o, "/domains/0/climate")["family"], "climate");
+        assert_eq!(
+            node(&o, "/domains/0/climate/temperature")["family"],
+            "density"
+        );
+        assert_eq!(node(&o, "/domains/0/biomes/0")["family"], "biome");
     }
 
     #[test]

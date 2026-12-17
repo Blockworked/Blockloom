@@ -88,6 +88,40 @@ the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
 before; `climate`, `temperature`, `moisture` and `priority` need version 2,
 and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
 
+### Stacked surfaces (version 2)
+
+`domains` stacks up to 8 named surfaces at the same x and z: a valley
+floor, a floating island over it and a cavern under it, each with its own
+`climate`, `biomes` and `transition`. A graph with `domains` keeps those
+three inside its domains, not at the root; `caves`, `constants` and
+`exports` stay shared.
+
+```json
+{
+  "version": 2,
+  "domains": [
+    {"name": "ground", "priority": 0,
+     "climate": {"temperature": {"type": "noise2d", "scale": 400, "seed": "t"}, "moisture": 0},
+     "biomes": [{"name": "meadow", ...}, {"name": "dunes", ...}]},
+    {"name": "island", "priority": 2,
+     "climate": {"temperature": -1, "moisture": 0},
+     "biomes": [{"name": "frost", ...}]}
+  ]
+}
+```
+
+Each domain picks its own biome from its own climate and fills its own
+terrain. Where two domains are solid in the same cell, the higher
+`priority` owns it, so priorities must differ. Materials count depth and
+space within the owning domain's run: the top of each domain is its own
+surface, and `min_space` counts only open cells, not another domain's rock.
+Open cells take the lowest-priority domain's `empty` material. Biome names
+are unique across the whole graph. A prop belongs to the biome of the
+domain whose floor it stands on, so an island grows its own props over a
+valley of different ones. Cubic pages grow props on every floor; a full
+column, the reference path, grows them on its top floor only. The board
+draws each domain as a card holding its climate and biomes.
+
 ### Cave routes (version 2)
 
 `caves` lists up to 64 routes, each a tunnel through `points` (2 to 64
@@ -323,6 +357,7 @@ The structure follows V2: a noise-range world structure, biomes as terrain
 density plus material provider plus props, `Exported`/`Imported` densities,
 `BaseHeight` with named constants, `SpaceAndDepth` layering, `Queue` and
 `Solidity` providers, and props placed by position providers on a floor
-pattern. Not here yet: the node editor canvas, environments and tints, framework
+pattern. Named surface domains stack terrain at one x and z the way study 063
+describes. Not here yet: environments and tints, framework
 positions, scanners and patterns beyond the floor, prefab props, caves made
 from carving densities, and cell noise in 3D.

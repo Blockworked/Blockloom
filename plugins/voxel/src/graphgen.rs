@@ -6,6 +6,13 @@
 //! Densities are typed node trees with `inputs`, and `exports` are named
 //! trees any node can `import`. Every cell asks only its own coordinates,
 //! the seed and the graph, so streamed pages never change the world.
+//!
+//! A version 2 graph may stack named `domains` at the same XZ (a floating
+//! island over a valley over a cave), each with its own climate, biomes and
+//! terrain. A solid cell belongs to the highest-priority domain whose
+//! terrain is solid there; its material and props come from that domain's
+//! biome, and depth counts within that domain's own run of cells. Air takes
+//! the lowest-priority domain's materials, so its sea fills the low ground.
 
 use crate::grid::Block;
 use blockloom_plugin_sdk::Value;
@@ -31,6 +38,8 @@ const MAX_EXTENT: i32 = 16;
 /// Columns kept per cache.
 #[cfg_attr(not(test), allow(dead_code))]
 const CACHED_COLUMNS: usize = 4096;
+/// The most named surfaces one graph may stack.
+const MAX_DOMAINS: usize = 8;
 
 type Id = usize;
 
@@ -173,12 +182,27 @@ enum Selector {
     Chart { temperature: Id, moisture: Id },
 }
 
+/// One named surface of a stacked world: its own climate, biomes and blend.
+struct Domain {
+    name: String,
+    priority: i64,
+    selector: Selector,
+    /// Where its biomes sit in the graph's list.
+    biomes: std::ops::Range<usize>,
+    transition: i32,
+}
+
+/// Each domain's centre biome and blend weights at one XZ, in domain order.
+type Plan = Vec<(usize, Vec<(usize, f64)>)>;
+
 /// Worlds fill from cubic pages; whole columns stay as the reference the
 /// pages are tested against.
 #[cfg_attr(not(test), allow(dead_code))]
 struct Column {
     blocks: Vec<Block>,
     top: i32,
+    /// The domain that owns the top cell.
+    top_domain: usize,
 }
 
 /// A compiled `.blockgen`.
@@ -188,10 +212,10 @@ pub struct Graph {
     m: Vec<M>,
     p: Vec<P>,
     biomes: Vec<Biome>,
-    selector: Selector,
+    /// Highest priority first, then by name.
+    domains: Vec<Domain>,
     caves: Caves,
     id: u64,
-    transition: i32,
     #[cfg_attr(not(test), allow(dead_code))]
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -446,15 +470,17 @@ impl Graph {
         }
     }
 
-    /// The biome that owns the column at `x`, `z`.
-    fn pick(&self, x: f64, z: f64) -> usize {
+    /// The biome of domain `d` at `x`, `z`.
+    fn pick(&self, d: usize, x: f64, z: f64) -> usize {
+        let domain = &self.domains[d];
         let mut cache = Cache::new(self.d.len());
-        match self.selector {
+        match domain.selector {
             Selector::Ranges { map, default } => {
                 let v = self.eval(map, [x, 0.0, z], &mut cache);
-                self.biomes
-                    .iter()
-                    .position(|b| v >= b.min && v < b.max)
+                domain
+                    .biomes
+                    .clone()
+                    .find(|&b| v >= self.biomes[b].min && v < self.biomes[b].max)
                     .unwrap_or(default)
             }
             Selector::Chart {
@@ -464,7 +490,9 @@ impl Graph {
                 let t = self.eval(temperature, [x, 0.0, z], &mut cache);
                 let m = self.eval(moisture, [x, 0.0, z], &mut cache);
                 // Lowest score, then highest priority, then name, so list order never matters.
-                (0..self.biomes.len())
+                domain
+                    .biomes
+                    .clone()
                     .min_by(|&a, &b| {
                         let (ba, bb) = (&self.biomes[a], &self.biomes[b]);
                         ba.climate
@@ -473,20 +501,21 @@ impl Graph {
                             .then(bb.climate.priority.cmp(&ba.climate.priority))
                             .then(ba.name.cmp(&bb.name))
                     })
-                    .unwrap_or(0)
+                    .unwrap_or(domain.biomes.start)
             }
         }
     }
 
-    /// The biome weights at a column: the centre's biome plus blending.
-    fn biome_weights(&self, x: i32, z: i32) -> (usize, Vec<(usize, f64)>) {
-        let at = |x: f64, z: f64| self.pick(x, z);
+    /// Domain `d`'s biome weights at a column: the centre's biome plus blending.
+    fn biome_weights(&self, d: usize, x: i32, z: i32) -> (usize, Vec<(usize, f64)>) {
+        let at = |x: f64, z: f64| self.pick(d, x, z);
         let (fx, fz) = (f64::from(x), f64::from(z));
         let centre = at(fx, fz);
-        if self.transition == 0 || self.biomes.len() < 2 {
+        let domain = &self.domains[d];
+        if domain.transition == 0 || domain.biomes.len() < 2 {
             return (centre, vec![(centre, 1.0)]);
         }
-        let r = f64::from(self.transition);
+        let r = f64::from(domain.transition);
         let mut weights: BTreeMap<usize, f64> = BTreeMap::new();
         *weights.entry(centre).or_default() += 1.0;
         for k in 0..8 {
@@ -501,6 +530,35 @@ impl Graph {
             centre,
             weights.into_iter().map(|(b, w)| (b, w / total)).collect(),
         )
+    }
+
+    /// Every domain's biomes at a column, read once per XZ.
+    fn plan(&self, x: i32, z: i32) -> Plan {
+        (0..self.domains.len())
+            .map(|d| self.biome_weights(d, x, z))
+            .collect()
+    }
+
+    /// The domain that owns the cell at `p`: the first, by priority, whose
+    /// blended terrain is solid there. Caves then carve what it gives.
+    fn owner(
+        &self,
+        plan: &Plan,
+        near: &[usize],
+        p: [f64; 3],
+        cache: &mut Cache,
+    ) -> (Option<usize>, Option<Block>) {
+        let owner = plan.iter().position(|(_, weights)| {
+            weights
+                .iter()
+                .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, cache))
+                .sum::<f64>()
+                > 0.0
+        });
+        match self.after_caves(near, p, owner.is_some()) {
+            (true, wet) => (owner, wet),
+            (false, wet) => (None, wet),
+        }
     }
 
     fn material(&self, id: usize, ctx: &Here, cache: &mut Cache) -> Option<Block> {
@@ -560,60 +618,75 @@ impl Graph {
         if let Some(c) = self.terrain.lock().unwrap().get(&key) {
             return c.clone();
         }
-        let (centre, weights) = self.biome_weights(x, z);
+        let plan = self.plan(x, z);
         let mut cache = Cache::new(self.d.len());
         let h = height.max(0) as usize;
         let near = self.caves.near(x, z);
-        let (solid, wet): (Vec<bool>, Vec<Option<Block>>) = (0..h)
+        let (owner, wet): (Vec<Option<usize>>, Vec<Option<Block>>) = (0..h)
             .map(|y| {
-                let p = [f64::from(x), y as f64, f64::from(z)];
-                let solid = weights
-                    .iter()
-                    .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, &mut cache))
-                    .sum::<f64>()
-                    > 0.0;
-                self.after_caves(&near, p, solid)
+                self.owner(
+                    &plan,
+                    &near,
+                    [f64::from(x), y as f64, f64::from(z)],
+                    &mut cache,
+                )
             })
             .unzip();
-        // Depth into the floor counts down from each run's top; space is
-        // the air above that run.
+        // Depth into the floor counts down from the top of each run of one
+        // domain's cells; space is the air above that run.
         let mut depth = vec![0; h];
         let mut space = vec![0; h];
-        let (mut run, mut air) = (0, i32::MAX / 2);
+        let (mut run, mut air, mut run_space) = (0, i32::MAX / 2, 0);
         for y in (0..h).rev() {
-            if solid[y] {
-                run += 1;
-                depth[y] = run;
-                space[y] = air;
-            } else {
-                if run > 0 {
-                    air = 0;
+            let above = owner.get(y + 1).copied().flatten();
+            match owner[y] {
+                Some(o) => {
+                    if above == Some(o) {
+                        run += 1;
+                    } else {
+                        run = 1;
+                        run_space = if above.is_none() { air } else { 0 };
+                    }
+                    depth[y] = run;
+                    space[y] = run_space;
                 }
-                run = 0;
-                air += 1;
+                None => {
+                    air = if above.is_some() { 1 } else { air + 1 };
+                    run = 0;
+                }
             }
         }
         let mut depth_up = vec![0; h];
         let mut run = 0;
         for y in 0..h {
-            run = if solid[y] { run + 1 } else { 0 };
+            run = match owner[y] {
+                Some(o) if y > 0 && owner[y - 1] == Some(o) => run + 1,
+                Some(_) => 1,
+                None => 0,
+            };
             depth_up[y] = run;
         }
-        let material = self.biomes[centre].material;
         let blocks: Vec<Block> = (0..h)
             .map(|y| {
                 let here = Here {
                     p: [f64::from(x), y as f64, f64::from(z)],
-                    solid: solid[y],
+                    solid: owner[y].is_some(),
                     depth: depth[y],
                     depth_up: depth_up[y],
                     space: space[y],
                 };
+                // Air takes the lowest domain's materials, such as its sea.
+                let o = owner[y].unwrap_or(plan.len() - 1);
+                let material = self.biomes[plan[o].0].material;
                 wet[y].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
-        let top = (0..h).rev().find(|y| solid[*y]).map_or(-1, |y| y as i32);
-        let column = Arc::new(Column { blocks, top });
+        let top = (0..h).rev().find(|y| owner[*y].is_some());
+        let column = Arc::new(Column {
+            blocks,
+            top: top.map_or(-1, |y| y as i32),
+            top_domain: top.and_then(|y| owner[y]).unwrap_or(0),
+        });
         let mut map = self.terrain.lock().unwrap();
         if map.len() >= CACHED_COLUMNS {
             map.pop_first();
@@ -669,21 +742,21 @@ impl Graph {
         height: i32,
         write: &mut impl FnMut([i32; 3], Block),
     ) {
-        // A prop belongs to the biome at its anchor.
-        let (biome, _) = self.biome_weights(ax, az);
-        if !self.biomes[biome]
-            .props
-            .iter()
-            .any(|r| std::ptr::eq(r, rule))
-        {
-            return;
-        }
         let h = hash(name_seed(seed, "props"), ax, n as i32, az);
         if unit(h) >= rule.chance {
             return;
         }
         let ground = self.terrain_column(seed, ax, az, height);
         if ground.top < 0 || ground.top + 1 >= height {
+            return;
+        }
+        // A prop belongs to the biome of the domain it stands on.
+        let (biome, _) = self.biome_weights(ground.top_domain, ax, az);
+        if !self.biomes[biome]
+            .props
+            .iter()
+            .any(|r| std::ptr::eq(r, rule))
+        {
             return;
         }
         if !rule.on.is_empty() && !rule.on.contains(&ground.blocks[ground.top as usize]) {
@@ -773,7 +846,7 @@ impl Graph {
 
     #[cfg(test)]
     pub fn biome_at(&self, x: i32, z: i32) -> &str {
-        &self.biomes[self.biome_weights(x, z).0].name
+        &self.biomes[self.biome_weights(0, x, z).0].name
     }
 }
 
@@ -870,9 +943,91 @@ pub fn parse(
         }
     }
     let present = |v: &Value, key: &str| v.get(key).is_some_and(|v| !v.is_null());
+    let mut biomes: Vec<Biome> = Vec::new();
+    let mut domains = Vec::new();
+    match doc.get("domains").filter(|v| !v.is_null()) {
+        None => domains.push(domain(&mut b, &doc, chart, String::new(), 0, &mut biomes)?),
+        Some(_) if !chart => return Err("domains are version 2: set version to 2".into()),
+        Some(list) => {
+            for key in ["climate", "biomes", "transition"] {
+                if present(&doc, key) {
+                    return Err(format!(
+                        "a graph with domains gives each domain its own {key}: move it into a domain"
+                    ));
+                }
+            }
+            let list = list
+                .as_array()
+                .filter(|l| !l.is_empty() && l.len() <= MAX_DOMAINS)
+                .ok_or(format!("domains lists 1 to {MAX_DOMAINS} named surfaces"))?;
+            for (n, v) in list.iter().enumerate() {
+                let name = v["name"].as_str().unwrap_or("").to_string();
+                if name.is_empty() {
+                    return Err(format!("domain {} needs a name", n + 1));
+                }
+                let priority = match v.get("priority") {
+                    None | Some(Value::Null) => 0,
+                    Some(p) => p
+                        .as_i64()
+                        .ok_or_else(|| format!("domain {name}: priority is a whole number"))?,
+                };
+                // Where two domains are solid in the same cell, priority
+                // decides; a tie would leave it to list order.
+                if let Some(other) = domains
+                    .iter()
+                    .find(|d: &&Domain| d.name == name || d.priority == priority)
+                {
+                    return Err(if other.name == name {
+                        format!("two domains are named {name}: give each its own name")
+                    } else {
+                        format!(
+                            "domains {} and {name} share priority {priority}: give one a higher priority so cells both make solid have an owner",
+                            other.name
+                        )
+                    });
+                }
+                let d = domain(&mut b, v, chart, name.clone(), priority, &mut biomes)
+                    .map_err(|e| format!("domain {name}: {e}"))?;
+                domains.push(d);
+            }
+            domains.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)));
+        }
+    }
+    let caves = match doc.get("caves") {
+        None | Some(Value::Null) => Caves::default(),
+        Some(_) if !chart => return Err("caves are version 2: set version to 2".into()),
+        Some(list) => Caves::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
+    };
+    let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
+    let id = preview::digest(&doc, seed, &b.used.borrow());
+    Ok(Graph {
+        depends_y,
+        id,
+        d: b.d,
+        m: b.m,
+        p: b.p,
+        biomes,
+        domains,
+        caves,
+        terrain: Mutex::new(BTreeMap::new()),
+        columns: Mutex::new(BTreeMap::new()),
+    })
+}
+
+/// One stack of biomes: the whole graph, or one of its `domains`, whose
+/// biomes go on the end of `biomes`.
+fn domain(
+    b: &mut Builder,
+    doc: &Value,
+    chart: bool,
+    name: String,
+    priority: i64,
+    biomes: &mut Vec<Biome>,
+) -> Result<Domain, String> {
+    let present = |v: &Value, key: &str| v.get(key).is_some_and(|v| !v.is_null());
     let selector = if chart {
         for key in ["biome_map", "default_biome"] {
-            if present(&doc, key) {
+            if present(doc, key) {
                 return Err(format!(
                     "version 2 picks biomes from climate: drop {key} and give each biome temperature and moisture ranges"
                 ));
@@ -890,7 +1045,7 @@ pub fn parse(
         let moisture = axis("moisture")?;
         Some((temperature, moisture))
     } else {
-        if present(&doc, "climate") {
+        if present(doc, "climate") {
             return Err("climate charts are version 2: set version to 2".into());
         }
         None
@@ -904,7 +1059,7 @@ pub fn parse(
         .as_array()
         .filter(|l| !l.is_empty() && l.len() <= 64)
         .ok_or("a worldgen graph lists 1 to 64 biomes")?;
-    let mut biomes: Vec<Biome> = Vec::new();
+    let start = biomes.len();
     for (n, v) in list.iter().enumerate() {
         let name = v["name"].as_str().unwrap_or("").to_string();
         if name.is_empty() {
@@ -965,11 +1120,6 @@ pub fn parse(
             props,
         });
     }
-    let caves = match doc.get("caves") {
-        None | Some(Value::Null) => Caves::default(),
-        Some(_) if !chart => return Err("caves are version 2: set version to 2".into()),
-        Some(list) => Caves::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
-    };
     let selector = match selector {
         Some((temperature, moisture)) => Selector::Chart {
             temperature,
@@ -978,10 +1128,11 @@ pub fn parse(
         None => Selector::Ranges {
             map: biome_map,
             default: match doc["default_biome"].as_str() {
-                None => 0,
-                Some(name) => biomes
+                None => start,
+                Some(name) => biomes[start..]
                     .iter()
                     .position(|bm| bm.name == name)
+                    .map(|n| start + n)
                     .ok_or_else(|| format!("default biome {name} is not listed"))?,
             },
         },
@@ -990,20 +1141,12 @@ pub fn parse(
     if !(0..=64).contains(&transition) {
         return Err("transition is 0 to 64 cells".into());
     }
-    let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
-    let id = preview::digest(&doc, seed, &b.used.borrow());
-    Ok(Graph {
-        depends_y,
-        id,
-        d: b.d,
-        m: b.m,
-        p: b.p,
-        biomes,
+    Ok(Domain {
+        name,
+        priority,
         selector,
-        caves,
+        biomes: start..biomes.len(),
         transition: transition as i32,
-        terrain: Mutex::new(BTreeMap::new()),
-        columns: Mutex::new(BTreeMap::new()),
     })
 }
 
@@ -1502,6 +1645,9 @@ mod tests {
             "sand" => Ok(4),
             "wood" => Ok(5),
             "leaves" => Ok(6),
+            "snow" => Ok(7),
+            "moss" => Ok(8),
+            "basalt" => Ok(9),
             "water" => Ok(20),
             other => Err(format!("no block called {other}")),
         }
@@ -1732,9 +1878,9 @@ mod tests {
             ),
             8,
         );
-        let (_, at_border) = g.biome_weights(50, 50);
+        let (_, at_border) = g.biome_weights(0, 50, 50);
         assert_eq!(at_border.len(), 2, "both sides of the border blend");
-        let (_, deep) = g.biome_weights(50, 0);
+        let (_, deep) = g.biome_weights(0, 50, 0);
         assert_eq!(deep.len(), 1);
         let top = |z: i32| {
             let c = g.column(1, 50, z, 40);
