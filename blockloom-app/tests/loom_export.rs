@@ -283,6 +283,7 @@ fn loom_worker_and_preview() {
         web_copy(&trailer(), None).unwrap(),
         web_copy(&smoker(), None).unwrap(),
         web_copy(&stormer(), None).unwrap(),
+        web_copy(&rainer(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1788,6 +1789,46 @@ fn stormer() -> Project {
                 Instruction::new(InstructionKind::SetLightningRate {
                     rate: Slot::number(600.),
                 }),
+            ],
+        )
+        .into(),
+    );
+    p
+}
+
+/// Blends to a storm, sets snow by block, then blends to an overcast sky
+/// and on to a clear one, a second apart.
+fn rainer() -> Project {
+    use blockloom_core::director::PrecipitationKind;
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Rainer".into();
+    let blend = |weather: &str| {
+        Instruction::new(InstructionKind::BlendWeather {
+            weather: Slot::text(weather),
+            seconds: Slot::number(0.),
+        })
+    };
+    let wait = || {
+        Instruction::new(InstructionKind::Wait {
+            duration: Slot::number(1.),
+        })
+    };
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                blend("Storm"),
+                Instruction::new(InstructionKind::SetPrecipitation {
+                    property: PrecipitationKind::Snow,
+                    value: Slot::number(0.5),
+                }),
+                wait(),
+                blend("Overcast"),
+                wait(),
+                blend("Clear"),
             ],
         )
         .into(),

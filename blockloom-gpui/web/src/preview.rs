@@ -64,6 +64,8 @@ mod sprite_fx;
 mod smoke;
 #[path = "lightning.rs"]
 mod lightning;
+#[path = "weather2d.rs"]
+mod weather2d;
 #[path = "trails.rs"]
 mod trails;
 
@@ -231,6 +233,7 @@ pub struct Preview {
     smoke: smoke::Smoke,
     smoke_alpha: Vec<u8>,
     lightning: lightning::Storm,
+    motes: weather2d::Motes,
     /// `bind` and `clear bindings` remaps for the run, by lowercased action.
     bindings: HashMap<String, Vec<InputBinding>>,
     /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
@@ -337,6 +340,7 @@ impl Preview {
             smoke: Default::default(),
             smoke_alpha: Vec::new(),
             lightning: Default::default(),
+            motes: Default::default(),
             bindings: HashMap::new(),
             rumble: None,
             dt: 0.,
@@ -529,6 +533,12 @@ impl Preview {
     /// background washes towards the color, as desktop's does.
     pub fn lightning(&mut self) -> Option<String> {
         self.lightning.snapshot(&self.project.world.lightning)
+    }
+
+    /// The 2D weather's motes, seven floats each as `weather2d::Motes`
+    /// lays them out, then once an empty list when they stop.
+    pub fn motes(&mut self) -> Option<Vec<f32>> {
+        self.motes.snapshot()
     }
 
     /// The built-in thunder's samples, mono 16-bit at 22050 a second, once
@@ -828,6 +838,14 @@ impl Preview {
             .step(&self.project.world.lightning, lit, camera)
         {
             self.audio.thunder(gain);
+        }
+        // Desktop's 2D rain, snow and leaves follow the weather blend, not
+        // `set precipitation`, on the real clock.
+        if !self.project.world.mode.is_3d() {
+            let world = &self.project.world;
+            let dials = world.wind.dials(&Default::default());
+            let wind = world.wind.sample(&dials, self.time as f32, [0.; 3], true, &[]);
+            self.motes.step(drawn, &self.director.weather_now(), wind[0]);
         }
         let frame: Vec<_> = self
             .project

@@ -368,6 +368,55 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Rainer") {
+    // Desktop's 2D motes: a storm rains every drop, `set precipitation`
+    // leaves them be, an overcast wind blows leaves and a clear sky stops.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const kinds = (motes) => {
+        const count = [0, 0, 0, 0];
+        for (let i = 0; i < motes.length; i += 7) count[motes[i]]++;
+        return count;
+      };
+      vm.step(1 / 60, "[]");
+      const storm = vm.motes();
+      assert.ok(storm instanceof Float32Array && storm.length === 160 * 7, String(storm?.length));
+      const [rain, snow, leaves, splashes] = kinds(storm);
+      assert.deepEqual([rain + splashes, snow, leaves], [160, 0, 0]);
+      for (let i = 0; i < storm.length; i += 7) {
+        const [kind, x, y, w, h, turn, alpha] = storm.subarray(i, i + 7);
+        assert.ok(x >= 0 && x < 1 && y >= -0.05 && y <= 1 && alpha >= 0 && alpha <= 1);
+        if (kind === 0) {
+          assert.equal(w, 1.5);
+          assert.ok(h >= 10 && h <= 18 && turn !== 0 && Math.abs(turn) <= 0.6 + 1e-6, String([h, turn]));
+        } else assert.ok(Math.abs(h - w * 0.3) < 1e-5 && w >= 6 && w <= 20, String([w, h]));
+      }
+      // The drops fall between frames.
+      vm.step(1 / 60, "[]");
+      assert.notDeepEqual([...vm.motes().subarray(0, 3)], [...storm.subarray(0, 3)]);
+      let overcast;
+      for (let i = 0; i < 60 && !overcast; i++) {
+        vm.step(1 / 60, "[]");
+        const motes = vm.motes();
+        if (motes && kinds(motes)[2]) overcast = motes;
+      }
+      assert.deepEqual(kinds(overcast), [0, 0, 27, 0]);
+      let ended,
+        after = 0;
+      for (let i = 0; i < 90; i++) {
+        vm.step(1 / 60, "[]");
+        const motes = vm.motes();
+        if (motes?.length === 0) ended = true;
+        else if (ended && motes !== undefined) after++;
+      }
+      assert.ok(ended && after === 0, String([ended, after]));
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Smoker") {
     // One puff rises from just above where it was puffed as a grey density
     // plane, fades as it goes, and the page hears once when it is gone.

@@ -1,7 +1,7 @@
 //! Native Director tracks and weather on the preview's fixed clock.
 use blockloom_core::{
     clouds::CloudOverrides,
-    director::{Director, PrecipitationOverrides, WeatherPreset, WeatherState},
+    director::{Director, PrecipitationOverrides, WeatherPreset, WeatherState, WeatherValues},
     scene::World,
     sense::AtmosphereSense,
     sky,
@@ -78,6 +78,11 @@ impl Clock {
             _ => return false,
         }
         true
+    }
+
+    /// The weather blend's values as they stand, as desktop's 2D motes read them.
+    pub fn weather_now(&self) -> WeatherValues {
+        self.weather.sampled()
     }
 
     pub fn sense(&self, world: &World, sense: &mut AtmosphereSense) {

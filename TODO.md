@@ -240,9 +240,8 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       lights at most), set parent, time scale and hitstop. The web
       now clamps time scale to 0 to 2 as desktop does, holds the world for
       a hitstop's frames, and lets a 2D world's wind blow its particles.
-      Still refused: set precipitation (the web draws no rain or snow, and
-      blended weather shows its sky, fog and wind without them) and
-      cloud drift.
+      Still refused: cloud drift. Set precipitation and 2D rain and snow
+      export since, below.
 - [x] Export the physics query blocks the browser already answers: cast
       ray, cast ball, overlap ball and find closest with their `query`
       reporters, the one-shot `ray hit` and `ray distance`, add torque,
@@ -312,6 +311,14 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       export test checks the flash, its end, the thunder's delay and gain
       and the storm's own strikes; the flash and thunder need a browser
       check. A custom thunder sound and 3D lightning stay refused.
+- [x] Draw 2D rain, snow and leaves in Loom and export `set
+      precipitation to`. The web player lays out core's motes from the
+      weather blend and the wind on the drawn frames, as desktop's UI
+      nodes do, and the published player draws them on a canvas under the
+      interface. As on desktop, `set precipitation` changes what the game
+      senses and not the motes. The export test checks a storm's drops
+      and splashes, an overcast wind's leaves and a clear sky's stop; the
+      drawn motes need a browser check, and wind zones don't slant them yet.
 
 ### End-to-end checks
 
