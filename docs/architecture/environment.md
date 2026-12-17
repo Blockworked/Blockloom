@@ -487,8 +487,17 @@ opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
 their triangles, base color only, a terrain by its layer tints), gathers the
 Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
 task traces a share of the bricks (`BounceVolume::update`, capped by
-`RAYS_PER_PASS`). Rays that leave the copy see black, so the sky's own light
-isn't in it. A brick's hit point reads the last pass's volume, which is the
+`RAYS_PER_PASS`). Rays that leave the copy see `sky::BounceSky`, an 8 texel a
+side `bounce::SkyMap` of the sky's diffuse light: `SkyParams::radiance` is
+`sky_radiance` in `shaders/sky.wesl` ported to the CPU for the physical and
+gradient kinds, and an HDRI reads its cube's level nearest 8 texels a side
+(`hdri_light`, decoding BC6H), kept when it loads. It carries the ambient
+dimmer and the volumes' `reflections`, is black when the sky doesn't light,
+and is remade only when `SkyParams` changes. Bevy drops the environment map's
+diffuse inside an irradiance volume and adds the flat ambient on top of it,
+so the probe takes the sky's place there and the ambient stays out of it. A
+small cube rather than one ambient cube keeps the horizon: an ambient cube's
+sides would leak half the zenith into a downward face. A brick's hit point reads the last pass's volume, which is the
 multi-bounce. `BounceVolume::notice` takes a new scene or light key as a
 reset: three passes without history, then a running mean up to 0.95. The
 grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.

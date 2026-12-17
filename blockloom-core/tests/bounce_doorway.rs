@@ -7,7 +7,7 @@
 //! panel stops.
 
 use blockloom_core::bounce::{
-    BounceLight, BounceSettings, BounceVolume, Surface, VoxelScene, reference, scene_key,
+    BounceLight, BounceSettings, BounceVolume, SkyMap, Surface, VoxelScene, reference, scene_key,
 };
 use glam::{Quat, Vec3};
 
@@ -99,7 +99,7 @@ fn settings() -> BounceSettings {
     BounceSettings {
         rays: 128,
         hysteresis: 0.95,
-        sky: [0.0; 3],
+        sky: SkyMap::black(),
     }
 }
 
@@ -123,7 +123,7 @@ fn truth(pose: Pose) -> Vec<f32> {
             luminance(reference(
                 &scene,
                 &lamp(),
-                [0.0; 3],
+                &SkyMap::black(),
                 *at,
                 *n,
                 4096,
@@ -137,7 +137,7 @@ fn truth(pose: Pose) -> Vec<f32> {
 /// Runs `ticks` fixed ticks against `scene`, each doing its share of a pass.
 fn run(volume: &mut BounceVolume, scene: &VoxelScene, ticks: usize) {
     let budget = volume.len().div_ceil(TICKS_PER_PASS);
-    let key = scene_key(scene, &lamp(), settings().sky);
+    let key = scene_key(scene, &lamp(), &settings().sky);
     for _ in 0..ticks {
         volume.notice(key);
         volume.update(scene, &lamp(), &settings(), budget);

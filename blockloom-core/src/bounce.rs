@@ -468,7 +468,7 @@ pub fn direct_irradiance(
 }
 
 /// How hard a volume works.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BounceSettings {
     /// Rays per brick per update.
     pub rays: u32,
@@ -476,7 +476,7 @@ pub struct BounceSettings {
     /// has been still a while. After a change it averages up to this.
     pub hysteresis: f32,
     /// Radiance a ray that escapes the grid sees.
-    pub sky: [f32; 3],
+    pub sky: SkyMap,
 }
 
 impl Default for BounceSettings {
@@ -484,7 +484,7 @@ impl Default for BounceSettings {
         BounceSettings {
             rays: 128,
             hysteresis: 0.95,
-            sky: [0.0; 3],
+            sky: SkyMap::black(),
         }
     }
 }
@@ -781,7 +781,7 @@ impl BounceVolume {
 
 /// A fingerprint of everything a volume's light depends on: the grid, the
 /// lights and the sky. Feed it to `BounceVolume::notice`.
-pub fn scene_key(scene: &VoxelScene, lights: &[BounceLight], sky: [f32; 3]) -> u64 {
+pub fn scene_key(scene: &VoxelScene, lights: &[BounceLight], sky: &SkyMap) -> u64 {
     let mut hash = scene.fingerprint();
     let mut eat = |v: f32| {
         hash ^= v.to_bits() as u64;
@@ -815,8 +815,108 @@ pub fn scene_key(scene: &VoxelScene, lights: &[BounceLight], sky: [f32; 3]) -> u
         };
         parts.into_iter().for_each(&mut eat);
     }
-    sky.into_iter().for_each(&mut eat);
+    sky.texels().iter().flatten().copied().for_each(&mut eat);
     hash
+}
+
+/// What a ray that leaves the grid sees: a small cube map of radiance,
+/// `size` texels a side, faces in the standard order (+X, -X, +Y, -Y, +Z,
+/// -Z) with the standard face mapping, read nearest. Eight a side keeps a
+/// sky's horizon where it is, which a single ambient cube can't: its sides
+/// would leak half the zenith into the ground.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyMap {
+    size: u32,
+    texels: std::sync::Arc<Vec<[f32; 3]>>,
+}
+
+impl SkyMap {
+    /// No sky: escaped rays bring back nothing.
+    pub fn black() -> SkyMap {
+        SkyMap::uniform([0.0; 3])
+    }
+
+    /// The same radiance every way.
+    pub fn uniform(rgb: [f32; 3]) -> SkyMap {
+        SkyMap::from_texels(1, vec![rgb; 6])
+    }
+
+    /// Texels laid out face by face, row by row. A wrong length is black.
+    pub fn from_texels(size: u32, texels: Vec<[f32; 3]>) -> SkyMap {
+        let size = size.max(1);
+        if texels.len() != (6 * size * size) as usize {
+            return SkyMap::uniform([0.0; 3]);
+        }
+        SkyMap {
+            size,
+            texels: std::sync::Arc::new(texels),
+        }
+    }
+
+    /// Each texel is `radiance` along its centre's direction.
+    pub fn from_fn(size: u32, radiance: impl Fn(Vec3) -> [f32; 3]) -> SkyMap {
+        let size = size.max(1);
+        let texels = (0..6)
+            .flat_map(|face| (0..size).flat_map(move |j| (0..size).map(move |i| (face, i, j))))
+            .map(|(face, i, j)| radiance(SkyMap::texel_direction(face, i, j, size)))
+            .collect();
+        SkyMap::from_texels(size, texels)
+    }
+
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    pub fn texels(&self) -> &[[f32; 3]] {
+        &self.texels
+    }
+
+    /// The direction through texel `i`, `j` of `face`'s centre, unit
+    /// length.
+    pub fn texel_direction(face: u32, i: u32, j: u32, size: u32) -> Vec3 {
+        let s = 2.0 * (i as f32 + 0.5) / size as f32 - 1.0;
+        let t = 2.0 * (j as f32 + 0.5) / size as f32 - 1.0;
+        match face {
+            0 => Vec3::new(1.0, -t, -s),
+            1 => Vec3::new(-1.0, -t, s),
+            2 => Vec3::new(s, 1.0, t),
+            3 => Vec3::new(s, -1.0, -t),
+            4 => Vec3::new(s, -t, 1.0),
+            _ => Vec3::new(-s, -t, -1.0),
+        }
+        .normalize()
+    }
+
+    /// The radiance along `dir`.
+    pub fn lookup(&self, dir: Vec3) -> [f32; 3] {
+        let a = dir.abs();
+        let (face, s, t, major) = if a.x >= a.y && a.x >= a.z {
+            if dir.x >= 0.0 {
+                (0, -dir.z, -dir.y, a.x)
+            } else {
+                (1, dir.z, -dir.y, a.x)
+            }
+        } else if a.y >= a.z {
+            if dir.y >= 0.0 {
+                (2, dir.x, dir.z, a.y)
+            } else {
+                (3, dir.x, -dir.z, a.y)
+            }
+        } else if dir.z >= 0.0 {
+            (4, dir.x, -dir.y, a.z)
+        } else {
+            (5, -dir.x, -dir.y, a.z)
+        };
+        if major <= 0.0 {
+            return [0.0; 3];
+        }
+        let texel = |v: f32| {
+            let at = ((v / major + 1.0) * 0.5 * self.size as f32).floor() as i64;
+            at.clamp(0, self.size as i64 - 1) as usize
+        };
+        let n = self.size as usize;
+        self.texels[face * n * n + texel(t) * n + texel(s)]
+    }
 }
 
 /// An ambient cube read in one direction, as Bevy's shader does.
@@ -839,7 +939,7 @@ fn ray_radiance(
 ) -> [f32; 3] {
     let far = (scene.max() - scene.origin).length() * 2.0;
     match scene.trace(origin, dir, far) {
-        None => settings.sky,
+        None => settings.sky.lookup(dir),
         Some(hit) if hit.inside => [0.0; 3],
         Some(hit) => surface_radiance(scene, lights, &hit, |point, normal| {
             let bounce = previous.sample(point, normal);
@@ -930,7 +1030,7 @@ impl Rng {
 pub fn reference(
     scene: &VoxelScene,
     lights: &[BounceLight],
-    sky: [f32; 3],
+    sky: &SkyMap,
     point: Vec3,
     normal: Vec3,
     samples: u32,
@@ -953,7 +1053,7 @@ pub fn reference(
 fn path_radiance(
     scene: &VoxelScene,
     lights: &[BounceLight],
-    sky: [f32; 3],
+    sky: &SkyMap,
     from: Vec3,
     dir: Vec3,
     bounces: u32,
@@ -961,7 +1061,7 @@ fn path_radiance(
 ) -> [f32; 3] {
     let far = (scene.max() - scene.origin).length() * 2.0;
     let Some(hit) = scene.trace(from, dir, far) else {
-        return sky;
+        return sky.lookup(dir);
     };
     if hit.inside {
         return [0.0; 3];
@@ -1114,7 +1214,7 @@ mod tests {
         let scene = VoxelScene::new(Vec3::splat(-4.0), Vec3::splat(4.0), 0.5);
         let mut volume = BounceVolume::new(Vec3::ZERO, Quat::IDENTITY, Vec3::splat(2.0), [2; 3]);
         let settings = BounceSettings {
-            sky: [0.5, 0.25, 0.1],
+            sky: SkyMap::uniform([0.5, 0.25, 0.1]),
             ..BounceSettings::default()
         };
         volume.update_all(&scene, &[], &settings);
@@ -1127,6 +1227,93 @@ mod tests {
         }
         let at = volume.sample(Vec3::new(0.3, -0.2, 0.9), Vec3::new(1.0, 1.0, 0.0));
         assert!((at[0] - 0.5).abs() < 1e-4, "{at:?}");
+    }
+
+    #[test]
+    fn a_sky_map_reads_back_each_texel_along_its_direction() {
+        let size = 4;
+        let map = SkyMap::from_fn(size, |d| d.to_array());
+        for face in 0..6 {
+            for j in 0..size {
+                for i in 0..size {
+                    let dir = SkyMap::texel_direction(face, i, j, size);
+                    assert_eq!(map.lookup(dir), dir.to_array(), "face {face} {i},{j}");
+                }
+            }
+        }
+        assert_eq!(
+            SkyMap::uniform([1.0, 2.0, 3.0]).lookup(Vec3::new(0.3, -0.9, 0.1)),
+            [1.0, 2.0, 3.0]
+        );
+    }
+
+    #[test]
+    fn a_sky_map_keeps_the_horizon_where_it_is() {
+        // Blue above the horizon, a dim ground below: a surface facing each
+        // way gathers from the map about what it would from the sky.
+        let sky = |d: Vec3| {
+            if d.y > 0.0 {
+                [0.2, 0.4, 1.0]
+            } else {
+                [0.05; 3]
+            }
+        };
+        let map = SkyMap::from_fn(8, sky);
+        let gathered = |light: &dyn Fn(Vec3) -> [f32; 3], n: Vec3| {
+            let dirs = ray_directions(4096, 1);
+            let sum: f32 = dirs.iter().map(|d| light(*d)[2] * d.dot(n).max(0.0)).sum();
+            sum / dirs.len() as f32
+        };
+        let read = |d: Vec3| map.lookup(d);
+        for n in [
+            Vec3::X,
+            Vec3::Y,
+            -Vec3::Y,
+            -Vec3::Z,
+            Vec3::new(0.6, -0.8, 0.0),
+        ] {
+            let (want, got) = (gathered(&sky, n), gathered(&read, n));
+            assert!((got - want).abs() < want * 0.1, "{n}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn a_probe_under_open_sky_is_lit_from_above_only() {
+        // A grey floor under a sky that is bright above the horizon and
+        // black below: the probe's +Y gets the sky, -Y only the floor's
+        // bounce of it, and the sky's key moves the volume when it changes.
+        let mut scene = VoxelScene::new(Vec3::splat(-4.0), Vec3::splat(4.0), 0.25);
+        scene.fill_box(
+            Vec3::new(0.0, -1.5, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(4.0, 0.5, 4.0),
+            Surface {
+                albedo: [0.3; 3],
+                emission: [0.0; 3],
+            },
+        );
+        let sky = SkyMap::from_fn(8, |dir| if dir.y > 0.0 { [1.0; 3] } else { [0.0; 3] });
+        let settings = BounceSettings {
+            sky: sky.clone(),
+            ..BounceSettings::default()
+        };
+        let mut volume = BounceVolume::new(
+            Vec3::new(0.0, 0.5, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(4.0, 2.5, 4.0),
+            [2; 3],
+        );
+        // The floor's share comes back through the feedback, a pass late.
+        for _ in 0..4 {
+            volume.notice(scene_key(&scene, &[], &sky));
+            volume.update_all(&scene, &[], &settings);
+        }
+        let up = volume.sample(Vec3::ZERO, Vec3::Y)[0];
+        let down = volume.sample(Vec3::ZERO, -Vec3::Y)[0];
+        assert!(up > 0.7, "up {up}");
+        assert!(down > 0.1 && down < up * 0.5, "down {down}, up {up}");
+        let dark = SkyMap::black();
+        assert_ne!(scene_key(&scene, &[], &sky), scene_key(&scene, &[], &dark));
     }
 
     #[test]
@@ -1154,7 +1341,16 @@ mod tests {
             volume.update_all(&scene, &lights, &settings);
         }
         let probe = volume.grid().cubes[0];
-        let truth = reference(&scene, &lights, [0.0; 3], Vec3::ZERO, Vec3::Y, 4096, 1, 7);
+        let truth = reference(
+            &scene,
+            &lights,
+            &SkyMap::black(),
+            Vec3::ZERO,
+            Vec3::Y,
+            4096,
+            1,
+            7,
+        );
         let error = (probe[2][0] - truth[0]).abs() / truth[0];
         assert!(error < 0.1, "probe {:?} reference {truth:?}", probe[2]);
         assert!(probe[3][0] < truth[0] * 0.05, "{:?}", probe[3]);

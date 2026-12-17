@@ -260,7 +260,9 @@ fn run(job: Job) -> State {
         state.built = built;
     }
     let scene = state.scene.as_ref().expect("built above");
-    state.volume.notice(scene_key(scene, &lights, settings.sky));
+    state
+        .volume
+        .notice(scene_key(scene, &lights, &settings.sky));
     state.volume.update(scene, &lights, &settings, budget);
     state
 }
@@ -310,8 +312,10 @@ pub fn relight(
     points: Query<(&PointLight, &GlobalTransform, &InheritedVisibility)>,
     spots: Query<(&SpotLight, &GlobalTransform, &InheritedVisibility)>,
     suns: Query<(&DirectionalLight, &GlobalTransform, &InheritedVisibility)>,
+    sky: Option<Res<crate::sky::BounceSky>>,
 ) {
     let bounce = &mut *bounce;
+    let sky = sky.map_or_else(solver::SkyMap::black, |sky| sky.map.clone());
     for event in mesh_events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
             bounce.shapes.remove(id);
@@ -501,6 +505,7 @@ pub fn relight(
             built: hasher.finish() | 1,
             settings: BounceSettings {
                 rays: spec.quality.rays(),
+                sky: sky.clone(),
                 ..BounceSettings::default()
             },
             budget: (RAYS_PER_PASS / spec.quality.rays()).max(1) as usize,
@@ -622,6 +627,23 @@ mod tests {
         }
     }
 
+    /// One texel of the probe's atlas, rgb.
+    fn atlas_texel(app: &mut App, at: usize) -> [f32; 3] {
+        let volume = app
+            .world_mut()
+            .query::<&IrradianceVolume>()
+            .single(app.world())
+            .unwrap()
+            .voxels
+            .clone();
+        let images = app.world().resource::<Assets<Image>>();
+        let data = images.get(&volume).unwrap().data.clone().unwrap();
+        std::array::from_fn(|channel| {
+            let at = (at * 4 + channel) * 2;
+            half::f16::from_le_bytes([data[at], data[at + 1]]).to_f32()
+        })
+    }
+
     /// Light coming up off the floor into the lowest bricks, red over green.
     fn floor_bounce(app: &mut App) -> (f32, f32) {
         let volume = app
@@ -698,5 +720,36 @@ mod tests {
         settle(&mut app, 6);
         let (dark, _) = floor_bounce(&mut app);
         assert!(dark < red * 0.05, "lit {red}, after {dark}");
+    }
+
+    #[test]
+    fn a_dynamic_probe_sees_the_sky_and_follows_it() {
+        let (mut app, lamp) = app();
+        app.world_mut()
+            .entity_mut(lamp)
+            .insert(InheritedVisibility::HIDDEN);
+        let blue = |d: solver::Vec3| {
+            if d.y > 0.0 {
+                [10.0, 20.0, 40.0]
+            } else {
+                [0.0; 3]
+            }
+        };
+        let mut sky = crate::sky::BounceSky::default();
+        sky.map = solver::SkyMap::from_fn(8, blue);
+        app.world_mut().insert_resource(sky);
+        settle(&mut app, 4);
+        // Atlas (2, 4, 6): the +Y slab of brick (0, 1, 0) sits at y = 1,
+        // depth 2. Its rays up all leave for the sky.
+        let up = atlas_texel(&mut app, 2 + 2 * 4 * 2);
+        assert!(up[2] > 25.0 && up[2] > up[0] * 3.0, "{up:?}");
+        // The floor sends some of it back up, red, into the lowest bricks.
+        let (red, green) = floor_bounce(&mut app);
+        assert!(red > 0.5 && red > green * 3.0, "red {red}, green {green}");
+        // Night falls: the probe goes dark with it.
+        app.world_mut().resource_mut::<crate::sky::BounceSky>().map = solver::SkyMap::black();
+        settle(&mut app, 6);
+        let night = atlas_texel(&mut app, 2 + 2 * 4 * 2);
+        assert!(night[2] < up[2] * 0.05, "day {up:?}, night {night:?}");
     }
 }

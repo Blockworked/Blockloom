@@ -40,9 +40,11 @@ use bevy::render::{
     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
 };
 use bevy::shader::Shader;
+use blockloom_core::bounce::SkyMap;
 use blockloom_core::pipeline::{self, bc6h, hdr};
 use blockloom_core::sky::{PhysicalSky, Sky, SkyKind};
 use blockloom_protocol::RuntimeMessage;
+use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,12 +66,14 @@ const FLAG_MOON: u32 = 2;
 const FLAG_DITHER: u32 = 4;
 
 pub fn register(app: &mut App) {
-    app.init_resource::<SkyState>().add_systems(
-        Update,
-        (load_hdri, resolve_sky, apply_sky)
-            .chain()
-            .after(crate::environment::blend_environment),
-    );
+    app.init_resource::<SkyState>()
+        .init_resource::<BounceSky>()
+        .add_systems(
+            Update,
+            (load_hdri, resolve_sky, apply_sky, bounce_sky)
+                .chain()
+                .after(crate::environment::blend_environment),
+        );
     if app.get_sub_app(RenderApp).is_none() {
         return;
     }
@@ -295,6 +299,8 @@ pub struct SkyState {
     key: Option<HdriKey>,
     tasks: CellTasks<(), Result<Image, String>>,
     hdri: Option<Handle<Image>>,
+    /// A few texels a side of the HDRI, kept on the CPU for `BounceSky`.
+    hdri_light: Option<SkyMap>,
     cubes: Option<SkyCubes>,
     generation: u64,
     /// Frames since the render world caught up with `generation`.
@@ -341,6 +347,7 @@ fn load_hdri(
     }
     if key != state.key {
         state.hdri = None;
+        state.hdri_light = None;
         state.tasks.cancel(&mut cells, &());
         if let Some(key) = key.clone() {
             let compressed = device
@@ -354,7 +361,10 @@ fn load_hdri(
     }
     for (_, result) in state.tasks.poll(&mut cells) {
         match result {
-            Ok(image) => state.hdri = Some(images.add(image)),
+            Ok(image) => {
+                state.hdri_light = hdri_light(&image);
+                state.hdri = Some(images.add(image));
+            }
             Err(error) => crate::bridge::send(&RuntimeMessage::Error {
                 actor: "Blockloom".into(),
                 message: format!("The sky didn't load: {error}"),
@@ -546,6 +556,274 @@ fn apply_sky(
             _ => {}
         }
     }
+}
+
+/// Texels a side of the sky the dynamic bounce probes see.
+pub(crate) const BOUNCE_SKY_FACE: u32 = 8;
+
+/// The sky's diffuse light as the dynamic bounce probes' escaped rays see
+/// it: what the world camera's diffuse environment light gives, worked out
+/// on the CPU, since a probe's light stands in for that light inside its
+/// box. Black when the sky doesn't light the world; the flat ambient is
+/// left out, as Bevy adds it on top of every irradiance volume anyway.
+#[derive(Resource, Clone, Debug)]
+pub struct BounceSky {
+    pub map: SkyMap,
+    /// What `map` was made from; `None` until it first is.
+    made_for: Option<Option<(SkyParams, f32, bool)>>,
+}
+
+impl Default for BounceSky {
+    fn default() -> Self {
+        BounceSky {
+            map: SkyMap::black(),
+            made_for: None,
+        }
+    }
+}
+
+/// Remakes `BounceSky` when the sky, its light or the HDRI changes.
+fn bounce_sky(
+    document: Res<SceneDocument>,
+    environment: Res<Environment>,
+    state: Res<SkyState>,
+    render: Option<Res<SkyRender>>,
+    mut bounce: ResMut<BounceSky>,
+) {
+    let params = render
+        .and_then(|render| render.params)
+        .filter(|_| document.world.sky.lighting);
+    let scale = environment.reflections.max(0.0);
+    let made_for = Some(params.map(|p| (p, scale, state.hdri_light.is_some())));
+    if made_for == bounce.made_for {
+        return;
+    }
+    bounce.map = match params {
+        Some(params) => params.diffuse_map(state.hdri_light.as_ref(), scale),
+        None => SkyMap::black(),
+    };
+    bounce.made_for = made_for;
+}
+
+impl SkyParams {
+    /// The small cube of the sky's diffuse light, nits: the sky's radiance
+    /// times its ambient dimmer and `scale`, read from `hdri` for an HDRI.
+    pub(crate) fn diffuse_map(&self, hdri: Option<&SkyMap>, scale: f32) -> SkyMap {
+        let gain = self.scale.y.max(0.0) * scale;
+        SkyMap::from_fn(BOUNCE_SKY_FACE, |dir| {
+            let dir = Vec3::from_array(dir.to_array());
+            let light = if self.info.x == KIND_HDRI {
+                let lookup = Mat3::from_cols(
+                    self.hdri_x.truncate(),
+                    self.hdri_y.truncate(),
+                    self.hdri_z.truncate(),
+                );
+                let image_dir = (lookup * dir) * Vec3::new(1.0, 1.0, -1.0);
+                let texel = hdri.map_or([0.0; 3], |map| {
+                    map.lookup(blockloom_core::bounce::Vec3::from_array(
+                        image_dir.to_array(),
+                    ))
+                });
+                Vec3::from_array(texel) * self.hdri.truncate() * self.scale.x
+            } else {
+                self.radiance(dir)
+            };
+            (light * gain)
+                .min(Vec3::splat(60000.0 * SKY_UNIT))
+                .to_array()
+        })
+    }
+
+    /// `sky_radiance` in `shaders/sky.wesl` on the CPU: the physical or
+    /// gradient sky's radiance along `dir`, nits times the exposure bias,
+    /// disks left out. Nothing for an HDRI, which reads its image.
+    pub(crate) fn radiance(&self, dir: Vec3) -> Vec3 {
+        match self.info.x {
+            KIND_PHYSICAL => self.physical_radiance(dir) * self.scale.x,
+            KIND_GRADIENT => self.gradient_radiance(dir) * self.scale.x,
+            _ => Vec3::ZERO,
+        }
+    }
+
+    fn densities(&self, p: Vec3) -> Vec3 {
+        let h = (p.length() - self.planet.x).max(0.0);
+        Vec3::new(
+            (-h / self.rayleigh.w).exp(),
+            (-h / self.mie.z).exp(),
+            (1.0 - (h - 25.0).abs() / 15.0).max(0.0),
+        )
+    }
+
+    fn extinction(&self, depth: Vec3) -> Vec3 {
+        (self.rayleigh.truncate() * depth.x
+            + Vec3::splat(self.mie.x * PhysicalSky::MIE_EXTINCTION * depth.y)
+            + self.ozone.truncate() * depth.z)
+            * 1.0e-3
+    }
+
+    fn depth_to_sun(&self, p: Vec3) -> Option<Vec3> {
+        let sun = self.sun_dir.truncate();
+        if sphere_entry(p, sun, self.planet.x) > 0.0 {
+            return None;
+        }
+        let span = sphere_exit(p, sun, self.planet.y).max(0.0);
+        let steps = 6;
+        let ds = span / steps as f32;
+        Some(
+            (0..steps)
+                .map(|i| self.densities(p + sun * ((i as f32 + 0.5) * ds)) * ds)
+                .sum(),
+        )
+    }
+
+    fn physical_radiance(&self, view_dir: Vec3) -> Vec3 {
+        let curve = self.mie.w;
+        let dir = if view_dir.y <= 0.0 || curve == 1.0 {
+            view_dir
+        } else {
+            let y = view_dir.y.powf(curve);
+            let flat = Vec2::new(view_dir.x, view_dir.z)
+                / Vec2::new(view_dir.x, view_dir.z).length().max(1e-6);
+            let r = (1.0 - y * y).max(0.0).sqrt();
+            Vec3::new(flat.x * r, y, flat.y * r)
+        };
+        let origin = Vec3::new(0.0, self.planet.x + self.planet.z, 0.0);
+        let ground = sphere_entry(origin, dir, self.planet.x);
+        let span = if ground > 0.0 {
+            ground
+        } else {
+            sphere_exit(origin, dir, self.planet.y).max(0.0)
+        };
+        let steps = 16;
+        let ds = span / steps as f32;
+        let mut view_depth = Vec3::ZERO;
+        let mut rayleigh = Vec3::ZERO;
+        let mut mie = Vec3::ZERO;
+        for i in 0..steps {
+            let p = origin + dir * ((i as f32 + 0.5) * ds);
+            let density = self.densities(p);
+            view_depth += density * ds * 0.5;
+            if let Some(to_sun) = self.depth_to_sun(p) {
+                let through = (-self.extinction(view_depth + to_sun)).exp();
+                rayleigh += density.x * through * ds;
+                mie += density.y * through * ds;
+            }
+            view_depth += density * ds * 0.5;
+        }
+        let mu = dir.dot(self.sun_dir.truncate());
+        let rayleigh_phase = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+        let g = self.mie.y;
+        let g2 = g * g;
+        let denom = (1.0 + g2 - 2.0 * g * mu).max(1e-4);
+        let mie_phase =
+            3.0 / (8.0 * PI) * (1.0 - g2) * (1.0 + mu * mu) / ((2.0 + g2) * denom * denom.sqrt());
+        let mut radiance = self.sun.truncate()
+            * 1.0e-3
+            * (self.rayleigh.truncate() * rayleigh * rayleigh_phase + self.mie.x * mie * mie_phase);
+        if ground > 0.0 {
+            let hit = origin + dir * ground;
+            let up = hit.normalize();
+            if let Some(to_sun) = self.depth_to_sun(hit) {
+                let lit = self.sun.truncate()
+                    * (-self.extinction(to_sun)).exp()
+                    * up.dot(self.sun_dir.truncate()).max(0.0);
+                radiance +=
+                    (-self.extinction(view_depth)).exp() * self.ground.truncate() / PI * lit;
+            }
+        }
+        let night_shape = if view_dir.y > self.planet.w {
+            1.0
+        } else {
+            0.25
+        };
+        radiance + self.night.truncate() * night_shape
+    }
+
+    fn gradient_radiance(&self, dir: Vec3) -> Vec3 {
+        let h = dir.y - self.horizon.x;
+        let soft = self.horizon.y.max(1e-3);
+        let mut color = if h >= 0.0 {
+            self.middle
+                .truncate()
+                .lerp(self.top.truncate(), smoothstep(0.0, soft, h))
+        } else {
+            self.middle
+                .truncate()
+                .lerp(self.bottom.truncate(), smoothstep(0.0, soft, -h))
+        };
+        if self.warm.w > 0.0 {
+            let band = (-h.abs() / (soft * 0.35)).exp();
+            let flat_dir = Vec2::new(dir.x, dir.z) / Vec2::new(dir.x, dir.z).length().max(1e-6);
+            let sun = self.sun_dir;
+            let flat_sun = Vec2::new(sun.x, sun.z) / Vec2::new(sun.x, sun.z).length().max(1e-6);
+            let facing = 0.35 + 0.65 * (0.5 + 0.5 * flat_dir.dot(flat_sun));
+            color = color.lerp(
+                self.warm.truncate(),
+                (band * facing * self.warm.w).clamp(0.0, 1.0),
+            );
+        }
+        color
+    }
+}
+
+fn sphere_exit(origin: Vec3, dir: Vec3, radius: f32) -> f32 {
+    let b = origin.dot(dir);
+    let c = origin.dot(origin) - radius * radius;
+    let d = b * b - c;
+    if d < 0.0 { -1.0 } else { -b + d.sqrt() }
+}
+
+fn sphere_entry(origin: Vec3, dir: Vec3, radius: f32) -> f32 {
+    let b = origin.dot(dir);
+    let c = origin.dot(origin) - radius * radius;
+    let d = b * b - c;
+    if d < 0.0 || c < 0.0 {
+        return -1.0;
+    }
+    let t = -b - d.sqrt();
+    if t > 0.0 { t } else { -1.0 }
+}
+
+/// The HDRI's level nearest `BOUNCE_SKY_FACE` texels a side, read back
+/// from its cube (decoding BC6H), in the cube's own face layout.
+fn hdri_light(image: &Image) -> Option<SkyMap> {
+    let data = image.data.as_ref()?;
+    let size = image.texture_descriptor.size.width;
+    let mips = image.texture_descriptor.mip_level_count.max(1);
+    let compressed = image.texture_descriptor.format == TextureFormat::Bc6hRgbUfloat;
+    let level_size = |mip: u32| {
+        let side = (size >> mip).max(1);
+        if compressed { side.max(4) } else { side }
+    };
+    let level_bytes = |mip: u32| {
+        let side = level_size(mip);
+        if compressed {
+            ((side / 4) * (side / 4) * 16) as usize
+        } else {
+            (side * side * 8) as usize
+        }
+    };
+    let pick = (0..mips)
+        .find(|&mip| level_size(mip) <= BOUNCE_SKY_FACE)
+        .unwrap_or(mips - 1);
+    let face_bytes: usize = (0..mips).map(level_bytes).sum();
+    let before: usize = (0..pick).map(level_bytes).sum();
+    let side = level_size(pick);
+    let mut texels = Vec::with_capacity((6 * side * side) as usize);
+    for face in 0..6 {
+        let start = face * face_bytes + before;
+        let level = data.get(start..start + level_bytes(pick))?;
+        let rgba = if compressed {
+            bc6h::decode_face(level, side).ok()?
+        } else {
+            level.to_vec()
+        };
+        texels.extend(rgba.chunks_exact(8).map(|t| {
+            let c = |i: usize| half::f16::from_le_bytes([t[i], t[i + 1]]).to_f32();
+            [c(0), c(2), c(4)]
+        }));
+    }
+    Some(SkyMap::from_texels(side, texels))
 }
 
 fn same_light(have: Option<&EnvironmentMapLight>, wanted: &EnvironmentMapLight) -> bool {
@@ -1185,6 +1463,99 @@ mod tests {
         sky.gradient.top = "#FFFFFF".into();
         let params = SkyParams::resolve(&sky, &environment(&sky), 1).unwrap();
         assert!((params.top.x - 1000.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_bounce_probes_see_the_physical_sky_blue_above_the_ground() {
+        let mut sky = Sky {
+            kind: SkyKind::Physical,
+            ..default()
+        };
+        sky.sun.mode = SunMode::Manual;
+        sky.sun.elevation = 50.0;
+        let params = SkyParams::resolve(&sky, &environment(&sky), 1).unwrap();
+        let map = params.diffuse_map(None, 1.0);
+        let at = |d: Vec3| {
+            Vec3::from_array(map.lookup(blockloom_core::bounce::Vec3::from_array(d.to_array())))
+        };
+        let zenith = at(Vec3::Y);
+        // A clear sky at midday: a few hundred nits, bluer than red.
+        assert!(zenith.z > 50.0 && zenith.z > zenith.x * 1.5, "{zenith}");
+        // The CPU port agrees with itself through the map.
+        let direct = params.radiance(Vec3::Y) * params.scale.y;
+        assert!(
+            (zenith - direct).length() < direct.length() * 0.3,
+            "{zenith} vs {direct}"
+        );
+        // Low sky towards the sun is brighter than the zenith away from it.
+        let sun = Vec3::from_array(params.sun_dir.truncate().to_array());
+        assert!(at(Vec3::new(sun.x, 0.15, sun.z).normalize()).length() > zenith.length());
+        // The dimmer and the volumes' reflections scale it.
+        let dimmed = params.diffuse_map(None, 0.5);
+        let half = dimmed.lookup(blockloom_core::bounce::Vec3::Y);
+        assert!((half[2] - zenith.z * 0.5).abs() < 1e-2 * zenith.z);
+    }
+
+    #[test]
+    fn the_bounce_probes_see_the_gradient_stops() {
+        let mut sky = Sky {
+            kind: SkyKind::Gradient,
+            ..default()
+        };
+        sky.sun.mode = SunMode::Manual;
+        sky.sun.elevation = 60.0;
+        sky.gradient.top = "#FFFFFF".into();
+        sky.gradient.bottom = "#000000".into();
+        let params = SkyParams::resolve(&sky, &environment(&sky), 1).unwrap();
+        let map = params.diffuse_map(None, 1.0);
+        let top = map.lookup(blockloom_core::bounce::Vec3::Y);
+        let bottom = map.lookup(-blockloom_core::bounce::Vec3::Y);
+        let want = 1000.0 * params.scale.x * params.scale.y;
+        assert!((top[0] - want).abs() < want * 0.02, "{top:?} vs {want}");
+        assert!(bottom[0] < want * 0.01, "{bottom:?}");
+        // No sky, no light: flat skies leave it to the ambient.
+        let flat = Sky {
+            kind: SkyKind::Flat,
+            ..default()
+        };
+        assert!(SkyParams::resolve(&flat, &environment(&flat), 1).is_none());
+    }
+
+    #[test]
+    fn an_hdri_keeps_a_few_texels_for_the_bounce_probes() {
+        let dir = project();
+        // The source cube: the bias doubled the panorama's green of 2.
+        let image = load(&key(&dir, 1.0), false).unwrap();
+        let map = hdri_light(&image).unwrap();
+        assert!(map.size() <= BOUNCE_SKY_FACE);
+        for texel in map.texels() {
+            assert!((texel[1] - 4.0).abs() < 0.05, "{texel:?}");
+        }
+        // A baked BC6H cube reads back the same way.
+        let source = hdr::load_hdr(&dir, "assets/sky.hdr").unwrap();
+        let cube = hdr::HdrCube::from_image(&source, 16);
+        let baked = dir.join(pipeline::baked_sky_path("assets/sky.hdr"));
+        std::fs::create_dir_all(baked.parent().unwrap()).unwrap();
+        std::fs::write(&baked, bc6h::write_dds_cube_levels(&cube.mip_chain(4))).unwrap();
+        let compressed = load(&key(&dir, 0.0), true).unwrap();
+        let map = hdri_light(&compressed).unwrap();
+        assert_eq!(map.size(), 8);
+        for texel in map.texels() {
+            assert!((texel[1] - 2.0).abs() < 0.1, "{texel:?}");
+        }
+        // Read through the sky's tint, brightness and turn.
+        let mut sky = Sky {
+            kind: SkyKind::Hdri,
+            ..default()
+        };
+        sky.hdri.path = "assets/sky.hdr".into();
+        sky.hdri.brightness = 3.0;
+        let params = SkyParams::resolve(&sky, &environment(&sky), 1).unwrap();
+        let lit = params.diffuse_map(Some(&map), 1.0);
+        let green = lit.lookup(blockloom_core::bounce::Vec3::X)[1];
+        let want = 2.0 * 3.0 * params.scale.x * params.scale.y;
+        assert!((green - want).abs() < want * 0.06, "{green} vs {want}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
