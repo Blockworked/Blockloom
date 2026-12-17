@@ -713,6 +713,9 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
 | `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
+| `animation.ik.tail` | list of text | `[]` | A tail's bones, root first. They sway with no clip, trail the body's turns and lift when it falls. |
+| `animation.ik.tail_sway` | number | `35.0` | How far the tail's tip swings to each side at a full wag, in degrees. |
+| `animation.ik.tail_wag` | number | `0.5` | How hard the tail wags, 0 to 1, until a block sets it. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |

@@ -8,6 +8,7 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::animation::ModelIk;
+use blockloom_core::creature_motion::{self as creature, Tail, TailInput, TailSettings};
 use blockloom_core::foot_plant::{
     self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
 };
@@ -79,7 +80,23 @@ pub struct IkBones {
     planter: FootPlanter,
     /// The fixed clock when the planter last ticked.
     ticked_at: Option<std::time::Duration>,
+    /// The tail's bones, root first, and how they sway.
+    tail: Vec<Entity>,
+    tail_motion: Tail,
+    /// Each tail bone's rotation before the sway, and the one the sway left:
+    /// a bone still at what the sway left had no clip this frame, so it goes
+    /// back to its base rather than turning further.
+    tail_base: Vec<Option<(Quat, Quat)>>,
+    /// The fixed clock when the tail last ticked, and the body's facing,
+    /// height and rise speed then.
+    tail_at: Option<std::time::Duration>,
+    tail_body: Option<(Quat, f32, f32)>,
 }
+
+/// How hard a model's tail wags, set by `wag tail`; without it the Animation
+/// component's `tail_wag`.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct TailWag(pub f32);
 
 /// How long a fix takes to ease in or out, in seconds.
 const EASE: f32 = 0.15;
@@ -264,7 +281,35 @@ fn find_bones(
         look_weight: 0.0,
         planter: FootPlanter::new(spec.feet.len()),
         ticked_at: None,
+        tail_motion: Tail::new(spec.tail.len()),
+        tail: spec.tail.iter().filter_map(|bone| named(bone)).collect(),
+        tail_base: vec![None; spec.tail.len()],
+        tail_at: None,
+        tail_body: None,
     }
+}
+
+/// How many fixed ticks have passed since `last`, and the tick's length;
+/// one tick of `dt` with no fixed clock. A clock that went back is a new
+/// run, so it counts one tick and says so.
+fn fixed_ticks(
+    fixed: Option<&Time<Fixed>>,
+    last: &mut Option<std::time::Duration>,
+    dt: f32,
+) -> (u32, f32, bool) {
+    let Some(fixed) = fixed else {
+        return (1, dt, false);
+    };
+    let now = fixed.elapsed();
+    let step = fixed.timestep();
+    let ticks = match last.replace(now) {
+        Some(last) => match now.checked_sub(last) {
+            Some(gone) => (gone.as_secs_f64() / step.as_secs_f64().max(1e-9)).round() as u32,
+            None => return (1, step.as_secs_f32(), true),
+        },
+        None => 1,
+    };
+    (ticks, step.as_secs_f32(), false)
 }
 
 /// Lays the IK over every IK'd model's animated pose.
@@ -280,6 +325,7 @@ pub fn solve_ik(
             &ActorId,
             &ModelChild,
             Option<&LookTarget>,
+            Option<&TailWag>,
             Has<crate::ragdoll::GettingUp>,
         ),
         Without<crate::ragdoll::Ragdoll>,
@@ -297,7 +343,7 @@ pub fn solve_ik(
         *weight = (*weight + if on { step } else { -step }).clamp(0.0, 1.0);
     };
     let rapier = context.single().ok();
-    for (entity, id, child, look, rising) in &actors {
+    for (entity, id, child, look, wag, rising) in &actors {
         let Some(ik) = engine
             .actor(&id.0)
             .and_then(|a| a.components.animation())
@@ -413,27 +459,11 @@ pub fn solve_ik(
             // Contacts advance once per simulation tick, so how often the
             // frame is drawn changes nothing; between ticks a held foot
             // still follows its support as it is now.
-            let (ticks, step) = match fixed.as_deref() {
-                Some(fixed) => {
-                    let now = fixed.elapsed();
-                    let step = fixed.timestep();
-                    let ticks = match bones.ticked_at.replace(now) {
-                        Some(last) => match now.checked_sub(last) {
-                            Some(gone) => {
-                                (gone.as_secs_f64() / step.as_secs_f64().max(1e-9)).round() as u32
-                            }
-                            None => {
-                                // The clock went back: a new run.
-                                bones.planter.reset();
-                                1
-                            }
-                        },
-                        None => 1,
-                    };
-                    (ticks, step.as_secs_f32())
-                }
-                None => (1, dt),
-            };
+            let (ticks, step, restarted) = fixed_ticks(fixed.as_deref(), &mut bones.ticked_at, dt);
+            if restarted {
+                // The clock went back: a new run.
+                bones.planter.reset();
+            }
             let out = if ticks == 0 {
                 bones.planter.pose(&inputs, &supports)
             } else {
@@ -507,6 +537,91 @@ pub fn solve_ik(
                 &mut transforms,
                 &parents,
             );
+        }
+
+        // The tail, swaying on the tick from the body's own turns and falls.
+        if bones.tail.len() >= 2 {
+            let bones = &mut *bones;
+            let (ticks, step, restarted) = fixed_ticks(fixed.as_deref(), &mut bones.tail_at, dt);
+            if restarted || rising {
+                bones.tail_motion.reset();
+                bones.tail_body = None;
+            }
+            if ticks > 0 {
+                let gone = (ticks as f32 * step).max(1e-4);
+                let height = body.translation.dot(up);
+                let input = match bones.tail_body {
+                    Some((facing, last_height, last_rise)) => {
+                        let rise = (height - last_height) / gone;
+                        let turned = facing.inverse() * body.rotation;
+                        let (axis, angle) = turned.to_axis_angle();
+                        let about_up = if angle.is_finite() {
+                            axis.y * angle
+                        } else {
+                            0.0
+                        };
+                        TailInput {
+                            turn_rate: about_up / gone,
+                            vertical_accel: (rise - last_rise) / gone,
+                            wag: wag.map_or(bones.spec.tail_wag, |w| w.0),
+                        }
+                    }
+                    None => TailInput {
+                        wag: wag.map_or(bones.spec.tail_wag, |w| w.0),
+                        ..Default::default()
+                    },
+                };
+                let rise = bones
+                    .tail_body
+                    .map_or(0.0, |(_, last, _)| (height - last) / gone);
+                bones.tail_body = Some((body.rotation, height, rise));
+                let settings = TailSettings {
+                    sway: bones.spec.tail_sway.to_radians(),
+                    ..Default::default()
+                };
+                for _ in 0..ticks.min(CATCH_UP) {
+                    bones
+                        .tail_motion
+                        .tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
+                }
+            }
+            // Back to the pose before the sway, then the rest direction in
+            // the body's frame, root to tip.
+            let root = global(bones.tail[0], &transforms, &parents).translation;
+            let tip = global(*bones.tail.last().unwrap(), &transforms, &parents).translation;
+            let back = body.rotation.inverse() * (tip - root);
+            for (i, bone) in bones.tail.iter().enumerate() {
+                let Ok(mut local) = transforms.get_mut(*bone) else {
+                    continue;
+                };
+                match bones.tail_base[i] {
+                    Some((base, left)) if local.rotation.abs_diff_eq(left, 1e-6) => {
+                        local.rotation = base;
+                    }
+                    _ => bones.tail_base[i] = Some((local.rotation, local.rotation)),
+                }
+            }
+            let root = global(bones.tail[0], &transforms, &parents).translation;
+            let tip = global(*bones.tail.last().unwrap(), &transforms, &parents).translation;
+            let back = body.rotation.inverse() * (tip - root);
+            if let Some(back) = back.try_normalize() {
+                for (bone, bend) in bones.tail.iter().zip(bones.tail_motion.pose()) {
+                    let local = bend.rotation(
+                        creature::Vec3::Y,
+                        creature::Vec3::from_array(back.to_array()),
+                    );
+                    let local = Quat::from_array(local.to_array());
+                    let world = body.rotation * local * body.rotation.inverse();
+                    turn(*bone, world, &mut transforms, &parents);
+                }
+            }
+            for (i, bone) in bones.tail.iter().enumerate() {
+                if let (Some((_, left)), Ok(local)) =
+                    (bones.tail_base[i].as_mut(), transforms.get(*bone))
+                {
+                    *left = local.rotation;
+                }
+            }
         }
     }
 }
@@ -625,6 +740,100 @@ mod tests {
         );
         let facing = app.world().get::<Transform>(head).unwrap().rotation * Vec3::NEG_Z;
         assert!(facing.x > 0.0, "toward +X: {facing}");
+    }
+
+    #[test]
+    fn a_clipless_tail_sways_without_winding_up_and_stills_at_no_wag() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Pet",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{"ik":{"tail":["Tail1","Tail2","Tail3","Tail4"],"tail_sway":40,"tail_wag":1}}"#,
+        )
+        .unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), bevy::time::TimePlugin));
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+        // A tail of four 0.15 m segments pointing back (+Z), no clip at all.
+        let bones: Vec<Entity> = (0..4)
+            .map(|i| {
+                let at = if i == 0 {
+                    Vec3::new(0.0, 0.5, 0.3)
+                } else {
+                    Vec3::new(0.0, 0.0, 0.15)
+                };
+                app.world_mut()
+                    .spawn((
+                        Name::new(format!("Tail{}", i + 1)),
+                        Transform::from_translation(at),
+                    ))
+                    .id()
+            })
+            .collect();
+        for pair in bones.windows(2) {
+            app.world_mut().entity_mut(pair[0]).add_child(pair[1]);
+        }
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(bones[0]);
+        let pet = app
+            .world_mut()
+            .spawn((ActorId(id.clone()), ModelChild(scene), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(pet).add_child(scene);
+        engine.entities.insert(id, pet);
+        app.insert_engine(engine);
+        app.add_systems(Update, solve_ik);
+        let tip_x = |app: &mut App| {
+            let mut x = 0.0;
+            let mut turn = Quat::IDENTITY;
+            for bone in &bones {
+                let local = app.world().get::<Transform>(*bone).unwrap();
+                x += (turn * local.translation).x;
+                turn *= local.rotation;
+            }
+            x + (turn * Vec3::new(0.0, 0.0, 0.15)).x
+        };
+        let (mut low, mut high) = (0.0f32, 0.0f32);
+        for frame in 0..600 {
+            app.update();
+            if frame >= 300 {
+                let x = tip_x(&mut app);
+                low = low.min(x);
+                high = high.max(x);
+            }
+        }
+        // It swings both ways about the middle instead of winding round.
+        assert!(low < -0.05 && high > 0.05, "tip swings {low}..{high}");
+        assert!((low + high).abs() < 0.05, "centred: {low}..{high}");
+        app.world_mut().entity_mut(pet).insert(TailWag(0.0));
+        for _ in 0..300 {
+            app.update();
+        }
+        assert!(tip_x(&mut app).abs() < 1e-3, "still: {}", tip_x(&mut app));
     }
 
     #[test]

@@ -339,6 +339,19 @@ bone's own axes. Each fix eases in and out over 0.15 s. The bones are found by
 name once the model loads and again when `ik` changes, and a missing one is
 reported once.
 
+A model with no clips can still move. `ik.tail` names a tail's bones, root
+first, and `creature_motion::Tail` (blockloom-core, host-independent) sways
+them: a wave that travels down the chain, `tail_sway` degrees at the tip at a
+full wag, plus a swing against the body's turns and a lift when it falls.
+Each joint follows its target on a damped spring stepped exactly for the
+tick's length, so 30, 60 and 144 Hz and a 200 ms hitch all land within 10%
+of each other. Like the planter it advances once per fixed tick. `tail_wag`
+is how hard it wags until a block sets `ik3d::TailWag`; 0 lets it hang. Each
+frame the tail bones go back to the pose they had before the sway if nothing
+animated them, so a clipless tail swings about its bind pose instead of
+winding round, and a clip that does move the tail still gets the sway laid
+over it. Gameplay sets the wag, never the joints.
+
 The `ragdoll` field lists the bones `go_limp` hands to physics
 (`ragdoll::apply_ragdoll_verbs`, on the tick, 3D only). Each bone gets a
 dynamic body at its world pose, shaped as a capsule to its first named child

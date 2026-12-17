@@ -1072,6 +1072,24 @@ pub struct ModelIk {
     /// where it touched down until it lifts, riding whatever it stands on.
     #[serde(default)]
     pub plant: crate::foot_plant::PlantMode,
+    /// A tail's bones, root first. They sway with no clip, trail the body's
+    /// turns and lift when it falls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<String>,
+    /// How far the tail's tip swings to each side at a full wag, in degrees.
+    #[serde(default = "default_tail_sway")]
+    pub tail_sway: f32,
+    /// How hard the tail wags, 0 to 1, until a block sets it.
+    #[serde(default = "default_tail_wag")]
+    pub tail_wag: f32,
+}
+
+fn default_tail_sway() -> f32 {
+    35.0
+}
+
+fn default_tail_wag() -> f32 {
+    0.5
 }
 
 fn default_foot_reach() -> f32 {
@@ -1090,6 +1108,10 @@ impl ModelIk {
         });
         self.hips = self.hips.trim().to_string();
         self.head = self.head.trim().to_string();
+        self.tail.retain_mut(|bone| {
+            *bone = bone.trim().to_string();
+            !bone.is_empty()
+        });
         let clean = |v: f32, default: f32, max: f32| {
             if v.is_finite() {
                 v.clamp(0.0, max)
@@ -1100,6 +1122,8 @@ impl ModelIk {
         self.foot_reach = clean(self.foot_reach, default_foot_reach(), 5.0);
         self.foot_height = clean(self.foot_height, 0.0, 1.0);
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
+        self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
+        self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
     }
 }
 
