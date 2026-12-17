@@ -29,17 +29,16 @@ mod lod_publish;
 mod lod_seam;
 mod lod_select;
 mod mesher;
+mod navigate;
 mod palette;
 mod ray;
 mod registry;
-#[cfg_attr(not(test), allow(dead_code))]
 mod route;
 mod section;
 mod shape;
 mod smooth;
 mod terrain;
 mod ticks;
-#[cfg_attr(not(test), allow(dead_code))]
 mod walk;
 mod worldgen;
 
@@ -268,6 +267,7 @@ struct World {
     /// The last block entity whose block went away, with what it held.
     last_removed: Value,
     sync: SectionSync,
+    navigator: navigate::Navigator,
 }
 
 /// Multiplayer section sync: what changed since a guest last heard.
@@ -716,6 +716,7 @@ impl World {
             pending: BTreeSet::new(),
             relight: BTreeSet::new(),
             sync: SectionSync::default(),
+            navigator: navigate::Navigator::default(),
             collision_ready: BTreeMap::new(),
             collision_needed: BTreeSet::new(),
             stream_frame: 0,
@@ -1010,6 +1011,36 @@ impl World {
         }
         self.grid.take_edited();
         Ok(self.flush())
+    }
+
+    /// Where a mob walking from `from` toward `to` heads next: the feet of
+    /// its next standing cell, or no route when it stands off this world.
+    fn walk_step(
+        &mut self,
+        actor: &str,
+        from: [f64; 3],
+        to: [f64; 3],
+        height: Option<f64>,
+    ) -> Value {
+        let voxel = f64::from(self.voxel);
+        let origin = self.origin.map(f64::from);
+        let cell = |p: [f64; 3]| [0, 1, 2].map(|a| ((p[a] - origin[a]) / voxel).floor() as i32);
+        let tall = height
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .map_or(2, |h| ((h / voxel).ceil() as i32).clamp(1, 8));
+        match self
+            .navigator
+            .step(&mut self.grid, actor, cell(from), cell(to), tall)
+        {
+            None => json!({"route": false}),
+            Some(step) => {
+                let c = step.next.map(f64::from);
+                json!({"route": true, "reached": step.reached,
+                    "x": origin[0] + (c[0] + 0.5) * voxel,
+                    "y": origin[1] + c[1] * voxel,
+                    "z": origin[2] + (c[2] + 0.5) * voxel})
+            }
+        }
     }
 
     fn invoker_section(&self, point: [f64; 3]) -> [i32; 3] {
@@ -2697,6 +2728,13 @@ impl Plugin for Voxel {
                 let (x, z) = (int(&args, "x")?, int(&args, "z")?);
                 let top = self.world()?.grid.height_at(x, z).map_or(-1, i64::from);
                 Ok(json!({"height": top, "value": top}))
+            }
+            "walk_step" => {
+                let from = triple(&args, ["x", "y", "z"])?;
+                let to = triple(&args, ["tx", "ty", "tz"])?;
+                let actor = args["actor"].as_str().unwrap_or_default().to_string();
+                let height = args["height"].as_f64();
+                Ok(self.world()?.walk_step(&actor, from, to, height))
             }
             "cast" => self.cast(&args),
             "break" => self.dig(&args, false),

@@ -61,6 +61,9 @@ pub struct Grid {
     dirty: BTreeSet<[i32; 3]>,
     /// Sections whose own cells changed since multiplayer sync last asked.
     edited: BTreeSet<SectionAddress>,
+    /// Walk clusters written to since mobs last asked; `None` until they
+    /// ask, and again once their walk graphs must start over.
+    walk_edits: Option<BTreeSet<[i32; 3]>>,
     lod: crate::lod::Cache,
     revision: u64,
     lod_changes: Option<([i32; 3], [i32; 3])>,
@@ -107,6 +110,7 @@ impl Grid {
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
             edited: BTreeSet::new(),
+            walk_edits: None,
             lod: crate::lod::Cache::default(),
             revision: 0,
             lod_changes: None,
@@ -295,6 +299,7 @@ impl Grid {
 
     pub fn set_passable(&mut self, passable: std::sync::Arc<std::collections::BTreeSet<Block>>) {
         self.passable = passable;
+        self.walk_edits = None;
     }
 
     /// Whether a ray stops at this cell's block.
@@ -373,6 +378,9 @@ impl Grid {
     fn dirty_sample(&mut self, cell: [i32; 3]) {
         self.revision = self.revision.wrapping_add(1);
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
+        if let Some(walks) = &mut self.walk_edits {
+            walks.insert(cell.map(|v| v.div_euclid(crate::walk::CLUSTER)));
+        }
         // The LOD tree counts from the lowest corner.
         let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
         self.lod.invalidate(at);
@@ -903,6 +911,15 @@ impl Grid {
         self.densities.clear();
         self.dirty.clear();
         self.edited.clear();
+        self.walk_edits = None;
+    }
+
+    /// The walk clusters written to since the last call, or `None` when
+    /// every walk graph must start over. Notes edits from then on.
+    pub fn take_walk_edits(&mut self) -> Option<BTreeSet<[i32; 3]>> {
+        let taken = self.walk_edits.take();
+        self.walk_edits = Some(BTreeSet::new());
+        taken
     }
 
     /// The sections written to since the last call.

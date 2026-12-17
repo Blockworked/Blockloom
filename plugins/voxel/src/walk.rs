@@ -260,23 +260,32 @@ impl Walk {
 
     /// Forgets what an edit at `cell` may have changed: every cluster with
     /// a cell whose standing or moves read it, and the links into them.
+    #[cfg(test)]
     pub fn edited(&mut self, cell: Cell) {
+        self.forget(cell, cell);
+    }
+
+    /// Forgets what edits anywhere in cluster `k` may have changed.
+    pub fn edited_cluster(&mut self, k: Key) {
+        let lo = k.map(|v| v * CLUSTER);
+        self.forget(lo, lo.map(|v| v + CLUSTER - 1));
+    }
+
+    fn forget(&mut self, lo: Cell, hi: Cell) {
         let p = self.profile;
-        let mut gone = BTreeSet::new();
-        for x in cell[0] - 1..=cell[0] + 1 {
-            for z in cell[2] - 1..=cell[2] + 1 {
-                for y in cell[1] - p.step - p.height + 1..=cell[1] + p.drop + 1 {
-                    gone.insert(key([x, y, z]));
+        let from = key([lo[0] - 1, lo[1] - p.step - p.height + 1, lo[2] - 1]);
+        let to = key([hi[0] + 1, hi[1] + p.drop + 1, hi[2] + 1]);
+        for x in from[0]..=to[0] {
+            for y in from[1]..=to[1] {
+                for z in from[2]..=to[2] {
+                    self.clusters.remove(&[x, y, z]);
                 }
             }
         }
-        for k in &gone {
-            self.clusters.remove(k);
-            for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        self.links.remove(&[k[0] + dx, k[1] + dy, k[2] + dz]);
-                    }
+        for x in from[0] - 1..=to[0] + 1 {
+            for y in from[1] - 1..=to[1] + 1 {
+                for z in from[2] - 1..=to[2] + 1 {
+                    self.links.remove(&[x, y, z]);
                 }
             }
         }

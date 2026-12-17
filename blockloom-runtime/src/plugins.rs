@@ -893,6 +893,45 @@ fn read(
     }
 }
 
+/// Where `actor` walks next on voxel ground toward `target`: the feet of
+/// its next standing cell. `None` when no voxel world is hosted or the actor
+/// stands off it.
+pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3]) -> Option<Vec3> {
+    #[cfg(feature = "plugins")]
+    {
+        const VOXEL: &str = "com.blockworked.voxel";
+        if !engine.plugins.loadout.plugins.iter().any(|p| p.id == VOXEL) {
+            return None;
+        }
+        let world = engine.plugins.world.as_ref()?;
+        let height = engine
+            .actor(actor)
+            .and_then(|a| a.components.character_controller())
+            .map(|c| c.height);
+        let input = serde_json::json!({
+            "actor": actor,
+            "x": from.x, "y": from.y, "z": from.z,
+            "tx": target[0], "ty": target[1], "tz": target[2],
+            "height": height,
+        });
+        let answer = world
+            .try_borrow_mut()
+            .ok()?
+            .query(VOXEL, "walk_step", &input)
+            .ok()?;
+        if answer["route"].as_bool() != Some(true) {
+            return None;
+        }
+        let at = |k: &str| answer[k].as_f64().map(|v| v as f32);
+        Some(Vec3::new(at("x")?, at("y")?, at("z")?))
+    }
+    #[cfg(not(feature = "plugins"))]
+    {
+        let _ = (engine, actor, from, target);
+        None
+    }
+}
+
 /// Casts the pointer's ray through a plugin tool's cast op in the hosted
 /// module. A hit is the module's whole answer; a miss, or no module, is
 /// nothing. `report` says whether a failing cast reaches the editor's log
@@ -1339,6 +1378,77 @@ mod tests {
         assert_eq!(world.plugins().collect::<Vec<_>>(), vec![ID]);
         install(&mut engine, world);
         assert_eq!(engine.plugins.meshes.len(), 4);
+    }
+
+    /// A mob told to navigate on VOXEL ground walks round a wall the baked
+    /// navmesh never saw, and one off that ground gets no voxel step.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_mob_walks_a_voxel_route_round_a_wall() {
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, Loadout, LoadoutPlugin};
+        use blockloom_plugin_api::record::PluginRecord;
+
+        const ID: &str = "com.blockworked.voxel";
+        let loadout = Loadout {
+            plugins: vec![LoadoutPlugin {
+                id: ID.to_string(),
+                runtime: CodeRuntime::Linked(LinkedModule {
+                    plugin: ID.to_string(),
+                    hash: "h".into(),
+                    capabilities: Default::default(),
+                }),
+                hooks: vec![],
+                blocks: vec![],
+                preview: false,
+                nodes: vec![],
+            }],
+            ..Loadout::default()
+        };
+        crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.project.plugin_resources.push(PluginRecord::new(
+            ID,
+            "world",
+            1,
+            json!({"preset": "flat", "size": [32, 16, 32]}),
+        ));
+        engine.plugins.loadout = loadout.clone();
+        install(&mut engine, WorldPlugins::load(&loadout, "0.0.1"));
+        let world = engine.plugins.world.clone().unwrap();
+        let top = world
+            .borrow_mut()
+            .query(ID, "height", &json!({"x": 4, "z": 4}))
+            .unwrap()["height"]
+            .as_i64()
+            .unwrap();
+        // A wall across x = 16 with a gap at z 28 to 31.
+        world.borrow_mut().act(
+            ID,
+            "fill",
+            &json!({"x1": 16, "y1": top + 1, "z1": 0, "x2": 16, "y2": top + 3, "z2": 27,
+                "material": "stone"}),
+        );
+        let feet = top as f32 + 1.0;
+        let target = [24.5, feet, 4.5];
+        let mut at = Vec3::new(4.5, feet + 0.9, 4.5);
+        let mut through_gap = false;
+        for _ in 0..200 {
+            let spot = voxel_walk_step(&engine, "mob", at, target).expect("a voxel step");
+            assert_eq!(spot.y, feet);
+            if (at - Vec3::new(spot.x, at.y, spot.z)).length() < 1e-3 {
+                break;
+            }
+            at = Vec3::new(spot.x, at.y, spot.z);
+            assert!(at.x != 16.5 || at.z >= 28.0, "walked into the wall at {at}");
+            through_gap |= at.x == 16.5;
+        }
+        assert!(through_gap);
+        assert_eq!([at.x, at.z], [24.5, 4.5]);
+        assert_eq!(
+            voxel_walk_step(&engine, "mob", Vec3::new(4.5, 15.5, 4.5), target),
+            None
+        );
     }
 
     /// A real voxel module, through the effect path to meshes in the ECS.

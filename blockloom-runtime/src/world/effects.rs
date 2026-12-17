@@ -131,17 +131,26 @@ pub fn apply_common(
                     .and_then(|a| a.components.brain())
                     .map(|brain| brain.layer)
                     .unwrap_or(1);
-                let route = nav.and_then(|nav| {
+                // Voxel ground routes first: the baked mesh never sees it.
+                let voxel = match mode {
+                    Mode::ThreeD => crate::plugins::voxel_walk_step(&engine, actor, from3, *target),
+                    Mode::TwoD => None,
+                };
+                let route = nav.filter(|_| voxel.is_none()).and_then(|nav| {
                     nav.mesh.as_ref().and_then(|mesh| {
                         nav::find_route(mesh, from, to, &nav.settings, layer)
                             .map(|path| (path, &nav.settings))
                     })
                 });
-                let (mut next, linked) = match route {
-                    Some((path, settings)) => {
+                let (mut next, linked) = match (voxel, route) {
+                    (Some(spot), _) => {
+                        let spot = nav::plane_coords(mode, spot.to_array());
+                        (nav::next_step(&[spot], from, max_step), false)
+                    }
+                    (None, Some((path, settings))) => {
                         nav::next_route_step(&path, from, max_step, settings, layer)
                     }
-                    None => (nav::next_step(&[to], from, max_step), false),
+                    (None, None) => (nav::next_step(&[to], from, max_step), false),
                 };
                 if !linked
                     && let Some(radius) = engine

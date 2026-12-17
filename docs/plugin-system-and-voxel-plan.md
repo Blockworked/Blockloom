@@ -274,6 +274,8 @@ Initial blocks/reporters/events:
 
 Every destructive operation returns a job ID, revision and completion payload. Provide counts/volume by material for mining rewards rather than estimating them from brush radius. Expose the same typed operations to scripts and namespaced shell/MCP commands. Immediate reporters read snapshots; costly scans are jobs.
 
+Mobs on voxel ground (built): in 3D, `navigate to` asks VOXEL's `walk_step` op before the baked navmesh, which never sees voxel terrain. The op answers the feet of the mob's next standing cell, sized from its character controller's height. Mobs climb one cell, drop up to three and never fit a one-wide shaft. Each mob keeps its route and plans again only when the goal moves, it strays off the route, or an edit lands next to the route; edits drop only the walk graph clusters in reach. A mob off voxel ground, or with no route anywhere, falls back to the navmesh or a straight step as before. Code: `plugins/voxel/src/{walk,route,navigate}.rs`, `crate::plugins::voxel_walk_step` in the runtime.
+
 ## Part III: budgets, validation and delivery
 
 ### 15. Performance model and proposed acceptance budgets
