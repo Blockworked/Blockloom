@@ -6,7 +6,9 @@
 mod common;
 
 use blockloom_node_canvas::view::Scene;
-use blockloom_node_canvas::{Canvas, CanvasEdit, Endpoint, GraphDocument, Hit, Side, Socket};
+use blockloom_node_canvas::{
+    Canvas, CanvasEdit, Endpoint, Frame, GraphDocument, Hit, Side, Socket,
+};
 use common::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -146,15 +148,23 @@ fn four_thousand_cards_cull_hit_and_edit_inside_a_frame() {
             );
             let bytes = ALLOCATED.load(Ordering::Relaxed);
             let t = Instant::now();
-            let cards = canvas.scene.visible(&canvas.viewport);
-            let wires = canvas.scene.visible_wires(&canvas.viewport);
+            let frame = Frame::build(&canvas);
             let _ = hit(&canvas, (SIZE.0 / 2., SIZE.1 / 2.));
             frames.push(t.elapsed());
             frame_bytes = frame_bytes.max(ALLOCATED.load(Ordering::Relaxed) - bytes);
-            std::hint::black_box((cards, wires));
             if step % 4 == 0 {
                 check_view(&canvas);
+                let drawn: Vec<&str> = frame.cards.iter().map(|c| c.id.as_str()).collect();
+                let culled: Vec<&str> = canvas
+                    .scene
+                    .visible(&canvas.viewport)
+                    .into_iter()
+                    .map(|i| canvas.view.cards[i].id.as_str())
+                    .collect();
+                assert_eq!(drawn, culled);
+                assert_eq!(frame.text, zoom >= 0.5);
             }
+            std::hint::black_box(frame);
         }
     }
 

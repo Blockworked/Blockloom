@@ -2788,6 +2788,8 @@ dependencies = [
  "base64 0.22.1",
  "blockloom-app",
  "blockloom-core",
+ "blockloom-node-canvas",
+ "blockloom-plugin-api",
  "blockloom-protocol",
  "blockstitch-core",
  "blockstitch-gpui",

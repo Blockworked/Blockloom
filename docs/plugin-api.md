@@ -196,7 +196,10 @@ op once more with `cancel: true`.
 A graph is data: `nodes` (typed ports, parameters, a `margin`) in the schema
 and a `GraphDef` in a resource. A job named `graph.evaluate` with
 `{graph, tile, seed?, extra?}` evaluates one node per slice with a tile cache,
-so a changed parameter recomputes only what it feeds.
+so a changed parameter recomputes only what it feeds. A panel item
+`{"kind": "graph", "resource": "...", "field": "..."}` edits that `GraphDef`
+on a node canvas in the editor; the field must be `opaque`, and the canvas
+keeps card positions under the graph's `layout` key.
 
 ## GPU compute
 

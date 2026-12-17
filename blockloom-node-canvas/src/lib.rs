@@ -11,6 +11,7 @@ pub mod canvas;
 pub mod document;
 pub mod layout;
 pub mod model;
+pub mod paint;
 pub mod view;
 
 pub use canvas::{Canvas, Cursor, Key, Mods, Outcome};
@@ -19,4 +20,5 @@ pub use model::{
     Applied, CanvasDocument, CanvasEdit, Endpoint, GraphView, History, Link, Memo, NodeCard,
     NodeId, Problem, Side, Socket,
 };
+pub use paint::Frame;
 pub use view::{Hit, Scene, Viewport};

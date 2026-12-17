@@ -84,6 +84,7 @@ pub(super) struct Panels {
     drafts: HashMap<(usize, usize), Draft>,
     pub(super) definitions: Vec<Value>,
     pub(super) playing: bool,
+    pub(super) graphs: super::graphs::Graphs,
 }
 
 impl Panels {
@@ -142,6 +143,7 @@ impl Plugins {
             .and_then(|old| definitions.iter().position(|p| p == old))
             .unwrap_or(0);
         panels.definitions = definitions.to_vec();
+        self.load_graphs(cx);
         cx.notify();
     }
 
@@ -287,6 +289,9 @@ impl Plugins {
                                 ))
                             }
                         }
+                        "graph" => row
+                            .when(column.is_none(), |row| row.w_full())
+                            .child(self.graph_view((i, j), text(&item["resource"]).to_owned(), cx)),
                         "command" if panels.drafts.contains_key(&(i, j)) => {
                             let form = &panels.drafts[&(i, j)].view;
                             let name = text(&item["command"]);

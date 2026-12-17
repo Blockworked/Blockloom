@@ -1,6 +1,7 @@
 //! Manage packages in the open project through the same transactions as Qt.
 mod create;
 mod dock;
+mod graphs;
 mod model;
 mod panels;
 pub(crate) mod picker;

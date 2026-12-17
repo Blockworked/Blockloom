@@ -150,6 +150,24 @@ impl Canvas {
         self.scene.top = self.selected.as_deref().and_then(|id| self.scene.card(id));
     }
 
+    /// Take a new panel size, keeping the board point at the top left.
+    pub fn resize(&mut self, size: (f32, f32)) {
+        self.viewport.size = size;
+    }
+
+    /// The port a link starts from: the one being dragged, else the pending one.
+    pub fn link_from(&self) -> Option<&Socket> {
+        match &self.drag {
+            Drag::Link { from, .. } => Some(from),
+            _ => self.pending.as_ref(),
+        }
+    }
+
+    /// Show every card.
+    pub fn fit(&mut self) {
+        self.viewport.fit(self.scene.bounds());
+    }
+
     pub fn select(&mut self, id: Option<NodeId>) {
         self.selected = id;
         self.raise_selected();
@@ -509,7 +527,7 @@ impl Canvas {
         }
         match (self.cursor.clone(), key) {
             (_, Key::Char('f')) => {
-                self.viewport.fit(self.scene.bounds());
+                self.fit();
                 Outcome::Handled
             }
             (_, Key::Char('a')) => {
