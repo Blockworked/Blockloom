@@ -1,13 +1,15 @@
-//! Game systems: Rust entry files a project runs once per fixed tick with no
-//! actor of their own. A wave director lives here rather than on a hidden
+//! Game systems: script entry files a project runs once per fixed tick with
+//! no actor of their own, in Rust or any guest language a script can use. A wave director lives here rather than on a hidden
 //! manager actor, so deleting or cloning actors never stops or doubles it.
 //!
 //! The list is project-wide and its order is the execution order. Each entry
 //! picks the scenes it runs in (none named means every scene), and a scene
 //! activation starts its systems fresh. Systems run in the script sandbox
-//! only: they build to core wasm and never load as native libraries.
+//! only: Rust and C build to core wasm, the other languages to a component,
+//! and none loads as a native library.
 
 use crate::project::Project;
+use crate::script::lang::Language;
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +26,8 @@ pub const OWNER_PREFIX: &str = "system:";
 pub struct GameSystem {
     /// Stable across renames and reorders: diagnostics and saves name it.
     pub id: String,
-    /// Project-relative `.rs` entry file under `assets/scripts/`.
+    /// Project-relative entry file under `assets/scripts/`, in any language a
+    /// script can be written in (or a prebuilt `.wasm`).
     pub path: String,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -122,7 +125,7 @@ pub fn validate(project: &Project) -> Result<(), Vec<String>> {
         let path = system.path.trim();
         if path.is_empty() {
             problems.push(format!(
-                "{label} has no script: point it at a .rs file in {SCRIPTS_DIR}"
+                "{label} has no script: point it at an entry file in {SCRIPTS_DIR}"
             ));
         } else if !path.starts_with(SCRIPTS_DIR) || path.contains("..") {
             problems.push(format!(
@@ -133,9 +136,10 @@ pub fn validate(project: &Project) -> Result<(), Vec<String>> {
                 "{label} points at {path}, which is shared library code: point it at an entry file outside {}/",
                 crate::script::SHARED_DIR
             ));
-        } else if !path.to_ascii_lowercase().ends_with(".rs") {
+        } else if Language::of(path).is_none() {
             problems.push(format!(
-                "{label} points at {path}, but systems are Rust only for now: use a .rs entry file"
+                "{label} points at {path}, which isn't in a language Blockloom builds: use a {} or prebuilt .wasm entry file",
+                extensions()
             ));
         }
         for scene in &system.scenes {
@@ -164,6 +168,15 @@ pub fn check_target(project: &Project, target_label: &str, supported: bool) -> R
     ))
 }
 
+/// Every extension a system's entry file can have, for messages.
+fn extensions() -> String {
+    Language::every()
+        .iter()
+        .map(|language| format!(".{}", language.extension()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Where new systems' files go.
 pub const SYSTEMS_DIR: &str = "assets/scripts/systems";
 
@@ -181,9 +194,10 @@ pub fn unused_id(project: &Project, wanted: &str) -> String {
         .expect("an unused id always exists")
 }
 
-/// The file a new system with this id would get, numbered past any file
-/// already there.
-pub fn unused_path(project_dir: &std::path::Path, id: &str) -> String {
+/// The file a new system with this id would get in `language`, numbered past
+/// any file already there.
+pub fn unused_path(project_dir: &std::path::Path, id: &str, language: Language) -> String {
+    let extension = language.extension();
     let stem: String = id
         .chars()
         .map(|c| {
@@ -197,17 +211,18 @@ pub fn unused_path(project_dir: &std::path::Path, id: &str) -> String {
     let stem = stem.trim_matches('_');
     let stem = if stem.is_empty() { "system" } else { stem };
     let free = |path: &String| !crate::script::source_path(project_dir, path).exists();
-    let first = format!("{SYSTEMS_DIR}/{stem}.rs");
+    let first = format!("{SYSTEMS_DIR}/{stem}.{extension}");
     if free(&first) {
         return first;
     }
     (2..)
-        .map(|n| format!("{SYSTEMS_DIR}/{stem}_{n}.rs"))
+        .map(|n| format!("{SYSTEMS_DIR}/{stem}_{n}.{extension}"))
         .find(free)
         .expect("an unused name always exists")
 }
 
-/// What a new system file starts as.
+/// What a new Rust system file starts as. Other languages start from the
+/// guest kit's `templates/system.<ext>` ([`crate::script::lang::system_starter`]).
 pub fn starter(id: &str) -> String {
     let name: String = id.chars().filter(|c| !c.is_control()).collect();
     let started = format!("{name} started");
@@ -244,13 +259,18 @@ blockloom::export_system!(start = start, tick = tick, event = event);
     )
 }
 
-/// Writes a new system's file from [`starter`], unless one is already there.
+/// Writes a new system's file from its language's starter, unless one is
+/// already there.
 pub fn create_file(project_dir: &std::path::Path, relative: &str, id: &str) -> Result<(), String> {
-    if !relative.starts_with(SCRIPTS_DIR) || relative.contains("..") || !relative.ends_with(".rs") {
+    let language = Language::of(relative).filter(|language| !language.is_prebuilt());
+    let Some(language) =
+        language.filter(|_| relative.starts_with(SCRIPTS_DIR) && !relative.contains(".."))
+    else {
         return Err(format!(
-            "\"{relative}\" isn't a system path: a system is a .rs file in {SCRIPTS_DIR}"
+            "\"{relative}\" isn't a system path: a system is a {} file in {SCRIPTS_DIR}",
+            extensions()
         ));
-    }
+    };
     let path = crate::script::source_path(project_dir, relative);
     if path.exists() {
         return Ok(());
@@ -258,7 +278,12 @@ pub fn create_file(project_dir: &std::path::Path, relative: &str, id: &str) -> R
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    std::fs::write(&path, starter(id)).map_err(|e| format!("{}: {e}", path.display()))
+    let source = if language.is_rust() {
+        starter(id)
+    } else {
+        crate::script::lang::system_starter(language, id)?
+    };
+    std::fs::write(&path, source).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -316,7 +341,7 @@ mod tests {
             GameSystem::new("a", "assets/scripts/b.rs"),
             GameSystem::new("", "assets/scripts/d.rs"),
             GameSystem::new("e", "../outside.rs"),
-            GameSystem::new("f", "assets/scripts/f.py"),
+            GameSystem::new("f", "assets/scripts/f.cobol"),
             GameSystem::new("g", ""),
             bad_scene,
         ]);
@@ -324,6 +349,18 @@ mod tests {
         assert_eq!(problems.len(), 6, "{problems:#?}");
         assert!(problems.iter().all(|p| p.contains(": ")), "{problems:#?}");
         assert!(problems[0].contains("Two systems are called \"a\""));
+        assert!(problems.iter().any(|p| p.contains(".py")), "{problems:#?}");
+    }
+
+    #[test]
+    fn a_system_can_be_in_any_script_language() {
+        let project = project_with(vec![
+            GameSystem::new("waves", "assets/scripts/waves.py"),
+            GameSystem::new("score", "assets/scripts/score.go"),
+            GameSystem::new("rules", "assets/scripts/rules.mjs"),
+            GameSystem::new("built", "assets/scripts/built.wasm"),
+        ]);
+        assert!(validate(&project).is_ok());
     }
 
     #[test]
@@ -363,7 +400,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("blockloom-new-system-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let first = unused_path(&dir, "Wave Director!");
+        let first = unused_path(&dir, "Wave Director!", Language::Rust);
         assert_eq!(first, "assets/scripts/systems/wave_director.rs");
         create_file(&dir, &first, "Wave Director!").unwrap();
         let written = std::fs::read_to_string(crate::script::source_path(&dir, &first)).unwrap();
@@ -377,10 +414,19 @@ mod tests {
             "// mine"
         );
         assert_eq!(
-            unused_path(&dir, "wave director"),
+            unused_path(&dir, "wave director", Language::Rust),
             "assets/scripts/systems/wave_director_2.rs"
         );
         assert!(create_file(&dir, "../escape.rs", "x").is_err());
+        assert!(create_file(&dir, "assets/scripts/systems/built.wasm", "x").is_err());
+
+        // A guest language starts from the kit's system template.
+        let python = unused_path(&dir, "Score Keeper", Language::Python);
+        assert_eq!(python, "assets/scripts/systems/score_keeper.py");
+        create_file(&dir, &python, "Score \"Keeper\"").unwrap();
+        let written = std::fs::read_to_string(crate::script::source_path(&dir, &python)).unwrap();
+        assert!(written.contains("\"Score Keeper started\""), "{written}");
+        assert!(!written.contains("SYSTEM_NAME"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -392,7 +438,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("blockloom-system-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let path = unused_path(&dir, "waves");
+        let path = unused_path(&dir, "waves", Language::Rust);
         create_file(&dir, &path, "waves \"quoted\"").unwrap();
         crate::script::compile_for(&dir, &path, None).unwrap();
         let _ = std::fs::remove_dir_all(&dir);

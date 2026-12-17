@@ -34,6 +34,7 @@ object Verbs {
     const val ACT_GO_TO = 2
     const val ACT_CHANGE_POSITION = 3
     const val ACT_SAY = 10
+    const val ACT_BROADCAST = 13
     const val ACT_LOG = 19
 }
 
@@ -157,6 +158,7 @@ object World {
 
     fun say(text: String) = act(Verbs.ACT_SAY, text)
     fun log(text: String) = act(Verbs.ACT_LOG, text)
+    fun broadcast(message: String) = act(Verbs.ACT_BROADCAST, message)
 }
 
 /** Per-actor state that lasts the run. */

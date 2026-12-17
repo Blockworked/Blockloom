@@ -153,6 +153,7 @@ impl Backend {
                 app,
                 arg(&args, "id").ok().flatten(),
                 arg(&args, "scenes").ok().flatten(),
+                arg(&args, "language").ok().flatten(),
             )?),
             "set_project_icon" => {
                 to_json(commands::set_project_icon(state, app, arg(&args, "path")?)?)

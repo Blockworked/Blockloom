@@ -363,6 +363,8 @@ static void bl_act(u32 what, const char *a, const char *b, const char *c,
 }
 
 static void bl_say(const char *text) { bl_act(BL_ACT_SAY, text, "", "", 0, 0); }
+static void bl_broadcast(const char *message) { bl_act(BL_ACT_BROADCAST, message, "", "", 0, 0); }
+static void bl_log(const char *text) { bl_act(BL_ACT_LOG, text, "", "", 0, 0); }
 
 static double bl_axis(u32 axis) {
     double out = 0.0;

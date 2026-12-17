@@ -253,6 +253,25 @@ pub fn starter(language: Language, actor: &str) -> Result<String, String> {
     Ok(text.replacen("Minimal", &format!("{actor}'s minimal"), 1))
 }
 
+/// What a new game system in a guest language starts as: the kit's
+/// `templates/system.<ext>`, which logs once, broadcasts "beat" every ten
+/// seconds and acts on no actor, since a system has none.
+pub fn system_starter(language: Language, id: &str) -> Result<String, String> {
+    let kit = guest_kit().ok_or_else(|| {
+        format!(
+            "a {} system starts from Blockloom's script guest kit, which isn't beside the editor: set BLOCKLOOM_SCRIPT_GUEST",
+            language.name()
+        )
+    })?;
+    let path = kit.join(format!("templates/system.{}", language.extension()));
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let name: String = id
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\\' | '\'' | '`' | '*' | '/'))
+        .collect();
+    Ok(text.replace("SYSTEM_NAME", name.trim()))
+}
+
 /// Where a guest language's build writes its module.
 pub fn guest_wasm_path(project_dir: &Path, relative: &str) -> PathBuf {
     project_dir

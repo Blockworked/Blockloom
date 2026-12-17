@@ -27,6 +27,7 @@ public static class Verbs
     public const uint ActGoTo = 2;
     public const uint ActChangePosition = 3;
     public const uint ActSay = 10;
+    public const uint ActBroadcast = 13;
     public const uint ActLog = 19;
 }
 
@@ -92,6 +93,7 @@ public static class World
 
     public static void Say(string text) => Act(Verbs.ActSay, text);
     public static void Log(string text) => Act(Verbs.ActLog, text);
+    public static void Broadcast(string message) => Act(Verbs.ActBroadcast, message);
 }
 
 /// <summary>Per-actor state that lasts the run.</summary>

@@ -837,15 +837,18 @@ pub(crate) fn set_systems(
     Ok(())
 }
 
-/// Adds a system at the end of the list with a new file made from the
-/// system starter, and answers the row it added.
+/// Adds a system at the end of the list with a new file made from its
+/// language's system starter (Rust unless `language` names another), and
+/// answers the row it added.
 pub(crate) fn create_system(
     state: &SharedState,
     app: &AppHandle,
     id: Option<String>,
     scenes: Option<Vec<String>>,
+    language: Option<String>,
 ) -> Result<blockloom_core::systems::GameSystem, String> {
     use blockloom_core::systems as list;
+    let language = script_language(language)?;
     let mut s = lock(state)?;
     let dir = s
         .project_dir()
@@ -853,7 +856,7 @@ pub(crate) fn create_system(
         .ok_or("No project is open: open or create one on the Dashboard")?;
     let project = s.project().ok_or("Open a project first")?;
     let id = list::unused_id(project, id.as_deref().unwrap_or_default());
-    let mut system = list::GameSystem::new(id.clone(), list::unused_path(&dir, &id));
+    let mut system = list::GameSystem::new(id.clone(), list::unused_path(&dir, &id, language));
     system.scenes = scenes.unwrap_or_default();
     let mut checked = project.clone();
     checked.systems.push(system.clone());
@@ -3541,9 +3544,10 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
     failed
 }
 
-/// Compiles every enabled game system, in every scene, to core wasm. Unlike
-/// an actor's script there is no native library to fall back on, so a
-/// missing wasm target is an error that names the fix.
+/// Builds every enabled game system, in every scene: Rust to core wasm, a
+/// guest language through its own toolchain. Unlike an actor's script there
+/// is no native library to fall back on, so a missing wasm target or
+/// toolchain is an error that names the fix.
 fn build_systems(s: &mut AppState, dir: &Path) -> usize {
     let Some(project) = s.project().cloned() else {
         return 0;
@@ -3559,17 +3563,37 @@ fn build_systems(s: &mut AppState, dir: &Path) -> usize {
     if paths.is_empty() {
         return 0;
     }
+    // A guest language builds through its own toolchain, and a prebuilt
+    // `.wasm` is already built; only Rust needs the wasm target.
+    let (guests, paths): (Vec<&str>, Vec<&str>) = paths
+        .into_iter()
+        .partition(|path| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
+    let mut failed = 0;
+    for path in guests {
+        if lang::Language::of(path).is_some_and(lang::Language::is_prebuilt) {
+            continue;
+        }
+        if let Err(error) = lang::build_guest(dir, path) {
+            failed += 1;
+            s.push_log(LogLine::error(
+                "Systems".to_string(),
+                format!("{path} didn't build:\n{error}"),
+            ));
+        }
+    }
+    if paths.is_empty() {
+        return failed;
+    }
     if let Err(error) = script::target_installed(script::WEB_TARGET) {
         s.push_log(LogLine::error(
             "Systems".to_string(),
             format!(
-                "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                "Rust game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
                 script::WEB_TARGET
             ),
         ));
-        return paths.len();
+        return failed + paths.len();
     }
-    let mut failed = 0;
     for path in paths {
         if let Err(error) = script::compile_for(dir, path, Some(script::WEB_TARGET)) {
             failed += 1;
@@ -3815,9 +3839,23 @@ pub(crate) fn run_build_game(
         let systems = blockloom_core::systems::script_paths(&project);
         if !systems.is_empty() {
             blockloom_core::build_control::step("Compiling game systems")?;
+        }
+        let (guests, systems): (Vec<&str>, Vec<&str>) = systems
+            .into_iter()
+            .partition(|path| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
+        for path in guests {
+            blockloom_core::build_control::check()?;
+            if lang::Language::of(path).is_some_and(lang::Language::is_prebuilt) {
+                continue;
+            }
+            lang::build_guest(Path::new(&dir), path).map_err(|error| {
+                format!("System script {path} didn't build, so the game wasn't built:\n{error}")
+            })?;
+        }
+        if !systems.is_empty() {
             script::target_installed(script::WEB_TARGET).map_err(|error| {
                 format!(
-                    "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                    "Rust game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
                     script::WEB_TARGET
                 )
             })?;

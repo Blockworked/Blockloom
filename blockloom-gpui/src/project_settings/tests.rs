@@ -189,6 +189,16 @@ fn the_systems_page_toggles_reorders_and_adds_in_one_apply() {
     );
     assert_eq!(cmds[1], ("create_system", json!({"id": "boss"})));
 
+    // A new system in another language names it.
+    let mut forms = pages(&project);
+    edit(&mut forms, "systems", "new", "rules");
+    let page = edit(&mut forms, "systems", "new language", "py");
+    let cmds = commands(page, &project, Path::new(".")).unwrap();
+    assert_eq!(
+        cmds,
+        [("create_system", json!({"id": "rules", "language": "py"}))]
+    );
+
     for (key, text) in [
         ("order", "waves"),
         ("order", "waves, score, ghost"),

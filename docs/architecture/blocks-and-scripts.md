@@ -207,20 +207,25 @@ script dialog asks which language a new script is in.
 ## Game systems
 
 A project's Systems list (`project.systems`, `blockloom-core/src/systems.rs`)
-holds Rust entry files that run once per fixed tick with no actor: a wave
-director, scoring, match rules. Each row has a stable id, a `.rs` path under
-`assets/scripts/`, an enabled flag and the scene ids it runs in (none means
-every scene). List order is execution order. A missing list means no systems,
-and `systems::validate` refuses duplicate ids, paths outside the scripts
-folder, non-Rust entries and scenes that no longer exist, each with its fix.
+holds script entry files that run once per fixed tick with no actor: a wave
+director, scoring, match rules. Each row has a stable id, a path under
+`assets/scripts/` in any script language (or a prebuilt `.wasm`), an enabled
+flag and the scene ids it runs in (none means every scene). List order is
+execution order. A missing list means no systems, and `systems::validate`
+refuses duplicate ids, paths outside the scripts folder, extensions no
+language claims and scenes that no longer exist, each with its fix.
 
-Systems run only as wasm: Play, desktop and web exports compile every enabled
-system, in every scene, to core wasm (`wasm32-unknown-unknown` is required, and
-its absence is an error, not a fallback), and the build copies that module. A
-desktop runs it sandboxed under wasmi; a web build puts it flat in
-`.blockloom/build/`, where the page compiles it like an actor's script, and the
-player opens it the same way. Android builds and hosted Loom publishing refuse a
-project with enabled systems.
+Systems run only as wasm: Play, desktop and web exports build every enabled
+system, in every scene. Rust compiles to core wasm (`wasm32-unknown-unknown` is
+required, and its absence is an error, not a fallback); a guest language
+builds through `build_guest` like an actor's guest script, and a missing
+toolchain is an error with its install hint. The build copies each module
+(`copy_system_modules`), and a prebuilt `.wasm` rides along in `assets/`. A
+desktop runs a system sandboxed under wasmi, or under wasmtime when its module
+is a component; a web build puts a Rust system flat in `.blockloom/build/`,
+where the page compiles it like an actor's script, and the player opens it the
+same way. Android builds and hosted Loom publishing refuse a project with
+enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
 active scene's systems fresh after its actors' scripts, so a scene switch
@@ -246,10 +251,21 @@ globals, lists, dicts, input, `actor(name)`, clone, create, delete, broadcast,
 scene switch, log) and nothing that acts on "myself", so most self-asks fail
 to compile before the host ever has to refuse them. The host side is the
 `SystemModule` trait (`start`, `tick`, `event`, `is_stopped`, each filling the
-`Asked` it is handed), so another sandbox can run systems by implementing it.
+`Asked` it is handed). `WasmScript` (core wasm under wasmi) and
+`ComponentScript` (components under wasmtime) both implement it, and on a
+desktop `systems::open_module` picks one by the file's language, so a Python
+or Go system runs through the same `run_systems` loop, inbox, trap handling and
+self-ask refusal as a Rust one. A guest system has no `System` handle: it uses
+the same frozen `blockloom:script` world as a guest script, and the host's
+refusal of self-asks is what keeps it off "myself".
 
 The `create-system` command adds a row at the end of the list with a new file
-from `systems::starter` under `assets/scripts/systems/`; `set-systems` replaces
+under `assets/scripts/systems/`: Rust from `systems::starter`, or with
+`language=python` (any script language) the guest kit's
+`templates/system.<ext>`, which logs once and broadcasts "beat" every ten
+seconds. The editor's Game systems page picks the language beside the new
+system's name. `a_system_in_every_guest_language_runs_with_no_actor` builds
+and runs each language's template as a system; `set-systems` replaces
 the whole list after `validate`, which is also how a reorder or a toggle is
 saved. Both are on the MCP edit list, and `get_studio_state` reports the list.
 

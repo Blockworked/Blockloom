@@ -141,13 +141,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.14.3"
-      - name: Every guest language builds and runs
+      - name: Every guest language builds and runs, as a script and as a system
         env:
           BLOCKLOOM_REQUIRE_GUESTS: py,ts,mjs,go,cs,kt
         run: >
-          cargo test -p blockloom-runtime --lib
+          cargo test -p blockloom-runtime --lib --
           script_component::tests::every_guest_language_builds_and_runs_its_template
-          -- --nocapture
+          systems::tests::a_system_in_every_guest_language_runs_with_no_actor
+          --nocapture
 
   gpui:
     runs-on: ubuntu-24.04
