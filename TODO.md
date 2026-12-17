@@ -70,8 +70,11 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       Exporter keeps what Loom's `environmentFields` plays and names other
       paths. Cloud weather and up to 4 cloud layers now export, with layer
       images packed as Library images; Loom draws the weather as one
-      procedural layer and refuses custom noise volumes by name. Still to
-      do: the settings Loom lacks, and checking the three worlds.
+      procedural layer and refuses custom noise volumes by name. The full
+      color grade now exports too (white balance, lift, gamma, gain, and
+      the tone shape's toe and shoulder), and Loom grades in the desktop's
+      order with contrast in log space around middle grey. Still to do:
+      the settings Loom lacks, and checking the three worlds.
 - [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
       custom camera. Check the view when switching scenes.
       Exporter keeps the world camera and any valid Player camera. The

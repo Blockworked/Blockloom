@@ -822,6 +822,10 @@ fn lit() -> Project {
     world.sky.kind = blockloom_core::sky::SkyKind::Gradient;
     world.fog.height.enabled = true;
     world.post.bloom_enabled = true;
+    world.post.grading.temperature = 0.3;
+    world.post.grading.lift = [0.05, 0., -0.05];
+    world.post.grading.gain = [1.2, 1., 1.];
+    world.post.tone.toe = 0.4;
     world.wind.speed = 6.;
     let material = SurfaceMaterial {
         metallic: 0.4,
@@ -866,6 +870,13 @@ fn keeps_web_materials_and_lights() {
         .map(|c| c["component"].as_str().unwrap())
         .collect();
     assert!(kinds.contains(&"Material") && kinds.contains(&"Light"));
+    let post = &out["world"]["post"];
+    assert_eq!(post["grading"]["lift"][2], -0.05);
+    assert_eq!(post["tone"]["toe"], 0.4);
+    let mut grey = lit();
+    grey.active_scene_mut().world.post.grading.gamma = [1., 1., 0.];
+    let err = web_copy(&grey, None).unwrap_err();
+    assert!(err.contains("post.grading.gamma.2"), "{err}");
 }
 
 #[test]
