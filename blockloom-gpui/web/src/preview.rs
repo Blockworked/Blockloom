@@ -143,6 +143,9 @@ pub struct Preview {
     touches: Vec<TouchSense>,
     touch_started: bool,
     pointer: PointerLock,
+    /// What `set render setting` and `set shadow distance` chose this run.
+    quality: blockloom_core::quality::Settings,
+    shadow_distance: Option<f32>,
     connected: [bool; 7],
     time: f64,
     wall: f64,
@@ -205,6 +208,12 @@ impl Preview {
             cloud_layers: Default::default(),
             tracing_available: false,
             pointer: PointerLock::default(),
+            quality: {
+                let mut quality = project.settings.quality.clone();
+                quality.normalize();
+                quality
+            },
+            shadow_distance: None,
             project,
             vm,
             motion,
@@ -281,6 +290,11 @@ impl Preview {
             &world.lighting.ray_tracing,
             director::snapshot(world),
             layers,
+            (
+                self.quality.preset,
+                self.quality.resolution_scale,
+                self.shadow_distance,
+            ),
         ))
         .ok()
     }
@@ -561,6 +575,10 @@ impl Preview {
             wall_time: self.wall,
             paused: self.vm.is_paused(),
             mouse_locked: self.pointer.wanted && self.pointer.held,
+            performance: blockloom_core::quality::Sample {
+                quality: self.quality.preset,
+                ..Default::default()
+            },
             keys: keys.clone(),
             touches: self.touches.clone(),
             current_scene: self.project.active_scene().name.clone(),
@@ -763,6 +781,22 @@ impl Preview {
         let id = match &effect {
             SetMouseLocked { locked } => {
                 self.pointer.wanted = *locked;
+                return;
+            }
+            // The page applies these: the preset sizes the sun's shadow map
+            // and caps the pixel ratio, the scale multiplies it. Upscalers
+            // are the desktop's own and change nothing here.
+            SetRenderSetting { setting, value } => {
+                if self.quality.set(*setting, value).is_ok() {
+                    self.environment_changed = true;
+                }
+                return;
+            }
+            SetShadowDistance { distance } => {
+                if distance.is_finite() {
+                    self.shadow_distance = Some(distance.clamp(1., 10_000.));
+                    self.environment_changed = true;
+                }
                 return;
             }
             Verb { actor, verb, args } => {

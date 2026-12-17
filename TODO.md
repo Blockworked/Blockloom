@@ -134,8 +134,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       live. Persist `SaveVariable` per game and verify settings after reload.
       Progress: exports now embed each sound a block plays, decoded to
       Loom's mono 22.05 kHz clips of up to 10 seconds and named by file, so
-      play, stop, volume, pitch and bus volume blocks run. Still to do: the
-      render setting, shadow distance and saved variables.
+      play, stop, volume, pitch and bus volume blocks run. The render
+      setting and shadow distance blocks now reach Loom: the quality preset
+      caps the pixel ratio and sizes the sun's shadow map, resolution scale
+      multiplies the pixel ratio, and shadow distance can pull the sun's
+      single shadow map in (up to 7 m on Low, 14 m on Medium and High and
+      28 m on Ultra, since the browser has no cascades). Still to do: saved
+      variables.
 
 ### Player, movement and plugins
 

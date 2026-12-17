@@ -25,6 +25,14 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
       assert.equal(JSON.parse(vm.step(1 / 60, "[]"))[0].say, "50");
       const [[, name, gain, pitch, loop]] = JSON.parse(vm.audio());
       assert.deepEqual([name, pitch, loop], ["chirp", 1, true]);
+      // The render settings reach the page and last across scenes.
+      const environment = vm.environment();
+      assert.deepEqual(JSON.parse(environment)[5], ["Low", 0.5, 30]);
+      const { playbackScenes } = await import(new URL("public/playback.js", loom));
+      const playback = playbackScenes(project);
+      playback.actors(0, JSON.stringify(JSON.parse(vm.step(1 / 60, "[]"))), environment);
+      assert.deepEqual(playback.scenes[0].world.render, { quality: "Low", scale: 0.5, shadows: 30 });
+      assert.throws(() => playback.actors(0, vm.step(1 / 60, "[]"), environment.replace('"Low"', '"Max"')));
       assert.ok(Math.abs(gain - 0.5 * project.settings.sound.sfx_volume * project.settings.sound.master_volume) < 0.05, String(gain));
     } finally {
       vm.free();

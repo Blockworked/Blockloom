@@ -4,6 +4,7 @@ use blockloom_core::{
     blocks::{Instruction, InstructionKind, Strand},
     components::ActorComponent,
     project::Project,
+    quality::Setting,
     scene::{Mode, Visual},
     sound::SoundBus,
     value::{Op, Value as Slot},
@@ -849,7 +850,8 @@ fn wav(root: &Path, path: &str, rate: u32, channels: u16, seconds: f32) {
     fs::write(root.join(path), bytes).unwrap();
 }
 
-/// Plays a looping stereo tone on the effects bus at half volume.
+/// Plays a looping stereo tone on the effects bus at half volume, and
+/// turns the render settings down.
 fn chirper(root: &Path) -> Project {
     let path = "assets/sounds/chirp.wav";
     wav(root, path, 44_100, 2, 0.5);
@@ -870,6 +872,17 @@ fn chirper(root: &Path) -> Project {
             Instruction::new(InstructionKind::SetBusVolume {
                 bus: SoundBus::Sfx,
                 volume: Slot::number(50.),
+            }),
+            Instruction::new(InstructionKind::SetRenderSetting {
+                setting: Setting::Quality,
+                value: Slot::text("Low"),
+            }),
+            Instruction::new(InstructionKind::SetRenderSetting {
+                setting: Setting::ResolutionScale,
+                value: Slot::text("0.5"),
+            }),
+            Instruction::new(InstructionKind::SetShadowDistance {
+                distance: Slot::number(30.),
             }),
         ],
     ));
