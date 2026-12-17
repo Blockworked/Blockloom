@@ -22,8 +22,9 @@
 
 use blockloom_core::animation::TweenEasing;
 use blockloom_core::blocks::{
-    BlockDef, BlockPiece, BlockShape, DictDef, DictEntry, DictItem, EmitterDial, InputValueType,
-    Instruction, InstructionKind as K, ListDef, ListItem, SpriteDial, Strand, VariableDef,
+    BlockDef, BlockPiece, BlockShape, Body, DictDef, DictEntry, DictItem, EmitterDial,
+    InputValueType, Instruction, InstructionKind as K, ListDef, ListItem, SpriteDial, Strand,
+    VariableDef,
 };
 use blockloom_core::cloud_layers::CloudLayerProperty;
 use blockloom_core::clouds::CloudProperty;
@@ -1810,6 +1811,7 @@ fn project_with_headers(
             instructions.extend(body.into_iter().map(Instruction::new));
             Strand::with_instructions(0, index as i32 * 400, instructions)
         })
+        .map(std::sync::Arc::new)
         .collect();
 
     // A custom block is a prototype plus a strand headed by it: that header
@@ -1819,7 +1821,7 @@ fn project_with_headers(
             block_id: block.id.to_string(),
         })];
         instructions.extend(block.body.into_iter().map(Instruction::new));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             600,
             index as i32 * 400,
             instructions,
@@ -3568,7 +3570,7 @@ fn when_a_plugin_fires_only_its_hats_start() {
     );
 }
 
-fn body(kinds: Vec<K>) -> Vec<Instruction> {
+fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 
@@ -4614,7 +4616,8 @@ fn a_wait_inside_a_reporter_suspends_its_caller() {
                     count: number(2.0),
                     body: vec![Instruction::new(K::Say {
                         text: Value::text("loop"),
-                    })],
+                    })]
+                    .into(),
                 },
                 K::WaitUntil {
                     condition: op("KeyDown", vec![Value::text("space")]),
@@ -4655,7 +4658,8 @@ fn a_loop_inside_a_statement_call_still_costs_its_ticks() {
                     count: number(3.0),
                     body: vec![Instruction::new(K::Say {
                         text: Value::text("round"),
-                    })],
+                    })]
+                    .into(),
                 },
                 K::Wait {
                     duration: number(0.1),
@@ -4685,7 +4689,7 @@ fn a_recursive_reporter_keeps_each_calls_own_inputs() {
             vec![
                 K::If {
                     condition: op("Lte", vec![param("n"), number(1.0)]),
-                    body: vec![Instruction::new(K::Return { value: number(1.0) })],
+                    body: vec![Instruction::new(K::Return { value: number(1.0) })].into(),
                 },
                 K::Return {
                     value: op(
@@ -4747,7 +4751,8 @@ fn a_return_from_inside_a_loop_leaves_the_block() {
                                 text: Value::text("once"),
                             }),
                             Instruction::new(K::Return { value: number(0.0) }),
-                        ],
+                        ]
+                        .into(),
                     },
                     K::Say {
                         text: Value::text("never"),
@@ -4759,7 +4764,7 @@ fn a_return_from_inside_a_loop_leaves_the_block() {
                 &[],
                 vec![K::Repeat {
                     count: number(5.0),
-                    body: vec![Instruction::new(K::Return { value: number(7.0) })],
+                    body: vec![Instruction::new(K::Return { value: number(7.0) })].into(),
                 }],
             ),
         ],
@@ -4844,13 +4849,15 @@ fn recursive_statement_blocks_keep_their_own_loop_tallies() {
                     body: vec![Instruction::new(calling(
                         "countdown",
                         vec![op("Sub", vec![param("n"), number(1.0)])],
-                    ))],
+                    ))]
+                    .into(),
                 },
                 K::Repeat {
                     count: number(2.0),
                     body: vec![Instruction::new(K::Say {
                         text: op("Join", vec![Value::text("round "), param("n")]),
-                    })],
+                    })]
+                    .into(),
                 },
             ],
         )],
@@ -4939,7 +4946,7 @@ fn stopping_from_inside_a_reporter_ends_the_run_the_same_way() {
                 },
             ],
             vec![K::Forever {
-                body: vec![Instruction::new(K::Move { steps: number(1.0) })],
+                body: vec![Instruction::new(K::Move { steps: number(1.0) })].into(),
             }],
         ],
         vec![block(
@@ -5809,7 +5816,7 @@ fn branches_nest_wait_and_leave_like_the_vm() {
                 &["body"],
                 vec![K::Repeat {
                     count: number(3.0),
-                    body: vec![Instruction::new(run_branch("body"))],
+                    body: vec![Instruction::new(run_branch("body"))].into(),
                 }],
             ),
             branched(

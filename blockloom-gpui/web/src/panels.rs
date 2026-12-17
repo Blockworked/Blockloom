@@ -102,7 +102,7 @@ pub(super) fn edit(
                 copy.name.pop();
             }
             let mut ids = blockloom_core::blocks::IdMap::new();
-            for strand in &mut copy.graph.strands {
+            for strand in copy.graph.strands_mut() {
                 strand.id = new_id();
             }
             copy.graph.walk_instructions_mut(&mut |ins| {

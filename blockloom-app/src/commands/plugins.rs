@@ -2032,8 +2032,7 @@ mod tests {
         let mut project = Project::starter("Blocks", Mode::TwoD);
         project.actors[0]
             .graph
-            .strands
-            .push(Strand::with_instructions(
+            .push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -2079,8 +2078,7 @@ mod tests {
         let mut project = Project::starter("Blocks", Mode::TwoD);
         project.actors[0]
             .graph
-            .strands
-            .push(Strand::with_instructions(
+            .push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
