@@ -151,14 +151,17 @@ fn refuses_unsupported_and_private_content() {
             .contains("sprite's outline, glow")
     );
     let mut p = flipper();
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![Instruction::new(InstructionKind::SetSpriteDial {
-            dial: blockloom_core::blocks::SpriteDial::Palette,
-            value: Slot::number(2.),
-        })],
-    ));
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![Instruction::new(InstructionKind::SetSpriteDial {
+                dial: blockloom_core::blocks::SpriteDial::Palette,
+                value: Slot::number(2.),
+            })],
+        )
+        .into(),
+    );
     assert!(
         web_copy(&p, None)
             .unwrap_err()
@@ -743,19 +746,22 @@ fn shaker() -> Project {
             value: Slot::text(value),
         })
     };
-    actor.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            look(Look2dDial::Zoom, "2"),
-            look(Look2dDial::Shake, "1"),
-            look(Look2dDial::Hitstop, "0.25"),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-            }),
-        ],
-    ));
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                look(Look2dDial::Zoom, "2"),
+                look(Look2dDial::Shake, "1"),
+                look(Look2dDial::Hitstop, "0.25"),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -791,21 +797,25 @@ fn walker() -> Project {
     let mut body = walker.physics();
     body.body = BodyKind::Kinematic;
     walker.components.set_physics(body);
-    walker.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::NavigateTo {
-                    x: Slot::number(300.),
-                    y: Slot::number(0.),
-                    z: Slot::number(0.),
-                    speed: Slot::number(600.),
-                })],
-            }),
-        ],
-    ));
+    walker.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::NavigateTo {
+                        x: Slot::number(300.),
+                        y: Slot::number(0.),
+                        z: Slot::number(0.),
+                        speed: Slot::number(600.),
+                    })]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p.active_scene_mut()
         .world
         .navigation
@@ -844,29 +854,33 @@ fn tweener() -> Project {
             ],
         )
     };
-    actor.strands.extend([
-        started(InstructionKind::TweenScale {
-            factor: Slot::number(2.),
-            seconds: Slot::number(0.5),
-            easing: TweenEasing::Linear,
-        }),
-        started(InstructionKind::TweenRotation {
-            axis: Axis::Z,
-            degrees: Slot::number(90.),
-            seconds: Slot::number(0.5),
-            easing: TweenEasing::Linear,
-        }),
-        started(InstructionKind::TweenColor {
-            color: Slot::text("#000000"),
-            seconds: Slot::number(0.5),
-            easing: TweenEasing::Linear,
-        }),
-        started(InstructionKind::Forever {
-            body: vec![Instruction::new(InstructionKind::Say {
-                text: Slot::op(Op::from_name("IsTweening"), vec![]),
-            })],
-        }),
-    ]);
+    actor.strands.extend(
+        [
+            started(InstructionKind::TweenScale {
+                factor: Slot::number(2.),
+                seconds: Slot::number(0.5),
+                easing: TweenEasing::Linear,
+            }),
+            started(InstructionKind::TweenRotation {
+                axis: Axis::Z,
+                degrees: Slot::number(90.),
+                seconds: Slot::number(0.5),
+                easing: TweenEasing::Linear,
+            }),
+            started(InstructionKind::TweenColor {
+                color: Slot::text("#000000"),
+                seconds: Slot::number(0.5),
+                easing: TweenEasing::Linear,
+            }),
+            started(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say {
+                    text: Slot::op(Op::from_name("IsTweening"), vec![]),
+                })]
+                .into(),
+            }),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -877,76 +891,83 @@ fn weatherman() -> Project {
     let mut p = Project::starter("Weather", Mode::ThreeD);
     let actor = &mut p.actors[0];
     actor.name = "Weatherman".into();
-    actor.strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::SetExposure {
-                    ev: Slot::number(3.),
-                }),
-                Instruction::new(InstructionKind::SetFogDensity {
-                    density: Slot::number(0.05),
-                }),
-                Instruction::new(InstructionKind::SetWind {
-                    property: WindProperty::Speed,
-                    value: Slot::number(12.),
-                }),
-                Instruction::new(InstructionKind::SetTimeScale {
-                    scale: Slot::number(0.5),
-                }),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say {
-                        text: Slot::op(Op::from_name("Timer"), vec![]),
-                    })],
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenKeyPressed { key: "h".into() }),
-                Instruction::new(InstructionKind::Hitstop {
-                    frames: Slot::number(30.),
-                }),
-            ],
-        ),
-        // Bars come in, the screen washes white and the camera kicks.
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::SetLetterbox {
-                    on: Slot::number(1.),
-                }),
-                Instruction::new(InstructionKind::FadeScreen {
-                    color: Slot::text("White"),
-                }),
-                Instruction::new(InstructionKind::CameraShake {
-                    amount: Slot::number(1.),
-                }),
-            ],
-        ),
-    ]);
+    actor.strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::SetExposure {
+                        ev: Slot::number(3.),
+                    }),
+                    Instruction::new(InstructionKind::SetFogDensity {
+                        density: Slot::number(0.05),
+                    }),
+                    Instruction::new(InstructionKind::SetWind {
+                        property: WindProperty::Speed,
+                        value: Slot::number(12.),
+                    }),
+                    Instruction::new(InstructionKind::SetTimeScale {
+                        scale: Slot::number(0.5),
+                    }),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say {
+                            text: Slot::op(Op::from_name("Timer"), vec![]),
+                        })]
+                        .into(),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenKeyPressed { key: "h".into() }),
+                    Instruction::new(InstructionKind::Hitstop {
+                        frames: Slot::number(30.),
+                    }),
+                ],
+            ),
+            // Bars come in, the screen washes white and the camera kicks.
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::SetLetterbox {
+                        on: Slot::number(1.),
+                    }),
+                    Instruction::new(InstructionKind::FadeScreen {
+                        color: Slot::text("White"),
+                    }),
+                    Instruction::new(InstructionKind::CameraShake {
+                        amount: Slot::number(1.),
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     // A lamp that turns its shadows on and brightens.
     let mut lamp = Actor::blank("Lamp", Mode::ThreeD);
     lamp.components.insert(ActorComponent::Light {
         light: LightSpec::default(),
     });
-    lamp.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::SetLightShadows { enabled: true }),
-            Instruction::new(InstructionKind::SetLightIntensity {
-                intensity: Slot::number(1234.),
-            }),
-        ],
-    ));
+    lamp.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetLightShadows { enabled: true }),
+                Instruction::new(InstructionKind::SetLightIntensity {
+                    intensity: Slot::number(1234.),
+                }),
+            ],
+        )
+        .into(),
+    );
     p.actors.push(lamp);
     p
 }
@@ -999,19 +1020,22 @@ fn prober() -> Project {
         [40., 40.],
         BodyKind::Dynamic,
     );
-    spinner.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::AddTorque {
-                mode: ForceMode::VelocityChange,
-                x: Slot::number(0.),
-                y: Slot::number(0.),
-                z: Slot::number(3.),
-            }),
-        ],
-    ));
+    spinner.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::AddTorque {
+                    mode: ForceMode::VelocityChange,
+                    x: Slot::number(0.),
+                    y: Slot::number(0.),
+                    z: Slot::number(3.),
+                }),
+            ],
+        )
+        .into(),
+    );
     p.actors.extend([wall, spinner]);
     let prober = &mut p.actors[0];
     prober.name = "Prober".into();
@@ -1027,42 +1051,46 @@ fn prober() -> Project {
             .unwrap()
     };
     let segment = || [0., 300., 0., 600., 300., 0.].map(Slot::number).to_vec();
-    prober.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![
-                    Instruction::new(InstructionKind::CastRay {
-                        hits: RayHits::Nearest,
-                        triggers: TriggerPolicy::UseGlobal,
-                        from_x: Slot::number(0.),
-                        from_y: Slot::number(300.),
-                        from_z: Slot::number(0.),
-                        to_x: Slot::number(600.),
-                        to_y: Slot::number(300.),
-                        to_z: Slot::number(0.),
-                    }),
-                    Instruction::new(InstructionKind::Say {
-                        text: join(vec![
-                            op("QueryText", vec![Slot::number(1.), Slot::text("actor")]),
-                            op(
-                                "QueryNumber",
-                                vec![Slot::number(1.), Slot::text("distance")],
-                            ),
-                            op("RayHit", segment()),
-                            op("RayDistance", segment()),
-                            op(
-                                "AngularVelocity",
-                                vec![Slot::text("Spinner"), Slot::text("Z")],
-                            ),
-                        ]),
-                    }),
-                ],
-            }),
-        ],
-    ));
+    prober.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![
+                        Instruction::new(InstructionKind::CastRay {
+                            hits: RayHits::Nearest,
+                            triggers: TriggerPolicy::UseGlobal,
+                            from_x: Slot::number(0.),
+                            from_y: Slot::number(300.),
+                            from_z: Slot::number(0.),
+                            to_x: Slot::number(600.),
+                            to_y: Slot::number(300.),
+                            to_z: Slot::number(0.),
+                        }),
+                        Instruction::new(InstructionKind::Say {
+                            text: join(vec![
+                                op("QueryText", vec![Slot::number(1.), Slot::text("actor")]),
+                                op(
+                                    "QueryNumber",
+                                    vec![Slot::number(1.), Slot::text("distance")],
+                                ),
+                                op("RayHit", segment()),
+                                op("RayDistance", segment()),
+                                op(
+                                    "AngularVelocity",
+                                    vec![Slot::text("Spinner"), Slot::text("Z")],
+                                ),
+                            ]),
+                        }),
+                    ]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1080,29 +1108,33 @@ fn clocker() -> Project {
             .reduce(|a, b| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]))
             .unwrap()
     };
-    actor.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::SetTimeOfDay {
-                time: Slot::number(22.),
-            }),
-            Instruction::new(InstructionKind::CreateClone { of: String::new() }),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::Say {
-                    text: join(vec![
-                        op("TimeOfDay", vec![]),
-                        op("IsNight", vec![]),
-                        op("IsClone", vec![]),
-                        op("NewActor", vec![]),
-                        op("TouchCount", vec![]),
-                        op("Join", vec![Slot::text("parent:"), op("MyParent", vec![])]),
-                    ]),
-                })],
-            }),
-        ],
-    ));
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetTimeOfDay {
+                    time: Slot::number(22.),
+                }),
+                Instruction::new(InstructionKind::CreateClone { of: String::new() }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say {
+                        text: join(vec![
+                            op("TimeOfDay", vec![]),
+                            op("IsNight", vec![]),
+                            op("IsClone", vec![]),
+                            op("NewActor", vec![]),
+                            op("TouchCount", vec![]),
+                            op("Join", vec![Slot::text("parent:"), op("MyParent", vec![])]),
+                        ]),
+                    })]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1112,26 +1144,30 @@ fn stepper() -> Project {
     p.active_scene_mut().world.fixed_rate = 30.;
     p.actors[0].name = "Stepper".into();
     p.actors[0].graph.create_variable("steps").unwrap();
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![
-                    Instruction::new(InstructionKind::ChangeVariable {
-                        name: "steps".into(),
-                        value: Slot::number(1.),
-                    }),
-                    Instruction::new(InstructionKind::Say {
-                        text: Slot::Var {
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![
+                        Instruction::new(InstructionKind::ChangeVariable {
                             name: "steps".into(),
-                        },
-                    }),
-                ],
-            }),
-        ],
-    ));
+                            value: Slot::number(1.),
+                        }),
+                        Instruction::new(InstructionKind::Say {
+                            text: Slot::Var {
+                                name: "steps".into(),
+                            },
+                        }),
+                    ]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1145,17 +1181,20 @@ fn keeps_2d_camera_look_dials() {
         (Look2dDial::Flash, "Flash 2D look dial"),
     ] {
         let mut p = shaker();
-        p.actors[0].strands.push(Strand::with_instructions(
-            0,
-            400,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::SetLook2d {
-                    dial,
-                    value: Slot::text("1"),
-                }),
-            ],
-        ));
+        p.actors[0].strands.push(
+            Strand::with_instructions(
+                0,
+                400,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::SetLook2d {
+                        dial,
+                        value: Slot::text("1"),
+                    }),
+                ],
+            )
+            .into(),
+        );
         let error = web_copy(&p, None).unwrap_err();
         assert!(error.contains(wanted), "{error}");
     }
@@ -1485,26 +1524,30 @@ fn looker() -> Project {
         body.extend(then.into_iter().map(Instruction::new));
         Strand::with_instructions(0, 0, body)
     };
-    p.actors[0].strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say { text: locked() })],
-                }),
-            ],
-        ),
-        key("p", vec![InstructionKind::PauseGame]),
-        key(
-            "escape",
-            vec![
-                InstructionKind::ResumeGame,
-                InstructionKind::SetMouseLocked { locked: false },
-            ],
-        ),
-    ]);
+    p.actors[0].strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say { text: locked() })]
+                            .into(),
+                    }),
+                ],
+            ),
+            key("p", vec![InstructionKind::PauseGame]),
+            key(
+                "escape",
+                vec![
+                    InstructionKind::ResumeGame,
+                    InstructionKind::SetMouseLocked { locked: false },
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -1541,22 +1584,25 @@ fn gazer() -> Project {
         .into_iter()
         .reduce(|a, b| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]))
         .unwrap();
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::SetCameraFov {
-                fov: Slot::number(70.),
-            }),
-            Instruction::new(InstructionKind::SetCameraPitch {
-                degrees: Slot::number(10.),
-            }),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-            }),
-        ],
-    ));
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetCameraFov {
+                    fov: Slot::number(70.),
+                }),
+                Instruction::new(InstructionKind::SetCameraPitch {
+                    degrees: Slot::number(10.),
+                }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1573,29 +1619,32 @@ fn flipper() -> Project {
             ..Default::default()
         },
     });
-    actor.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::SetSpriteDial {
-                dial: SpriteDial::FlipX,
-                value: Slot::number(1.),
-            }),
-            Instruction::new(InstructionKind::SetSpriteDial {
-                dial: SpriteDial::Order,
-                value: Slot::number(3.4),
-            }),
-            Instruction::new(InstructionKind::SetSpriteDial {
-                dial: SpriteDial::Pop,
-                value: Slot::number(0.3),
-            }),
-            Instruction::new(InstructionKind::SetSpriteDial {
-                dial: SpriteDial::FloatNumber,
-                value: Slot::number(-5.),
-            }),
-        ],
-    ));
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetSpriteDial {
+                    dial: SpriteDial::FlipX,
+                    value: Slot::number(1.),
+                }),
+                Instruction::new(InstructionKind::SetSpriteDial {
+                    dial: SpriteDial::Order,
+                    value: Slot::number(3.4),
+                }),
+                Instruction::new(InstructionKind::SetSpriteDial {
+                    dial: SpriteDial::Pop,
+                    value: Slot::number(0.3),
+                }),
+                Instruction::new(InstructionKind::SetSpriteDial {
+                    dial: SpriteDial::FloatNumber,
+                    value: Slot::number(-5.),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1613,23 +1662,26 @@ fn layers() -> Project {
             dim: 0.5,
         },
     });
-    actor.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::SetParallax {
-                layer: Slot::text("myself"),
-                axis: ParallaxAxis::X,
-                value: Slot::number(0.25),
-            }),
-            Instruction::new(InstructionKind::SetParallax {
-                layer: Slot::text("Ghost"),
-                axis: ParallaxAxis::Both,
-                value: Slot::number(1.),
-            }),
-        ],
-    ));
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::SetParallax {
+                    layer: Slot::text("myself"),
+                    axis: ParallaxAxis::X,
+                    value: Slot::number(0.25),
+                }),
+                Instruction::new(InstructionKind::SetParallax {
+                    layer: Slot::text("Ghost"),
+                    axis: ParallaxAxis::Both,
+                    value: Slot::number(1.),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1646,17 +1698,20 @@ fn trailer() -> Project {
             color: "#FF8800".into(),
         },
     });
-    actor.strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Wait {
-                duration: Slot::number(0.5),
-            }),
-            Instruction::new(InstructionKind::SetTrailEnabled { enabled: false }),
-        ],
-    ));
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Wait {
+                    duration: Slot::number(0.5),
+                }),
+                Instruction::new(InstructionKind::SetTrailEnabled { enabled: false }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1667,29 +1722,33 @@ fn rebinder() -> Project {
     let mut p = starter();
     p.actors[0].name = "Rebinder".into();
     p.settings.input.actions = vec![InputAction::new("Fire", vec![InputBinding::key("f")])];
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::ClearActionBindings {
-                action: Slot::text("Fire"),
-            }),
-            Instruction::new(InstructionKind::BindAction {
-                action: Slot::text("fire"),
-                binding: Slot::text("g"),
-            }),
-            Instruction::new(InstructionKind::RumbleGamepad {
-                strength: Slot::number(50.),
-                duration: Slot::number(2.),
-            }),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::Say {
-                    text: Slot::op(Op::from_name("ActionDown"), vec![Slot::text("Fire")]),
-                })],
-            }),
-        ],
-    ));
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::ClearActionBindings {
+                    action: Slot::text("Fire"),
+                }),
+                Instruction::new(InstructionKind::BindAction {
+                    action: Slot::text("fire"),
+                    binding: Slot::text("g"),
+                }),
+                Instruction::new(InstructionKind::RumbleGamepad {
+                    strength: Slot::number(50.),
+                    duration: Slot::number(2.),
+                }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say {
+                        text: Slot::op(Op::from_name("ActionDown"), vec![Slot::text("Fire")]),
+                    })]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -1732,31 +1791,34 @@ fn jumper() -> Project {
             op("ActionValue", vec![Slot::text("Throttle")]),
         ),
     );
-    p.actors[0].strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenActionPressed {
-                    action: "Jump".into(),
-                }),
-                Instruction::new(InstructionKind::ChangeVariable {
-                    name: "jumps".into(),
-                    value: Slot::number(1.),
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-                }),
-            ],
-        ),
-    ]);
+    p.actors[0].strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenActionPressed {
+                        action: "Jump".into(),
+                    }),
+                    Instruction::new(InstructionKind::ChangeVariable {
+                        name: "jumps".into(),
+                        value: Slot::number(1.),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -1819,52 +1881,55 @@ fn runner() -> Project {
             ),
         ),
     );
-    player.strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::SetMotor {
-                    property: MotorProperty::MaxJumps,
-                    value: Slot::number(3.),
-                }),
-                Instruction::new(InstructionKind::SetController {
-                    property: ControllerProperty::StepOffset,
-                    value: Slot::number(0.4),
-                }),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenMotor {
-                    event: MotorEvent::Jump,
-                }),
-                Instruction::new(InstructionKind::ChangeVariable {
-                    name: "hops".into(),
-                    value: Slot::number(1.),
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenKeyPressed { key: "j".into() }),
-                Instruction::new(InstructionKind::MotorAct {
-                    action: MotorAction::Jump,
-                    x: Slot::number(0.),
-                    y: Slot::number(0.),
-                    z: Slot::number(0.),
-                }),
-            ],
-        ),
-    ]);
+    player.strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::SetMotor {
+                        property: MotorProperty::MaxJumps,
+                        value: Slot::number(3.),
+                    }),
+                    Instruction::new(InstructionKind::SetController {
+                        property: ControllerProperty::StepOffset,
+                        value: Slot::number(0.4),
+                    }),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenMotor {
+                        event: MotorEvent::Jump,
+                    }),
+                    Instruction::new(InstructionKind::ChangeVariable {
+                        name: "hops".into(),
+                        value: Slot::number(1.),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenKeyPressed { key: "j".into() }),
+                    Instruction::new(InstructionKind::MotorAct {
+                        action: MotorAction::Jump,
+                        x: Slot::number(0.),
+                        y: Slot::number(0.),
+                        z: Slot::number(0.),
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -1927,35 +1992,38 @@ fn digger() -> Project {
             ),
         ],
     );
-    player.strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenKeyPressed { key: "k".into() }),
-                Instruction::new(InstructionKind::PluginBlock {
-                    plugin: VOXEL.into(),
-                    block: "set_voxel".into(),
-                    args: vec![
-                        Slot::number(3.),
-                        Slot::number(10.),
-                        Slot::number(3.),
-                        Slot::text("stone"),
-                    ],
-                }),
-            ],
-        ),
-    ]);
+    player.strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenKeyPressed { key: "k".into() }),
+                    Instruction::new(InstructionKind::PluginBlock {
+                        plugin: VOXEL.into(),
+                        block: "set_voxel".into(),
+                        args: vec![
+                            Slot::number(3.),
+                            Slot::number(10.),
+                            Slot::number(3.),
+                            Slot::text("stone"),
+                        ],
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -1974,11 +2042,12 @@ fn keeps_the_voxel_plugin_and_names_others() {
     );
 
     let mut unknown = digger();
-    unknown.actors[0].strands[1].instructions[1] = Instruction::new(InstructionKind::PluginBlock {
-        plugin: "com.blockworked.voxel".into(),
-        block: "dig_tunnel".into(),
-        args: vec![],
-    });
+    std::sync::Arc::make_mut(&mut unknown.actors[0].strands[1]).instructions[1] =
+        Instruction::new(InstructionKind::PluginBlock {
+            plugin: "com.blockworked.voxel".into(),
+            block: "dig_tunnel".into(),
+            args: vec![],
+        });
     let error = web_copy(&unknown, None).unwrap_err();
     assert!(error.contains("no dig_tunnel block"), "{error}");
 
@@ -2064,30 +2133,33 @@ blockloom::export!(tick = tick, event = event);
     actor
         .components
         .insert(ActorComponent::Script { path: path.into() });
-    actor.strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Broadcast {
-                    name: "ping".into(),
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenMessage {
-                    name: "pong".into(),
-                }),
-                Instruction::new(InstructionKind::Say {
-                    text: Slot::text("pong"),
-                }),
-            ],
-        ),
-    ]);
+    actor.strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Broadcast {
+                        name: "ping".into(),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenMessage {
+                        name: "pong".into(),
+                    }),
+                    Instruction::new(InstructionKind::Say {
+                        text: Slot::text("pong"),
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -2178,20 +2250,23 @@ blockloom::export_system!(event = event);"#,
             ],
         )
     };
-    p.actors[0].strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Broadcast {
-                    name: "hello".into(),
-                }),
-            ],
-        ),
-        said("ready"),
-        said("broken"),
-    ]);
+    p.actors[0].strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Broadcast {
+                        name: "hello".into(),
+                    }),
+                ],
+            ),
+            said("ready"),
+            said("broken"),
+        ]
+        .map(std::sync::Arc::new),
+    );
     let system = |id: &str| {
         blockloom_core::systems::GameSystem::new(id, &format!("assets/scripts/systems/{id}.rs"))
     };
@@ -2240,38 +2315,41 @@ fn packs_enabled_systems_as_their_web_builds() {
 fn cloner() -> Project {
     let mut p = starter();
     p.actors[0].name = "Cloner".into();
-    p.actors[0].strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::CreateClone { of: String::new() }),
-                Instruction::new(InstructionKind::CreateActor {
-                    name: Slot::text("Made"),
-                    x: Slot::number(5.),
-                    y: Slot::number(0.),
-                    z: Slot::number(0.),
-                }),
-            ],
-        ),
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenCloned),
-                Instruction::new(InstructionKind::Say {
-                    text: Slot::text("clone"),
-                }),
-                Instruction::new(InstructionKind::Wait {
-                    duration: Slot::number(0.2),
-                }),
-                Instruction::new(InstructionKind::DeleteActor {
-                    target: Slot::text(""),
-                }),
-            ],
-        ),
-    ]);
+    p.actors[0].strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::CreateClone { of: String::new() }),
+                    Instruction::new(InstructionKind::CreateActor {
+                        name: Slot::text("Made"),
+                        x: Slot::number(5.),
+                        y: Slot::number(0.),
+                        z: Slot::number(0.),
+                    }),
+                ],
+            ),
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenCloned),
+                    Instruction::new(InstructionKind::Say {
+                        text: Slot::text("clone"),
+                    }),
+                    Instruction::new(InstructionKind::Wait {
+                        duration: Slot::number(0.2),
+                    }),
+                    Instruction::new(InstructionKind::DeleteActor {
+                        target: Slot::text(""),
+                    }),
+                ],
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -2314,35 +2392,38 @@ fn saver() -> Project {
             },
         ]
     };
-    p.actors[0].strands.extend([
-        Strand::with_instructions(
-            0,
-            0,
-            vec![
-                Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever {
-                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
-                }),
-            ],
-        ),
-        key("s", keep(7.).into()),
-        key(
-            "k",
-            [
-                vec![InstructionKind::SwitchSaveSlot {
+    p.actors[0].strands.extend(
+        [
+            Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Forever {
+                        body: vec![Instruction::new(InstructionKind::Say { text: shown })].into(),
+                    }),
+                ],
+            ),
+            key("s", keep(7.).into()),
+            key(
+                "k",
+                [
+                    vec![InstructionKind::SwitchSaveSlot {
+                        slot: Slot::text("Slot 2"),
+                    }],
+                    keep(3.).into(),
+                ]
+                .concat(),
+            ),
+            key(
+                "d",
+                vec![InstructionKind::DeleteSaveSlot {
                     slot: Slot::text("Slot 2"),
                 }],
-                keep(3.).into(),
-            ]
-            .concat(),
-        ),
-        key(
-            "d",
-            vec![InstructionKind::DeleteSaveSlot {
-                slot: Slot::text("Slot 2"),
-            }],
-        ),
-    ]);
+            ),
+        ]
+        .map(std::sync::Arc::new),
+    );
     p
 }
 
@@ -2379,47 +2460,54 @@ fn chirper(root: &Path) -> Project {
     wav(root, path, 44_100, 2, 0.5);
     let mut p = starter();
     p.actors[0].name = "Chirper".into();
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::PlaySound {
-                sound: Slot::text(path),
-                volume: Slot::number(100.),
-                pitch: Slot::number(1.),
-                loop_: true,
-                bus: SoundBus::Sfx,
-            }),
-            Instruction::new(InstructionKind::SetBusVolume {
-                bus: SoundBus::Sfx,
-                volume: Slot::number(50.),
-            }),
-            Instruction::new(InstructionKind::SetRenderSetting {
-                setting: Setting::Quality,
-                value: Slot::text("Low"),
-            }),
-            Instruction::new(InstructionKind::SetRenderSetting {
-                setting: Setting::ResolutionScale,
-                value: Slot::text("0.5"),
-            }),
-            Instruction::new(InstructionKind::SetShadowDistance {
-                distance: Slot::number(30.),
-            }),
-        ],
-    ));
-    p.actors[0].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::Forever {
-                body: vec![Instruction::new(InstructionKind::Say {
-                    text: Slot::op(Op::from_name("BusVolume"), vec![Slot::text("Sfx")]),
-                })],
-            }),
-        ],
-    ));
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::PlaySound {
+                    sound: Slot::text(path),
+                    volume: Slot::number(100.),
+                    pitch: Slot::number(1.),
+                    loop_: true,
+                    bus: SoundBus::Sfx,
+                }),
+                Instruction::new(InstructionKind::SetBusVolume {
+                    bus: SoundBus::Sfx,
+                    volume: Slot::number(50.),
+                }),
+                Instruction::new(InstructionKind::SetRenderSetting {
+                    setting: Setting::Quality,
+                    value: Slot::text("Low"),
+                }),
+                Instruction::new(InstructionKind::SetRenderSetting {
+                    setting: Setting::ResolutionScale,
+                    value: Slot::text("0.5"),
+                }),
+                Instruction::new(InstructionKind::SetShadowDistance {
+                    distance: Slot::number(30.),
+                }),
+            ],
+        )
+        .into(),
+    );
+    p.actors[0].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say {
+                        text: Slot::op(Op::from_name("BusVolume"), vec![Slot::text("Sfx")]),
+                    })]
+                    .into(),
+                }),
+            ],
+        )
+        .into(),
+    );
     p
 }
 
@@ -2460,7 +2548,7 @@ fn embeds_the_sounds_blocks_play() {
 
     let mut picked = chirper(dir.path());
     if let InstructionKind::PlaySound { sound, .. } =
-        &mut picked.actors[0].strands[0].instructions[1].kind
+        &mut std::sync::Arc::make_mut(&mut picked.actors[0].strands[0]).instructions[1].kind
     {
         *sound = Slot::op(
             Op::from_name("Join"),
@@ -2471,13 +2559,16 @@ fn embeds_the_sounds_blocks_play() {
     assert!(error.contains("Type the sound's file"), "{error}");
 
     let mut twins = chirper(dir.path());
-    twins.actors[1].strands.push(Strand::with_instructions(
-        0,
-        0,
-        vec![Instruction::new(InstructionKind::StopSound {
-            sound: Slot::text("assets/music/chirp.ogg"),
-        })],
-    ));
+    twins.actors[1].strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![Instruction::new(InstructionKind::StopSound {
+                sound: Slot::text("assets/music/chirp.ogg"),
+            })],
+        )
+        .into(),
+    );
     let error = web_copy(&twins, Some(dir.path())).unwrap_err();
     assert!(
         error.contains("Rename assets/sounds/chirp.wav or assets/music/chirp.ogg"),
@@ -2532,28 +2623,34 @@ fn brazier() -> Project {
             ..ParticleSpec::default()
         },
     });
-    fire.strands.push(Strand::with_instructions(
-        10,
-        20,
-        vec![
-            Instruction::new(InstructionKind::WhenStarted),
-            Instruction::new(InstructionKind::BurstParticles {
-                count: Slot::number(20.),
-            }),
-        ],
-    ));
-    fire.strands.push(Strand::with_instructions(
-        10,
-        200,
-        vec![
-            Instruction::new(InstructionKind::WhenParticles {
-                event: ParticleEvent::Spawn,
-            }),
-            Instruction::new(InstructionKind::Say {
-                text: Slot::text("lit"),
-            }),
-        ],
-    ));
+    fire.strands.push(
+        Strand::with_instructions(
+            10,
+            20,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::BurstParticles {
+                    count: Slot::number(20.),
+                }),
+            ],
+        )
+        .into(),
+    );
+    fire.strands.push(
+        Strand::with_instructions(
+            10,
+            200,
+            vec![
+                Instruction::new(InstructionKind::WhenParticles {
+                    event: ParticleEvent::Spawn,
+                }),
+                Instruction::new(InstructionKind::Say {
+                    text: Slot::text("lit"),
+                }),
+            ],
+        )
+        .into(),
+    );
     p.actors.push(fire);
     p
 }

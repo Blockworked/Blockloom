@@ -76,7 +76,7 @@ fn movement_blocks(player: u8, three_d: bool) -> Vec<blockloom_core::blocks::Ins
             body: vec![Instruction::new(K::ChangePosition {
                 axis,
                 by: Value::number(by),
-            })],
+            })].into(),
         })
     })
     .collect();
