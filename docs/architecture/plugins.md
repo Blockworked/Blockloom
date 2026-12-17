@@ -435,7 +435,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   exact mask goes back to that shape. Writing over the cell drops its parts,
   each once, as a `part_dropped` event. The host and each part mesh from
   their subcell faces, hiding faces against each other where the materials
-  hide each other. Checkpoints save the masks, parts and next part id, and
+  hide each other. A neighbour's face against a carved cell's side is left
+  out when that side is closed by subcells that hide it, and drawn when a
+  hole or a see-through part leaves it showing. Checkpoints save the masks, parts and next part id, and
   multiplayer section records carry them, so a guest's copy holds the same
   parts under the same ids without dropping anything itself. Rays walk a
   carved cell subcell by subcell (smooth-world rays intersect its subcell

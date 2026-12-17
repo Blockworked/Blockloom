@@ -289,10 +289,19 @@ pub(crate) fn mesh_region_with(
             }
         }
     }
-    let mut groups = mesh_cubes_with(palette, registry, shading, base, extent, voxel, |cell| {
-        let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
-        cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
-    });
+    let mut groups = mesh_cubes_with(
+        palette,
+        registry,
+        shading,
+        base,
+        extent,
+        voxel,
+        |cell| {
+            let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
+            cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
+        },
+        |material, next, axis, sign| carved_side_hides(grid, &shading, material, next, axis, sign),
+    );
     mesh_shapes_inner(
         grid,
         palette,
@@ -343,6 +352,7 @@ pub(crate) fn mesh_cubes(
         base,
         extent,
         material_at,
+        |_, _, _, _| false,
         |quad, material| {
             let look = palette.get(material).unwrap();
             let key = (look.emission > 0.0).then_some(material);
@@ -361,6 +371,7 @@ pub(crate) fn mesh_cubes_with(
     extent: [i32; 3],
     voxel: f32,
     material_at: impl Fn([i32; 3]) -> crate::grid::Block,
+    covered: impl Fn(crate::grid::Block, [i32; 3], usize, i32) -> bool,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
     let mut groups: BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> = BTreeMap::new();
     cube_quads(
@@ -369,6 +380,7 @@ pub(crate) fn mesh_cubes_with(
         base,
         extent,
         material_at,
+        covered,
         |quad, material| {
             let def = registry.and_then(|reg| reg.get(material));
             let texture = def.and_then(|def| def.texture_face(face_name(quad.axis, quad.sign)));
@@ -429,6 +441,7 @@ pub(crate) fn cube_quads(
     base: [i32; 3],
     extent: [i32; 3],
     material_at: impl Fn([i32; 3]) -> crate::grid::Block,
+    covered: impl Fn(crate::grid::Block, [i32; 3], usize, i32) -> bool,
     mut emit: impl FnMut(Quad, crate::grid::Block),
 ) {
     for axis in 0..3 {
@@ -454,7 +467,9 @@ pub(crate) fn cube_quads(
                         }
                         let mut next = cell;
                         next[axis] += sign;
-                        if !shading.hides(material, material_at(next)) {
+                        if !shading.hides(material, material_at(next))
+                            && !covered(material, next, axis, -sign)
+                        {
                             let level = u32::from(shading.level(next));
                             mask[j as usize * n + i as usize] = u32::from(material) | level << 16;
                         }
@@ -567,9 +582,14 @@ fn mesh_shapes_inner(
             for face in faces {
                 if let Some(e) = face.edge
                     && !smooth
-                    && grid.is_full([cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]])
                 {
-                    continue;
+                    let next = [cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]];
+                    let axis = (0..3).find(|&a| e[a] != 0).unwrap_or(0);
+                    if grid.is_full(next)
+                        || carved_side_hides(grid, &shading, id, next, axis, -e[axis])
+                    {
+                        continue;
+                    }
                 }
                 let points: Vec<[f32; 3]> = face
                     .points
@@ -632,6 +652,49 @@ fn cell_faces(
             (id, crate::subcell::faces(&mask, &covers))
         })
         .collect()
+}
+
+/// Whether the side of carved cell `cell` facing along `axis` (`sign` +1 or
+/// -1) is covered all over by members that each hide `material`'s face, so
+/// a neighbour pressed against it needn't draw that face. A hole or a
+/// see-through part on that side leaves it showing.
+fn carved_side_hides(
+    grid: &Grid,
+    shading: &Shading,
+    material: crate::grid::Block,
+    cell: [i32; 3],
+    axis: usize,
+    sign: i32,
+) -> bool {
+    use crate::subcell::N;
+    let Some(contents) = grid.contents(cell) else {
+        return false;
+    };
+    let host = shading.hides(material, grid.get(cell));
+    let parts: Vec<bool> = contents
+        .parts
+        .iter()
+        .map(|part| shading.hides(material, part.block))
+        .collect();
+    let layer = if sign > 0 { N - 1 } else { 0 };
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    (0..N).all(|a| {
+        (0..N).all(|b| {
+            let mut p = [0; 3];
+            p[axis] = layer;
+            p[u] = a;
+            p[v] = b;
+            if contents.host.get(p[0], p[1], p[2]) {
+                return host;
+            }
+            contents
+                .parts
+                .iter()
+                .zip(&parts)
+                .find(|(part, _)| part.mask.get(p[0], p[1], p[2]))
+                .is_some_and(|(_, &hides)| hides)
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -777,6 +840,7 @@ mod tests {
                         0
                     }
                 },
+                |_, _, _, _| false,
             );
             mesh_shapes_textured(
                 &grid,
@@ -977,6 +1041,39 @@ mod tests {
         // and floor behind it are gone.
         assert!((lamp - 0.0625).abs() < 1e-4, "{lamp}");
         assert!((stone - (6.0 - 0.0625)).abs() < 1e-4, "{stone}");
+    }
+
+    #[test]
+    fn faces_pressed_against_a_covered_carved_side_are_hidden() {
+        let top = crate::subcell::Mask::block([3, 6, 3], [5, 8, 5]);
+        let total = |grid: &Grid| -> f32 {
+            mesh_chunk(grid, &palette(), [0, 0, 0], 1.0)
+                .values()
+                .map(area)
+                .sum()
+        };
+        // A plain cube beside a cell with a hole in its top: their shared
+        // side is closed, so neither draws it.
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        grid.set([6, 6, 7], STONE);
+        grid.carve([6, 6, 7], top, None).unwrap();
+        assert!((total(&grid) - 10.25).abs() < 1e-4, "{}", total(&grid));
+        // Two carved cells side by side hide their shared side too.
+        grid.carve([5, 6, 7], top, None).unwrap();
+        assert!((total(&grid) - 10.5).abs() < 1e-4, "{}", total(&grid));
+        // A lamp flush in the side of a cell covers it like the stone did.
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        grid.set([6, 6, 7], STONE);
+        let side = crate::subcell::Mask::block([0, 3, 3], [2, 5, 5]);
+        grid.carve([6, 6, 7], side, None).unwrap();
+        // Open, the cube's face shows through the hole, so it is drawn,
+        // along with the hole's floor and four walls.
+        let open = total(&grid);
+        assert!((open - (10.0 + 1.0 + 0.3125)).abs() < 1e-4, "{open}");
+        grid.place_part([6, 6, 7], GLOW, side, None).unwrap();
+        assert!((total(&grid) - 10.0).abs() < 1e-4, "{}", total(&grid));
     }
 
     #[test]
