@@ -406,3 +406,22 @@ so where the figure falls depends on frame timing.
 
 Packs carry the whole `Project`, so physics settings, components, constraints
 and cooked collision data ship in `game.pack` with no extra format.
+
+## Doorways between turned rooms (study 027)
+
+`blockloom-core/src/physics/doorway.rs` joins an opening in room A to one in room B
+back to back, wherever B's region is and however it is turned (2D, one gravity: B's
+down is A's mapped through the doorway). A body half through stays one body, owned by
+the room its centre is in (`Doorway::owner_after`); crossing the plane moves it to the
+other region by `Doorway::map`. The other room's scenery near the opening is copied
+into the owner's region as proxy colliders (`Placement::Proxy`), and while the body
+straddles, `keep_contact` drops contacts on the wrong side of the plane, judged by the
+contact point on the scenery, not on the body. The first contact detection after a
+body is placed must already be clipped. `ProxyIds` reports a proxy as its source and
+`Handover` nets one tick's transitions by that identity, so the hand-over makes no
+Exit and Enter. A ray is split into `legs` at the opening. A plain doorway (both rooms
+in one frame) needs none of it. The headless test is
+`blockloom-physics-probes/tests/doorway.rs`: against the plain doorway the turned run
+keeps the same path, contacts, pushes and ray distances, and the doorway adds about 6%
+to a straddling body's step. Not covered: the other room's dynamic bodies, a room with
+its own gravity, a query shape that itself crosses the plane, and 3D.
