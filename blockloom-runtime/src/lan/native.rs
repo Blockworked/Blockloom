@@ -106,21 +106,24 @@ pub fn guest_players(e: &Engine) -> Vec<u8> {
     players
 }
 
-/// What the guest in seat `player` holds on the action `name` (`Jump P2`
-/// reads its `Jump`), or None when no guest sits there so local pads drive it.
-pub fn remote_action(e: &Engine, player: u8, name: &str) -> Option<super::RemoteAction> {
-    let input = e.lan.host.as_ref()?.input(player)?;
+/// What `input` holds on the action `name` of seat `player` (`Jump P2`
+/// reads its `Jump`).
+fn remote_action(
+    input: &BTreeMap<String, blockloom_net::game::ActionInput>,
+    player: u8,
+    name: &str,
+) -> super::RemoteAction {
     let base = super::base_action(name, player);
     let got = input
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(base))
         .map(|(_, a)| *a)
         .unwrap_or_default();
-    Some(super::RemoteAction {
+    super::RemoteAction {
         held: got.held,
         value: got.value,
         vector: got.vector,
-    })
+    }
 }
 
 /// What a host and its guests must agree on: the engine and the document.
@@ -252,6 +255,22 @@ fn apply_seat_input(mut e: NonSendMut<Engine>, mut views: ResMut<crate::server::
         views.0.retain(|seat, _| *seat == 0);
         return;
     }
+    // Each seat's guest ticks for this host tick, in order, or the last one
+    // again when the next hasn't come.
+    let mut stepped = BTreeMap::new();
+    if let Some(host) = &mut e.lan.host {
+        for (_, seat) in host.seats() {
+            let mut samples: Vec<_> = host
+                .step_input(seat)
+                .into_iter()
+                .map(|s| s.actions)
+                .collect();
+            if samples.is_empty() {
+                samples.extend(host.input(seat).cloned());
+            }
+            stepped.insert(seat, samples);
+        }
+    }
     if let Some(host) = &e.lan.host {
         views.0.retain(|seat, _| *seat == 0);
         for (_, seat) in host.seats() {
@@ -278,24 +297,30 @@ fn apply_seat_input(mut e: NonSendMut<Engine>, mut views: ResMut<crate::server::
         .map(|a| (a.name.clone(), a.player))
         .collect();
     for (name, player) in defs {
-        let Some(r) = remote_action(&e, player, &name) else {
+        let Some(samples) = stepped.get(&player) else {
             e.lan.seat_held.remove(&name);
             continue;
         };
-        let was = e
-            .lan
-            .seat_held
-            .insert(name.clone(), r.held)
-            .unwrap_or(false);
-        if r.held && !was {
+        let mut was = e.lan.seat_held.get(&name).copied().unwrap_or(false);
+        let (mut pressed, mut released) = (false, false);
+        let mut r = super::RemoteAction::default();
+        // A tap between two host ticks still presses and lets go.
+        for input in samples {
+            r = remote_action(input, player, &name);
+            pressed |= r.held && !was;
+            released |= !r.held && was;
+            was = r.held;
+        }
+        e.lan.seat_held.insert(name.clone(), r.held);
+        if pressed {
             fired.push(name.to_lowercase());
         }
         actions.push((
             name,
             blockloom_core::input::ActionSense {
                 held: r.held,
-                pressed: r.held && !was,
-                released: !r.held && was,
+                pressed,
+                released,
                 value: r.value,
                 vector: r.vector,
             },
@@ -480,6 +505,23 @@ fn capture(
         dimension: u8::from(dimension.0 == blockloom_core::scene::Mode::ThreeD),
         scene,
         regions: e.lan.regions.clone(),
+        seats: e
+            .lan
+            .host
+            .as_ref()
+            .map(|host| {
+                host.seats()
+                    .into_iter()
+                    .map(|(_, seat)| {
+                        let state = blockloom_net::game::SeatState {
+                            input_tick: host.input_tick(seat),
+                            motor: Vec::new(),
+                        };
+                        (seat, state)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         ..Default::default()
     };
     for (id, t, pose, visible, v2, v3) in &actors {

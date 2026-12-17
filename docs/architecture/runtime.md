@@ -273,6 +273,9 @@ turns with its own seat's view (`SeatViews::for_motor`). LAN guests reach the
 same server through `lan/native.rs`, which the simulation half registers, and
 a guest's world follows the host through `lan/remote.rs`, the other
 `ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`).
+A guest hands its link its input once a fixed tick (`server::sample_tick`,
+`ServerLink::sample_tick`), numbered, so the host applies it tick by tick and
+each snapshot says which tick it had reached.
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing

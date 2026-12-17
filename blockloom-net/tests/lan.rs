@@ -1,6 +1,6 @@
 use blockloom_net::game::{
-    ActionInput, ActorState, Invite, LanClient, LanHost, SeatChange, Snapshot, ViewInput,
-    build_hash,
+    ActionInput, ActorState, InputSample, Invite, LanClient, LanHost, SeatChange, Snapshot,
+    ViewInput, build_hash,
 };
 use blockloom_net::{ClientOptions, Impairment, ServerOptions};
 use std::collections::BTreeMap;
@@ -301,8 +301,22 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         yaw: Some(1.5),
         facing: None,
     };
-    a.send_input(&jump, look).unwrap();
-    b.send_input(&walk, ViewInput::default()).unwrap();
+    a.send_input(
+        1,
+        InputSample {
+            actions: jump.clone(),
+            view: look,
+        },
+    )
+    .unwrap();
+    b.send_input(
+        1,
+        InputSample {
+            actions: walk.clone(),
+            view: ViewInput::default(),
+        },
+    )
+    .unwrap();
     let (sa, sb) = (a.seat().unwrap(), b.seat().unwrap());
     let end = Instant::now() + Duration::from_secs(8);
     while host.input(sa) != Some(&jump)
@@ -310,6 +324,8 @@ fn two_guests_take_their_own_seats_and_send_their_own_input() {
         || host.view(sa) != Some(look)
     {
         host.poll();
+        host.step_input(sa);
+        host.step_input(sb);
         a.poll().unwrap();
         b.poll().unwrap();
         assert!(Instant::now() < end, "input never arrived");
@@ -369,38 +385,117 @@ fn malformed_input_is_refused_before_it_is_sent() {
     )
     .unwrap();
     until(&mut host, &mut c, |c| c.seat().is_some());
-    let bad = |a: ActionInput| BTreeMap::from([("Jump".to_string(), a)]);
+    let bad = |a: ActionInput| InputSample {
+        actions: BTreeMap::from([("Jump".to_string(), a)]),
+        view: ViewInput::default(),
+    };
     assert!(
         c.send_input(
-            &bad(ActionInput {
+            1,
+            bad(ActionInput {
                 value: f32::NAN,
                 ..Default::default()
-            }),
-            ViewInput::default()
+            })
         )
         .is_err()
     );
     assert!(
         c.send_input(
-            &bad(ActionInput {
+            1,
+            bad(ActionInput {
                 value: 1e9,
                 ..Default::default()
-            }),
-            ViewInput::default()
+            })
         )
         .is_err()
     );
     let long = BTreeMap::from([("x".repeat(65), ActionInput::default())]);
-    assert!(c.send_input(&long, ViewInput::default()).is_err());
+    let only = |actions| InputSample {
+        actions,
+        view: ViewInput::default(),
+    };
+    assert!(c.send_input(1, only(long)).is_err());
     let many: BTreeMap<_, _> = (0..65)
         .map(|i| (format!("a{i}"), ActionInput::default()))
         .collect();
-    assert!(c.send_input(&many, ViewInput::default()).is_err());
-    let spin = ViewInput {
-        yaw: Some(f32::INFINITY),
-        facing: None,
+    assert!(c.send_input(1, only(many)).is_err());
+    let spin = InputSample {
+        actions: BTreeMap::new(),
+        view: ViewInput {
+            yaw: Some(f32::INFINITY),
+            facing: None,
+        },
     };
-    assert!(c.send_input(&BTreeMap::new(), spin).is_err());
+    assert!(c.send_input(1, spin).is_err());
+    assert!(c.send_input(0, InputSample::default()).is_err());
+    // A refused sample leaves the history usable.
+    c.send_input(1, InputSample::default()).unwrap();
+}
+
+/// Each guest tick reaches the host once and in order over lossy
+/// datagrams, so a one-tick tap survives, and the host reports which tick
+/// it applied.
+#[test]
+fn every_input_tick_survives_a_lossy_link() {
+    let build = build_hash(b"trusted fixture");
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        sample(),
+        Default::default(),
+    )
+    .unwrap();
+    let options = blockloom_net::ClientOptions {
+        impairment: blockloom_net::Impairment {
+            loss: 0.2,
+            seed: 92,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut c =
+        LanClient::connect(Invite::decode(&host_invite(&host)).unwrap(), build, options).unwrap();
+    until(&mut host, &mut c, |c| c.seat().is_some());
+    let seat = c.seat().unwrap();
+    let tapped = |tick: u64| InputSample {
+        actions: BTreeMap::from([(
+            "Jump".to_string(),
+            ActionInput {
+                held: tick.is_multiple_of(7),
+                ..Default::default()
+            },
+        )]),
+        view: ViewInput::default(),
+    };
+    let last = 200;
+    let mut applied = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut tick = 0;
+    while applied.last().is_none_or(|(t, _)| *t < last) {
+        if tick < last + 16 {
+            tick += 1;
+            c.send_input(tick, tapped(tick)).unwrap();
+        }
+        host.poll();
+        c.poll().unwrap();
+        let before = host.input_tick(seat);
+        let got = host.step_input(seat);
+        let after = host.input_tick(seat);
+        if !got.is_empty() && before != 0 {
+            assert_eq!(after - before, got.len() as u64, "a tick was skipped");
+        }
+        for (i, sample) in got.iter().enumerate() {
+            applied.push((after + 1 - (got.len() - i) as u64, sample.clone()));
+        }
+        assert!(Instant::now() < end, "input never caught up");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let first = applied[0].0;
+    assert!(first < 20, "started late at {first}");
+    for (t, sample) in &applied {
+        assert_eq!(*sample, tapped(*t), "tick {t}");
+    }
+    assert_eq!(applied.len() as u64, applied.last().unwrap().0 - first + 1);
 }
 
 fn host_invite(host: &LanHost) -> String {
