@@ -81,6 +81,7 @@ pub mod probe;
 pub mod process;
 pub mod project;
 pub mod quality;
+pub mod radiance2d;
 pub mod reference;
 pub mod registry;
 pub mod resources;

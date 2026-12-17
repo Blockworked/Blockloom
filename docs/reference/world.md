@@ -816,6 +816,9 @@ The 2D lit look: ambient, its time-of-day ramp and the layer lighting stops at. 
 | `lighting2d.ramp[].intensity` | number |  |  |
 | `lighting2d.sunrise` | number | `6.0` | Hours the day starts and ends, for `is night?`. |
 | `lighting2d.sunset` | number | `18.0` |  |
+| `lighting2d.bounce` | number | `0.0` | Light bounced once off walls (radiance cascades), as a multiplier: 0 is off, 1 is physically even. Costs a pass whenever a light or wall moves. |
+| `lighting2d.bounce_color` | color | `#B4B4B4` | The color solid tiles and image walls bounce. A shape actor that casts shadows bounces its own color. |
+| `lighting2d.bounce_cell` | number | `8.0` | World units a bounce cell covers: smaller is sharper and slower. Grows on its own when the view is wide. |
 
 ## post2d
 
