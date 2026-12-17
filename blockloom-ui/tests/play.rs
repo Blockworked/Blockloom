@@ -200,3 +200,35 @@ fn the_paint_goes_to_a_page_as_kinds_boxes_and_css_colors() {
     let words = items.iter().find(|i| i[0] == "t").unwrap();
     assert!(words[3].as_array().unwrap().iter().any(|s| s[0] == "Play"));
 }
+
+#[test]
+fn a_page_names_nodes_by_string_and_its_requests_reach_them() {
+    let mut p = player(menu());
+    let access = blockloom_ui::play::access_json(&p.access().unwrap());
+    let nodes = access["nodes"].as_array().unwrap();
+    let button = nodes
+        .iter()
+        .find(|pair| pair[1]["role"] == "button")
+        .unwrap();
+    let id = button[0].as_str().unwrap();
+    // Each id a JavaScript number couldn't keep is text, children too.
+    let root = access["tree"]["root"].as_str().unwrap();
+    let window = nodes.iter().find(|pair| pair[0] == root).unwrap();
+    assert!(
+        window[1]["properties"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|child| child == id)
+    );
+    let request = format!(r#"{{"action":"click","targetNode":"{id}"}}"#);
+    let request = blockloom_ui::play::action_json(&request).unwrap();
+    p.act(&request);
+    assert!(
+        p.take_acts()
+            .iter()
+            .any(|act| matches!(act, Act::Fire(Event::Message(m)) if m == "start"))
+    );
+    assert!(blockloom_ui::play::action_json(r#"{"action":"click","targetNode":5}"#).is_none());
+    assert!(blockloom_ui::play::action_json("[]").is_none());
+}

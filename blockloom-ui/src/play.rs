@@ -566,3 +566,61 @@ pub fn paint_json(list: &DrawList) -> serde_json::Value {
         .collect();
     json!({ "scale": list.scale_factor, "items": items })
 }
+
+/// Properties of an accessibility node that name other nodes.
+const RELATIONS: [&str; 12] = [
+    "children",
+    "controls",
+    "details",
+    "describedBy",
+    "flowTo",
+    "labelledBy",
+    "owns",
+    "radioGroup",
+    "activeDescendant",
+    "errorMessage",
+    "memberOf",
+    "popupFor",
+];
+
+/// An accessibility update as JSON for a page. Node ids are 64-bit hashes,
+/// past what a JavaScript number keeps exactly, so each id is a string.
+pub fn access_json(update: &accesskit::TreeUpdate) -> serde_json::Value {
+    use serde_json::Value;
+    fn text(id: &mut Value) {
+        if let Some(n) = id.as_u64() {
+            *id = Value::String(n.to_string());
+        }
+    }
+    let mut out = serde_json::to_value(update).unwrap_or_default();
+    if let Some(nodes) = out["nodes"].as_array_mut() {
+        for pair in nodes {
+            text(&mut pair[0]);
+            let Some(properties) = pair[1]["properties"].as_object_mut() else {
+                continue;
+            };
+            for key in RELATIONS {
+                match properties.get_mut(key) {
+                    Some(Value::Array(ids)) => ids.iter_mut().for_each(text),
+                    Some(id) => text(id),
+                    None => {}
+                }
+            }
+        }
+    }
+    text(&mut out["focus"]);
+    text(&mut out["tree"]["root"]);
+    out
+}
+
+/// A page's action request, its target node id as a string the way
+/// [`access_json`] gave it. Answers nothing for anything malformed.
+pub fn action_json(text: &str) -> Option<accesskit::ActionRequest> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let node: u64 = value.get("targetNode")?.as_str()?.parse().ok()?;
+    value["targetNode"] = node.into();
+    if value.get("targetTree").is_none() {
+        value["targetTree"] = serde_json::to_value(accesskit::TreeId::ROOT).ok()?;
+    }
+    serde_json::from_value(value).ok()
+}

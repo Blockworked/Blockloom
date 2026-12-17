@@ -397,14 +397,14 @@ impl Preview {
     }
 
     /// What the screen reader mirror asked for: an AccessKit action request
-    /// as JSON.
+    /// as JSON, its `targetNode` a string as [`Self::interface`] gave it.
     #[wasm_bindgen(js_name = uiAct)]
     pub fn ui_act(&mut self, request: &str) -> Result<(), JsValue> {
         if request.len() > 4096 {
             return Err("Invalid interface action: restart the preview".into());
         }
-        let request: blockloom_ui::accesskit::ActionRequest = serde_json::from_str(request)
-            .map_err(|_| JsValue::from_str("Invalid interface action: restart the preview"))?;
+        let request = blockloom_ui::play::action_json(request)
+            .ok_or_else(|| JsValue::from_str("Invalid interface action: restart the preview"))?;
         self.ui.act(&request);
         Ok(())
     }
@@ -1401,7 +1401,9 @@ impl Preview {
                 .draws()
                 .map(blockloom_ui::play::paint_json)
                 .unwrap_or_default();
-            paint["access"] = serde_json::to_value(self.ui.access()).unwrap_or_default();
+            if let Some(access) = self.ui.access() {
+                paint["access"] = blockloom_ui::play::access_json(&access);
+            }
             self.ui_paint = serde_json::to_string(&paint).ok();
         }
     }
