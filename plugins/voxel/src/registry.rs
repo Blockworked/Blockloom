@@ -64,6 +64,74 @@ pub struct BlockDef {
     pub random: Vec<RandomRule>,
     /// Per-cell data this block carries, such as a chest's slots.
     pub entity: Option<EntityDef>,
+    /// Face textures picked by which neighbours join each face.
+    pub appearance: Option<Appearance>,
+    /// Linear color a see-through block tints sunlight with; light levels
+    /// stay as they are, so this is only a look.
+    pub transmit: Option<[f32; 3]>,
+}
+
+/// A face look picked from 16 tiles by a 4-bit mask of the face's in-plane
+/// neighbours: 1 is +u, 2 is -u, 4 is +v, 8 is -v in the face's uv frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Appearance {
+    pub connect: Connect,
+    /// Faces it covers (top, bottom, side); empty covers all.
+    pub faces: Vec<String>,
+    pub tiles: Vec<String>,
+}
+
+/// What sets a mask bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connect {
+    /// The neighbour is a state of the same block type, as panes join.
+    Same,
+    /// The neighbour leaves that edge exposed, as moss grows on edges.
+    Open,
+}
+
+impl Appearance {
+    pub fn covers(&self, face: &str) -> bool {
+        self.faces.is_empty() || self.faces.iter().any(|f| f == face)
+    }
+
+    /// The tile for a face and mask, when this look covers the face.
+    pub fn tile(&self, face: &str, mask: u8) -> Option<&str> {
+        self.covers(face)
+            .then(|| self.tiles.get(usize::from(mask)).map(String::as_str))
+            .flatten()
+    }
+}
+
+/// The blocks with an appearance, compiled for the mesher.
+#[derive(Debug, Clone, Default)]
+pub struct Looks {
+    /// Per id: the rule, its type's index and the faces it covers (bit 1
+    /// top, 2 bottom, 4 side).
+    by_id: BTreeMap<crate::grid::Block, (Connect, u32, u8)>,
+    types: BTreeMap<crate::grid::Block, u32>,
+}
+
+impl Looks {
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    /// The rule for one block's face, if it has a look there.
+    pub fn rule(&self, id: crate::grid::Block, face: &str) -> Option<(Connect, u32)> {
+        let bit = match face {
+            "top" => 1,
+            "bottom" => 2,
+            _ => 4,
+        };
+        let (connect, kind, faces) = *self.by_id.get(&id)?;
+        (faces & bit != 0).then_some((connect, kind))
+    }
+
+    /// The type index of any block, for `Connect::Same`.
+    pub fn kind(&self, id: crate::grid::Block) -> Option<u32> {
+        self.types.get(&id).copied()
+    }
 }
 
 /// A fluid's spread: `level` 0 is a source, `spread` the last flowing level.
@@ -249,6 +317,8 @@ impl Registry {
                 fluid: None,
                 random: Vec::new(),
                 entity: None,
+                appearance: None,
+                transmit: None,
             })
             .collect()
     }
@@ -351,9 +421,54 @@ impl Registry {
         let set: std::collections::BTreeSet<&String> = self
             .by_id
             .values()
-            .flat_map(|d| d.textures.values())
+            .flat_map(|d| {
+                d.textures
+                    .values()
+                    .chain(d.appearance.iter().flat_map(|a| &a.tiles))
+            })
             .collect();
         set.into_iter().cloned().collect()
+    }
+
+    /// Each see-through block's sunlight tint.
+    pub fn filters(&self) -> BTreeMap<crate::grid::Block, [f32; 3]> {
+        self.by_id
+            .values()
+            .filter(|d| d.layer != Layer::Opaque)
+            .filter_map(|d| d.transmit.map(|t| (d.id, t)))
+            .collect()
+    }
+
+    /// The blocks with an appearance, for the mesher.
+    pub fn looks(&self) -> Looks {
+        let mut looks = Looks::default();
+        let kinds: BTreeMap<&str, u32> = self
+            .types
+            .keys()
+            .chain(self.by_id.values().map(|d| &d.type_name))
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .zip(0..)
+            .collect();
+        for def in self.by_id.values() {
+            let Some(look) = &def.appearance else {
+                continue;
+            };
+            let faces = [("top", 1), ("bottom", 2), ("side", 4)]
+                .iter()
+                .filter(|(f, _)| look.covers(f))
+                .fold(0, |bits, (_, b)| bits | b);
+            looks
+                .by_id
+                .insert(def.id, (look.connect, kinds[def.type_name.as_str()], faces));
+        }
+        if !looks.by_id.is_empty() {
+            for def in self.by_id.values() {
+                looks.types.insert(def.id, kinds[def.type_name.as_str()]);
+            }
+        }
+        looks
     }
 
     pub fn defs(&self) -> impl Iterator<Item = &BlockDef> {
@@ -425,6 +540,12 @@ fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
             def.textures.insert(face.clone(), path.to_string());
         }
     }
+    if let Some(transmit) = v.get("transmit").and_then(Value::as_str) {
+        def.transmit = Some(crate::palette::linear(transmit)?);
+    }
+    if let Some(look) = v.get("appearance").filter(|a| !a.is_null()) {
+        def.appearance = Some(parse_appearance(look)?);
+    }
     if v.get("model").is_some_and(|m| !m.is_null()) {
         def.model = parse_model(v)?;
     }
@@ -441,6 +562,44 @@ fn parse_look(v: &Value, def: &mut BlockDef) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn parse_appearance(v: &Value) -> Result<Appearance, String> {
+    let connect = match v.get("connect").and_then(Value::as_str).unwrap_or("same") {
+        "same" => Connect::Same,
+        "open" => Connect::Open,
+        other => return Err(format!("appearance connect {other} is same or open")),
+    };
+    let faces = match v.get("faces").filter(|f| !f.is_null()) {
+        None => Vec::new(),
+        Some(f) => f
+            .as_array()
+            .ok_or("appearance faces is a list")?
+            .iter()
+            .map(|f| match f.as_str() {
+                Some(face @ ("top" | "bottom" | "side")) => Ok(face.to_string()),
+                _ => Err("an appearance face is top, bottom or side".to_string()),
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    let tiles: Vec<String> = v
+        .get("tiles")
+        .and_then(Value::as_array)
+        .ok_or("an appearance needs 16 tiles")?
+        .iter()
+        .map(|t| match t.as_str() {
+            Some(path) if !path.is_empty() && path.len() <= 256 => Ok(path.to_string()),
+            _ => Err("a tile is a texture path of 1 to 256 characters".to_string()),
+        })
+        .collect::<Result<_, _>>()?;
+    if tiles.len() != 16 {
+        return Err("an appearance needs 16 tiles, one per neighbour mask".into());
+    }
+    Ok(Appearance {
+        connect,
+        faces,
+        tiles,
+    })
 }
 
 fn flag(v: &Value, key: &str, default: bool) -> Result<bool, String> {
@@ -603,6 +762,8 @@ fn parse_one(line: &str) -> Result<(Vec<BlockDef>, Option<BlockType>), String> {
         fluid: None,
         random: Vec::new(),
         entity: None,
+        appearance: None,
+        transmit: None,
     };
     parse_look(&v, &mut base)?;
     parse_behaviour(&v, &mut base)?;
@@ -929,6 +1090,32 @@ mod tests {
             r#"{"name":"a","id":30,"properties":{"x":["a"]},"variants":[{"when":{"y":"a"}}]}"#,
             r#"{"name":"a[b]","id":30}"#,
             r#"{"name":"a","id":30,"layer":"glass"}"#,
+        ] {
+            assert!(Registry::parse(&[bad.to_string()]).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn appearances_add_their_tiles_and_refuse_a_short_set() {
+        let tiles: Vec<String> = (0..16).map(|i| format!("\"t{i}.png\"")).collect();
+        let reg = Registry::parse(&[format!(
+            r##"{{"name":"pane","id":9,"textures":{{"all":"plain.png"}},"appearance":{{"tiles":[{}]}}}}"##,
+            tiles.join(",")
+        )])
+        .unwrap();
+        assert_eq!(reg.texture_layers().len(), 17);
+        let look = reg.get(9).unwrap().appearance.as_ref().unwrap();
+        assert_eq!(look.connect, Connect::Same);
+        assert_eq!(look.tile("top", 5), Some("t5.png"));
+        assert_eq!(
+            reg.looks().rule(9, "side"),
+            Some((Connect::Same, reg.looks().kind(9).unwrap()))
+        );
+        assert_ne!(reg.looks().kind(1), reg.looks().kind(9));
+        for bad in [
+            r##"{"name":"a","id":9,"appearance":{"tiles":["x.png"]}}"##,
+            r##"{"name":"a","id":9,"appearance":{"connect":"near","tiles":[]}}"##,
+            r##"{"name":"a","id":9,"appearance":{"faces":["front"],"tiles":[]}}"##,
         ] {
             assert!(Registry::parse(&[bad.to_string()]).is_err(), "{bad}");
         }

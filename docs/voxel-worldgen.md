@@ -88,6 +88,49 @@ the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
 before; `climate`, `temperature`, `moisture` and `priority` need version 2,
 and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
 
+### Biome regions (version 2)
+
+Climate alone gives patches of any size, can leave a rare biome out of a
+whole continent and lets any two biomes meet. Add `regions` to a version 2
+graph, or to one of its domains, to plan biomes instead. The world splits
+into square regions `size` cells across (64 to 4096, default 512), each cut
+into `sites` by `sites` squares (1 to 16, default 4, at least 16 cells
+each). Every square holds one site, moved off its centre by at most
+`jitter` of the square (0 to 0.2, default 0.1), and a column takes the
+biome of the site nearest it. `warp` (0 to an eighth of a square, default
+0) bends the borders by that many cells.
+
+```json
+"regions": {
+  "size": 512, "sites": 4, "jitter": 0.1, "warp": 16,
+  "rare": ["crystal"],
+  "spawn": "plains",
+  "apart": [["desert", "snow"]],
+  "buffer": "plains"
+}
+```
+
+Each site reads the climate chart at its own spot, so climate still shapes
+the land and is read once per site rather than per column. Then:
+
+- **`rare`:** every region holds each listed biome at least once. A site
+  that already has it keeps it; otherwise one site, chosen by the seed,
+  takes it.
+- **`spawn`:** the site that owns column 0, 0 takes this biome, so a player
+  starting at the origin starts there. Give that biome land above the sea.
+- **`apart`:** the two biomes of each pair never share a border. Where they
+  would, the site that ranks lower takes the `buffer` biome instead. Rare
+  and spawn sites outrank the rest; between two ordinary sites the seed
+  decides. The buffer cannot be in a pair, and two biomes that are both kept
+  (rare or spawn) cannot be kept apart.
+
+With jitter up to 0.2 every patch holds a disk whose radius is 0.3 of a
+square before warp, so a 128-cell square never makes a sliver. A region's
+plan reads only the seed, its coordinates and the first pass of the
+regions around it, so any page reads the same biome at a column whatever
+order pages load in, across region seams and below zero. `transition`
+blends terrain across the planned borders as before.
+
 ### Stacked surfaces (version 2)
 
 `domains` stacks up to 8 named surfaces at the same x and z: a valley
@@ -307,6 +350,15 @@ A prop rule is `{positions, prop, on, chance, where}`. `positions` is a
 surface block is in `on` (any when empty) and `where` (a density) is
 positive, and belongs to the biome at its anchor. Props fill air only.
 
+With `"blend": true` a rule thins out through its biome's edge instead of
+stopping where the centre biome changes: it can grow wherever its biome has
+weight in the anchor's `transition` ring, and grows there as often as that
+weight times `chance`. Trees then give way to cacti over the transition
+while the ground blocks still change on one line, so a river or a sand
+edge stays sharp. Where an overlay holds, its own rules decide as before.
+Rules keep their order, so where two blended rules pick the same anchor
+the earlier one is written.
+
 | Type | Fields |
 | --- | --- |
 | `cuboid` | `from`, `to` (relative to the anchor), `material` |
@@ -446,6 +498,11 @@ and undo returns the old one.
 Parameters are read in before the id is taken, so turning a number into a
 parameter with the same value keeps the id, and a parameter's unit, range
 and help never change it.
+Members that change no cell stay out of the id too: a note, an unknown
+field, a value equal to its default, an export nobody imports. VOXEL finds
+them by compiling the graph once without each member and comparing, up to
+1024 trial compiles per graph (past that, the rest count). Array order and
+seed spelling still count: `"seed": 1` and `"seed": 1.0` fold differently.
 
 A live view takes a fresh request token for every edit, undo or teleport,
 and installs a reply only if its token and generator id are the newest, so
@@ -500,7 +557,12 @@ marked `literal`. Each export is a card labeled with its name, and every
 import of it is wired from that card, or names the export it misses. The
 root card is `""`. Cards come children first. A draft that can't generate
 still outlines: the answer's `problem` says why and `generator` is null;
-otherwise `generator` is the id a preview and Play would use.
+otherwise `generator` is the id a preview and Play would use, with what
+the graph costs: `density_nodes` after imports are copied in, against
+`max_nodes` (4096); `exports`, each with its `imports` and the `nodes` its
+copies add (every import is its own copy, nested imports included); and
+`ignored`, the pointers of members that change no cell. When copies pass
+the cap, the refusal names the export being copied.
 
 `set_worldgen_value` (op `worldgen.set`) takes a pointer to one number, word
 or switch and a new value (`64`, `true` or `"64"` as JSON; a bare word is a

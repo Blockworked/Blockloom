@@ -128,6 +128,8 @@ impl Assembly {
             layers: Vec::new(),
             gpu: None,
             uvs: Vec::new(),
+            // It moves, so it sits in no cave cell.
+            cull_cell: None,
             texture: None,
             body: Some(MeshBody {
                 mass: mass.max(0.001),

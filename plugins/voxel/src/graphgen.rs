@@ -26,6 +26,7 @@ mod cubic;
 mod bounds;
 mod caves;
 mod network;
+mod regions;
 mod rivers;
 mod structures;
 use caves::{Carve, Caves, Piece};
@@ -40,6 +41,8 @@ mod preview;
 
 /// Nodes one graph may hold after its imports are expanded.
 pub const MAX_NODES: usize = 4096;
+/// Trial compiles spent finding members that change no cell.
+const MAX_TRIALS: usize = 1024;
 /// The farthest a prop may reach from its anchor, in cells.
 const MAX_EXTENT: i32 = 16;
 /// Columns kept per cache.
@@ -147,6 +150,9 @@ enum Positions {
 struct PropRule {
     positions: Positions,
     chance: f64,
+    /// Thin out through a biome edge by the biome's weight at the anchor,
+    /// instead of stopping where the centre biome changes.
+    blend: bool,
     on: BTreeSet<Block>,
     gate: Option<Id>,
     prop: usize,
@@ -184,6 +190,7 @@ impl Climate {
 }
 
 /// How a column picks its biome.
+#[derive(Debug)]
 enum Selector {
     /// Version 1: first `min`/`max` range holding `biome_map`, else the default.
     Ranges { map: Id, default: usize },
@@ -192,6 +199,7 @@ enum Selector {
 }
 
 /// One named surface of a stacked world: its own climate, biomes and blend.
+#[derive(Debug)]
 struct Domain {
     name: String,
     priority: i64,
@@ -203,10 +211,13 @@ struct Domain {
     surface: Option<usize>,
     /// First match wins; each names a biome after the domain's own.
     overlays: Vec<Overlay>,
+    /// Version 2: biomes planned per region in place of read per column.
+    regions: Option<regions::Regions>,
 }
 
 /// A band of cells inside a domain that takes another biome's materials
 /// and props: a snowy summit, a lush cave under dry land.
+#[derive(Debug)]
 struct Overlay {
     biome: usize,
     altitude: (f64, f64),
@@ -228,6 +239,14 @@ struct Column {
     top_domain: usize,
 }
 
+/// How often an export is imported and the density nodes its copies add,
+/// nested imports included. Each import is its own copy.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Fanout {
+    pub imports: usize,
+    pub nodes: usize,
+}
+
 /// A compiled `.blockgen`.
 pub struct Graph {
     d: Vec<D>,
@@ -241,6 +260,8 @@ pub struct Graph {
     rivers: Rivers,
     structures: Structures,
     id: u64,
+    fanout: BTreeMap<String, Fanout>,
+    ignored: Vec<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -254,6 +275,42 @@ impl std::fmt::Debug for Graph {
             "Graph({} nodes, {} biomes)",
             self.d.len(),
             self.biomes.len()
+        )
+    }
+}
+
+impl Graph {
+    /// Density nodes after every import is copied in.
+    pub fn nodes(&self) -> usize {
+        self.d.len()
+    }
+
+    /// Each export's imports and the nodes they copy in, by name.
+    pub fn fanout(&self) -> &BTreeMap<String, Fanout> {
+        &self.fanout
+    }
+
+    /// JSON pointers of members that change no cell: notes, unknown
+    /// fields, values equal to their default, exports nobody imports.
+    pub fn ignored(&self) -> &[String] {
+        &self.ignored
+    }
+
+    /// Everything compiled, id and caches aside: two graphs with the same
+    /// shape make the same cells.
+    fn shape(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                &self.d,
+                &self.m,
+                &self.p,
+                &self.biomes,
+                &self.domains,
+                &self.caves,
+                &self.rivers,
+                &self.structures,
+            )
         )
     }
 }
@@ -557,6 +614,19 @@ impl Graph {
                     .find(|&b| v >= self.biomes[b].min && v < self.biomes[b].max)
                     .unwrap_or(default)
             }
+            Selector::Chart { .. } => match &domain.regions {
+                Some(r) => self.region_pick(d, r, x, z),
+                None => self.climate_pick(d, x, z),
+            },
+        }
+    }
+
+    /// The nearest climate rectangle at `(x, z)` in a version 2 domain.
+    fn climate_pick(&self, d: usize, x: f64, z: f64) -> usize {
+        let domain = &self.domains[d];
+        let mut cache = Cache::new(self.d.len());
+        match domain.selector {
+            Selector::Ranges { .. } => unreachable!("climate is version 2"),
             Selector::Chart {
                 temperature,
                 moisture,
@@ -808,6 +878,31 @@ impl Graph {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
+    /// Whether `rule` grows on a floor whose biome is `biome` (the centre
+    /// biome `centre` or an overlay) given its roll `h`, already under the
+    /// rule's chance. A blended rule grows where its own biome has weight,
+    /// as often as that weight, unless an overlay holds.
+    fn grows(
+        &self,
+        rule: &PropRule,
+        biome: usize,
+        centre: usize,
+        weights: &[(usize, f64)],
+        h: u32,
+    ) -> bool {
+        let owns = |b: usize| self.biomes[b].props.iter().any(|r| std::ptr::eq(r, rule));
+        if !rule.blend || biome != centre {
+            return owns(biome);
+        }
+        let weight: f64 = weights
+            .iter()
+            .filter(|(b, _)| owns(*b))
+            .map(|(_, w)| w)
+            .sum();
+        // A second roll, so the first still decides the rule's own chance.
+        weight > 0.0 && unit(h.rotate_left(16) ^ 0x5bd1_e995) < weight
+    }
+
     fn place(
         &self,
         seed: u32,
@@ -827,7 +922,7 @@ impl Graph {
         }
         // A prop belongs to the biome of the domain it stands on, or to the
         // overlay that holds at its floor.
-        let (centre, _) = self.biome_weights(ground.top_domain, ax, az);
+        let (centre, weights) = self.biome_weights(ground.top_domain, ax, az);
         let floor = [f64::from(ax), f64::from(ground.top), f64::from(az)];
         let biome = self.cell_biome(
             ground.top_domain,
@@ -835,11 +930,7 @@ impl Graph {
             floor,
             &mut Cache::new(self.d.len()),
         );
-        if !self.biomes[biome]
-            .props
-            .iter()
-            .any(|r| std::ptr::eq(r, rule))
-        {
+        if !self.grows(rule, biome, centre, &weights, h) {
             return;
         }
         if !rule.on.is_empty() && !rule.on.contains(&ground.blocks[ground.top as usize]) {
@@ -1001,6 +1092,104 @@ pub fn parse(
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
     let doc = parameters::resolve(doc)?;
+    let (mut graph, used) = compile(&doc, seed, block)?;
+    // Members that change nothing (notes, unknown fields, unused exports)
+    // stay out of the id, so editing them keeps saved worlds loading.
+    let (kept, ignored) = effective(&doc, &graph.shape(), seed, block);
+    graph.id = preview::digest(&kept, seed, &used);
+    graph.ignored = ignored;
+    Ok(graph)
+}
+
+/// `doc` without the object members whose removal leaves the compiled
+/// graph as it was, and their JSON pointers. Array items always stay:
+/// their order is meaning.
+fn effective(
+    doc: &Value,
+    shape: &str,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+) -> (Value, Vec<String>) {
+    fn prune(
+        root: &mut Value,
+        at: &mut Vec<Value>,
+        same: &dyn Fn(&Value) -> bool,
+        gone: &mut Vec<String>,
+    ) {
+        let node = match pointer_mut(root, at) {
+            Some(n) => n.clone(),
+            None => return,
+        };
+        match node {
+            Value::Object(map) => {
+                for key in map.keys() {
+                    let mut trial = root.clone();
+                    if let Some(Value::Object(o)) = pointer_mut(&mut trial, at) {
+                        o.remove(key);
+                    }
+                    at.push(Value::String(key.clone()));
+                    if same(&trial) {
+                        *root = trial;
+                        gone.push(pointer(at));
+                    } else {
+                        prune(root, at, same, gone);
+                    }
+                    at.pop();
+                }
+            }
+            Value::Array(list) => {
+                for n in 0..list.len() {
+                    at.push(Value::from(n));
+                    prune(root, at, same, gone);
+                    at.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    // A trial compile per member; past the budget the rest count, so a
+    // huge graph still loads fast and its id stays deterministic.
+    let tried = std::cell::Cell::new(0);
+    let same = |trial: &Value| {
+        tried.set(tried.get() + 1);
+        tried.get() <= MAX_TRIALS
+            && compile(trial, seed, block).is_ok_and(|(g, _)| g.shape() == shape)
+    };
+    let mut kept = doc.clone();
+    let mut gone = Vec::new();
+    prune(&mut kept, &mut Vec::new(), &same, &mut gone);
+    (kept, gone)
+}
+
+/// `at` as a JSON pointer (RFC 6901).
+fn pointer(at: &[Value]) -> String {
+    at.iter()
+        .map(|s| match s {
+            Value::String(k) => format!("/{}", k.replace('~', "~0").replace('/', "~1")),
+            other => format!("/{other}"),
+        })
+        .collect()
+}
+
+/// The value at `at` (keys and indices) inside `v`.
+fn pointer_mut<'a>(v: &'a mut Value, at: &[Value]) -> Option<&'a mut Value> {
+    let mut v = v;
+    for s in at {
+        v = match s {
+            Value::String(k) => v.get_mut(k.as_str())?,
+            Value::Number(n) => v.get_mut(n.as_u64()? as usize)?,
+            _ => return None,
+        };
+    }
+    Some(v)
+}
+
+/// The graph `doc` compiles to, with id 0, and the blocks its names resolved to.
+fn compile(
+    doc: &Value,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+) -> Result<(Graph, BTreeMap<String, Block>), String> {
     let version = doc["version"].as_u64().unwrap_or(1);
     if !(1..=2).contains(&version) {
         return Err("this worldgen graph is a newer version".into());
@@ -1011,6 +1200,7 @@ pub fn parse(
         constants: BTreeMap::new(),
         exports: doc["exports"].as_object().cloned().unwrap_or_default(),
         importing: Vec::new(),
+        fanout: BTreeMap::new(),
         d: Vec::new(),
         m: Vec::new(),
         p: Vec::new(),
@@ -1029,11 +1219,11 @@ pub fn parse(
     let mut biomes: Vec<Biome> = Vec::new();
     let mut domains = Vec::new();
     match doc.get("domains").filter(|v| !v.is_null()) {
-        None => domains.push(domain(&mut b, &doc, chart, String::new(), 0, &mut biomes)?),
+        None => domains.push(domain(&mut b, doc, chart, String::new(), 0, &mut biomes)?),
         Some(_) if !chart => return Err("domains are version 2: set version to 2".into()),
         Some(list) => {
             for key in ["climate", "biomes", "transition", "surface", "overlays"] {
-                if present(&doc, key) {
+                if present(doc, key) {
                     return Err(format!(
                         "a graph with domains gives each domain its own {key}: move it into a domain"
                     ));
@@ -1121,10 +1311,16 @@ pub fn parse(
         Some(list) => Structures::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
     };
     let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
-    let id = preview::digest(&doc, seed, &b.used.borrow());
-    Ok(Graph {
+    let used = b.used.take();
+    let mut fanout = b.fanout;
+    for name in b.exports.keys() {
+        fanout.entry(name.clone()).or_default();
+    }
+    let graph = Graph {
         depends_y,
-        id,
+        id: 0,
+        fanout,
+        ignored: Vec::new(),
         d: b.d,
         m: b.m,
         p: b.p,
@@ -1135,7 +1331,8 @@ pub fn parse(
         structures,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),
-    })
+    };
+    Ok((graph, used))
 }
 
 /// One stack of biomes: the whole graph, or one of its `domains`, whose
@@ -1345,6 +1542,14 @@ fn domain(
             }
         }
     }
+    let regions = match doc.get("regions") {
+        None | Some(Value::Null) => None,
+        Some(_) if !chart => return Err("regions are version 2: set version to 2".into()),
+        Some(v) => Some(
+            regions(b, v, &name, &biomes[own.clone()], own.start)
+                .map_err(|e| format!("regions: {e}"))?,
+        ),
+    };
     Ok(Domain {
         name,
         priority,
@@ -1353,6 +1558,103 @@ fn domain(
         transition: transition as i32,
         surface,
         overlays,
+        regions,
+    })
+}
+
+/// A domain's `regions` block, with biome names read from its own list.
+fn regions(
+    b: &Builder,
+    v: &Value,
+    domain: &str,
+    own: &[Biome],
+    start: usize,
+) -> Result<regions::Regions, String> {
+    if !v.is_object() {
+        return Err("give regions as an object".into());
+    }
+    let find = |n: &Value| -> Result<usize, String> {
+        let name = n.as_str().ok_or("name biomes as strings")?;
+        own.iter()
+            .position(|bm| bm.name == name)
+            .map(|k| start + k)
+            .ok_or_else(|| format!("{name} is not one of this domain's biomes"))
+    };
+    let whole = |key: &str, default: i64| -> Result<i32, String> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(default as i32),
+            Some(n) => n
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| format!("{key} is a whole number")),
+        }
+    };
+    let one = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => find(n).map(Some),
+    };
+    let list = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(l)) => Ok(l.clone()),
+        Some(_) => Err(format!("{key} is a list")),
+    };
+    let mut rare = Vec::new();
+    for n in list("rare")? {
+        let k = find(&n)?;
+        if rare.contains(&k) {
+            return Err("rare lists each biome once".into());
+        }
+        rare.push(k);
+    }
+    let mut apart = Vec::new();
+    for pair in list("apart")? {
+        let pair = pair
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .ok_or("apart lists pairs of two biome names")?;
+        let (x, y) = (find(&pair[0])?, find(&pair[1])?);
+        if x == y {
+            return Err("apart pairs two different biomes".into());
+        }
+        apart.push((x, y));
+    }
+    let buffer = one("buffer")?;
+    match buffer {
+        None if !apart.is_empty() => {
+            return Err("apart needs a buffer biome to put between the pairs".into());
+        }
+        Some(k) if apart.iter().any(|&(x, y)| x == k || y == k) => {
+            return Err(format!(
+                "the buffer {} cannot be in an apart pair",
+                own[k - start].name
+            ));
+        }
+        _ => {}
+    }
+    let spawn = one("spawn")?;
+    let kept = |k: usize| rare.contains(&k) || spawn == Some(k);
+    if let Some(&(x, y)) = apart.iter().find(|(x, y)| kept(*x) && kept(*y)) {
+        let name = |k: usize| own[k - start].name.as_str();
+        return Err(format!(
+            "{} and {} are both kept in their regions, so they cannot be kept apart",
+            name(x),
+            name(y)
+        ));
+    }
+    let num = |key: &str, default: f64| match v.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(n) => n.as_f64().ok_or_else(|| format!("{key} is a number")),
+    };
+    regions::Regions::new(regions::Settings {
+        size: whole("size", 512)?,
+        sites: whole("sites", 4)?,
+        jitter: num("jitter", 0.1)?,
+        warp: num("warp", 0.0)?,
+        seed: name_seed(b.seed, &format!("regions {domain}")),
+        rare,
+        spawn,
+        apart,
+        buffer,
     })
 }
 
@@ -1419,6 +1721,7 @@ struct Builder<'a> {
     constants: BTreeMap<String, f64>,
     exports: blockloom_plugin_sdk::serde_json::Map<String, Value>,
     importing: Vec<String>,
+    fanout: BTreeMap<String, Fanout>,
     d: Vec<D>,
     m: Vec<M>,
     p: Vec<P>,
@@ -1475,6 +1778,12 @@ fn range(v: &Value, key: &str, default: (i32, i32)) -> Result<(i32, i32), String
 impl Builder<'_> {
     fn push(&mut self, node: D) -> Result<Id, String> {
         if self.d.len() >= MAX_NODES {
+            if !self.importing.is_empty() {
+                return Err(format!(
+                    "a worldgen graph holds at most {MAX_NODES} nodes, and copying export {} passes it: each import is its own copy, so import it less or make it smaller",
+                    self.importing.join(" inside ")
+                ));
+            }
             return Err(format!("a worldgen graph holds at most {MAX_NODES} nodes"));
         }
         self.d.push(node);
@@ -1627,9 +1936,13 @@ impl Builder<'_> {
                     .cloned()
                     .ok_or_else(|| format!("no export called {name}"))?;
                 // Each import is its own copy, so every node has one path.
-                self.importing.push(name);
+                let before = self.d.len();
+                self.importing.push(name.clone());
                 let id = self.density(&tree);
                 self.importing.pop();
+                let use_ = self.fanout.entry(name).or_default();
+                use_.imports += 1;
+                use_.nodes += self.d.len() - before;
                 return id;
             }
             other => return Err(format!("no density node called {other}")),
@@ -1853,6 +2166,10 @@ impl Builder<'_> {
         Ok(PropRule {
             positions,
             chance: num(v, "chance", 1.0)?.clamp(0.0, 1.0),
+            blend: match v.get("blend") {
+                None | Some(Value::Null) => false,
+                Some(b) => b.as_bool().ok_or("blend is true or false")?,
+            },
             on,
             gate,
             prop,

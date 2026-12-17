@@ -205,6 +205,72 @@ mod tests {
     }
 
     #[test]
+    fn ids_skip_members_that_change_no_cell() {
+        let a = id(HILLS, 5);
+        // A note on a biome, an unknown field on a node and an export nobody
+        // imports: same cells, same id, so saved worlds still load.
+        let noted = HILLS
+            .replace(
+                r#""name": "plains","#,
+                r#""name": "plains", "note": "first pass","#,
+            )
+            .replace(r#""scale": 30,"#, r#""scale": 30, "x_color": "teal","#)
+            .replace(
+                r#""exports": {"#,
+                r#""exports": {"spare": {"type": "noise2d", "scale": 9},"#,
+            );
+        assert_eq!(id(&noted, 5), a);
+        // An unknown field is still a field: the text keeps it.
+        assert!(parse(&noted, 5, &blocks).is_ok());
+        // A seed spelled 1 and one spelled 1.0 fold differently.
+        let one = HILLS.replace(r#""seed": "hills""#, r#""seed": 1"#);
+        let one_point = HILLS.replace(r#""seed": "hills""#, r#""seed": 1.0"#);
+        assert_ne!(id(&one, 5), id(&one_point, 5));
+        assert_ne!(id(&one, 5), a);
+        // A shared export changes every import of it.
+        assert_ne!(id(&HILLS.replace(r#""scale": 30"#, r#""scale": 31"#), 5), a);
+    }
+
+    #[test]
+    fn imports_report_their_copies_and_a_cap_names_the_export() {
+        let sample = include_str!("../../samples/mini-survival/assets/worlds/survival.blockgen");
+        let g = parse(sample, 5, &|n: &str| Ok(n.len() as Block)).unwrap();
+        let hills = g.fanout()["hills"];
+        assert_eq!(hills.imports, 2);
+        // One noise node per copy.
+        assert_eq!(hills.nodes, 2);
+        assert_eq!(g.fanout()["ground"].imports, 2);
+        // An export of 30 nodes imported 200 times passes the cap, and the
+        // refusal says which export did it.
+        let big: Vec<String> = (0..30).map(|n| format!("{n}")).collect();
+        let many: Vec<&str> = (0..200)
+            .map(|_| r#"{"type":"import","name":"heavy"}"#)
+            .collect();
+        let text = format!(
+            r#"{{"exports":{{"heavy":{{"type":"sum","inputs":[{}]}}}},
+            "biomes":[{{"name":"a","terrain":{{"type":"sum","inputs":[{}]}},"materials":"stone"}}]}}"#,
+            big.join(","),
+            many.join(",")
+        );
+        let refusal = parse(&text, 5, &blocks).unwrap_err();
+        assert!(refusal.contains("export heavy"), "{refusal}");
+    }
+
+    #[test]
+    fn unknown_members_are_listed_by_pointer() {
+        let noted = HILLS.replace(
+            r#""name": "plains","#,
+            r#""name": "plains", "note": "first pass","#,
+        );
+        let g = parse(&noted, 5, &blocks).unwrap();
+        // `"name": "base"` is the default, so it changes no cell either.
+        assert_eq!(
+            g.ignored(),
+            ["/biomes/0/note", "/biomes/0/terrain/inputs/1/input/name"]
+        );
+    }
+
+    #[test]
     fn a_late_reply_never_replaces_a_newer_view() {
         let (a, b) = (
             id(HILLS, 5),

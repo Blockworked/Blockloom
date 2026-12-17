@@ -103,6 +103,9 @@ pub struct MeshData {
     pub gpu: Option<GpuVertices>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<MeshBody>,
+    /// The tile of the plugin's cave-culling grid this mesh draws, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull_cell: Option<[i32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -359,6 +362,7 @@ mod tests {
             texture: None,
             gpu: None,
             body: None,
+            cull_cell: None,
         }
     }
 

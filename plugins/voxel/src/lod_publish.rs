@@ -419,6 +419,7 @@ impl Publisher {
                     texture: group.texture,
                     gpu,
                     body: None,
+                    cull_cell: None,
                 };
                 mesh.check()?;
                 let mut effect = crate::serde_value(&mesh);
