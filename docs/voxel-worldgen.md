@@ -88,6 +88,49 @@ the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
 before; `climate`, `temperature`, `moisture` and `priority` need version 2,
 and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
 
+### Biome regions (version 2)
+
+Climate alone gives patches of any size, can leave a rare biome out of a
+whole continent and lets any two biomes meet. Add `regions` to a version 2
+graph, or to one of its domains, to plan biomes instead. The world splits
+into square regions `size` cells across (64 to 4096, default 512), each cut
+into `sites` by `sites` squares (1 to 16, default 4, at least 16 cells
+each). Every square holds one site, moved off its centre by at most
+`jitter` of the square (0 to 0.2, default 0.1), and a column takes the
+biome of the site nearest it. `warp` (0 to an eighth of a square, default
+0) bends the borders by that many cells.
+
+```json
+"regions": {
+  "size": 512, "sites": 4, "jitter": 0.1, "warp": 16,
+  "rare": ["crystal"],
+  "spawn": "plains",
+  "apart": [["desert", "snow"]],
+  "buffer": "plains"
+}
+```
+
+Each site reads the climate chart at its own spot, so climate still shapes
+the land and is read once per site rather than per column. Then:
+
+- **`rare`:** every region holds each listed biome at least once. A site
+  that already has it keeps it; otherwise one site, chosen by the seed,
+  takes it.
+- **`spawn`:** the site that owns column 0, 0 takes this biome, so a player
+  starting at the origin starts there. Give that biome land above the sea.
+- **`apart`:** the two biomes of each pair never share a border. Where they
+  would, the site that ranks lower takes the `buffer` biome instead. Rare
+  and spawn sites outrank the rest; between two ordinary sites the seed
+  decides. The buffer cannot be in a pair, and two biomes that are both kept
+  (rare or spawn) cannot be kept apart.
+
+With jitter up to 0.2 every patch holds a disk whose radius is 0.3 of a
+square before warp, so a 128-cell square never makes a sliver. A region's
+plan reads only the seed, its coordinates and the first pass of the
+regions around it, so any page reads the same biome at a column whatever
+order pages load in, across region seams and below zero. `transition`
+blends terrain across the planned borders as before.
+
 ### Stacked surfaces (version 2)
 
 `domains` stacks up to 8 named surfaces at the same x and z: a valley

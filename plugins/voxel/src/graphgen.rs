@@ -26,6 +26,7 @@ mod cubic;
 mod bounds;
 mod caves;
 mod network;
+mod regions;
 mod rivers;
 mod structures;
 use caves::{Carve, Caves, Piece};
@@ -206,6 +207,8 @@ struct Domain {
     surface: Option<usize>,
     /// First match wins; each names a biome after the domain's own.
     overlays: Vec<Overlay>,
+    /// Version 2: biomes planned per region in place of read per column.
+    regions: Option<regions::Regions>,
 }
 
 /// A band of cells inside a domain that takes another biome's materials
@@ -560,6 +563,19 @@ impl Graph {
                     .find(|&b| v >= self.biomes[b].min && v < self.biomes[b].max)
                     .unwrap_or(default)
             }
+            Selector::Chart { .. } => match &domain.regions {
+                Some(r) => self.region_pick(d, r, x, z),
+                None => self.climate_pick(d, x, z),
+            },
+        }
+    }
+
+    /// The nearest climate rectangle at `(x, z)` in a version 2 domain.
+    fn climate_pick(&self, d: usize, x: f64, z: f64) -> usize {
+        let domain = &self.domains[d];
+        let mut cache = Cache::new(self.d.len());
+        match domain.selector {
+            Selector::Ranges { .. } => unreachable!("climate is version 2"),
             Selector::Chart {
                 temperature,
                 moisture,
@@ -1369,6 +1385,14 @@ fn domain(
             }
         }
     }
+    let regions = match doc.get("regions") {
+        None | Some(Value::Null) => None,
+        Some(_) if !chart => return Err("regions are version 2: set version to 2".into()),
+        Some(v) => Some(
+            regions(b, v, &name, &biomes[own.clone()], own.start)
+                .map_err(|e| format!("regions: {e}"))?,
+        ),
+    };
     Ok(Domain {
         name,
         priority,
@@ -1377,6 +1401,103 @@ fn domain(
         transition: transition as i32,
         surface,
         overlays,
+        regions,
+    })
+}
+
+/// A domain's `regions` block, with biome names read from its own list.
+fn regions(
+    b: &Builder,
+    v: &Value,
+    domain: &str,
+    own: &[Biome],
+    start: usize,
+) -> Result<regions::Regions, String> {
+    if !v.is_object() {
+        return Err("give regions as an object".into());
+    }
+    let find = |n: &Value| -> Result<usize, String> {
+        let name = n.as_str().ok_or("name biomes as strings")?;
+        own.iter()
+            .position(|bm| bm.name == name)
+            .map(|k| start + k)
+            .ok_or_else(|| format!("{name} is not one of this domain's biomes"))
+    };
+    let whole = |key: &str, default: i64| -> Result<i32, String> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(default as i32),
+            Some(n) => n
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| format!("{key} is a whole number")),
+        }
+    };
+    let one = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => find(n).map(Some),
+    };
+    let list = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(l)) => Ok(l.clone()),
+        Some(_) => Err(format!("{key} is a list")),
+    };
+    let mut rare = Vec::new();
+    for n in list("rare")? {
+        let k = find(&n)?;
+        if rare.contains(&k) {
+            return Err("rare lists each biome once".into());
+        }
+        rare.push(k);
+    }
+    let mut apart = Vec::new();
+    for pair in list("apart")? {
+        let pair = pair
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .ok_or("apart lists pairs of two biome names")?;
+        let (x, y) = (find(&pair[0])?, find(&pair[1])?);
+        if x == y {
+            return Err("apart pairs two different biomes".into());
+        }
+        apart.push((x, y));
+    }
+    let buffer = one("buffer")?;
+    match buffer {
+        None if !apart.is_empty() => {
+            return Err("apart needs a buffer biome to put between the pairs".into());
+        }
+        Some(k) if apart.iter().any(|&(x, y)| x == k || y == k) => {
+            return Err(format!(
+                "the buffer {} cannot be in an apart pair",
+                own[k - start].name
+            ));
+        }
+        _ => {}
+    }
+    let spawn = one("spawn")?;
+    let kept = |k: usize| rare.contains(&k) || spawn == Some(k);
+    if let Some(&(x, y)) = apart.iter().find(|(x, y)| kept(*x) && kept(*y)) {
+        let name = |k: usize| own[k - start].name.as_str();
+        return Err(format!(
+            "{} and {} are both kept in their regions, so they cannot be kept apart",
+            name(x),
+            name(y)
+        ));
+    }
+    let num = |key: &str, default: f64| match v.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(n) => n.as_f64().ok_or_else(|| format!("{key} is a number")),
+    };
+    regions::Regions::new(regions::Settings {
+        size: whole("size", 512)?,
+        sites: whole("sites", 4)?,
+        jitter: num("jitter", 0.1)?,
+        warp: num("warp", 0.0)?,
+        seed: name_seed(b.seed, &format!("regions {domain}")),
+        rare,
+        spawn,
+        apart,
+        buffer,
     })
 }
 
