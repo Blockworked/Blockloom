@@ -1,6 +1,7 @@
 //! Engine-owned wicking contacts: which bodies are close enough to pass water.
 
 use crate::geometry::{Obb, aabb_distance, distance};
+use blockloom_core::material_flow::{ContactRules as EngineRules, EdgeSet};
 
 /// Contact rules. An edge forms under `margin` and holds until the gap
 /// passes `margin + hysteresis`, so a flapping cloth does not flicker.
@@ -23,32 +24,44 @@ impl Default for ContactRules {
     }
 }
 
-/// An edge between two bodies, by index into the body list, `a < b` by
-/// stable id so results do not depend on list order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Contact {
-    pub a: u32,
-    pub b: u32,
-}
+pub use blockloom_core::material_flow::Edge as Contact;
 
-/// Keeps the edge set between ticks. Buffers are reused, so a steady scene
-/// allocates nothing.
+/// Broad phase plus exact box gaps, feeding the engine's edge set. Buffers
+/// are reused, so a steady scene allocates nothing.
 #[derive(Default)]
 pub struct Contacts {
-    pub edges: Vec<Contact>,
-    prev: Vec<(u32, u32)>,
-    keys: Vec<(u32, u32)>,
+    set: EdgeSet,
+    candidates: Vec<(u32, u32, f32)>,
+    keys: Vec<u64>,
     order: Vec<(f32, u32)>,
     bounds: Vec<(glam::Vec2, glam::Vec2)>,
 }
 
 impl Contacts {
+    pub fn edges(&self) -> &[Contact] {
+        &self.set.edges
+    }
+
+    /// Bytes of per-tick scratch: bounds, sweep order, candidates and keys.
+    pub fn scratch_bytes(&self) -> usize {
+        self.candidates.capacity() * size_of::<(u32, u32, f32)>()
+            + self.keys.capacity() * size_of::<u64>()
+            + self.order.capacity() * size_of::<(f32, u32)>()
+            + self.bounds.capacity() * size_of::<(glam::Vec2, glam::Vec2)>()
+    }
+
     /// Rebuilds edges from body shapes. `ids` are stable per body;
     /// `wicks` false bodies (plain props) never form edges.
     pub fn update(&mut self, shapes: &[Obb], ids: &[u32], wicks: &[bool], rules: ContactRules) {
-        let reach = rules.margin + rules.hysteresis;
+        let engine = EngineRules {
+            margin: rules.margin,
+            hysteresis: rules.hysteresis,
+        };
+        let reach = engine.reach();
         self.bounds.clear();
         self.bounds.extend(shapes.iter().map(|s| s.aabb()));
+        self.keys.clear();
+        self.keys.extend(ids.iter().map(|&i| i as u64));
         self.order.clear();
         self.order.extend(
             self.bounds
@@ -59,10 +72,7 @@ impl Contacts {
         );
         self.order
             .sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-
-        std::mem::swap(&mut self.prev, &mut self.keys);
-        self.keys.clear();
-        self.edges.clear();
+        self.candidates.clear();
         for (n, &(_, i)) in self.order.iter().enumerate() {
             let (imin, imax) = self.bounds[i as usize];
             for &(jx, j) in &self.order[n + 1..] {
@@ -79,19 +89,12 @@ impl Contacts {
                 } else {
                     distance(a, b)
                 };
-                let (ia, ib) = (ids[i as usize], ids[j as usize]);
-                let key = (ia.min(ib), ia.max(ib));
-                let keep =
-                    gap <= rules.margin || (gap <= reach && self.prev.binary_search(&key).is_ok());
-                if keep {
-                    self.keys.push(key);
-                    let (lo, hi) = if ia < ib { (i, j) } else { (j, i) };
-                    self.edges.push(Contact { a: lo, b: hi });
+                if gap <= reach {
+                    self.candidates.push((i, j, gap));
                 }
             }
         }
-        self.keys.sort_unstable();
-        self.edges
-            .sort_unstable_by_key(|e| (ids[e.a as usize], ids[e.b as usize]));
+        self.set
+            .rebuild(self.candidates.iter().copied(), &self.keys, engine);
     }
 }

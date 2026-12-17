@@ -224,6 +224,8 @@ pub struct Sensors {
     pub atmosphere: AtmosphereSense,
     /// Every water body, sampled with the atmosphere on the fixed tick.
     pub water: crate::water::WaterSense,
+    /// How wet each Moisture body is, sampled on the fixed tick.
+    pub moisture: crate::material_flow::MoistureSense,
     /// The 2D lit look: what `light level at` and `is night?` read.
     pub light2d: crate::light2d::Light2dSense,
     /// The 2D camera: what `camera zoom` and `is camera at bounds?` read.
@@ -857,6 +859,11 @@ pub fn locale_text(key: &str) -> String {
 /// Samples the water at the head of each fixed tick, beside the atmosphere.
 pub fn publish_water(water: crate::water::WaterSense) {
     SENSORS.with(|slot| slot.borrow_mut().water = water);
+}
+
+/// Every Moisture body's reading, published after the fixed tick moves water.
+pub fn publish_moisture(moisture: crate::material_flow::MoistureSense) {
+    SENSORS.with(|slot| slot.borrow_mut().moisture = moisture);
 }
 
 /// The live tilemaps and rooms, published each frame after the rest.

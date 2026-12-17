@@ -6,7 +6,7 @@ use blockloom_materials_probe::contacts::{ContactRules, Contacts};
 use blockloom_materials_probe::geometry::Obb;
 use blockloom_materials_probe::grid::Grid;
 use blockloom_materials_probe::scene::{CLOTH, DT, RESERVOIR, Scene, Variant, WORLD};
-use blockloom_materials_probe::sparse::{Flow, Material};
+use blockloom_materials_probe::sparse::{Flow, Material, Node};
 use glam::Vec2;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,6 +41,7 @@ struct Timing {
     step_ms: f64,
     allocs: usize,
     bytes: usize,
+    scratch: usize,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -59,27 +60,33 @@ fn time_sparse(shapes: &[Obb], materials: &[Material]) -> (Timing, usize) {
     let (mut c, mut s) = (Vec::with_capacity(MEASURE), Vec::with_capacity(MEASURE));
     for _ in 0..WARM {
         contacts.update(shapes, &ids, &wicks, rules);
-        flow.step(&contacts.edges, DT);
+        flow.step(contacts.edges(), DT);
     }
     let before = ALLOCS.load(Ordering::Relaxed);
     for _ in 0..MEASURE {
         let t = Instant::now();
         contacts.update(shapes, &ids, &wicks, rules);
         let mid = Instant::now();
-        flow.step(&contacts.edges, DT);
+        flow.step(contacts.edges(), DT);
         let end = Instant::now();
         c.push((mid - t).as_secs_f64() * 1e3);
         s.push((end - mid).as_secs_f64() * 1e3);
     }
     let allocs = ALLOCS.load(Ordering::Relaxed) - before;
-    let edges = contacts.edges.len();
-    let bytes = flow.state_bytes() + contacts.edges.capacity() * 8 * 2;
+    let edges = contacts.edges().len();
+    // Kept between ticks: nodes, plus each edge and its stable key. The
+    // previous tick's keys, flows and broad phase buffers are scratch.
+    let state = flow.nodes.len() * size_of::<Node>() + edges * (8 + 16);
+    let scratch = flow.state_bytes() - flow.nodes.capacity() * size_of::<Node>()
+        + contacts.scratch_bytes()
+        + edges * 16;
     (
         Timing {
             contacts_ms: median(c),
             step_ms: median(s),
             allocs,
-            bytes,
+            bytes: state,
+            scratch,
         },
         edges,
     )
@@ -104,6 +111,7 @@ fn time_grid(shapes: &[Obb], materials: &[Material], origin: Vec2, size: Vec2) -
             step_ms: median(s),
             allocs,
             bytes: grid.state_bytes(),
+            scratch: 0,
         },
         grid.cells(),
     )
@@ -135,26 +143,28 @@ fn main() {
     let (big_grid, big_cells) = time_grid(&sh, &mat, Vec2::ZERO, Vec2::new(18.4, 36.8));
 
     println!(
-        "canonical sparse: {} nodes, {canon_edges} edges, contacts {:.4} ms + step {:.4} ms = {:.4} ms/tick, {} allocs, {} B",
+        "canonical sparse: {} nodes, {canon_edges} edges, contacts {:.4} ms + step {:.4} ms = {:.4} ms/tick, {} allocs, state {} B, scratch {} B",
         scene.bodies.len(),
         canon.contacts_ms,
         canon.step_ms,
         canon.contacts_ms + canon.step_ms,
         canon.allocs,
-        canon.bytes
+        canon.bytes,
+        canon.scratch
     );
     println!(
         "canonical grid:   {canon_cells} cells, step {:.4} ms/tick, {} allocs, {} B",
         canon_grid.step_ms, canon_grid.allocs, canon_grid.bytes
     );
     println!(
-        "stress sparse:    {} nodes, {big_edges} edges, contacts {:.4} ms + step {:.4} ms = {:.4} ms/tick, {} allocs, {} B",
+        "stress sparse:    {} nodes, {big_edges} edges, contacts {:.4} ms + step {:.4} ms = {:.4} ms/tick, {} allocs, state {} B, scratch {} B",
         sh.len(),
         big.contacts_ms,
         big.step_ms,
         big.contacts_ms + big.step_ms,
         big.allocs,
-        big.bytes
+        big.bytes,
+        big.scratch
     );
     println!(
         "stress grid:      {big_cells} cells, step {:.4} ms/tick, {} allocs, {} B",

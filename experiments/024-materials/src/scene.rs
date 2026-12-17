@@ -183,9 +183,9 @@ pub fn run_sparse(v: Variant, rules: ContactRules, ticks: u32) -> Outcome {
         }
         contacts.update(&shapes, &ids, &wicks, rules);
         if tick == 1 {
-            out.edges = contacts.edges.len();
+            out.edges = contacts.edges().len();
         }
-        flow.step(&contacts.edges, DT);
+        flow.step(contacts.edges(), DT);
         if out.sprout_tick.is_none() && flow.sprouted_now.contains(&(seed as u32)) {
             out.sprout_tick = Some(tick);
         }

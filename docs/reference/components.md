@@ -34,6 +34,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
+- [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
 - [Persist](#persist)
@@ -1231,6 +1232,20 @@ A 2D world starts it with its own defaults.
 | `buoyancy.angular_drag` | number | `1.0` | How hard it damps the body's spin, per second. |
 | `buoyancy.points` | whole number from 0 | `4` | Where the water is sampled: 1 at the centre, 4 on the corners of the footprint (tips and rolls with the waves), 8 on the box's corners. |
 | `buoyancy.splash` | switch | `true` | Whether this body splashes when it hits the water. |
+
+## Moisture
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `moisture` | record |  |  |
+| `moisture.preset` | one of `Cloth`, `Soil`, `Seed`, `Basin`, `Hydrophobic`, `Custom` | `Cloth` |  |
+| `moisture.capacity` | number from 0 | `1.0` | Used when `preset` is `Custom`. Water the body can hold. |
+| `moisture.permeability` | number from 0 (/s) | `1.0` | Used when `preset` is `Custom`. How fast water crosses into or out of it, per second. 0 takes none. |
+| `moisture.evaporation` | number 0 to 1 (/s) | `0.0` | Used when `preset` is `Custom`. Share of held water lost each second. |
+| `moisture.reservoir` | switch | `false` | Used when `preset` is `Custom`. Stays full whatever flows out. |
+| `moisture.sprout_at` | number 0 to 1 | `0.0` | Used when `preset` is `Custom`. How wet (0-1) it must stay to sprout. 0 never sprouts. |
+| `moisture.sprout_after` | number from 0 (s) | `0.0` | Used when `preset` is `Custom`. Seconds it must stay that wet. |
+| `moisture.start` | number 0 to 1 | `0.0` | How wet (0-1) it starts. |
 
 ## Parallax
 

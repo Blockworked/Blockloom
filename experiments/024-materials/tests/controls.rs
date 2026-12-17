@@ -135,7 +135,7 @@ fn order_does_not_change_results() {
         let wicks = vec![true; shapes.len()];
         for _ in 0..600 {
             contacts.update(&shapes, &ids, &wicks, ContactRules::default());
-            flow.step(&contacts.edges, 1.0 / 60.0);
+            flow.step(contacts.edges(), 1.0 / 60.0);
         }
         let mut by_id: Vec<_> = ids
             .iter()

@@ -28,6 +28,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Water", "Water"),
             ("Buoyancy", "Buoyancy"),
+            ("Moisture", "Moisture"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
             ("Emitter", "Particle emitter"),
@@ -213,6 +214,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Hazard { hazard } => hazard.normalize(),
         Water { water } => water.normalize(),
         Buoyancy { buoyancy } => buoyancy.normalize(),
+        Moisture { moisture } => moisture.normalize(),
         SoundZone { zone } => zone.normalize(),
         Emitter { emitter } => emitter.normalize(),
         Trail { trail } => trail.normalize(),

@@ -9,3 +9,4 @@ description = "Headless probe behind Research study 024: sparse contact moisture
 # No Bevy, no renderer, no browser: shapes, contacts and two solvers.
 [dependencies]
 glam.workspace = true
+blockloom-core = { path = "../../blockloom-core" }
