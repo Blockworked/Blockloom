@@ -316,6 +316,9 @@ fn custom_obj(root: &Path) -> Value {
 }
 /// Three triangles in one mesh: two with their own PNG base color, one untextured.
 fn textured_glb() -> Vec<u8> {
+    textured_glb_with(|_| {})
+}
+fn textured_glb_with(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let png = |rgb: [u8; 3], size: u32| {
         let mut out = std::io::Cursor::new(vec![]);
         image::RgbaImage::from_pixel(size, size, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
@@ -376,6 +379,8 @@ fn textured_glb() -> Vec<u8> {
         ],
         "buffers":[{"byteLength":bin.len()}]
     });
+    let mut doc = doc;
+    edit(&mut doc);
     let mut json = serde_json::to_vec(&doc).unwrap();
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
@@ -448,6 +453,76 @@ fn keeps_several_model_textures_as_layers() {
     // Tiling coordinates survive: 2.0 stays 2.0 (4094 in 1/2047 steps).
     let uv = unhex(&texture["uv"]);
     assert_eq!(i16::from_le_bytes([uv[4], uv[5]]), 4094);
+}
+
+fn export_model(path: &str, bytes: &[u8]) -> Result<Value, String> {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("assets/models")).unwrap();
+    fs::write(dir.path().join(path), bytes).unwrap();
+    let mut p = Project::starter("Model", Mode::ThreeD);
+    p.actors[0].components.set_visual(Visual::Model {
+        path: path.into(),
+        tint: "#FFFFFF".into(),
+        scale: [1.; 3],
+        animation: String::new(),
+    });
+    web_copy(&p, Some(dir.path()))
+}
+
+#[test]
+fn rejected_models_name_their_reason() {
+    let glb = "assets/models/boss.glb";
+    let error = |bytes: &[u8]| export_model(glb, bytes).unwrap_err();
+    assert!(error(b"{\"asset\":{\"version\":\"2.0\"}}").contains("not a .gltf"));
+    let draco = textured_glb_with(|doc| {
+        doc["extensionsRequired"] = serde_json::json!(["KHR_draco_mesh_compression"]);
+    });
+    let message = error(&draco);
+    assert!(
+        message.contains("Model assets/models/boss.glb: "),
+        "{message}"
+    );
+    assert!(message.contains("Draco"), "{message}");
+    let quantized = textured_glb_with(|doc| {
+        doc["extensionsRequired"] = serde_json::json!(["KHR_mesh_quantization"]);
+    });
+    assert!(error(&quantized).contains("quantization"));
+    let mut obj = String::new();
+    for i in 0..16001 {
+        obj += &format!("v {i} 0 0\n");
+    }
+    obj += "f 1 2 3\n";
+    let message = export_model("assets/models/boss.obj", obj.as_bytes()).unwrap_err();
+    assert!(message.contains("16,001"), "{message}");
+    let message = export_model("assets/models/boss.obj", b"v 0 0 0\nv 1 0 0\nf 1 2 x").unwrap_err();
+    assert!(message.contains("line 3"), "{message}");
+}
+
+#[test]
+fn spec_gloss_models_keep_their_diffuse_texture() {
+    let glb = textured_glb_with(|doc| {
+        doc["materials"][0] = serde_json::json!({"extensions":{"KHR_materials_pbrSpecularGlossiness":{"diffuseTexture":{"index":1},"glossinessFactor":0.25}}});
+        doc["extensionsUsed"] = serde_json::json!(["KHR_materials_pbrSpecularGlossiness"]);
+        doc["extensionsRequired"] = serde_json::json!(["KHR_materials_pbrSpecularGlossiness"]);
+    });
+    let out = export_model("assets/models/boss.glb", &glb).unwrap();
+    let meshes = out["plugin_resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type_id"] == "Meshes")
+        .unwrap();
+    let model = meshes["payload"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    assert_eq!(
+        unhex(&model["texture"]["layer"]),
+        [1, 1, 1, 1, 1, 1, 0, 0, 0]
+    );
+    assert_eq!(model["texture"]["width"], 32);
 }
 
 #[test]

@@ -4,10 +4,34 @@ use super::{HUMAN, Images, MIB, Path, Value, json, read_image};
 use glam::{Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, util::ReadOutputs};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::HashSet;
-const BAD: &str =
-    "Use a valid self-contained triangle GLB or OBJ (8 MiB, 16,000 vertices, 24,000 triangles)";
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T> = std::result::Result<T, String>;
+
+/// Thousands separators for the counts named in errors.
+fn thousands(x: usize) -> String {
+    let s = x.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+fn vertices_error(count: usize) -> String {
+    format!(
+        "Simplify the model to at most 16,000 vertices (it has {} after splitting at UV seams and hard edges)",
+        thousands(count)
+    )
+}
+fn triangles_error(count: usize) -> String {
+    format!(
+        "Simplify the model to at most 24,000 triangles (it has {})",
+        thousands(count)
+    )
+}
 
 impl Images {
     pub(super) fn model(
@@ -26,7 +50,10 @@ impl Images {
             path,
         )?;
         if bytes.len() > 8 * MIB {
-            return Err(BAD.into());
+            return Err(format!(
+                "Model {path}: keep the file under 8 MiB (it is {:.1} MiB)",
+                bytes.len() as f64 / MIB as f64
+            ));
         }
         let (id, mut baked) = if bytes == blockloom_core::human::GLB {
             (
@@ -42,8 +69,9 @@ impl Images {
             let baked = match ext.as_str() {
                 "glb" => glb(&bytes),
                 "obj" => obj(&bytes),
-                _ => Err(BAD),
-            }?;
+                _ => Err("Use a GLB or OBJ file".into()),
+            }
+            .map_err(|e| format!("Model {path}: {e}"))?;
             (id, baked)
         };
         let scale = std::array::from_fn(|i| baked["scale"][i].as_f64().unwrap());
@@ -85,18 +113,23 @@ struct Bounds {
 }
 impl Bounds {
     fn new(points: &[Vec3]) -> Result<Self> {
-        if !(3..=16000).contains(&points.len())
-            || points
-                .iter()
-                .any(|v| !v.is_finite() || v.abs().max_element() > 1e6)
-        {
-            return Err(BAD);
+        if points.len() < 3 {
+            return Err("Give the model at least one triangle".into());
+        }
+        if points.len() > 16000 {
+            return Err(vertices_error(points.len()));
+        }
+        if points.iter().any(|v| !v.is_finite()) {
+            return Err("Remove broken vertex positions (not a number or infinite)".into());
+        }
+        if points.iter().any(|v| v.abs().max_element() > 1e6) {
+            return Err("Move the model within 1,000,000 units of its origin".into());
         }
         let min = points.iter().copied().reduce(Vec3::min).unwrap();
         let max = points.iter().copied().reduce(Vec3::max).unwrap();
         let scale = (max - min).max(Vec3::splat(0.01));
         if scale.max_element() > 1e5 {
-            return Err(BAD);
+            return Err("Scale the model below 100,000 units across".into());
         }
         Ok(Self {
             center: (min + max) * 0.5,
@@ -108,7 +141,7 @@ impl Bounds {
         for p in points {
             for v in ((*p - self.center) / self.scale * 2048.).round().to_array() {
                 if !v.is_finite() || v.abs() > 32767. {
-                    return Err("Reduce animation travel relative to model size");
+                    return Err("Reduce animation travel relative to model size".into());
                 }
                 bytes.extend((v as i16).to_le_bytes());
             }
@@ -116,13 +149,17 @@ impl Bounds {
         Ok(pack(bytes))
     }
     fn mesh(&self, v: &[Vec3], indices: Vec<u16>, colors: Vec<u8>) -> Result<Value> {
-        if indices.is_empty()
-            || indices.len() > 72000
-            || indices.len() % 3 != 0
-            || indices.iter().any(|&i| i as usize >= v.len())
-            || colors.len() != 3 * v.len()
-        {
-            return Err(BAD);
+        if indices.is_empty() {
+            return Err("Give the model at least one triangle".into());
+        }
+        if indices.len() > 72000 {
+            return Err(triangles_error(indices.len() / 3));
+        }
+        if !indices.len().is_multiple_of(3) {
+            return Err("Use whole triangles for every face".into());
+        }
+        if indices.iter().any(|&i| i as usize >= v.len()) || colors.len() != 3 * v.len() {
+            return Err("Point every triangle at a vertex of the model".into());
         }
         Ok(
             json!({"scale":self.scale.to_array(),"model":{"positions":self.frame(v)?,"indices":pack(indices.into_iter().flat_map(u16::to_le_bytes)),"colors":pack(colors),"normals":null,"texture":null,"metalness":0,"roughness":191,"clips":[]}}),
@@ -134,18 +171,27 @@ fn obj(bytes: &[u8]) -> Result<Value> {
     let mut v = vec![];
     let mut indices = vec![];
     let mut colors = vec![];
-    for line in std::str::from_utf8(bytes).map_err(|_| BAD)?.lines() {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Save the OBJ as UTF-8 text")?;
+    for (number, line) in text.lines().enumerate() {
+        let at = |what: &str| format!("Fix line {} of the OBJ: {what}", thousands(number + 1));
         if line.len() > 65536 {
-            return Err(BAD);
+            return Err(at("keep it under 64 KiB"));
         }
         let mut parts = line.split('#').next().unwrap().split_whitespace();
         match parts.next() {
             Some("v") => {
                 let p = parts
-                    .map(|x| x.parse::<f32>().map_err(|_| BAD))
+                    .map(|x| {
+                        x.parse::<f32>()
+                            .map_err(|_| at("write vertices as numbers"))
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                if p.len() < 3 || v.len() >= 16000 || !p.iter().all(|x| x.is_finite()) {
-                    return Err(BAD);
+                if p.len() < 3 || !p.iter().all(|x| x.is_finite()) {
+                    return Err(at("give each vertex three finite coordinates"));
+                }
+                if v.len() >= 16000 {
+                    let total = text.lines().filter(|l| l.starts_with("v ")).count();
+                    return Err(vertices_error(total));
                 }
                 v.push(Vec3::from_slice(&p));
                 colors.extend(if p.len() == 6 {
@@ -162,21 +208,21 @@ fn obj(bytes: &[u8]) -> Result<Value> {
                         .next()
                         .unwrap()
                         .parse::<i64>()
-                        .map_err(|_| BAD)?;
+                        .map_err(|_| at("write faces as vertex numbers"))?;
                     let i = if j < 0 { v.len() as i64 + j } else { j - 1 };
                     if i < 0 || i >= v.len() as i64 {
-                        return Err(BAD);
+                        return Err(at("point each face at a vertex listed above it"));
                     }
                     if face.len() >= 2 {
                         if indices.len() >= 72000 {
-                            return Err(BAD);
+                            return Err(triangles_error(indices.len() / 3 + 1));
                         }
                         indices.extend([face[0], *face.last().unwrap(), i as u16]);
                     }
                     face.push(i as u16);
                 }
                 if face.len() < 3 {
-                    return Err(BAD);
+                    return Err(at("give each face at least three vertices"));
                 }
             }
             _ => {}
@@ -222,7 +268,7 @@ impl Channel {
 fn decode(view: &[u8]) -> Result<image::RgbaImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(view))
         .with_guessed_format()
-        .map_err(|_| BAD)?;
+        .map_err(|_| "Embed each base color texture as a PNG or JPEG")?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
@@ -277,7 +323,7 @@ fn texture(views: &[Option<&[u8]>], uv: Vec<[f32; 2]>, layer: Vec<u8>) -> Result
         .flatten()
         .any(|v| !v.is_finite() || v.abs() >= 16.)
     {
-        return Err("Keep texture coordinates within -16 to 16");
+        return Err("Keep texture coordinates within -16 to 16".into());
     }
     let mut out = json!({"width":w,"height":h,"pixels":pack(pixels),"uv":pack(uv.into_iter().flatten().flat_map(|x|((x*2047.).round() as i16).to_le_bytes()))});
     if views.len() > 1 {
@@ -286,47 +332,198 @@ fn texture(views: &[Option<&[u8]>], uv: Vec<[f32; 2]>, layer: Vec<u8>) -> Result
     Ok(out)
 }
 
+/// Checks the GLB container and its JSON before the glTF parser, so a rejected
+/// file names its reason. Spec-gloss materials become base color materials and
+/// required extensions that only change shading are dropped.
+fn inspect(bytes: &[u8]) -> Result<Cow<'_, [u8]>> {
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    if !bytes.starts_with(b"glTF") {
+        return Err(if bytes.trim_ascii_start().starts_with(b"{") {
+            "Export the model as a binary GLB with its buffers and textures inside, not a .gltf"
+        } else {
+            "Export the model as a binary glTF 2.0 file (GLB)"
+        }
+        .into());
+    }
+    if word(4) != Some(2) {
+        return Err("Export the model as glTF 2.0".into());
+    }
+    let length = word(12).ok_or("Re-export the model: its GLB header is cut short")? as usize;
+    if word(16) != Some(0x4e4f_534a) || bytes.len() < 20 + length {
+        return Err("Re-export the model: its GLB JSON chunk is damaged".into());
+    }
+    let mut doc: Value = serde_json::from_slice(&bytes[20..20 + length])
+        .map_err(|e| format!("Re-export the model: its glTF JSON is invalid ({e})"))?;
+    if !doc.is_object() {
+        return Err("Re-export the model: its glTF JSON is not an object".into());
+    }
+    let has_uri = |key: &str| {
+        doc[key]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|x| x.get("uri").is_some()))
+    };
+    if has_uri("buffers") {
+        return Err("Embed the model's buffers in the GLB instead of separate .bin files".into());
+    }
+    if has_uri("images") {
+        return Err("Embed each texture in the GLB instead of separate image files".into());
+    }
+    let mut changed = false;
+    for material in doc["materials"].as_array_mut().into_iter().flatten() {
+        let Some(gloss) = material
+            .get_mut("extensions")
+            .and_then(|e| e.as_object_mut())
+            .and_then(|e| e.remove("KHR_materials_pbrSpecularGlossiness"))
+        else {
+            continue;
+        };
+        let mut pbr = json!({"metallicFactor": 0.});
+        if let Some(color) = gloss.get("diffuseFactor") {
+            pbr["baseColorFactor"] = color.clone();
+        }
+        if let Some(texture) = gloss.get("diffuseTexture") {
+            pbr["baseColorTexture"] = texture.clone();
+        }
+        let gloss = gloss["glossinessFactor"].as_f64().unwrap_or(1.);
+        pbr["roughnessFactor"] = json!((1. - gloss).clamp(0., 1.));
+        material["pbrMetallicRoughness"] = pbr;
+        changed = true;
+    }
+    for name in doc["extensionsRequired"].as_array().into_iter().flatten() {
+        let name = name.as_str().unwrap_or_default();
+        if name.starts_with("KHR_materials_") || name == "KHR_lights_punctual" {
+            changed = true;
+            continue;
+        }
+        return Err(match name {
+            "KHR_draco_mesh_compression" => {
+                "Export the model without Draco mesh compression".into()
+            }
+            "EXT_meshopt_compression" => "Export the model without meshopt compression".into(),
+            "KHR_mesh_quantization" => {
+                "Export the model without mesh quantization (for gltfpack, add -noq)".into()
+            }
+            "KHR_texture_transform" => {
+                "Bake texture offsets, scales and rotations into the model's UVs".into()
+            }
+            "KHR_texture_basisu" | "EXT_texture_webp" | "EXT_texture_avif" => {
+                format!("Embed base color textures as PNG or JPEG instead of {name}")
+            }
+            _ => format!("Export the model without the required glTF extension {name}"),
+        });
+    }
+    if !changed {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    if let Some(map) = doc.as_object_mut() {
+        map.remove("extensionsRequired");
+    }
+    let mut json = serde_json::to_vec(&doc).unwrap();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let rest = &bytes[20 + length..];
+    let mut out = Vec::with_capacity(20 + json.len() + rest.len());
+    out.extend(b"glTF");
+    out.extend(2u32.to_le_bytes());
+    out.extend(((20 + json.len() + rest.len()) as u32).to_le_bytes());
+    out.extend((json.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(json);
+    out.extend(rest);
+    Ok(Cow::Owned(out))
+}
+
 fn glb(bytes: &[u8]) -> Result<Value> {
-    let gltf = gltf::Gltf::from_slice(bytes).map_err(|_| BAD)?;
-    let data = gltf.blob.as_deref().ok_or(BAD)?;
+    let bytes = inspect(bytes)?;
+    let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| match e {
+        gltf::Error::Validation(errors) => match errors.first() {
+            Some((path, error)) => format!("Re-export the model: {path} is {error}"),
+            None => "Re-export the model: its glTF data is invalid".into(),
+        },
+        gltf::Error::Deserialize(e) => {
+            format!("Re-export the model: its glTF JSON is invalid ({e})")
+        }
+        _ => "Export the model as a binary glTF 2.0 file (GLB)".into(),
+    })?;
+    let data = gltf
+        .blob
+        .as_deref()
+        .ok_or("Embed the model's buffer in the GLB")?;
     let doc = &gltf.document;
     if doc.buffers().len() != 1
         || !matches!(
             doc.buffers().next().unwrap().source(),
             gltf::buffer::Source::Bin
         )
-        || doc.nodes().len() > 512
-        || doc.animations().len() > 8
-        || doc.accessors().len() > 2048
-        || doc.extensions_required().next().is_some()
     {
-        return Err(BAD);
+        return Err("Pack the model into one buffer inside the GLB".into());
+    }
+    for (count, limit, what) in [
+        (doc.nodes().len(), 512, "nodes"),
+        (doc.animations().len(), 8, "animations"),
+        (doc.accessors().len(), 2048, "accessors"),
+    ] {
+        if count > limit {
+            return Err(format!(
+                "Use up to {} {what} per model (it has {})",
+                thousands(limit),
+                thousands(count)
+            ));
+        }
     }
     let mut count = 0usize;
     for view in doc.views() {
         if view.offset().saturating_add(view.length()) > data.len() {
-            return Err(BAD);
+            return Err("Re-export the model: a buffer view runs past the end of its data".into());
         }
     }
     for a in doc.accessors() {
         count = count.saturating_add(a.count());
-        let view = a.view().ok_or(BAD)?;
-        if a.sparse().is_some()
-            || count > 600000
-            || a.count() == 0
-            || a.offset()
-                .saturating_add((a.count() - 1).saturating_mul(view.stride().unwrap_or(a.size())))
-                .saturating_add(a.size())
-                > view.length()
+        if a.sparse().is_some() {
+            return Err("Export the model without sparse accessors".into());
+        }
+        let view = a
+            .view()
+            .ok_or("Re-export the model: an accessor has no buffer data")?;
+        if a.count() == 0 {
+            return Err("Re-export the model: remove its empty accessors".into());
+        }
+        if count > 600000 {
+            return Err("Use fewer than 600,000 vertex and keyframe values per model".into());
+        }
+        if a.offset()
+            .saturating_add((a.count() - 1).saturating_mul(view.stride().unwrap_or(a.size())))
+            .saturating_add(a.size())
+            > view.length()
         {
-            return Err(BAD);
+            return Err("Re-export the model: an accessor runs past the end of its data".into());
         }
     }
     let buffer = |_: gltf::buffer::Buffer<'_>| Some(data);
     let scene = doc
         .default_scene()
         .or_else(|| doc.scenes().next())
-        .ok_or(BAD)?;
+        .ok_or("Give the model a scene")?;
+    let total = |semantic: &dyn Fn(&gltf::Primitive<'_>) -> usize| -> usize {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<_> = scene.nodes().collect();
+        let mut sum = 0;
+        while let Some(node) = stack.pop() {
+            if !seen.insert(node.index()) {
+                continue;
+            }
+            stack.extend(node.children());
+            sum += node
+                .mesh()
+                .map_or(0, |m| m.primitives().map(|p| semantic(&p)).sum());
+        }
+        sum
+    };
+    let vertex_count =
+        |p: &gltf::Primitive<'_>| p.get(&gltf::Semantic::Positions).map_or(0, |a| a.count());
     let mut stack: Vec<_> = scene.nodes().map(|n| (n, None)).collect();
     let mut order = vec![];
     let mut parents = vec![None; doc.nodes().len()];
@@ -355,7 +552,7 @@ fn glb(bytes: &[u8]) -> Result<Value> {
     while let Some((node, parent)) = stack.pop() {
         let i = node.index();
         if !seen.insert(i) {
-            return Err(BAD);
+            return Err("Use each node only once in the scene tree".into());
         }
         order.push(i);
         parents[i] = parent;
@@ -368,19 +565,23 @@ fn glb(bytes: &[u8]) -> Result<Value> {
         };
         let Some(mesh) = node.mesh() else { continue };
         if !vertices.is_empty() && skin != node.skin().map(|s| s.index()) {
-            return Err("Combine the character into a single skin before publishing");
+            return Err("Combine the character into a single skin before publishing".into());
         }
         skin = node.skin().map(|s| s.index());
         for p in mesh.primitives() {
             if p.mode() != gltf::mesh::Mode::Triangles || p.morph_targets().len() > 0 {
-                return Err("Triangulate the model and bake morph targets before publishing");
+                return Err(
+                    "Triangulate the model and bake morph targets before publishing".into(),
+                );
             }
             let reader = p.reader(buffer);
-            let pos = reader.read_positions().ok_or(BAD)?;
+            let pos = reader
+                .read_positions()
+                .ok_or("Give every mesh part vertex positions")?;
             let start = vertices.len();
             let n = pos.len();
             if n + start > 16000 {
-                return Err(BAD);
+                return Err(vertices_error(total(&vertex_count)));
             }
             vertices.extend(pos.map(Vec3::from));
             owners.extend(std::iter::repeat_n(i, n));
@@ -388,12 +589,17 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                 .read_indices()
                 .map(|it| it.into_u32().collect::<Vec<_>>())
                 .unwrap_or_else(|| (0..n as u32).collect());
-            if ids.len() % 3 != 0 || ids.len() + indices.len() > 72000 {
-                return Err(BAD);
+            if !ids.len().is_multiple_of(3) {
+                return Err("Use whole triangles for every face".into());
+            }
+            if ids.len() + indices.len() > 72000 {
+                return Err(triangles_error(total(&|p| {
+                    p.indices().map_or_else(|| vertex_count(p), |a| a.count()) / 3
+                })));
             }
             for id in ids {
                 if id as usize >= n {
-                    return Err(BAD);
+                    return Err("Point every triangle at a vertex of its mesh part".into());
                 }
                 indices.push((start + id as usize) as u16);
             }
@@ -413,7 +619,7 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                 Some(tex) => {
                     let gltf::image::Source::View { view, .. } = tex.texture().source().source()
                     else {
-                        return Err("Embed each base color texture in the GLB");
+                        return Err("Embed each base color texture in the GLB".into());
                     };
                     let coords: Vec<_> = reader
                         .read_tex_coords(tex.tex_coord())
@@ -421,7 +627,9 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                         .into_f32()
                         .collect();
                     if coords.len() != n {
-                        return Err(BAD);
+                        return Err(
+                            "Give each textured part one texture coordinate per vertex".into()
+                        );
                     }
                     uv.extend(coords);
                     Some(view.index())
@@ -437,14 +645,15 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                     views.push(image);
                     views.len() - 1
                 }
-                None => return Err("Use up to 8 base color textures per model"),
+                None => return Err("Use up to 8 base color textures per model".into()),
             };
             layer.extend(std::iter::repeat_n(slot as u8, n));
             if skin.is_some() {
-                joints.extend(reader.read_joints(0).ok_or(BAD)?.into_u16());
-                weights.extend(reader.read_weights(0).ok_or(BAD)?.into_f32());
+                const SKINNED: &str = "Give every part of a skinned mesh joints and weights";
+                joints.extend(reader.read_joints(0).ok_or(SKINNED)?.into_u16());
+                weights.extend(reader.read_weights(0).ok_or(SKINNED)?.into_f32());
                 if joints.len() != vertices.len() || weights.len() != vertices.len() {
-                    return Err(BAD);
+                    return Err(SKINNED.into());
                 }
             }
         }
@@ -455,10 +664,19 @@ fn glb(bytes: &[u8]) -> Result<Value> {
     let mut hierarchy = vec![];
     let mut influences = vec![];
     if let Some(id) = skin {
-        let skin = doc.skins().nth(id).ok_or(BAD)?;
+        let skin = doc
+            .skins()
+            .nth(id)
+            .ok_or("Re-export the model: its skin is missing")?;
+        if skin.joints().len() > 96 {
+            return Err(format!(
+                "Use up to 96 bones per model (it has {})",
+                skin.joints().len()
+            ));
+        }
         for node in skin.joints() {
-            if !seen.contains(&node.index()) || bones.len() >= 96 {
-                return Err(BAD);
+            if !seen.contains(&node.index()) {
+                return Err("Put every bone of the skin in the model's scene".into());
             }
             let name = node
                 .name()
@@ -471,7 +689,7 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b" _.:-".contains(&c))
             {
-                return Err("Give each bone a unique short name");
+                return Err("Give each bone a unique short name".into());
             }
             names.push(name);
             bones.push(node.index());
@@ -493,17 +711,20 @@ fn glb(bytes: &[u8]) -> Result<Value> {
             .read_inverse_bind_matrices()
             .map(|v| v.map(|m| Mat4::from_cols_array_2d(&m)).collect())
             .unwrap_or_else(|| vec![Mat4::IDENTITY; bones.len()]);
-        if inverse.len() != bones.len() || bones.is_empty() {
-            return Err(BAD);
+        if bones.is_empty() {
+            return Err("Give the skin at least one bone".into());
+        }
+        if inverse.len() != bones.len() {
+            return Err("Give the skin one inverse bind matrix per bone".into());
         }
         for (js, ws) in joints.iter().zip(&mut weights) {
             let sum = ws.iter().sum::<f32>();
             if !sum.is_finite() || sum <= 0. {
-                return Err(BAD);
+                return Err("Weight every skinned vertex to at least one bone".into());
             }
             for (&j, w) in js.iter().zip(ws) {
                 if j as usize >= bones.len() || *w < 0. {
-                    return Err(BAD);
+                    return Err("Point every vertex weight at a bone of the skin".into());
                 }
                 *w /= sum;
                 influences.extend([j as u8, byte(*w)]);
@@ -550,7 +771,7 @@ fn glb(bytes: &[u8]) -> Result<Value> {
     model["roughness"] = json!(byte(roughness / v.len() as f32));
     if views.iter().any(Option::is_some) {
         if uv.len() != v.len() {
-            return Err(BAD);
+            return Err("Give each textured part texture coordinates".into());
         }
         // Untextured parts keep a white layer only when they exist.
         let mut slots = views.clone();
@@ -566,13 +787,16 @@ fn glb(bytes: &[u8]) -> Result<Value> {
             }
         }
         if slots.iter().flatten().count() > 8 {
-            return Err("Use up to 8 base color textures per model");
+            return Err("Use up to 8 base color textures per model".into());
         }
         let images = slots
             .iter()
             .map(|slot| {
                 slot.map(|index| {
-                    let view = doc.views().nth(index).ok_or(BAD)?;
+                    let view = doc
+                        .views()
+                        .nth(index)
+                        .ok_or("Embed each base color texture in the GLB")?;
                     Ok(&data[view.offset()..view.offset() + view.length()])
                 })
                 .transpose()
@@ -586,7 +810,7 @@ fn glb(bytes: &[u8]) -> Result<Value> {
             .map(|p| {
                 let q = (p - bounds.center) / bounds.scale;
                 if !q.is_finite() || q.abs().max_element() > 32. {
-                    return Err(BAD);
+                    return Err("Reduce bone travel relative to model size".to_string());
                 }
                 Ok(q.to_array())
             })
@@ -608,31 +832,39 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b" _.-".contains(&c))
         {
-            return Err(
-                "Give each animation a unique short name with letters, digits, spaces, dots, underscores or hyphens",
-            );
+            return Err(format!(
+                "Give each animation a unique short name with letters, digits, spaces, dots, underscores or hyphens ({name:?})"
+            ));
         }
         let mut duration = 0f32;
         let mut channels = vec![];
         let mut keys = 0;
         for c in animation.channels() {
             let r = c.reader(buffer);
-            let times: Vec<_> = r.read_inputs().ok_or(BAD)?.collect();
+            let times: Vec<_> = r
+                .read_inputs()
+                .ok_or_else(|| format!("Give animation {name} keyframe times"))?
+                .collect();
             keys += times.len();
-            if keys > 300000
-                || times.is_empty()
+            if keys > 300000 {
+                return Err("Use fewer than 300,000 animation keyframes per model".into());
+            }
+            if times.is_empty()
                 || times.iter().any(|t| !t.is_finite() || *t < 0.)
                 || times.windows(2).any(|w| w[1] <= w[0])
             {
-                return Err(BAD);
+                return Err(format!(
+                    "Give animation {name} increasing keyframe times from 0"
+                ));
             }
             duration = duration.max(*times.last().unwrap());
             let step = match c.sampler().interpolation() {
                 Interpolation::Linear => false,
                 Interpolation::Step => true,
-                _ => return Err("Bake cubic animation curves to linear keyframes"),
+                _ => return Err("Bake cubic animation curves to linear keyframes".into()),
             };
-            let values = match r.read_outputs().ok_or(BAD)? {
+            let mismatch = || format!("Give animation {name} one value per keyframe");
+            let values = match r.read_outputs().ok_or_else(mismatch)? {
                 ReadOutputs::Translations(v) if v.len() == times.len() => {
                     Track::T(v.map(Vec3::from).collect())
                 }
@@ -645,11 +877,14 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                         .map(|x| Quat::from_array(x).normalize())
                         .collect();
                     if q.len() != times.len() || q.iter().any(|r| !r.is_finite()) {
-                        return Err(BAD);
+                        return Err(mismatch());
                     }
                     Track::R(q)
                 }
-                _ => return Err(BAD),
+                ReadOutputs::MorphTargetWeights(_) => {
+                    return Err("Bake morph target animations before publishing".into());
+                }
+                _ => return Err(mismatch()),
             };
             channels.push(Channel {
                 node: c.target().node().index(),
@@ -658,8 +893,15 @@ fn glb(bytes: &[u8]) -> Result<Value> {
                 step,
             });
         }
-        if duration <= 0. || duration > 3600. || budget < 2 {
-            return Err(BAD);
+        if duration <= 0. || duration > 3600. {
+            return Err(format!(
+                "Keep animation {name} between 0 and 3,600 seconds long"
+            ));
+        }
+        if budget < 2 {
+            return Err(
+                "Use fewer animations or vertices so each animation keeps at least 2 frames".into(),
+            );
         }
         let count = budget.min(120).min((duration * 15.).ceil() as usize + 1);
         let mut frames = vec![];

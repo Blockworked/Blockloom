@@ -90,6 +90,9 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       GLB/OBJ requirements and limits of 8 MiB, 16,000 vertices and 24,000
       triangles. Identify the failing check, support the asset or convert it
       during export, and report the specific reason for invalid inputs.
+      Both importers now name the failing check with the model's path and
+      counts, convert spec-gloss materials and drop shading-only required
+      extensions. Still to do: run BowserTitle through it and fix what it names.
 - [ ] Render `Material` on ArenaFloor and Title's FloorTitle, BackWall,
       BackWallBase, BackWallTrim and Crenel1-9.
       Exporter keeps 3D materials Loom's `validateSurface` takes and names
