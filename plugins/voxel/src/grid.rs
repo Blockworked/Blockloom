@@ -1230,6 +1230,34 @@ impl Grid {
         Some(generated.min(edited).min(i64::from(top) + 1) as i32)
     }
 
+    /// Whether reading `chunk` costs no generating: it is resident, outside
+    /// the bounds, not a graph page, already made, or proven to be air.
+    pub fn page_ready(&self, chunk: SectionAddress) -> bool {
+        if self.slot(chunk).is_none()
+            || self.resident.contains(&chunk)
+            || self.sections.contains_key(&chunk)
+            || self.graph.is_none()
+            || self
+                .generator
+                .as_ref()
+                .is_none_or(|(preset, _)| preset != "graph")
+            || self.graph_pages.lock().unwrap().contains_key(&chunk)
+        {
+            return true;
+        }
+        let lo = chunk.map(|c| c * SECTION);
+        let hi = lo.map(|c| c + SECTION - 1);
+        self.graph_air_until([lo[0], lo[2]], [hi[0], hi[2]], lo[1])
+            .is_some_and(|air| air > hi[1])
+    }
+
+    /// Generates a graph page now, so a later read finds it made.
+    pub fn prefetch(&self, chunk: SectionAddress) {
+        if !self.page_ready(chunk) {
+            self.graph_page(chunk);
+        }
+    }
+
     /// Graph pages made and kept so far, for tests that count them.
     #[cfg(test)]
     pub(crate) fn cached_graph_pages(&self) -> Vec<SectionAddress> {

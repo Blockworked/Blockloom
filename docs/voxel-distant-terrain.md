@@ -56,8 +56,25 @@ whole page: 18 for the first page, 6 for each page after it along an axis.
 Mesh counts are unchanged. The slowest graph pages now make two to five
 pages each, all of them face neighbours the window loads next anyway.
 
+## Third slice: one graph page a frame (045 experiment 2)
+
+Before drawing a streamed graph page, a frame now makes at most one page:
+the page itself, then each face neighbour its mesh reads, one a frame. The
+page draws on the frame its last neighbour is made. Pages the player
+stands in still load at once, and pages that leave the window are dropped
+from the queue as before, so nothing is made for them.
+
+This stays on the frame rather than on a worker thread, so it works the
+same in the browser build. A test holds every frame to one new page.
+
+| preset | whole frame p50 | p95    | max     | frames for 243 pages |
+|--------|-----------------|--------|---------|----------------------|
+| before | 1.38 ms         | 7.0 ms | 11.8 ms | 243                  |
+| after  | 1.41 ms         | 5.2 ms | 6.0 ms  | 279                  |
+
+Mesh counts are unchanged.
+
 ## Next
 
-- Study 045 experiment 2: generate those pages ahead of the mesher, a
-  page per frame and off the meshing path, and cancel pages that leave the
-  window, so no single frame pays for several.
+- Studies 046 (coarse terrain first) and 047 (fading terrain in) are mostly
+  Architect work; the VOXEL side of 046 is a headless coarse-first fixture.
