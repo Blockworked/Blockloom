@@ -4,6 +4,10 @@ mod actor;
 mod audio;
 #[path = "../web/src/backend.rs"]
 mod backend;
+// Unused until the browser has a link to share over.
+#[allow(dead_code)]
+#[path = "../web/src/coedit.rs"]
+mod coedit;
 mod dialogs;
 #[allow(dead_code)]
 mod edits;

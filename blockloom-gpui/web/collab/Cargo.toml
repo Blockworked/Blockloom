@@ -1,0 +1,19 @@
+[package]
+name = "blockloom-collab-web"
+version = "0.0.1"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Browser co-editing, built as its own module so the editor only downloads Loro when someone shares or joins."
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+blockloom-collab = { path = "../../../blockloom-collab", default-features = false }
+blockloom-core = { path = "../../../blockloom-core" }
+js-sys = "0.3"
+serde_json = "1"
+wasm-bindgen = "=0.2.128"
