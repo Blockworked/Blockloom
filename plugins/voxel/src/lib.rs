@@ -50,6 +50,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The most cells a world may hold: generation and meshing both cost this.
 const MAX_CELLS: i64 = 4_194_304;
+/// The deepest or highest a streamed graph world's lowest cell may sample.
+const MAX_GRAPH_FLOOR: i32 = 1 << 24;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -70,6 +72,10 @@ struct Settings {
     block_set: String,
     /// The `.blockgen` worldgen graph the `graph` preset generates from.
     worldgen_file: String,
+    /// The graph y a streamed graph world's lowest cell samples, a multiple
+    /// of 32. Set, pages come from signed cubic pages, so a world can run
+    /// as deep and as tall as its size allows.
+    graph_floor: Option<i32>,
     /// Edits laid over the generated terrain, oldest first (see `apply_edit`).
     edits: Vec<String>,
     persistent: bool,
@@ -158,6 +164,7 @@ impl Default for Settings {
             world_file: String::new(),
             block_set: String::new(),
             worldgen_file: String::new(),
+            graph_floor: None,
             edits: Vec::new(),
             persistent: false,
             save_slot: "world".into(),
@@ -197,8 +204,14 @@ impl Default for Settings {
 
 impl Settings {
     fn identity(&self) -> Value {
-        json!({"seed":self.seed,"size":self.size,"voxel_size":self.voxel_size,"origin":self.origin,
-            "preset":self.preset,"surface":self.surface,"edits":self.edits,"streamed":self.streamed})
+        let mut identity = json!({"seed":self.seed,"size":self.size,"voxel_size":self.voxel_size,
+            "origin":self.origin,"preset":self.preset,"surface":self.surface,"edits":self.edits,
+            "streamed":self.streamed});
+        // Only deep worlds carry it, so older saves and hosts still match.
+        if let Some(floor) = self.graph_floor {
+            identity["graph_floor"] = floor.into();
+        }
+        identity
     }
 }
 
@@ -605,6 +618,20 @@ impl World {
                 "the infinite preset streams pages near the player; turn streamed on".into(),
             );
         }
+        if let Some(floor) = settings.graph_floor {
+            if settings.preset != "graph" || !settings.streamed {
+                return Err(
+                    "graph_floor is for streamed graph worlds; set preset to graph and streamed on"
+                        .into(),
+                );
+            }
+            if floor % grid::SECTION != 0 || floor.abs() > MAX_GRAPH_FLOOR {
+                return Err(format!(
+                    "graph_floor must be a multiple of {} within {MAX_GRAPH_FLOOR} of 0, not {floor}",
+                    grid::SECTION
+                ));
+            }
+        }
         let mut grid = Grid::new(size);
         if settings.preset == "infinite" {
             grid.stream(&settings.preset, settings.seed);
@@ -817,6 +844,7 @@ impl World {
             "graph" => {
                 if let Some(graph) = &self.graph {
                     self.grid.set_graph(graph.clone());
+                    self.grid.set_graph_floor(self.settings.graph_floor);
                 }
             }
             _ => {}
@@ -827,6 +855,13 @@ impl World {
     fn load_graph(&mut self, text: &str, seed: i64) -> Result<(), String> {
         let registry = &self.registry;
         let graph = graphgen::parse(text, seed, &|name| registry.state_id(name))?;
+        if let Some(floor) = self.settings.graph_floor {
+            // Say now what would stop a page, not as a hole in the world later.
+            let page = [0, floor / grid::SECTION, 0];
+            graph
+                .page(worldgen::seed32(seed), page)
+                .map_err(|e| format!("graph_floor needs cubic pages: {e}"))?;
+        }
         self.graph = Some(std::sync::Arc::new(graph));
         Ok(())
     }
@@ -853,6 +888,7 @@ impl World {
                 self.attach_worldgen();
             } else if let Some(graph) = self.graph.clone().filter(|_| preset == "graph") {
                 self.grid.set_graph(graph);
+                self.grid.set_graph_floor(self.settings.graph_floor);
             }
             self.pending.extend(&self.visible);
         } else if let Some(graph) = self.graph.clone().filter(|_| preset == "graph") {
@@ -2953,6 +2989,122 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    fn deep(floor: i32, height: f64) -> World {
+        let settings = Settings {
+            preset: "graph".into(),
+            size: [64.0, height, 64.0],
+            streamed: true,
+            graph_floor: Some(floor),
+            worldgen_file: "assets/hills.blockgen".into(),
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        world.load_graph(GEN, settings.seed).unwrap();
+        world.generate("graph", settings.seed).unwrap();
+        world
+    }
+
+    #[test]
+    fn a_deep_graph_world_is_the_same_world_lifted_on_rock() {
+        let shallow = world(true);
+        let mut deep = deep(-256, 1024.0);
+        let stone = deep.registry.id_of("stone").unwrap();
+        let (wood, leaves) = (5, 6);
+        let prop = |b: grid::Block| b == wood || b == leaves;
+        let mut trees = 0;
+        for x in 0..64 {
+            for z in 0..64 {
+                let mut top = None;
+                for y in 0..32 {
+                    let (a, b) = (shallow.grid.get([x, y, z]), deep.grid.get([x, y + 256, z]));
+                    // Cubic props roll per floor, so only the ground must agree.
+                    if !prop(a) && !prop(b) {
+                        assert_eq!(a, b, "{:?}", [x, y, z]);
+                    }
+                    trees += usize::from(b == wood);
+                    if b != 0 {
+                        top = Some(y + 256);
+                    }
+                }
+                assert_eq!(deep.grid.get([x, 3, z]), stone, "rock under graph zero");
+                assert_eq!(deep.grid.height_at(x, z), top, "{x} {z}");
+            }
+        }
+        assert!(trees > 20, "trees grew: {trees}");
+        // The bottom page loads alone, without the 1024-cell column above it.
+        deep.grid.load_page([1, 0, 1]);
+        assert_eq!(deep.grid.get([40, 0, 40]), stone);
+        assert_eq!(deep.grid.resident_pages(), 1);
+    }
+
+    #[test]
+    fn a_dug_cell_in_a_streamed_graph_world_survives_a_save() {
+        let mut world = world(true);
+        let top = world.grid.height_at(9, 9).unwrap();
+        world.grid.set([9, top, 9], 0);
+        world.grid = Grid::restore(world.grid.snapshot(), world.palette.len()).unwrap();
+        world.attach_generator();
+        assert_eq!(world.grid.get([9, top, 9]), 0);
+    }
+
+    #[test]
+    fn deep_edits_survive_a_save() {
+        let mut world = deep(-1024, 2048.0);
+        world.grid.set([5, 40, 6], 0);
+        world.grid.set([5, 1500, 6], 1);
+        let restored = Grid::restore(world.grid.snapshot(), world.palette.len()).unwrap();
+        world.grid = restored;
+        world.attach_generator();
+        assert_eq!(world.grid.get([5, 40, 6]), 0);
+        assert_eq!(world.grid.get([5, 1500, 6]), 1);
+        assert_eq!(world.grid.height_at(5, 6), Some(1500));
+        let stone = world.registry.id_of("stone").unwrap();
+        assert_eq!(world.grid.get([5, 41, 6]), stone);
+    }
+
+    #[test]
+    fn graph_floor_says_what_is_wrong() {
+        let base = Settings {
+            preset: "graph".into(),
+            streamed: true,
+            graph_floor: Some(-64),
+            ..Settings::default()
+        };
+        assert!(World::new(&base).is_ok());
+        let bad = |settings: Settings| World::new(&settings).err().unwrap_or_default();
+        assert!(
+            bad(Settings {
+                graph_floor: Some(-40),
+                ..base.clone()
+            })
+            .contains("multiple of 32")
+        );
+        assert!(
+            bad(Settings {
+                graph_floor: Some(-(1 << 25)),
+                ..base.clone()
+            })
+            .contains("within")
+        );
+        assert!(
+            bad(Settings {
+                streamed: false,
+                ..base.clone()
+            })
+            .contains("streamed")
+        );
+        assert!(
+            bad(Settings {
+                preset: "island".into(),
+                ..base.clone()
+            })
+            .contains("graph")
+        );
+        // Worlds without a floor keep the identity their saves and hosts know.
+        assert!(Settings::default().identity().get("graph_floor").is_none());
+        assert_eq!(base.identity()["graph_floor"], -64);
     }
 
     #[test]

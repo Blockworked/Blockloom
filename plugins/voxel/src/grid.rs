@@ -24,6 +24,12 @@ const LEGACY_KEEP: u16 = 256;
 
 pub type Cells = crate::section::Packed;
 
+/// Cubic graph pages kept for cells read before their page loads; an air
+/// page is kept as an empty buffer, so a tall sky costs almost nothing.
+const GRAPH_PAGES: usize = 1024;
+/// How far under a deep graph world's top `height_at` looks for ground.
+pub const DEEP_SEARCH: i32 = 2048;
+
 pub struct Grid {
     /// Exact logical bounds in cells; section padding is air.
     size: [i32; 3],
@@ -35,6 +41,11 @@ pub struct Grid {
     worldgen: Option<crate::worldgen::Worldgen>,
     /// The `.blockgen` a `graph` preset samples.
     graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    /// The graph y a deep graph world's cell y 0 samples. Set, the grid
+    /// fills from signed cubic pages instead of whole columns.
+    graph_floor: Option<i32>,
+    /// Recent cubic pages, for cells read before their page is resident.
+    graph_pages: Mutex<BTreeMap<SectionAddress, std::sync::Arc<Vec<Block>>>>,
     /// Registry block names to ids for infinite sampling.
     block_ids: BTreeMap<String, Block>,
     columns: Mutex<BTreeMap<ColumnAddress, crate::worldgen::Column>>,
@@ -82,6 +93,8 @@ impl Grid {
             generator_size: None,
             worldgen: None,
             graph: None,
+            graph_floor: None,
+            graph_pages: Mutex::new(BTreeMap::new()),
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
@@ -420,8 +433,37 @@ impl Grid {
         }
     }
 
+    /// The cubic graph page under a grid section of a deep graph world.
+    fn graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
+        let floor = self.graph_floor?;
+        let graph = self.graph.as_ref()?;
+        let (_, seed) = self.generator.as_ref()?;
+        if let Some(page) = self.graph_pages.lock().unwrap().get(&chunk) {
+            return Some(page.clone());
+        }
+        let at = [chunk[0], chunk[1] + floor / SECTION, chunk[2]];
+        // A graph that cannot make pages was refused when the floor was set.
+        let blocks = graph
+            .page(crate::worldgen::seed32(*seed), at)
+            .map_or_else(|_| Vec::new(), |p| p.blocks);
+        let air = blocks.iter().all(|b| *b == 0);
+        let page = std::sync::Arc::new(if air { Vec::new() } else { blocks });
+        let mut pages = self.graph_pages.lock().unwrap();
+        if pages.len() >= GRAPH_PAGES {
+            pages.pop_first();
+        }
+        pages.insert(chunk, page.clone());
+        Some(page)
+    }
+
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
+            if preset == "graph" && self.graph_floor.is_some() {
+                return self
+                    .graph_page(cell.map(|c| c.div_euclid(SECTION)))
+                    .and_then(|page| page.get(local(cell)).copied())
+                    .unwrap_or(0);
+            }
             if preset == "graph" {
                 let height = self.generator_size.unwrap_or(self.size)[1];
                 return self.graph.as_ref().map_or(0, |g| {
@@ -477,6 +519,14 @@ impl Grid {
 
     pub fn set_graph(&mut self, graph: std::sync::Arc<crate::graphgen::Graph>) {
         self.graph = Some(graph);
+        self.graph_pages.get_mut().unwrap().clear();
+    }
+
+    /// Makes a streamed graph world deep: cell y 0 samples graph y `floor`,
+    /// a multiple of 32, and pages come from the graph's cubic pages.
+    pub fn set_graph_floor(&mut self, floor: Option<i32>) {
+        self.graph_floor = floor;
+        self.graph_pages.get_mut().unwrap().clear();
     }
 
     /// Registry names for infinite sampling; built-ins fill the gaps.
@@ -501,7 +551,19 @@ impl Grid {
             return;
         }
         let mut cells = vec![0 as Block; SECTION_CELLS];
-        if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
+        let cubic = self
+            .generator
+            .as_ref()
+            .is_some_and(|(preset, _)| preset == "graph")
+            .then(|| self.graph_page(chunk))
+            .flatten();
+        if let Some(page) = cubic {
+            if !page.is_empty() {
+                cells.copy_from_slice(&page);
+            }
+            self.graph_pages.get_mut().unwrap().remove(&chunk);
+            self.lay_edits(chunk, &mut cells);
+        } else if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
             && preset == "infinite"
         {
             // One bulk fill beats 32k canonical samples; sparse edits land
@@ -521,13 +583,7 @@ impl Grid {
                 (&mut cells[..]).try_into().unwrap(),
                 &mut self.columns.lock().unwrap(),
             );
-            let lo = chunk.map(|c| c * SECTION);
-            let hi = lo.map(|c| c + SECTION);
-            for (cell, material) in &self.edits {
-                if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
-                    cells[local(*cell)] = *material;
-                }
-            }
+            self.lay_edits(chunk, &mut cells);
         } else {
             for z in 0..SECTION {
                 for y in 0..SECTION {
@@ -546,6 +602,17 @@ impl Grid {
         if cells.iter().any(|m| *m != 0) {
             self.sections
                 .insert(chunk, Box::new(Cells::from_cells(&cells)));
+        }
+    }
+
+    /// Sparse edits over a freshly generated page, exactly as `get` answers them.
+    fn lay_edits(&self, chunk: SectionAddress, cells: &mut [Block]) {
+        let lo = chunk.map(|c| c * SECTION);
+        let hi = lo.map(|c| c + SECTION);
+        for (cell, material) in self.edits.range(lo..[hi[0], hi[1], hi[2]]) {
+            if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
+                cells[local(*cell)] = *material;
+            }
         }
     }
 
@@ -675,7 +742,14 @@ impl Grid {
                         if written > 4194304 {
                             return Err("voxel checkpoint edit budget exceeded".into());
                         }
-                        grid.set(cell, material);
+                        if grid.generator.is_some() {
+                            // The generator is attached after restore, so
+                            // `set` can't tell a dug cell from the air it
+                            // would compare against: keep the edit as saved.
+                            grid.edits.insert(cell, material);
+                        } else {
+                            grid.set(cell, material);
+                        }
                     }
                 }
                 offset += count;
@@ -866,6 +940,8 @@ impl Grid {
         self.generator_size = None;
         self.worldgen = None;
         self.graph = None;
+        self.graph_floor = None;
+        self.graph_pages.get_mut().unwrap().clear();
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
         self.shapes.clear();
@@ -988,6 +1064,9 @@ impl Grid {
         if x < 0 || z < 0 || x >= self.size[0] || z >= self.size[2] {
             return None;
         }
+        if self.graph_floor.is_some() && self.graph.is_some() {
+            return self.deep_height_at(x, z);
+        }
         let top = if let Some((preset, seed)) = &self.generator {
             let base = if preset == "graph" {
                 // Props may stand above the terrain; a tree is never taller than this.
@@ -1019,6 +1098,28 @@ impl Grid {
             self.size[1] - 1
         };
         (0..=top).rev().find(|&y| self.get([x, y, z]) != 0)
+    }
+}
+
+impl Grid {
+    /// `height_at` for a deep graph world: a page at a time down from the
+    /// top, looking no further than `DEEP_SEARCH` cells under it.
+    fn deep_height_at(&self, x: i32, z: i32) -> Option<i32> {
+        let lowest = (self.size[1] - DEEP_SEARCH).max(0);
+        let mut y = self.size[1] - 1;
+        while y >= lowest {
+            let page_low = (y.div_euclid(SECTION) * SECTION).max(lowest);
+            if let Some(found) = (page_low..=y).rev().find(|&y| self.get([x, y, z]) != 0) {
+                return Some(found);
+            }
+            y = page_low - 1;
+        }
+        // Below the search, only an edit is cheap enough to find.
+        self.edits
+            .iter()
+            .filter(|(c, m)| c[0] == x && c[2] == z && c[1] < lowest && **m != 0)
+            .map(|(c, _)| c[1])
+            .max()
     }
 }
 

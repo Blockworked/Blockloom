@@ -187,8 +187,32 @@ a column's highest one, so an island, the valley under it and a cave each
 grow their own; use `on` and `where` to pick floors. A page finds every
 anchor whose prop can reach it, so a tree across a page corner comes out
 whole whichever page loads first. In a cubic world a prop reaches at most
-64 cells above or below its anchor. The grid and the canvas don't use
-pages yet.
+64 cells above or below its anchor. The canvas doesn't use pages yet.
+
+## Deep worlds
+
+A streamed graph world with `graph_floor` set fills its grid from cubic
+pages instead of whole columns. Cell y 0 samples graph y `graph_floor`, a
+multiple of 32 within 16777216 of 0, and the world runs as high as its
+`size` allows (up to 1048576 cells when streamed), so
+
+```json
+{"preset": "graph", "worldgen_file": "assets/karst.blockgen", "streamed": true,
+ "size": [65536, 8192, 65536], "graph_floor": -4096, "origin": [0, -4096, 0]}
+```
+
+puts graph y 0 at cell 4096: 4096 cells of caves under the surface and
+4096 of sky above it. A page loads alone, so a cave far down costs what
+the surface does. An `origin` y of `graph_floor` times `voxel_size`, as
+here, keeps graph y 0 at world y 0. The ground height a script reads with `height`
+looks at most 2048 cells under the world's top, so keep the top that
+close to the ground.
+
+Worlds without `graph_floor` fill from columns as before, and their saves
+and LAN identity are unchanged. A deep world's identity includes its
+floor, so a save made with one floor won't load into another. Setting a
+floor checks the graph can make pages, so a prop taller than 64 cells or
+a depth stack reading past 1024 cells is refused when the world loads.
 
 ## Preview and identity
 

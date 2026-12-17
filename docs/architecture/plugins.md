@@ -396,7 +396,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   graph, and `Grid::set_graph` samples it for streamed pages.
   `graphgen/cubic.rs` is the opt-in cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
-  every floor, not yet streamed. `graphgen/caves.rs` carves version 2
+  every floor, streamed by the grid when a graph world sets `graph_floor`
+  (cell y 0 samples that graph y, so worlds run deep and tall). `graphgen/caves.rs` carves version 2
   cave routes: authored point lists cut at 64-cell region faces and bent
   once per region, so every page carves its part alone.
   `graphgen/preview.rs` holds the generator id, request tokens and box and
