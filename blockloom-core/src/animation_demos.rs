@@ -20,25 +20,32 @@ pub struct Demo {
     pub seconds: f32,
 }
 
-/// One move of the script: an action with its direction along +x, then a
-/// wait.
-#[derive(Clone, Copy)]
+/// One move of the script: an action with its direction along +x, a verb,
+/// or a wait.
+#[derive(Clone)]
 enum Move {
     /// Steer along x at this fraction of walking speed.
     Go(f32),
     Sprint(bool),
     Jump,
     Wait(f32),
+    /// A verb with its arguments.
+    Call(&'static str, Vec<Value>),
 }
 
 /// Every demo, in the order to watch them.
 pub fn all() -> Result<Vec<Demo>, String> {
-    Ok(vec![walk()?, stairs()?, block()?])
+    Ok(vec![walk()?, stairs()?, block()?, bow()?, mantle()?])
 }
+
+/// Where the bow demo's model is.
+const BOW: &str = "models/bow.glb";
 
 /// The files each demo's project folder needs.
 pub fn files() -> Vec<(&'static str, Vec<u8>)> {
-    crate::physics::sample::files("third-person")
+    let mut files = crate::physics::sample::files("third-person");
+    files.push((BOW, crate::bow::glb()));
+    files
 }
 
 /// Standing, then a slow walk, a full walk, a sprint, a stop, and back the
@@ -103,6 +110,142 @@ fn block() -> Result<Demo, String> {
     Ok(Demo {
         name: "block",
         project: stage("Block demo", &script, &[([3.0, 1.0], 2.0)])?,
+        seconds: length(&script),
+    })
+}
+
+/// Runs at a wall above head height, jumps, catches its edge and climbs
+/// onto it, then walks across and drops off the far side.
+fn mantle() -> Result<Demo, String> {
+    use Move::*;
+    let script = [
+        Wait(1.0),
+        Go(0.5),
+        Wait(0.95),
+        Jump,
+        Wait(2.2),
+        Go(0.4),
+        Wait(1.5),
+        Go(0.0),
+        Wait(1.5),
+    ];
+    Ok(Demo {
+        name: "mantle",
+        project: stage("Mantle demo", &script, &[([3.0, 1.6], 2.0)])?,
+        seconds: length(&script),
+    })
+}
+
+/// Stands facing the camera with the target off to the left hand, raises
+/// the bow, and looses two arrows into a target eight metres off.
+fn bow() -> Result<Demo, String> {
+    use Move::*;
+    let target = [6.0, 1.45, 0.0];
+    let point = || {
+        Call(
+            "aim_bow_at_point",
+            target.iter().map(|&v| Value::number(v as f64)).collect(),
+        )
+    };
+    let hold = |arrow: &str| Call("hold_bow", vec![Value::text("Bow"), Value::text(arrow)]);
+    let draw = |seconds: f64| Call("draw_bow", vec![Value::number(seconds)]);
+    let script = [
+        hold("Arrow 1"),
+        Wait(1.0),
+        point(),
+        Wait(0.6),
+        draw(1.2),
+        Wait(1.8),
+        Call("release_bow", Vec::new()),
+        Wait(1.2),
+        hold("Arrow 2"),
+        draw(1.0),
+        Wait(1.6),
+        Call("release_bow", Vec::new()),
+        Wait(1.2),
+        Call("lower_bow", Vec::new()),
+        Wait(1.5),
+    ];
+    let mut project = stage("Bow demo", &script, &[])?;
+    // A still camera in front of the range, so the archer and the target
+    // both show: the player's own camera would keep the archer centred.
+    project.world.camera.position = [3.0, 1.4, 3.8];
+    project.world.camera.look_at = [3.0, 1.0, 0.0];
+    if let Some(player) = project.actors.iter_mut().find(|a| a.name == "Player") {
+        player.components.remove("Camera");
+    }
+    let floor = crate::physics::migrate::LEGACY_PLANE_THICKNESS / 2.0;
+    let library = project.physics.materials.clone();
+    let mut board = Actor::new(
+        "Target",
+        Visual::Cuboid {
+            color: "#D8C9A3".into(),
+            size: [0.25, 1.1, 1.1],
+        },
+    );
+    board.components.placement_mut().position = [target[0] + 0.125, target[1], 0.0];
+    let id = project.add_actor(board);
+    project.add_collider(&id, ColliderSpec::from_look(), &library)?;
+    for (name, color, size, at) in [
+        (
+            "Ring",
+            "#C8553D",
+            [0.02, 0.6, 0.6],
+            [target[0] - 0.01, target[1], 0.0],
+        ),
+        (
+            "Bullseye",
+            "#F2C14E",
+            [0.02, 0.22, 0.22],
+            [target[0] - 0.02, target[1], 0.0],
+        ),
+        (
+            "Target stand",
+            "#5B4636",
+            [0.12, target[1] - 0.55 - floor, 0.12],
+            [
+                target[0] + 0.125,
+                floor + (target[1] - 0.55 - floor) / 2.0,
+                0.0,
+            ],
+        ),
+    ] {
+        let mut part = Actor::new(
+            name,
+            Visual::Cuboid {
+                color: color.into(),
+                size,
+            },
+        );
+        part.components.placement_mut().position = at;
+        project.add_actor(part);
+    }
+    // Out of sight under the ground until held.
+    let mut bow = Actor::new(
+        "Bow",
+        Visual::Model {
+            path: BOW.to_string(),
+            tint: "#FFFFFF".to_string(),
+            scale: [1.0; 3],
+            animation: String::new(),
+        },
+    );
+    bow.components.placement_mut().position = [0.0, -3.0, 0.0];
+    project.add_actor(bow);
+    for i in 1..=2 {
+        let mut arrow = Actor::new(
+            format!("Arrow {i}"),
+            Visual::Cuboid {
+                color: "#D9C6A0".into(),
+                size: [0.02, 0.02, 0.75],
+            },
+        );
+        arrow.components.placement_mut().position = [-1.0 - i as f32, -3.0, 0.0];
+        project.add_actor(arrow);
+    }
+    Ok(Demo {
+        name: "bow",
+        project,
         seconds: length(&script),
     })
 }
@@ -195,13 +338,17 @@ fn stage(name: &str, script: &[Move], blocks: &[([f32; 2], f32)]) -> Result<Proj
     };
     let mut steps = vec![K::WhenStarted];
     for m in script {
-        steps.push(match *m {
+        steps.push(match m.clone() {
             Move::Go(x) => act(MotorAction::Intent, x),
             Move::Sprint(true) => act(MotorAction::SprintOn, 0.0),
             Move::Sprint(false) => act(MotorAction::SprintOff, 0.0),
             Move::Jump => act(MotorAction::Jump, 0.0),
             Move::Wait(seconds) => K::Wait {
                 duration: Value::number(seconds as f64),
+            },
+            Move::Call(verb, args) => K::Verb {
+                verb: verb.to_string(),
+                args,
             },
         });
     }

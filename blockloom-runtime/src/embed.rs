@@ -5339,6 +5339,10 @@ mod tests {
         std::env::var(name).ok()?.parse().ok()
     }
 
+    /// Drawn frames dropped before recording starts, while models settle
+    /// out of their bind pose.
+    const SETTLE_FRAMES: usize = 3;
+
     /// Plays a project from the green flag, stepping `1 / fps` of game time
     /// a frame, and writes `count` frames as numbered PNGs into `out`.
     fn record_frames(
@@ -5379,6 +5383,7 @@ mod tests {
         // layout says offset 0: `BLOCKLOOM_DEMO_LEAD_BYTES=4096` there.
         let lead = env_number("BLOCKLOOM_DEMO_LEAD_BYTES").unwrap_or(0) as usize;
         let (mut last_frame, mut saved) = (None, 0);
+        let mut settling = SETTLE_FRAMES;
         let started = std::time::Instant::now();
         while saved < count && started.elapsed() < Duration::from_secs(4 * 3600) {
             if let (Some(set), Some((generation, index))) = (exchange.slots(), exchange.latest())
@@ -5395,8 +5400,14 @@ mod tests {
                         .flatten()
                         .collect();
                 exchange.presented();
-                // The first frames come before the scene has loaded.
+                // The first frames come before the scene has loaded, and the
+                // first few drawn show a model's bind pose before its
+                // animation takes hold.
                 if saved == 0 && pixels.iter().all(|&byte| byte == 0) {
+                    continue;
+                }
+                if settling > 0 {
+                    settling -= 1;
                     continue;
                 }
                 image::save_buffer(

@@ -52,6 +52,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     crate::catchup::register(app);
     app.insert_resource(Dimension(mode))
         .init_resource::<PendingEffects>()
+        .init_resource::<crate::aim3d::Flights>()
         .init_resource::<crate::volumes::VolumeRun>()
         .init_resource::<world::InputRun>()
         .add_message::<crate::module::WorldRebuilt>()
@@ -198,6 +199,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 crate::anim_layers::apply_layer_verbs,
                 crate::anim_layers::step_layers,
                 crate::ik3d::apply_look_verbs,
+                crate::aim3d::apply_bow_verbs,
                 crate::ragdoll::apply_ragdoll_verbs.run_if(crate::is_3d),
                 crate::ragdoll::follow_ragdolls.run_if(crate::is_3d),
             )
@@ -485,7 +487,9 @@ mod tests {
             let (rise, past) = match demo.name {
                 "block" => (1.0, 5.0),
                 "stairs" => (0.6, 9.0),
-                _ => (0.0, 0.0),
+                // Higher than a jump reaches: only the climb gets it there.
+                "mantle" => (1.6, 5.0),
+                _ => (0.0, f32::MIN),
             };
             let climbed = highest - start.y;
             assert!(

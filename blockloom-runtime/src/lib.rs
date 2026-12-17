@@ -23,6 +23,7 @@
 #![allow(clippy::type_complexity)]
 
 mod ai;
+mod aim3d;
 #[cfg(target_os = "android")]
 pub mod android;
 mod anim2d;
@@ -36,6 +37,7 @@ mod camera2d;
 mod capture;
 mod catchup;
 mod cinematic;
+mod climb3d;
 mod cloud_layers;
 mod clouds;
 mod constraints;
@@ -486,7 +488,12 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // Model IK goes over the animated pose, before it propagates.
     app.add_systems(
         PostUpdate,
-        (ragdoll::pose_ragdolls, ik3d::solve_ik)
+        (
+            ragdoll::pose_ragdolls,
+            ik3d::solve_ik,
+            aim3d::pose_archers,
+            climb3d::pose_climbs,
+        )
             .chain()
             .run_if(is_3d)
             .after(bevy::app::AnimationSystems)

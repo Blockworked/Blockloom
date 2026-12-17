@@ -106,11 +106,16 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         scale: [size; 3],
         animation: String::new(),
     });
-    let motor = actor
+    let mut motor = actor
         .components
         .character_motor()
         .cloned()
         .unwrap_or_default();
+    // It climbs onto a ledge it can reach up to from a jump.
+    motor.mantle_height = 1.8 * size;
+    actor.components.insert(ActorComponent::CharacterMotor {
+        motor: motor.clone(),
+    });
     let mut animation: AnimationSpec = AnimationSpec::default();
     let clips = human::clips();
     animation.add_model_clips(&clips);
@@ -141,6 +146,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         look_limit: 70.0,
         // A foot stays where it touched down, so it doesn't skate.
         plant: crate::foot_plant::PlantMode::Locked,
+        hands: human::HANDS.iter().map(|b| b.to_string()).collect(),
+        spine: human::SPINE.iter().map(|b| b.to_string()).collect(),
     });
     animation.ragdoll = Some(RagdollSpec {
         bones: human::RAGDOLL.iter().map(|b| b.to_string()).collect(),

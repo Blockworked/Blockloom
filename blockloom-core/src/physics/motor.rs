@@ -6,7 +6,10 @@
 //! (`plan` and `settle` are pure); the runtime only supplies the world through
 //! the controller service and reads the answers back.
 
-use super::controller::{self, CollisionFlags, ControllerProperty, MoveMode, MoveResult, Surface};
+use super::controller::{
+    self, CharacterControllerSpec, CollisionFlags, ControllerProperty, MoveMode, MoveResult,
+    Surface,
+};
 use super::ids::ComponentId;
 use crate::scene::Mode;
 use blockloom_schema_derive::Schema;
@@ -201,6 +204,10 @@ pub struct CharacterMotorSpec {
     /// How fast knockback and impulses fade, units a second squared.
     #[schema(label = "Knockback drag", min = 0)]
     pub external_drag: f32,
+    /// The highest ledge above its feet it climbs onto from the air while
+    /// pressing toward it (0 = never).
+    #[schema(min = 0, only_3d)]
+    pub mantle_height: f32,
 }
 
 impl Default for CharacterMotorSpec {
@@ -248,6 +255,7 @@ impl CharacterMotorSpec {
             jump_buffer: 0.1,
             crouch_height: if mode == Mode::ThreeD { 1.0 } else { 32.0 },
             external_drag: 20.0 * scale,
+            mantle_height: 0.0,
         }
     }
 
@@ -356,15 +364,18 @@ pub enum MotorEvent {
     LeftGround,
     HeadHit,
     StanceChanged,
+    /// It caught a ledge and began climbing onto it.
+    Mantle,
 }
 
 impl MotorEvent {
-    pub const ALL: [MotorEvent; 5] = [
+    pub const ALL: [MotorEvent; 6] = [
         Self::Jump,
         Self::Land,
         Self::LeftGround,
         Self::HeadHit,
         Self::StanceChanged,
+        Self::Mantle,
     ];
 
     pub fn name(self) -> &'static str {
@@ -374,6 +385,7 @@ impl MotorEvent {
             Self::LeftGround => "leave ground",
             Self::HeadHit => "head hit",
             Self::StanceChanged => "stance change",
+            Self::Mantle => "mantle",
         }
     }
 
@@ -435,6 +447,59 @@ pub struct MotorState {
     pub warning: Option<String>,
     /// What happened on the last driven tick, for reporters.
     pub last_events: Vec<MotorEvent>,
+    /// A climb onto a ledge under way.
+    pub mantle: Option<Mantle>,
+}
+
+/// A climb onto a ledge: up the face, then across onto the top, on a set
+/// path that owns the move until it is done.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mantle {
+    /// How far it climbs along up.
+    pub rise: f32,
+    /// How far it goes across onto the top.
+    pub across: [f32; 3],
+    pub duration: f32,
+    pub elapsed: f32,
+    /// The middle of the ledge's edge, from where the controller stood
+    /// when the climb began.
+    pub edge: [f32; 3],
+    /// How far it has come since.
+    pub moved: [f32; 3],
+}
+
+/// Where a climb's hands go, for the pose.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MantleView {
+    /// The edge's middle from where the controller stands now.
+    pub edge: [f32; 3],
+    /// Which way it climbs, flat and unit length.
+    pub into: [f32; 3],
+    /// How far through, 0 to 1.
+    pub progress: f32,
+}
+
+/// Smoothstep: no jerk at either end.
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Mantle {
+    /// Where the climb has taken the controller `elapsed` seconds in: up the
+    /// face first, across once it is mostly up.
+    fn offset(&self, up: [f32; 3], elapsed: f32) -> [f32; 3] {
+        let s = (elapsed / self.duration.max(1e-3)).clamp(0.0, 1.0);
+        let rise = ease(s / 0.6);
+        let across = ease((s - 0.45) / 0.55);
+        add(scale(up, self.rise * rise), scale(self.across, across))
+    }
+}
+
+/// How long a climb takes: a moment to pull up and a little more for each
+/// metre, in seconds.
+fn mantle_duration(rise: f32) -> f32 {
+    0.35 + 0.45 * rise
 }
 
 /// What `plan` decided.
@@ -473,6 +538,27 @@ fn approach(from: [f32; 3], to: [f32; 3], step: f32) -> [f32; 3] {
     }
 }
 
+/// Where `intent` asks to go, turned into the world and flattened.
+fn world_wish(spec: &CharacterMotorSpec, intent: &MovementIntent, env: &MotorEnv) -> [f32; 3] {
+    let up = env.up;
+    let top_down = spec.top_down && env.mode == Mode::TwoD;
+    let mut wish = intent.direction;
+    if env.mode == Mode::ThreeD && spec.space != MoveSpace::World && env.yaw != 0.0 {
+        let (s, c) = env.yaw.sin_cos();
+        wish = [
+            wish[0] * c + wish[2] * s,
+            wish[1],
+            -wish[0] * s + wish[2] * c,
+        ];
+    }
+    if !top_down {
+        wish = sub(wish, scale(up, dot(wish, up)));
+    } else {
+        wish[2] = 0.0;
+    }
+    wish
+}
+
 impl MotorState {
     /// Vertical (along up) and horizontal parts of a vector.
     fn split(&self, v: [f32; 3], up: [f32; 3], top_down: bool) -> (f32, [f32; 3]) {
@@ -497,6 +583,25 @@ impl MotorState {
         let mut plan = MotorPlan::default();
         self.landed = false;
         self.warning = None;
+
+        // A climb owns the move until it is done.
+        if let Some(mut mantle) = self.mantle {
+            let before = mantle.offset(up, mantle.elapsed);
+            mantle.elapsed = (mantle.elapsed + dt).min(mantle.duration);
+            let step = sub(mantle.offset(up, mantle.elapsed), before);
+            mantle.moved = add(mantle.moved, step);
+            self.velocity = [0.0; 3];
+            self.vertical = 0.0;
+            self.jumping = false;
+            self.buffer = 0.0;
+            self.speed = 0.0;
+            if env.mode == Mode::ThreeD && length(mantle.across) > 1e-6 {
+                self.face = Some((-mantle.across[0]).atan2(-mantle.across[2]));
+            }
+            self.mantle = (mantle.elapsed < mantle.duration).then_some(mantle);
+            plan.displacement = add(step, env.carry);
+            return plan;
+        }
 
         // Clocks run in simulation time: coyote while it recently stood,
         // the buffer after a press.
@@ -529,20 +634,7 @@ impl MotorState {
         }
 
         // Where it wants to go, turned into the world.
-        let mut wish = intent.direction;
-        if env.mode == Mode::ThreeD && spec.space != MoveSpace::World && env.yaw != 0.0 {
-            let (s, c) = env.yaw.sin_cos();
-            wish = [
-                wish[0] * c + wish[2] * s,
-                wish[1],
-                -wish[0] * s + wish[2] * c,
-            ];
-        }
-        if !top_down {
-            wish = sub(wish, scale(up, dot(wish, up)));
-        } else {
-            wish[2] = 0.0;
-        }
+        let wish = world_wish(spec, intent, env);
         let magnitude = length(wish);
         let clamped = if magnitude > 1.0 && spec.normalize_input {
             1.0
@@ -1080,6 +1172,88 @@ pub struct Driven {
     pub events: Vec<MotorEvent>,
 }
 
+/// A ledge to climb onto: in the air, pressed against a wall and toward it,
+/// with a top within `mantle_height` of the feet and room to stand there.
+/// Found by sweeping the capsule: up until it would clear the wall going
+/// across, then down onto the top.
+fn find_ledge(
+    actor: &str,
+    spec: &CharacterMotorSpec,
+    state: &MotorState,
+    intent: &MovementIntent,
+    env: &MotorEnv,
+    controller: &CharacterControllerSpec,
+) -> Option<Mantle> {
+    if spec.mantle_height <= 0.0 || state.grounded || env.mode != Mode::ThreeD || !spec.enabled {
+        return None;
+    }
+    let up = env.up;
+    let wall = state.wall?;
+    let flat = sub(wall, scale(up, dot(wall, up)));
+    let into = scale(flat, -1.0 / length(flat).max(1e-6));
+    if length(flat) < 0.5 {
+        return None;
+    }
+    let wish = world_wish(spec, intent, env);
+    if length(wish) < 1e-3 || dot(wish, into) / length(wish) < 0.5 {
+        return None;
+    }
+    let reach = controller.radius + 0.3;
+    let room = controller::probe_move(actor, scale(up, spec.mantle_height + 0.1))
+        .map_or(0.0, |got| dot(got, up));
+    // The least rise that clears the top going across.
+    let step = 0.05;
+    let mut rise = step;
+    let clear = loop {
+        if rise > room.min(spec.mantle_height + 0.1) {
+            return None;
+        }
+        let across = controller::probe_from(actor, scale(up, rise), scale(into, reach))?;
+        if dot(across, into) >= reach * 0.95 {
+            break rise;
+        }
+        rise += step;
+    };
+    // Down onto the top from there: how far above the feet it is.
+    let down = controller::probe_from(
+        actor,
+        add(scale(up, clear), scale(into, reach)),
+        scale(up, -(clear + 0.2)),
+    )?;
+    let top = clear + dot(down, up);
+    // Below a step the controller climbs it on its own.
+    if top < 0.3 || top > spec.mantle_height {
+        return None;
+    }
+    let rise = top + 0.02;
+    Some(Mantle {
+        rise,
+        across: scale(into, reach),
+        duration: mantle_duration(rise),
+        elapsed: 0.0,
+        edge: add(
+            scale(up, top - controller.height * 0.5),
+            scale(into, controller.radius),
+        ),
+        moved: [0.0; 3],
+    })
+}
+
+/// Where `actor`'s climb is, if it is climbing.
+pub fn mantle_of(actor: &str) -> Option<MantleView> {
+    REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        let t = registry.motors.get(actor)?;
+        let mantle = t.state.mantle?;
+        let flat = length(mantle.across).max(1e-6);
+        Some(MantleView {
+            edge: sub(mantle.edge, mantle.moved),
+            into: scale(mantle.across, 1.0 / flat),
+            progress: mantle.elapsed / mantle.duration.max(1e-6),
+        })
+    })
+}
+
 /// Runs one fixed tick of `actor`'s motor through its controller. Needs the
 /// controller service in scope. `yaw` and `carry` come from the world.
 pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
@@ -1120,7 +1294,16 @@ pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
         };
         let intent = t.intent;
         t.intent.jump_pressed = false;
+        let mut started = Vec::new();
+        if t.state.mantle.is_none()
+            && let Some(mantle) =
+                find_ledge(actor, &t.spec, &t.state, &intent, &env, &controller_spec)
+        {
+            t.state.mantle = Some(mantle);
+            started.push(MotorEvent::Mantle);
+        }
         let mut plan = t.state.plan(&t.spec, &intent, &env);
+        plan.events.splice(0..0, started);
         if let Some(height) = plan.height {
             let target = if height <= 0.0 {
                 standing

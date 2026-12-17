@@ -693,6 +693,31 @@ pub fn probe_move(actor: &str, vector: [f32; 3]) -> Option<[f32; 3]> {
     service.step(&request).ok().map(|outcome| outcome.effective)
 }
 
+/// [`probe_move`] from `offset` away from where the capsule stands, as if it
+/// had moved there first: for looking over a ledge before climbing it.
+pub fn probe_from(actor: &str, offset: [f32; 3], vector: [f32; 3]) -> Option<[f32; 3]> {
+    let (service, _) = SERVICE.with(|slot| slot.get())?;
+    // SAFETY: see `with_service`; the scope that set it is still running.
+    let service: &dyn ControllerService = unsafe { &*service };
+    let (spec, pending) = REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        let tracked = registry.controllers.get(actor)?;
+        Some((tracked.spec.clone(), tracked.pending))
+    })?;
+    let request = StepRequest {
+        actor,
+        spec: &spec,
+        displacement: vector,
+        pending: [
+            pending[0] + offset[0],
+            pending[1] + offset[1],
+            pending[2] + offset[2],
+        ],
+        dt: service.timestep(),
+    };
+    service.step(&request).ok().map(|outcome| outcome.effective)
+}
+
 /// The actors whose controllers made a move since the last call.
 pub fn take_moved() -> Vec<String> {
     REGISTRY.with(|registry| std::mem::take(&mut registry.borrow_mut().moved))
