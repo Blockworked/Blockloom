@@ -694,4 +694,123 @@ blockloom::export_system!(tick = tick, event = event);
             "the trapped tick's writes are gone"
         );
     }
+
+    /// The research's first acceptance run: one director built from a
+    /// nested helper and one scorer, in an empty scene, for 600 fixed ticks.
+    /// Waves every 120 ticks from 120 give exactly five; the scorer traps on
+    /// tick 40 and stops alone, keeping only its earlier writes; a scene
+    /// restart starts both at zero; and editing only the helper rebuilds.
+    #[test]
+    fn five_waves_in_600_ticks_survive_a_trapped_scorer_and_a_helper_edit() {
+        use blockloom_core::script::{
+            WEB_TARGET, compile_for, target_installed, toolchain_version,
+        };
+        if toolchain_version().is_err() || target_installed(WEB_TARGET).is_err() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blockloom-wave-director-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let director = "assets/scripts/systems/director.rs";
+        let scorer = "assets/scripts/systems/score.rs";
+        std::fs::create_dir_all(dir.join("assets/scripts/systems")).unwrap();
+        std::fs::create_dir_all(dir.join("assets/scripts/shared")).unwrap();
+        let helper = |every: u32| {
+            std::fs::write(
+                dir.join("assets/scripts/shared/waves.rs"),
+                format!(
+                    "pub fn due(tick: f64) -> bool {{\n    tick > 0.0 && tick % {every}.0 == 0.0\n}}\n"
+                ),
+            )
+            .unwrap();
+        };
+        helper(120);
+        std::fs::write(
+            dir.join(director),
+            r#"use blockloom::*;
+
+#[path = "../shared/waves.rs"]
+mod waves;
+
+fn tick(game: &System, _dt: f32) {
+    let tick = game.data("tick") + 1.0;
+    game.set_data("tick", tick);
+    if waves::due(tick) {
+        game.create_clone("Enemy");
+        game.broadcast("wave");
+    }
+}
+
+blockloom::export_system!(tick = tick);
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(scorer),
+            r#"use blockloom::*;
+
+fn tick(game: &System, _dt: f32) {
+    let tick = game.data("tick") + 1.0;
+    game.set_data("tick", tick);
+    game.set_variable("score", tick);
+    if tick == 40.0 {
+        panic!("the scorer gave up");
+    }
+}
+
+blockloom::export_system!(tick = tick);
+"#,
+        )
+        .unwrap();
+        for path in [director, scorer] {
+            compile_for(&dir, path, Some(WEB_TARGET)).expect("the system compiles");
+        }
+
+        let mut engine = engine();
+        engine.project.actors.clear();
+        engine.project.create_global("score").unwrap();
+        let project = engine.project.clone();
+        engine.variables.load(&project);
+        engine.project_dir = Some(dir.clone());
+        engine.project.systems = vec![
+            list::GameSystem::new("director", director),
+            list::GameSystem::new("score", scorer),
+        ];
+        let run = |engine: &mut Engine, ticks: usize| {
+            let project = engine.project.clone();
+            open_systems(engine, &project);
+            assert_eq!(engine.systems.len(), 2, "both modules opened");
+            let (mut waves, mut errors_seen) = (Vec::new(), Vec::new());
+            for n in 1..=ticks {
+                let asked = tick(engine);
+                if !asked.clones.is_empty() {
+                    assert_eq!(asked.messages, ["wave"], "tick {n}");
+                    waves.push(n);
+                }
+                errors_seen.extend(errors(&asked));
+            }
+            (waves, errors_seen)
+        };
+
+        let (waves, errors_seen) = run(&mut engine, 600);
+        assert_eq!(waves, [120, 240, 360, 480, 600], "exactly five waves");
+        assert_eq!(errors_seen.len(), 1, "one diagnostic: {errors_seen:?}");
+        assert!(errors_seen[0].contains("score"), "{errors_seen:?}");
+        assert_eq!(
+            engine.variables.read("", "score"),
+            Evaluated::Number(39.0),
+            "the trapped tick's write is gone and nothing came after it"
+        );
+
+        // A scene restart opens fresh instances at tick zero.
+        let (waves, _) = run(&mut engine, 120);
+        assert_eq!(waves, [120]);
+
+        // Editing only the nested helper rebuilds the director.
+        helper(60);
+        compile_for(&dir, director, Some(WEB_TARGET)).expect("the edit compiles");
+        let (waves, _) = run(&mut engine, 120);
+        assert_eq!(waves, [60, 120], "the new helper is in the build");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
