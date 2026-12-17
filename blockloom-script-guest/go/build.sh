@@ -14,6 +14,7 @@ trap 'rm -rf "$work"' EXIT
 cp -r "$here/../wit" "$work/wit"
 cp "$src" "$work/main.go"
 cp "$here"/go.mod.template "$work/go.mod"
+cp "$here"/go.sum.template "$work/go.sum"
 (cd "$work" && go tool wit-bindgen-go generate --world script --out internal ./wit >/dev/null)
 (cd "$work" && tinygo build -target=wasm-unknown -o core.wasm .)
 wasm-tools component embed "$work/wit" "$work/core.wasm" --world script -o "$work/embedded.wasm"
