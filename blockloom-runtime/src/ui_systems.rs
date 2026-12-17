@@ -7,12 +7,26 @@ use blockloom_core::ui::*;
 use blockloom_core::value::Evaluated;
 use blockloom_core::vm::{Effect, Event};
 
-/// Runs before either scheduler so both read the same widget sample.
+/// Which widget property each source feeds, rebuilt only when what is bound
+/// to what may have changed.
+#[derive(Default)]
+pub struct BindingIndex {
+    revision: Option<u64>,
+    bound: blockloom_ui::Bindings<(String, UiProp)>,
+}
+
+/// Runs before either scheduler so both read the same widget sample. Only
+/// bindings whose source changed since the last tick are read (study 091):
+/// variables the store lists as written, components Bevy's change detection
+/// saw change, and widgets something else wrote over, whose bound value is
+/// put back as it was when every binding was read every tick.
 pub fn bindings(
     mut manager: ResMut<UiManager>,
     engine: NonSend<Engine>,
     customs: Query<&CustomComponents>,
+    changed: Query<&ActorId, Changed<CustomComponents>>,
     mut effects: ResMut<PendingEffects>,
+    mut index: Local<BindingIndex>,
 ) {
     let pending = std::mem::take(&mut manager.binding_writes);
     for (binding, value) in pending.iter().cloned() {
@@ -30,18 +44,56 @@ pub fn bindings(
             }),
         }
     }
+    let index = &mut *index;
+    if index.revision != Some(manager.bindings_revision) {
+        index.revision = Some(manager.bindings_revision);
+        index.bound.clear();
+        for id in manager.ids() {
+            let Some(n) = manager.get(id) else {
+                continue;
+            };
+            for binding in &n.bindings {
+                index.bound.bind(
+                    binding.source.clone(),
+                    blockloom_ui::Bound {
+                        widget: (id.clone(), binding.property),
+                        converter: binding.converter.clone(),
+                    },
+                );
+            }
+        }
+    }
+    match engine.variables.take_touched() {
+        None => index.bound.mark_all(),
+        Some(names) => {
+            for name in names {
+                index.bound.mark_variable(&name);
+            }
+        }
+    }
+    for actor in &changed {
+        index.bound.mark_actor(&actor.0);
+    }
+    if std::mem::take(&mut manager.rebind_all) {
+        index.bound.mark_all();
+    }
+    for source in std::mem::take(&mut manager.rebind) {
+        index.bound.mark(&source);
+    }
+    // A component write lands with the effects later; until then the value
+    // a person just gave is what the widget shows.
+    for (binding, _) in &pending {
+        index.bound.mark(&binding.source);
+    }
     let mut writes = Vec::new();
-    for id in manager.ids() {
-        let Some(n) = manager.get(id) else {
-            continue;
-        };
-        for binding in &n.bindings {
-            let value = pending
+    index.bound.flush(
+        |source| {
+            pending
                 .iter()
                 .rev()
-                .find(|(b, _)| b.source == binding.source)
+                .find(|(b, _)| &b.source == source)
                 .map(|(_, value)| value.clone())
-                .or_else(|| match &binding.source {
+                .or_else(|| match source {
                     UiSource::Variable { actor, name } => Some(engine.variables.read(actor, name)),
                     UiSource::Component {
                         actor,
@@ -54,24 +106,28 @@ pub fn bindings(
                         .and_then(|c| c.0.get(component))
                         .and_then(|fields| fields.get(field))
                         .cloned(),
-                });
-            if let Some(value) = value {
-                let value = binding.converter.read(value);
-                let same = match binding.property {
-                    UiProp::Text => crate::ui::text_of(n) == value.as_text(),
-                    UiProp::Visible => n.visible == value.as_bool(),
-                    UiProp::Value | UiProp::SelectedIndex => n.value == value,
-                    _ => true,
-                };
-                if !same {
-                    writes.push((id.clone(), binding.property, value));
-                }
+                })
+        },
+        |(id, property), value| {
+            let Some(n) = manager.get(id) else {
+                return;
+            };
+            let same = match property {
+                UiProp::Text => crate::ui::text_of(n) == value.as_text(),
+                UiProp::Visible => n.visible == value.as_bool(),
+                UiProp::Value | UiProp::SelectedIndex => n.value == value,
+                _ => true,
+            };
+            if !same {
+                writes.push((id.clone(), *property, value));
             }
-        }
-    }
+        },
+    );
     for (id, prop, value) in writes {
         manager.set(&id, prop, &value);
     }
+    // Those writes were the bindings' own; nothing to put back.
+    manager.rebind.clear();
     let sample = manager.senses();
     blockloom_core::sense::publish_ui(sample, manager.focus().unwrap_or_default().into());
     blockloom_core::sense::publish_screens(manager.screen_states());
@@ -707,6 +763,7 @@ fn touch_slider(
 mod tests {
     use super::*;
     use crate::engine::InsertEngine;
+    use std::collections::HashMap;
     fn app() -> App {
         let mut app = App::new();
         let (_tx, rx) = std::sync::mpsc::channel();
@@ -717,6 +774,103 @@ mod tests {
             .init_resource::<PendingEffects>();
         app
     }
+    fn bound(id: &str, source: UiSource, prefix: &str) -> UiWidget {
+        UiWidget {
+            element: UiElement {
+                id: id.into(),
+                kind: UiKind::Label,
+                ..default()
+            },
+            bindings: vec![UiBinding {
+                property: UiProp::Text,
+                source,
+                converter: UiConverter {
+                    prefix: prefix.into(),
+                    ..default()
+                },
+                two_way: false,
+            }],
+            ..default()
+        }
+    }
+
+    fn label(app: &App, id: &str) -> String {
+        let m = app.world().resource::<UiManager>();
+        crate::ui::text_of(m.get(id).unwrap())
+    }
+
+    #[test]
+    fn bindings_wake_on_writes_and_put_back_what_a_script_wrote_over() {
+        let mut app = app();
+        app.add_systems(Update, bindings);
+        let hero = app
+            .world_mut()
+            .spawn((
+                ActorId("hero".into()),
+                CustomComponents(HashMap::from([(
+                    "health".to_string(),
+                    HashMap::from([("hp".to_string(), Evaluated::Number(5.))]),
+                )])),
+            ))
+            .id();
+        app.world_mut()
+            .non_send_mut::<Engine>()
+            .entities
+            .insert("hero".into(), hero);
+        let mut m = app.world_mut().resource_mut::<UiManager>();
+        m.show_widget(bound(
+            "score",
+            UiSource::Variable {
+                actor: String::new(),
+                name: "score".into(),
+            },
+            "Score: ",
+        ));
+        m.show_widget(bound(
+            "hp",
+            UiSource::Component {
+                actor: "hero".into(),
+                component: "health".into(),
+                field: "hp".into(),
+            },
+            "HP ",
+        ));
+        app.world()
+            .non_send::<Engine>()
+            .variables
+            .write("", "score", Evaluated::Number(3.));
+        app.update();
+        assert_eq!(label(&app, "score"), "Score: 3");
+        assert_eq!(label(&app, "hp"), "HP 5");
+
+        app.world()
+            .non_send::<Engine>()
+            .variables
+            .write("", "score", Evaluated::Number(4.));
+        app.update();
+        assert_eq!(label(&app, "score"), "Score: 4");
+
+        app.world_mut()
+            .get_mut::<CustomComponents>(hero)
+            .unwrap()
+            .0
+            .get_mut("health")
+            .unwrap()
+            .insert("hp".into(), Evaluated::Number(2.));
+        app.update();
+        assert_eq!(label(&app, "hp"), "HP 2");
+
+        app.world_mut().resource_mut::<UiManager>().set(
+            "score",
+            UiProp::Text,
+            &Evaluated::Text("hacked".into()),
+        );
+        assert_eq!(label(&app, "score"), "hacked");
+        app.update();
+        assert_eq!(label(&app, "score"), "Score: 4", "the binding wins again");
+        assert!(app.world().resource::<UiManager>().rebind.is_empty());
+    }
+
     #[test]
     fn tab_pages_follow_selection_without_overwriting_authored_visibility() {
         let mut app = app();

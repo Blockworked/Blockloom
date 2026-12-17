@@ -230,7 +230,7 @@ and installs only the bridge beside the editor.
   activation rules, `src/frame.rs` the draw list every target paints from,
   `src/a11y.rs` the AccessKit tree and its actions,
   `src/anim.rs` keyed animations and transitions,
-  `src/bind.rs` the dirty-driven binding table. `blockloom-runtime/src/ui_parity.rs` holds it to
+  `src/bind.rs` the dirty-driven binding table the player's `ui_systems::bindings` runs on. `blockloom-runtime/src/ui_parity.rs` holds it to
   the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No

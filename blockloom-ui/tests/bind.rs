@@ -99,9 +99,13 @@ fn run() -> (f64, f64) {
         }
         let mut writes = Vec::new();
         bindings.flush(
-            |s| read(&variables, s),
-            |i| shown[i].clone(),
-            |i, text| writes.push((i, text)),
+            |s| Some(read(&variables, s)),
+            |&i, value| {
+                let text = value.as_text();
+                if shown[i] != text {
+                    writes.push((i, text));
+                }
+            },
         );
         for (i, text) in writes {
             shown[i] = text;

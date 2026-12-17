@@ -294,3 +294,15 @@ until the stage loads them. Picking, the resize grips, the cursor and the
 arrange panel's extents all read the same placed boxes, so a widget is
 grabbed where it is drawn. Web Studio compiles the same module. The runtime
 design session still serves the "World behind" composite.
+
+The Bevy player's bindings (`ui_systems::bindings`) run on the core's
+`Bindings` table instead of reading every binding every tick. The table is
+rebuilt only when `UiManager::bindings_revision` moves (a widget shown,
+deleted or rebound, a load). A tick then reads just the sources marked since
+the last one: the names `Variables::take_touched` lists as written (any
+actor's slot of that name; a load, roll-back or actor copy marks everything),
+the actors whose `CustomComponents` Bevy's change detection saw change, a
+person's two-way writes, and `UiManager::rebind`: widgets a script, a hide or
+a person's input wrote over, so the bound value is put back the next tick as
+polling did. With the designer open that list folds into `rebind_all` past
+1,024 entries.
