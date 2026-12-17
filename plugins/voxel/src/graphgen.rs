@@ -41,6 +41,8 @@ mod preview;
 
 /// Nodes one graph may hold after its imports are expanded.
 pub const MAX_NODES: usize = 4096;
+/// Trial compiles spent finding members that change no cell.
+const MAX_TRIALS: usize = 1024;
 /// The farthest a prop may reach from its anchor, in cells.
 const MAX_EXTENT: i32 = 16;
 /// Columns kept per cache.
@@ -188,6 +190,7 @@ impl Climate {
 }
 
 /// How a column picks its biome.
+#[derive(Debug)]
 enum Selector {
     /// Version 1: first `min`/`max` range holding `biome_map`, else the default.
     Ranges { map: Id, default: usize },
@@ -196,6 +199,7 @@ enum Selector {
 }
 
 /// One named surface of a stacked world: its own climate, biomes and blend.
+#[derive(Debug)]
 struct Domain {
     name: String,
     priority: i64,
@@ -213,6 +217,7 @@ struct Domain {
 
 /// A band of cells inside a domain that takes another biome's materials
 /// and props: a snowy summit, a lush cave under dry land.
+#[derive(Debug)]
 struct Overlay {
     biome: usize,
     altitude: (f64, f64),
@@ -234,6 +239,14 @@ struct Column {
     top_domain: usize,
 }
 
+/// How often an export is imported and the density nodes its copies add,
+/// nested imports included. Each import is its own copy.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Fanout {
+    pub imports: usize,
+    pub nodes: usize,
+}
+
 /// A compiled `.blockgen`.
 pub struct Graph {
     d: Vec<D>,
@@ -247,6 +260,8 @@ pub struct Graph {
     rivers: Rivers,
     structures: Structures,
     id: u64,
+    fanout: BTreeMap<String, Fanout>,
+    ignored: Vec<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -260,6 +275,42 @@ impl std::fmt::Debug for Graph {
             "Graph({} nodes, {} biomes)",
             self.d.len(),
             self.biomes.len()
+        )
+    }
+}
+
+impl Graph {
+    /// Density nodes after every import is copied in.
+    pub fn nodes(&self) -> usize {
+        self.d.len()
+    }
+
+    /// Each export's imports and the nodes they copy in, by name.
+    pub fn fanout(&self) -> &BTreeMap<String, Fanout> {
+        &self.fanout
+    }
+
+    /// JSON pointers of members that change no cell: notes, unknown
+    /// fields, values equal to their default, exports nobody imports.
+    pub fn ignored(&self) -> &[String] {
+        &self.ignored
+    }
+
+    /// Everything compiled, id and caches aside: two graphs with the same
+    /// shape make the same cells.
+    fn shape(&self) -> String {
+        format!(
+            "{:?}",
+            (
+                &self.d,
+                &self.m,
+                &self.p,
+                &self.biomes,
+                &self.domains,
+                &self.caves,
+                &self.rivers,
+                &self.structures,
+            )
         )
     }
 }
@@ -1041,6 +1092,104 @@ pub fn parse(
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
     let doc = parameters::resolve(doc)?;
+    let (mut graph, used) = compile(&doc, seed, block)?;
+    // Members that change nothing (notes, unknown fields, unused exports)
+    // stay out of the id, so editing them keeps saved worlds loading.
+    let (kept, ignored) = effective(&doc, &graph.shape(), seed, block);
+    graph.id = preview::digest(&kept, seed, &used);
+    graph.ignored = ignored;
+    Ok(graph)
+}
+
+/// `doc` without the object members whose removal leaves the compiled
+/// graph as it was, and their JSON pointers. Array items always stay:
+/// their order is meaning.
+fn effective(
+    doc: &Value,
+    shape: &str,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+) -> (Value, Vec<String>) {
+    fn prune(
+        root: &mut Value,
+        at: &mut Vec<Value>,
+        same: &dyn Fn(&Value) -> bool,
+        gone: &mut Vec<String>,
+    ) {
+        let node = match pointer_mut(root, at) {
+            Some(n) => n.clone(),
+            None => return,
+        };
+        match node {
+            Value::Object(map) => {
+                for key in map.keys() {
+                    let mut trial = root.clone();
+                    if let Some(Value::Object(o)) = pointer_mut(&mut trial, at) {
+                        o.remove(key);
+                    }
+                    at.push(Value::String(key.clone()));
+                    if same(&trial) {
+                        *root = trial;
+                        gone.push(pointer(at));
+                    } else {
+                        prune(root, at, same, gone);
+                    }
+                    at.pop();
+                }
+            }
+            Value::Array(list) => {
+                for n in 0..list.len() {
+                    at.push(Value::from(n));
+                    prune(root, at, same, gone);
+                    at.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    // A trial compile per member; past the budget the rest count, so a
+    // huge graph still loads fast and its id stays deterministic.
+    let tried = std::cell::Cell::new(0);
+    let same = |trial: &Value| {
+        tried.set(tried.get() + 1);
+        tried.get() <= MAX_TRIALS
+            && compile(trial, seed, block).is_ok_and(|(g, _)| g.shape() == shape)
+    };
+    let mut kept = doc.clone();
+    let mut gone = Vec::new();
+    prune(&mut kept, &mut Vec::new(), &same, &mut gone);
+    (kept, gone)
+}
+
+/// `at` as a JSON pointer (RFC 6901).
+fn pointer(at: &[Value]) -> String {
+    at.iter()
+        .map(|s| match s {
+            Value::String(k) => format!("/{}", k.replace('~', "~0").replace('/', "~1")),
+            other => format!("/{other}"),
+        })
+        .collect()
+}
+
+/// The value at `at` (keys and indices) inside `v`.
+fn pointer_mut<'a>(v: &'a mut Value, at: &[Value]) -> Option<&'a mut Value> {
+    let mut v = v;
+    for s in at {
+        v = match s {
+            Value::String(k) => v.get_mut(k.as_str())?,
+            Value::Number(n) => v.get_mut(n.as_u64()? as usize)?,
+            _ => return None,
+        };
+    }
+    Some(v)
+}
+
+/// The graph `doc` compiles to, with id 0, and the blocks its names resolved to.
+fn compile(
+    doc: &Value,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+) -> Result<(Graph, BTreeMap<String, Block>), String> {
     let version = doc["version"].as_u64().unwrap_or(1);
     if !(1..=2).contains(&version) {
         return Err("this worldgen graph is a newer version".into());
@@ -1051,6 +1200,7 @@ pub fn parse(
         constants: BTreeMap::new(),
         exports: doc["exports"].as_object().cloned().unwrap_or_default(),
         importing: Vec::new(),
+        fanout: BTreeMap::new(),
         d: Vec::new(),
         m: Vec::new(),
         p: Vec::new(),
@@ -1069,11 +1219,11 @@ pub fn parse(
     let mut biomes: Vec<Biome> = Vec::new();
     let mut domains = Vec::new();
     match doc.get("domains").filter(|v| !v.is_null()) {
-        None => domains.push(domain(&mut b, &doc, chart, String::new(), 0, &mut biomes)?),
+        None => domains.push(domain(&mut b, doc, chart, String::new(), 0, &mut biomes)?),
         Some(_) if !chart => return Err("domains are version 2: set version to 2".into()),
         Some(list) => {
             for key in ["climate", "biomes", "transition", "surface", "overlays"] {
-                if present(&doc, key) {
+                if present(doc, key) {
                     return Err(format!(
                         "a graph with domains gives each domain its own {key}: move it into a domain"
                     ));
@@ -1161,10 +1311,16 @@ pub fn parse(
         Some(list) => Structures::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
     };
     let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
-    let id = preview::digest(&doc, seed, &b.used.borrow());
-    Ok(Graph {
+    let used = b.used.take();
+    let mut fanout = b.fanout;
+    for name in b.exports.keys() {
+        fanout.entry(name.clone()).or_default();
+    }
+    let graph = Graph {
         depends_y,
-        id,
+        id: 0,
+        fanout,
+        ignored: Vec::new(),
         d: b.d,
         m: b.m,
         p: b.p,
@@ -1175,7 +1331,8 @@ pub fn parse(
         structures,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),
-    })
+    };
+    Ok((graph, used))
 }
 
 /// One stack of biomes: the whole graph, or one of its `domains`, whose
@@ -1564,6 +1721,7 @@ struct Builder<'a> {
     constants: BTreeMap<String, f64>,
     exports: blockloom_plugin_sdk::serde_json::Map<String, Value>,
     importing: Vec<String>,
+    fanout: BTreeMap<String, Fanout>,
     d: Vec<D>,
     m: Vec<M>,
     p: Vec<P>,
@@ -1620,6 +1778,12 @@ fn range(v: &Value, key: &str, default: (i32, i32)) -> Result<(i32, i32), String
 impl Builder<'_> {
     fn push(&mut self, node: D) -> Result<Id, String> {
         if self.d.len() >= MAX_NODES {
+            if !self.importing.is_empty() {
+                return Err(format!(
+                    "a worldgen graph holds at most {MAX_NODES} nodes, and copying export {} passes it: each import is its own copy, so import it less or make it smaller",
+                    self.importing.join(" inside ")
+                ));
+            }
             return Err(format!("a worldgen graph holds at most {MAX_NODES} nodes"));
         }
         self.d.push(node);
@@ -1772,9 +1936,13 @@ impl Builder<'_> {
                     .cloned()
                     .ok_or_else(|| format!("no export called {name}"))?;
                 // Each import is its own copy, so every node has one path.
-                self.importing.push(name);
+                let before = self.d.len();
+                self.importing.push(name.clone());
                 let id = self.density(&tree);
                 self.importing.pop();
+                let use_ = self.fanout.entry(name).or_default();
+                use_.imports += 1;
+                use_.nodes += self.d.len() - before;
                 return id;
             }
             other => return Err(format!("no density node called {other}")),

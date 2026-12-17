@@ -498,6 +498,11 @@ and undo returns the old one.
 Parameters are read in before the id is taken, so turning a number into a
 parameter with the same value keeps the id, and a parameter's unit, range
 and help never change it.
+Members that change no cell stay out of the id too: a note, an unknown
+field, a value equal to its default, an export nobody imports. VOXEL finds
+them by compiling the graph once without each member and comparing, up to
+1024 trial compiles per graph (past that, the rest count). Array order and
+seed spelling still count: `"seed": 1` and `"seed": 1.0` fold differently.
 
 A live view takes a fresh request token for every edit, undo or teleport,
 and installs a reply only if its token and generator id are the newest, so
@@ -552,7 +557,12 @@ marked `literal`. Each export is a card labeled with its name, and every
 import of it is wired from that card, or names the export it misses. The
 root card is `""`. Cards come children first. A draft that can't generate
 still outlines: the answer's `problem` says why and `generator` is null;
-otherwise `generator` is the id a preview and Play would use.
+otherwise `generator` is the id a preview and Play would use, with what
+the graph costs: `density_nodes` after imports are copied in, against
+`max_nodes` (4096); `exports`, each with its `imports` and the `nodes` its
+copies add (every import is its own copy, nested imports included); and
+`ignored`, the pointers of members that change no cell. When copies pass
+the cap, the refusal names the export being copied.
 
 `set_worldgen_value` (op `worldgen.set`) takes a pointer to one number, word
 or switch and a new value (`64`, `true` or `"64"` as JSON; a bare word is a

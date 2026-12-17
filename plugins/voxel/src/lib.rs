@@ -2969,6 +2969,15 @@ impl Plugin for Voxel {
                     Ok(graph) => {
                         answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
                         answer["problem"] = Value::Null;
+                        // What imports cost, and fields that change no cell.
+                        answer["density_nodes"] = json!(graph.nodes());
+                        answer["max_nodes"] = json!(graphgen::MAX_NODES);
+                        answer["exports"] = graph
+                            .fanout()
+                            .iter()
+                            .map(|(name, f)| json!({"name": name, "imports": f.imports, "nodes": f.nodes}))
+                            .collect();
+                        answer["ignored"] = json!(graph.ignored());
                     }
                     Err(problem) => {
                         answer["generator"] = Value::Null;

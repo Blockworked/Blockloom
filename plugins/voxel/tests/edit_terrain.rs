@@ -372,6 +372,20 @@ fn the_editor_sets_one_value_at_a_time_and_keeps_the_rest_of_the_file() {
     // An export feeds every import of it: its scale moves the land.
     let wider = set(&saved, "/exports/hills/scale", "80");
     assert_ne!(wider["generator"], outline["generator"]);
+    // The outline counts what each import copies in, and a note at the top
+    // changes no cell, so saves made before it still load.
+    let hills = outline["exports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "hills")
+        .unwrap();
+    assert!(hills["imports"].as_u64().unwrap() >= 1);
+    assert!(hills["nodes"].as_u64().unwrap() >= hills["imports"].as_u64().unwrap());
+    assert_eq!(outline["max_nodes"], 4096);
+    let noted = saved.replacen('{', r#"{"note": "second pass", "#, 1);
+    let with_note = map(&editor, with(json!({"text": noted})));
+    assert_eq!(with_note["generator"], shown["generator"]);
 
     // A half-done draft still outlines, saying what stops it.
     let import = nodes
