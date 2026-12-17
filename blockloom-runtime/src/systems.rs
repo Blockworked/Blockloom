@@ -533,4 +533,72 @@ mod tests {
         assert!(engine.system_inbox.is_empty());
         assert_eq!(engine.system_tick, 0);
     }
+
+    #[test]
+    fn a_rust_system_compiled_from_source_runs_with_no_actor() {
+        use blockloom_core::script::{
+            WEB_TARGET, compile_for, target_installed, toolchain_version,
+        };
+        if toolchain_version().is_err() || target_installed(WEB_TARGET).is_err() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blockloom-rust-system-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = "assets/scripts/systems/waves.rs";
+        std::fs::create_dir_all(dir.join("assets/scripts/systems")).unwrap();
+        std::fs::write(
+            dir.join(path),
+            r#"use blockloom::*;
+
+fn tick(game: &System, dt: f32) {
+    if game.every("wave", 1.0, dt) > 0 {
+        game.create_clone("Enemy");
+        game.broadcast("wave");
+    }
+}
+
+fn event(game: &System, event: &Event) {
+    if let Event::Message(message) = event {
+        match message.as_str() {
+            "ping" => game.broadcast("pong"),
+            "be yourself" => game.delete(""),
+            _ => {}
+        }
+    }
+}
+
+blockloom::export_system!(tick = tick, event = event);
+"#,
+        )
+        .unwrap();
+        compile_for(&dir, path, Some(WEB_TARGET)).expect("the system compiles");
+
+        let mut engine = engine();
+        engine.project.actors.clear();
+        engine.project_dir = Some(dir.clone());
+        engine.project.systems = vec![list::GameSystem::new("waves", path)];
+        let project = engine.project.clone();
+        open_systems(&mut engine, &project);
+        assert_eq!(engine.systems.len(), 1, "the built module opened");
+
+        let mut clones = Vec::new();
+        let mut messages = Vec::new();
+        for _ in 0..125 {
+            let asked = tick(&mut engine);
+            assert!(asked.effects.is_empty(), "{:?}", asked.effects);
+            clones.extend(asked.clones.into_iter().map(|(_, wanted)| wanted));
+            messages.extend(asked.messages);
+        }
+        assert_eq!(clones, ["Enemy", "Enemy"], "a wave each second");
+        assert_eq!(messages, ["wave", "wave"]);
+
+        queue(&mut engine, &Event::Message("ping".to_string()));
+        assert_eq!(tick(&mut engine).messages, ["pong"]);
+        queue(&mut engine, &Event::Message("be yourself".to_string()));
+        let refused = tick(&mut engine);
+        assert!(refused.deleted.is_empty());
+        assert!(errors(&refused)[0].contains("name the actor"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

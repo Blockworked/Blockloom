@@ -197,6 +197,20 @@ What a system asks is then applied by `apply_script_asks`, the same path as
 scripts. Variable and list writes still land at once through the shared
 stores, so a trap can't undo the ones it made before trapping.
 
+A system's source uses `blockloom::export_system!(start = .., tick = ..,
+event = ..)`, whose functions take a `&System` instead of an `&Actor`.
+`System` offers the world-level half of `Actor` (its own data and timers,
+globals, lists, dicts, input, `actor(name)`, clone, create, delete, broadcast,
+scene switch, log) and nothing that acts on "myself", so most self-asks fail
+to compile before the host ever has to refuse them. The host side is the
+`SystemModule` trait (`start`, `tick`, `event`, `is_stopped`, each filling the
+`Asked` it is handed), so another sandbox can run systems by implementing it.
+
+The `create-system` command adds a row at the end of the list with a new file
+from `systems::starter` under `assets/scripts/systems/`; `set-systems` replaces
+the whole list after `validate`, which is also how a reorder or a toggle is
+saved. Both are on the MCP edit list, and `get_studio_state` reports the list.
+
 ## Compiling the blocks
 
 `blockloom-core/src/codegen/` emits a project's blocks as Rust source: an

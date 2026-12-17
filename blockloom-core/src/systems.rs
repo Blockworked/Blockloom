@@ -128,6 +128,11 @@ pub fn validate(project: &Project) -> Result<(), Vec<String>> {
             problems.push(format!(
                 "{label} points at {path}, outside the project's scripts: move it into {SCRIPTS_DIR}"
             ));
+        } else if crate::script::is_shared_path(path) {
+            problems.push(format!(
+                "{label} points at {path}, which is shared library code: point it at an entry file outside {}/",
+                crate::script::SHARED_DIR
+            ));
         } else if !path.to_ascii_lowercase().ends_with(".rs") {
             problems.push(format!(
                 "{label} points at {path}, but systems are Rust only for now: use a .rs entry file"
@@ -157,6 +162,103 @@ pub fn check_target(project: &Project, target_label: &str, supported: bool) -> R
     Err(format!(
         "This project has game systems, which {target_label} can't run yet: build for desktop or turn the systems off"
     ))
+}
+
+/// Where new systems' files go.
+pub const SYSTEMS_DIR: &str = "assets/scripts/systems";
+
+/// An id the project doesn't use yet, from what the user typed.
+pub fn unused_id(project: &Project, wanted: &str) -> String {
+    let wanted = wanted.trim();
+    let base = if wanted.is_empty() { "system" } else { wanted };
+    let taken = |id: &str| project.systems.iter().any(|system| system.id.trim() == id);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|n| format!("{base} {n}"))
+        .find(|id| !taken(id))
+        .expect("an unused id always exists")
+}
+
+/// The file a new system with this id would get, numbered past any file
+/// already there.
+pub fn unused_path(project_dir: &std::path::Path, id: &str) -> String {
+    let stem: String = id
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches('_');
+    let stem = if stem.is_empty() { "system" } else { stem };
+    let free = |path: &String| !crate::script::source_path(project_dir, path).exists();
+    let first = format!("{SYSTEMS_DIR}/{stem}.rs");
+    if free(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{SYSTEMS_DIR}/{stem}_{n}.rs"))
+        .find(free)
+        .expect("an unused name always exists")
+}
+
+/// What a new system file starts as.
+pub fn starter(id: &str) -> String {
+    let name: String = id.chars().filter(|c| !c.is_control()).collect();
+    let started = format!("{name} started");
+    format!(
+        r#"// The {name} system. Real Rust, compiled when you press Play, and run once
+// per fixed tick with no actor of its own, after every actor's scripts. Its
+// place in the Systems list is the order it runs in.
+//
+// `System` reaches the whole game: variables, lists, other actors by name,
+// broadcasts and scene switches. It has no "myself", so name what it acts on.
+use blockloom::*;
+
+fn start(game: &System) {{
+    game.log({started:?});
+}}
+
+fn tick(game: &System, dt: f32) {{
+    if game.every("beat", 10.0, dt) > 0 {{
+        game.broadcast("beat");
+    }}
+}}
+
+// Broadcasts and input from the tick before, once each, in the order they fired.
+fn event(game: &System, event: &Event) {{
+    if let Event::Message(message) = event {{
+        if message == "game over" {{
+            game.log("game over");
+        }}
+    }}
+}}
+
+blockloom::export_system!(start = start, tick = tick, event = event);
+"#
+    )
+}
+
+/// Writes a new system's file from [`starter`], unless one is already there.
+pub fn create_file(project_dir: &std::path::Path, relative: &str, id: &str) -> Result<(), String> {
+    if !relative.starts_with(SCRIPTS_DIR) || relative.contains("..") || !relative.ends_with(".rs") {
+        return Err(format!(
+            "\"{relative}\" isn't a system path: a system is a .rs file in {SCRIPTS_DIR}"
+        ));
+    }
+    let path = crate::script::source_path(project_dir, relative);
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, starter(id)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -247,5 +349,52 @@ mod tests {
         assert_eq!(text, r#"{"id":"waves","path":"assets/scripts/game.rs"}"#);
         let back: GameSystem = serde_json::from_str(&text).unwrap();
         assert_eq!(back, system);
+    }
+
+    #[test]
+    fn a_new_system_gets_a_free_id_and_file() {
+        let mut project = project_with(vec![GameSystem::new("waves", "assets/scripts/w.rs")]);
+        assert_eq!(unused_id(&project, " waves "), "waves 2");
+        assert_eq!(unused_id(&project, ""), "system");
+        project
+            .systems
+            .push(GameSystem::new("waves 2", "assets/scripts/x.rs"));
+        assert_eq!(unused_id(&project, "waves"), "waves 3");
+
+        let dir = std::env::temp_dir().join(format!("blockloom-new-system-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = unused_path(&dir, "Wave Director!");
+        assert_eq!(first, "assets/scripts/systems/wave_director.rs");
+        create_file(&dir, &first, "Wave Director!").unwrap();
+        let written = std::fs::read_to_string(crate::script::source_path(&dir, &first)).unwrap();
+        assert!(written.contains("export_system!"));
+        assert!(written.contains("\"Wave Director! started\""));
+        // An existing file is kept, and the next one is numbered.
+        std::fs::write(crate::script::source_path(&dir, &first), "// mine").unwrap();
+        create_file(&dir, &first, "other").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(crate::script::source_path(&dir, &first)).unwrap(),
+            "// mine"
+        );
+        assert_eq!(
+            unused_path(&dir, "wave director"),
+            "assets/scripts/systems/wave_director_2.rs"
+        );
+        assert!(create_file(&dir, "../escape.rs", "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_system_starter_compiles_against_the_prelude() {
+        if crate::script::toolchain_version().is_err() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("blockloom-system-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = unused_path(&dir, "waves");
+        create_file(&dir, &path, "waves \"quoted\"").unwrap();
+        crate::script::compile_for(&dir, &path, None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
