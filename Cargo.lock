@@ -2834,6 +2834,7 @@ dependencies = [
  "image",
  "libc",
  "prost",
+ "rodio",
  "serde",
  "serde_json",
  "sha2 0.10.9",

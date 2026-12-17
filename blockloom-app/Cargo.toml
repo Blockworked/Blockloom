@@ -32,6 +32,8 @@ image.workspace = true
 base64.workspace = true
 flate2 = "1"
 gltf = {version="1.4.1",default-features=false,features=["utils","names"]}
+# Decodes the sounds a Loom export embeds; no playback device.
+rodio = { version = "0.22", default-features = false, features = ["hound", "lewton", "claxon", "mp3"] }
 glam.workspace = true
 sha2.workspace = true
 # The emulator's own screen and touch service (see `screen::grpc`): a

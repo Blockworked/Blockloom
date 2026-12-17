@@ -1,6 +1,6 @@
 //! Desktop counterpart of Loom's model-import.js. Store triangle streams and
 //! sampled clips so the player never has to open an untrusted asset file.
-use super::{HUMAN, Images, MIB, Path, Value, json, read_image};
+use super::{HUMAN, Images, MIB, Path, Value, json, read_asset};
 use glam::{Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, util::ReadOutputs};
 use sha2::{Digest, Sha256};
@@ -45,9 +45,10 @@ impl Images {
         if self.model_paths.len() >= 64 {
             return Err("Use up to 64 models".into());
         }
-        let bytes = read_image(
+        let bytes = read_asset(
             root.ok_or("Save the project before exporting its model")?,
             path,
+            "model",
         )?;
         if bytes.len() > 8 * MIB {
             return Err(format!(

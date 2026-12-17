@@ -1,5 +1,6 @@
 //! A disposable Loom document with bounded, embedded assets.
 mod models;
+mod sounds;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blockloom_core::{
     assets, components::LightSpec, material::SurfaceMaterial, project::Project, scene::Mode,
@@ -77,6 +78,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         audit_blocks(&copy[field], field, &mut errors);
     }
     let mut images = Images::default();
+    let mut sound_names = HashMap::new();
     let mut scene_ids = HashSet::new();
     let mut names = HashSet::new();
     let mut actors = HashSet::new();
@@ -210,6 +212,15 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 errors.push(format!("{at}: {reason}"));
             }
             audit_blocks(data, &at, &mut errors);
+            let mut played = Vec::new();
+            let embedded = sounds::rename(data, &mut sound_names, &mut played).and_then(|()| {
+                played
+                    .iter()
+                    .try_for_each(|path| images.embed_sound(path, root))
+            });
+            if let Err(reason) = embedded {
+                errors.push(format!("{at}: {reason}"));
+            }
         }
         if cells > 4096 {
             errors.push(format!("{name}: reduce the tilemaps to 4096 cells total"));
@@ -1173,6 +1184,7 @@ struct Images {
     area: u64,
     extra: usize,
     nodes: usize,
+    sounds: usize,
 }
 #[derive(Clone)]
 struct Sprite {
@@ -1194,11 +1206,11 @@ impl Images {
         if let Some(sprite) = self.paths.get(path) {
             return Ok(sprite.clone());
         }
-        if self.items.len() >= 64 {
+        if self.paths.len() >= 64 {
             return Err("Too many images: use up to 64 distinct images".into());
         }
         let root = root.ok_or("Missing project folder: save the project with its images first")?;
-        let bytes = read_image(root, path)?;
+        let bytes = read_asset(root, path, "image")?;
         let invalid = |e| format!("Invalid image {path} ({e}): reimport a still PNG, JPEG or WebP");
         let format = image::guess_format(&bytes).map_err(invalid)?;
         if !matches!(
@@ -1278,10 +1290,10 @@ impl Images {
     }
 }
 
-fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+fn read_asset(root: &Path, path: &str, what: &str) -> Result<Vec<u8>, String> {
     let bad = || {
         format!(
-            "Unsafe image path {path}: use an ordinary file under assets/ without hidden folders, links or traversal"
+            "Unsafe {what} path {path}: use an ordinary file under assets/ without hidden folders, links or traversal"
         )
     };
     if !path.starts_with("assets/")
@@ -1297,7 +1309,7 @@ fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     for part in path.split('/') {
         file.push(part);
         let meta = file.symlink_metadata().map_err(|_| {
-            format!("Missing image {path}: restore it in the original project folder")
+            format!("Missing {what} {path}: restore it in the original project folder")
         })?;
         if meta.is_symlink() {
             return Err(bad());
@@ -1309,10 +1321,10 @@ fn read_image(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     fs::File::open(file)
         .and_then(|f| f.take((64 * MIB + 1) as u64).read_to_end(&mut bytes))
-        .map_err(|_| format!("Unreadable image {path}: check file permissions"))?;
+        .map_err(|_| format!("Unreadable {what} {path}: check file permissions"))?;
     if bytes.len() > 64 * MIB {
         return Err(format!(
-            "Large image {path}: reduce the source file to 64 MiB or less"
+            "Large {what} {path}: reduce the source file to 64 MiB or less"
         ));
     }
     Ok(bytes)
@@ -1340,8 +1352,8 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted PauseGame ResumeGame SetMouseLocked WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
-const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SceneNames Sub Tab TileAt Timer Touching True Velocity";
+const BLOCKS: &str = "WhenStarted PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked WhenTouched WhenClicked WhenKeyPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const REPORTERS: &str = "ActorCount ActorPosition Add And AnimationPlaying BusVolume Case CollisionLayer CurrentClip CurrentFrame CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MouseButtonDown MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {

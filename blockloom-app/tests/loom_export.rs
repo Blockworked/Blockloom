@@ -5,6 +5,7 @@ use blockloom_core::{
     components::ActorComponent,
     project::Project,
     scene::{Mode, Visual},
+    sound::SoundBus,
     value::{Op, Value as Slot},
 };
 use serde_json::Value;
@@ -179,6 +180,7 @@ fn loom_worker_and_preview() {
         web_copy(&looker(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
+        web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
     ];
     child
         .stdin
@@ -819,6 +821,133 @@ fn looker() -> Project {
         ),
     ]);
     p
+}
+
+/// A 16-bit PCM WAV of a 440 Hz tone.
+fn wav(root: &Path, path: &str, rate: u32, channels: u16, seconds: f32) {
+    let frames = (rate as f32 * seconds) as u32;
+    let size = frames * u32::from(channels) * 2;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + size).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend((channels * 2).to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(size.to_le_bytes());
+    for i in 0..frames {
+        let v = ((i as f32 * 440. * std::f32::consts::TAU / rate as f32).sin() * 12000.) as i16;
+        for _ in 0..channels {
+            bytes.extend(v.to_le_bytes());
+        }
+    }
+    fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+    fs::write(root.join(path), bytes).unwrap();
+}
+
+/// Plays a looping stereo tone on the effects bus at half volume.
+fn chirper(root: &Path) -> Project {
+    let path = "assets/sounds/chirp.wav";
+    wav(root, path, 44_100, 2, 0.5);
+    let mut p = starter();
+    p.actors[0].name = "Chirper".into();
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::PlaySound {
+                sound: Slot::text(path),
+                volume: Slot::number(100.),
+                pitch: Slot::number(1.),
+                loop_: true,
+                bus: SoundBus::Sfx,
+            }),
+            Instruction::new(InstructionKind::SetBusVolume {
+                bus: SoundBus::Sfx,
+                volume: Slot::number(50.),
+            }),
+        ],
+    ));
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say {
+                    text: Slot::op(Op::from_name("BusVolume"), vec![Slot::text("Sfx")]),
+                })],
+            }),
+        ],
+    ));
+    p
+}
+
+#[test]
+fn embeds_the_sounds_blocks_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = web_copy(&chirper(dir.path()), Some(dir.path())).unwrap();
+    let library = out["plugin_resources"][0]["payload"].as_object().unwrap();
+    let (id, clip) = library
+        .iter()
+        .find(|(id, _)| id.starts_with("audio-"))
+        .unwrap();
+    assert_eq!(id.len(), "audio-".len() + 32);
+    assert_eq!(clip["name"], "chirp");
+    let play = &out["actors"][0]["strands"][0]["instructions"][1]["kind"];
+    assert_eq!(play["sound"]["value"], "chirp");
+    let chunks = clip["audio"].as_array().unwrap();
+    let chars: usize = chunks.iter().map(|c| c.as_str().unwrap().len()).sum();
+    // Half a second of mono at 22.05 kHz, two bytes a sample.
+    assert_eq!(chars, 11_025 * 4);
+    assert!(
+        chunks[..chunks.len() - 1]
+            .iter()
+            .all(|c| c.as_str().unwrap().len() == 4096)
+    );
+
+    let long = chirper(dir.path());
+    wav(dir.path(), "assets/sounds/chirp.wav", 8_000, 1, 11.);
+    let error = web_copy(&long, Some(dir.path())).unwrap_err();
+    assert!(
+        error.contains("Chirper: Sound assets/sounds/chirp.wav: keep it within 10 seconds"),
+        "{error}"
+    );
+
+    fs::write(dir.path().join("assets/sounds/chirp.wav"), b"not audio").unwrap();
+    let error = web_copy(&long, Some(dir.path())).unwrap_err();
+    assert!(error.contains("WAV, OGG Vorbis, FLAC or MP3"), "{error}");
+
+    let mut picked = chirper(dir.path());
+    if let InstructionKind::PlaySound { sound, .. } =
+        &mut picked.actors[0].strands[0].instructions[1].kind
+    {
+        *sound = Slot::op(
+            Op::from_name("Join"),
+            vec![Slot::text("assets/"), Slot::text("a.wav")],
+        );
+    }
+    let error = web_copy(&picked, Some(dir.path())).unwrap_err();
+    assert!(error.contains("Type the sound's file"), "{error}");
+
+    let mut twins = chirper(dir.path());
+    twins.actors[1].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![Instruction::new(InstructionKind::StopSound {
+            sound: Slot::text("assets/music/chirp.ogg"),
+        })],
+    ));
+    let error = web_copy(&twins, Some(dir.path())).unwrap_err();
+    assert!(
+        error.contains("Rename assets/sounds/chirp.wav or assets/music/chirp.ogg"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -132,6 +132,10 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       core (study 091).
 - [ ] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
       live. Persist `SaveVariable` per game and verify settings after reload.
+      Progress: exports now embed each sound a block plays, decoded to
+      Loom's mono 22.05 kHz clips of up to 10 seconds and named by file, so
+      play, stop, volume, pitch and bus volume blocks run. Still to do: the
+      render setting, shadow distance and saved variables.
 
 ### Player, movement and plugins
 

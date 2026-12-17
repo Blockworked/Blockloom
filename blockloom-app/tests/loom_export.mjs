@@ -17,6 +17,20 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
   validateProject(pack.manifest, { publish: true, detached: true });
   const restored = joinMedia(structuredClone(pack.manifest), [...parts(pack.media)]);
   assert.deepEqual(restored, project);
+  if (project.actors[0].name === "Chirper") {
+    // The tone plays, looping, on the effects bus at half volume.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.step(1 / 60, "[]");
+      assert.equal(JSON.parse(vm.step(1 / 60, "[]"))[0].say, "50");
+      const [[, name, gain, pitch, loop]] = JSON.parse(vm.audio());
+      assert.deepEqual([name, pitch, loop], ["chirp", 1, true]);
+      assert.ok(Math.abs(gain - 0.5 * project.settings.sound.sfx_volume * project.settings.sound.master_volume) < 0.05, String(gain));
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.world.mode === "ThreeD") {
     const vm = new Preview(JSON.stringify(pack.manifest));
     try {
