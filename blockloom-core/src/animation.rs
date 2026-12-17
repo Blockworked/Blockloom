@@ -1340,6 +1340,27 @@ impl AnimationSpec {
         Ok(set)
     }
 
+    /// `measure_strides` for the feet `ik` names, all or nothing: a model
+    /// that won't trace (not a GLB, a clip missing a foot) leaves the spec
+    /// as it was. How many points it set.
+    pub fn measure_ik_strides(&mut self, glb: &[u8]) -> usize {
+        let Some(feet) = self.ik.as_ref().map(|ik| ik.feet.clone()) else {
+            return 0;
+        };
+        if feet.is_empty() {
+            return 0;
+        }
+        let feet: Vec<&str> = feet.iter().map(String::as_str).collect();
+        let mut measured = self.clone();
+        match measured.measure_strides(glb, &feet) {
+            Ok(set) => {
+                *self = measured;
+                set
+            }
+            Err(_) => 0,
+        }
+    }
+
     pub fn find_clip(&self, name: &str) -> Option<&AnimationClip> {
         let wanted = name.trim();
         if wanted.is_empty() {
@@ -1803,6 +1824,28 @@ mod tests {
         assert!(spec.find_state("moving").is_some());
         assert_eq!(spec.state_for("walk").unwrap().name, "Moving");
         assert_eq!(spec.unique_clip_name("Walk"), "Walk 2");
+    }
+
+    #[test]
+    fn ik_feet_measure_strides_all_or_nothing() {
+        let mut spec = AnimationSpec::default();
+        spec.add_model_clips(&crate::human::clips());
+        assert!(spec.add_locomotion(5.0, 8.0));
+        // No feet named, nothing to measure.
+        assert_eq!(spec.measure_ik_strides(crate::human::GLB), 0);
+        spec.ik =
+            Some(serde_json::from_value(serde_json::json!({"feet": crate::human::FEET})).unwrap());
+        let before = spec.clone();
+        // A file that isn't a GLB changes nothing.
+        assert_eq!(spec.measure_ik_strides(b"not a model"), 0);
+        assert_eq!(spec, before);
+        // A foot no clip has changes nothing either.
+        let mut wrong = spec.clone();
+        wrong.ik.as_mut().unwrap().feet.push("Tail".to_string());
+        assert_eq!(wrong.measure_ik_strides(crate::human::GLB), 0);
+        assert_eq!(wrong.states, before.states);
+        assert_eq!(spec.measure_ik_strides(crate::human::GLB), 2);
+        assert_ne!(spec, before);
     }
 
     #[test]

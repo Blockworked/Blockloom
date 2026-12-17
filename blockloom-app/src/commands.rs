@@ -2507,6 +2507,10 @@ pub(crate) fn animate_from_model(
         });
     let added = spec.add_model_clips(&info.clips)
         + usize::from(spec.add_locomotion(motor.walk_speed, motor.sprint_speed));
+    // With feet named for IK, steps keep pace with the ground.
+    if let Ok(glb) = std::fs::read(&file) {
+        spec.measure_ik_strides(&glb);
+    }
     push_undo(&mut s);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
