@@ -142,6 +142,7 @@ pub struct Preview {
     input: LiveInput,
     touches: Vec<TouchSense>,
     touch_started: bool,
+    pointer: PointerLock,
     connected: [bool; 7],
     time: f64,
     wall: f64,
@@ -203,6 +204,7 @@ impl Preview {
             director: director::Clock::new(&project.world),
             cloud_layers: Default::default(),
             tracing_available: false,
+            pointer: PointerLock::default(),
             project,
             vm,
             motion,
@@ -281,6 +283,19 @@ impl Preview {
             layers,
         ))
         .ok()
+    }
+
+    /// Whether the page should hold the pointer. A browser grants the lock
+    /// only inside a click, so the page asks on the next one.
+    #[wasm_bindgen(js_name = wantsPointerLock)]
+    pub fn wants_pointer_lock(&self) -> bool {
+        self.pointer.wanted
+    }
+
+    /// The page reports whether it holds the pointer, which Escape can end.
+    #[wasm_bindgen(js_name = setPointerLocked)]
+    pub fn set_pointer_locked(&mut self, held: bool) {
+        self.pointer.held = held;
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -389,6 +404,24 @@ impl Preview {
             .ok_or_else(|| JsValue::from_str(INVALID_KEYS))?;
         self.step_frame(seconds, keys, &guests)
     }
+}
+
+#[derive(Default)]
+struct PointerLock {
+    wanted: bool,
+    offered: bool,
+    held: bool,
+}
+
+/// Mirrors the desktop runtime: an enabled look player camera on a camera.
+fn wants_lock(project: &Project) -> bool {
+    project.actors.iter().any(|a| {
+        a.components.camera().is_some()
+            && a
+                .components
+                .player_camera()
+                .is_some_and(|spec| spec.enabled && spec.look)
+    })
 }
 
 const INVALID_KEYS: &str = "Invalid guest controls: reconnect the player";
@@ -518,10 +551,16 @@ impl Preview {
             DT * self.speed
         };
         self.time += dt;
+        // A look camera takes the pointer once per run; a block can free it.
+        if !self.pointer.offered && wants_lock(&self.project) {
+            self.pointer.offered = true;
+            self.pointer.wanted = true;
+        }
         let mut sensors = Sensors {
             time: self.time,
             wall_time: self.wall,
             paused: self.vm.is_paused(),
+            mouse_locked: self.pointer.wanted && self.pointer.held,
             keys: keys.clone(),
             touches: self.touches.clone(),
             current_scene: self.project.active_scene().name.clone(),
@@ -722,6 +761,10 @@ impl Preview {
         }
         use Effect::*;
         let id = match &effect {
+            SetMouseLocked { locked } => {
+                self.pointer.wanted = *locked;
+                return;
+            }
             Verb { actor, verb, args } => {
                 let Some(state) = self.motion.get_mut(actor) else {
                     return;

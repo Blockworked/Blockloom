@@ -124,6 +124,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
 - [ ] Implement `PauseGame`, `ResumeGame` and `GamePaused`. Keep menus
       interactive while simulation is paused. Handle `SetMouseLocked`
       on entry, release, denied pointer lock and resume.
+      Progress: Loom exports and plays `PauseGame`, `ResumeGame`,
+      `GamePaused`, `SetMouseLocked` and `MouseLocked`. A look camera asks
+      for the pointer once per run, the page takes it on the next click,
+      locked mouse moves turn the view, and Escape reaches the game as the
+      pause key. Menus that stay live while paused wait for the shared UI
+      core (study 091).
 - [ ] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
       live. Persist `SaveVariable` per game and verify settings after reload.
 

@@ -5,7 +5,7 @@ use blockloom_core::{
     components::ActorComponent,
     project::Project,
     scene::{Mode, Visual},
-    value::Value as Slot,
+    value::{Op, Value as Slot},
 };
 use serde_json::Value;
 use std::{
@@ -788,6 +788,36 @@ fn looker() -> Project {
             ..PlayerCameraSpec::default()
         },
     });
+    // The page holds the pointer for the look camera. P pauses; Escape, the
+    // pause key, still runs while paused and resumes and frees the pointer.
+    let locked = || Slot::op(Op::from_name("MouseLocked"), vec![]);
+    let key = |key: &str, then: Vec<InstructionKind>| {
+        let mut body = vec![Instruction::new(InstructionKind::WhenKeyPressed {
+            key: key.into(),
+        })];
+        body.extend(then.into_iter().map(Instruction::new));
+        Strand::with_instructions(0, 0, body)
+    };
+    p.actors[0].strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: locked() })],
+                }),
+            ],
+        ),
+        key("p", vec![InstructionKind::PauseGame]),
+        key(
+            "escape",
+            vec![
+                InstructionKind::ResumeGame,
+                InstructionKind::SetMouseLocked { locked: false },
+            ],
+        ),
+    ]);
     p
 }
 

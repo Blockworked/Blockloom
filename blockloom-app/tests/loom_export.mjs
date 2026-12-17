@@ -32,6 +32,24 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
         assert.ok(Math.abs(frame[0].orbitYaw + yaw) < 1e-3, "the view turns");
         const turned = frame[0].components.find(c => c.component === "Place").placement.rotation[1];
         assert.ok(Math.abs(turned - yaw) < 1e-3, "the body turns with the view");
+        // The look camera asks for the pointer; MouseLocked waits for the page to hold it.
+        assert.equal(vm.wantsPointerLock(), true);
+        assert.equal(frame[0].say, "false");
+        vm.setPointerLocked(true);
+        frame = step();
+        assert.equal(frame[0].say, "true");
+        // A pause freezes the view until the game resumes.
+        frame = step(["KeyP"]);
+        vm.orbit(100, 0, 0);
+        frame = step();
+        assert.ok(Math.abs(frame[0].orbitYaw + yaw) < 1e-3, "a paused view holds still");
+        frame = step(["Escape"]);
+        assert.equal(vm.wantsPointerLock(), false);
+        frame = step();
+        assert.equal(frame[0].say, "false");
+        vm.orbit(100, 0, 0);
+        frame = step();
+        assert.ok(Math.abs(frame[0].orbitYaw + 2 * yaw) < 1e-3, "the view turns again");
         continue;
       }
       if (frame.some(a => a.name === "Brazier")) {
