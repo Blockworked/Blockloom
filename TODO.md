@@ -49,6 +49,86 @@ Obvious gaps already identified in the project notes:
 - [x] Add a shell command system with full control over the app, so an AI agent can create and edit projects in any way a user can, at the user's request.
 - [x] Add a Model Context Protocol (MCP) server so AI agents can use blockloom directly instead of shelling out through `blockloom-shell`. The shell's command registry is the natural surface to expose: each dispatch command becomes an MCP tool, so an agent can inspect, create, and edit a project to match a user's request. The `mcp/` package is a pnpm/Node host running the existing `blockloom-shell` binary via stdio, with tool schemas derived from `blockloom-shell --specs`, a `block-vocabulary` command for the block palette, and `blockloom://state` and `blockloom://blocks` resources. Each session owns one backend, so an MCP session and the editor window don't fight over one in-memory project.
 
+## Publish to Loom web parity
+
+The goal is to publish the Arena / Title and Scene 1 / Main Menu projects
+without stripping features or switching presets. These tasks group repeated
+publish errors by capability. For each one, check what Loom already supports,
+preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
+`blockworked.com/apps/loom` validates, loads and runs the exported project.
+
+### Project and world
+
+- [ ] Carry custom project `settings` and `physics` through export and apply
+      them at startup beyond the starter and third-person presets.
+- [ ] Preserve each world's `lighting`, `post`, `sky`, `fog` and `wind` in
+      Arena, Title and Scene 1, plus `clouds` in Scene 1.
+- [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
+      custom camera. Check the view when switching scenes.
+
+### Models and components
+
+- [ ] Support multiple embedded base-color textures per model. Preserve UVs
+      and material assignments across desktop export and web import. Check
+      all 17 Arena pieces (four FortTowers, FortWall E/W/N 1-3 and S 1-2,
+      and FortGateS1/S2).
+- [ ] Diagnose Title / BowserTitle in `loom_export/models.rs` and Loom's
+      `model-import.js`. The generic error covers self-contained triangle
+      GLB/OBJ requirements and limits of 8 MiB, 16,000 vertices and 24,000
+      triangles. Identify the failing check, support the asset or convert it
+      during export, and report the specific reason for invalid inputs.
+- [ ] Render `Material` on ArenaFloor and Title's FloorTitle, BackWall,
+      BackWallBase, BackWallTrim and Crenel1-9.
+- [ ] Reproduce `Emitter` and `Light` pairs on all four Arena braziers,
+      both Title torches and the Title fire pit.
+- [ ] Resolve `Parent` transforms so the Scene 1 Player Lantern's `Light`
+      follows the player with its authored offset.
+- [ ] Run `Script` components in a browser sandbox for GameDirector,
+      TitleDirector and both RoyalUI actors. Verify scripts and emitters
+      together on Arena's Player, Grunt, Mage, Brute, Boss, FartBomb,
+      Chili and EnemyGlob.
+
+### Screens, pause and preferences
+
+- [ ] Export custom world `screens` and implement `OpenScreen`, `CloseScreen`
+      and `WhenUiClicked`. Exercise UiFlowArena, UiFlow, PauseManager and
+      MainMenu, including repeated open and close operations.
+- [ ] Wire `WhenUiChanged`, `UiValue` and `SetUiProp` so controls display
+      current values and edits reach the correct handler.
+- [ ] Implement `PauseGame`, `ResumeGame` and `GamePaused`. Keep menus
+      interactive while simulation is paused. Handle `SetMouseLocked`
+      on entry, release, denied pointer lock and resume.
+- [ ] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
+      live. Persist `SaveVariable` per game and verify settings after reload.
+
+### Player, movement and plugins
+
+- [ ] Feed `MouseDeltaX`, `MouseDeltaY` and `GamepadAxis` into camera
+      controls. Apply `SetCameraFov` and `SetCameraPitch` and expose the
+      active view through `CameraDirection` and `CameraPosition` to Player
+      and World.
+- [ ] Resolve input bindings for `WhenActionPressed`, `ActionDown` and
+      `ActionValue`. Test a single press, a held action and analog input.
+- [ ] Support `MotorAct` and `MotorNumber` for the player controller.
+      Match desktop `CircleHit` results for the nearest overlapping body
+      and for an empty query.
+- [ ] Package `plugin_resources` and the Player's `Plugin` component.
+      Provide browser implementations for the `PluginBlock` calls and
+      `PluginRead` queries used across Player, World and MainMenu. Identify
+      missing plugins or operations by name during preflight.
+
+### End-to-end checks
+
+- [ ] Publish Title and Arena together. Navigate the title UI, enter the
+      arena, check the fort and effects, exercise scripted actors, pause
+      and resume with the correct camera and pointer state.
+- [ ] Publish Main Menu and Scene 1 together. Change preferences, enter
+      play, test mouse and gamepad movement, verify plugin effects and
+      lantern tracking, then reload and confirm saved values.
+- [ ] Keep regression cases for both exports, existing starter and
+      third-person projects, and malformed or unsupported inputs. Check
+      behavior in the Loom browser player against desktop Play.
+
 ## Engine parity roadmap (Godot/Unity order)
 
 Phased by dependency and value per cost. Each phase unblocks the next.
