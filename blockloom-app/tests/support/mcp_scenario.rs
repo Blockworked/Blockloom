@@ -464,6 +464,66 @@ pub fn run(force_tcp: bool) {
     );
     assert_eq!(tree["total"], 0);
 
+    // A batch of commands is one undo step.
+    let count = |bridge: &mut Bridge, query: &str| {
+        bridge.ok(
+            "search_game_tree",
+            json!({"studio_id": studio_id, "query": query}),
+        )["total"]
+            .as_u64()
+            .unwrap()
+    };
+    let batch = bridge.ok(
+        "run_commands",
+        json!({
+            "studio_id": studio_id,
+            "commands": [
+                "add-actor shape=Circle name=\"Batch One\"",
+                "add-actor shape=Circle name=\"Batch Two\"",
+                "add-actor shape=Circle name=\"Batch Three\""
+            ]
+        }),
+    );
+    assert_eq!(batch["applied"], 3);
+    assert_eq!(batch["undo_steps"], 1);
+    assert_eq!(count(&mut bridge, "Batch"), 3);
+    bridge.ok("undo", json!({"studio_id": studio_id}));
+    assert_eq!(count(&mut bridge, "Batch"), 0);
+    bridge.ok("redo", json!({"studio_id": studio_id}));
+    assert_eq!(count(&mut bridge, "Batch"), 3);
+    bridge.ok("undo", json!({"studio_id": studio_id}));
+    assert_eq!(count(&mut bridge, "Batch"), 0);
+
+    // A failing batch rolls back everything it did, unless atomic is false.
+    let failing = [
+        "add-actor shape=Circle name=\"Rolled Back\"",
+        "rename-scene sceneId=no-such-scene name=Nowhere",
+    ];
+    let before = bridge.ok("get_studio_state", json!({"studio_id": studio_id}));
+    let rolled = bridge.error(
+        "run_commands",
+        json!({"studio_id": studio_id, "commands": failing}),
+    );
+    assert!(rolled.contains("Command 2 of 2 failed"), "{rolled}");
+    assert!(rolled.contains("rolled back"), "{rolled}");
+    assert_eq!(count(&mut bridge, "Rolled Back"), 0);
+    let after = bridge.ok("get_studio_state", json!({"studio_id": studio_id}));
+    for key in ["can_undo", "can_redo"] {
+        assert_eq!(after["project"][key], before["project"][key], "{key}");
+    }
+    assert_eq!(
+        after["project"]["can_redo"], true,
+        "the batch's redo survives"
+    );
+    let kept = bridge.error(
+        "run_commands",
+        json!({"studio_id": studio_id, "commands": failing, "atomic": false}),
+    );
+    assert!(kept.contains("one undo step"), "{kept}");
+    assert_eq!(count(&mut bridge, "Rolled Back"), 1);
+    bridge.ok("undo", json!({"studio_id": studio_id}));
+    assert_eq!(count(&mut bridge, "Rolled Back"), 0);
+
     // Read-only access refuses edits and playtest tools but keeps reads working.
     host.request(&json!({"op": "set", "access": "read"}))
         .unwrap();

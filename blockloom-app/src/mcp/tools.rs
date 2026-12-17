@@ -3,6 +3,7 @@
 
 use super::{Settings, skills, studio_id_for};
 use crate::Backend;
+use crate::commands::BatchEnd;
 use crate::shell;
 use crate::state::{AppState, OpenProject};
 use blockloom_core::project::{Actor, Project, Scene};
@@ -917,22 +918,47 @@ fn run_commands(backend: &Backend, args: &Value) -> Result<Value, String> {
             "'commands' had no runnable command lines: pass at least one authoring command.".into(),
         );
     }
+    let atomic = opt_bool(args, "atomic")?.unwrap_or(true);
     check_revision(backend, args)?;
     let total = parsed.len();
+    crate::commands::begin_batch(&backend.state)?;
     let mut results = Vec::with_capacity(total);
     for (index, (line, cmd, command_args)) in parsed.into_iter().enumerate() {
         match backend.dispatch(cmd, command_args) {
             Ok(result) => results.push(json!({"command": line, "result": result})),
             Err(error) => {
-                return Err(format!(
-                    "Command {} of {total} failed: {error} {} earlier command(s) were applied; inspect the project or call undo.",
-                    index + 1,
-                    index
-                ));
+                let end = crate::commands::end_batch(&backend.state, &backend.app, !atomic)?;
+                let number = index + 1;
+                return Err(match end {
+                    BatchEnd::RolledBack { .. } => format!(
+                        "Command {number} of {total} failed: {error} Nothing was applied: the batch was rolled back, so fix that command and send the whole batch again."
+                    ),
+                    BatchEnd::Kept { recorded: true } => format!(
+                        "Command {number} of {total} failed: {error} The {index} earlier command(s) stay applied as one undo step: call undo once to take them all back."
+                    ),
+                    BatchEnd::Kept { recorded: false } => format!(
+                        "Command {number} of {total} failed: {error} Nothing changed the project."
+                    ),
+                    BatchEnd::Broken => format!(
+                        "Command {number} of {total} failed: {error} An undo, redo or reload ran during the batch, so it couldn't be rolled back as one step: call get_studio_state and inspect before retrying."
+                    ),
+                });
             }
         }
     }
-    Ok(json!({"applied": total, "results": results}))
+    let end = crate::commands::end_batch(&backend.state, &backend.app, true)?;
+    let undo_steps = match end {
+        BatchEnd::Kept { recorded: true } => json!(1),
+        BatchEnd::Kept { recorded: false } | BatchEnd::RolledBack { .. } => json!(0),
+        BatchEnd::Broken => Value::Null,
+    };
+    let mut reply = json!({"applied": total, "results": results, "undo_steps": undo_steps});
+    if end == BatchEnd::Broken {
+        reply["note"] = json!(
+            "An undo, redo or reload ran during the batch, so its edits may be more than one undo step."
+        );
+    }
+    Ok(reply)
 }
 
 fn start_stop_play(backend: &Backend, args: &Value) -> Result<Value, String> {

@@ -307,7 +307,11 @@ per-listen token; a TCP connection's first line must be
 the client name and version and routes every tool call by `studio_id`.
 `list_studios` runs in the bridge; `call_tool` checks the access level and runs
 every other tool in `blockloom-app/src/mcp/tools.rs` against the live
-`Backend`. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
+`Backend`. `run_commands` wraps its batch in `commands::begin_batch` /
+`end_batch`, which open a `Tracker` group so every edit in it joins one undo
+step; on a failure the group is rolled back (`atomic`, the default) and the
+redo stack it cleared is put back. An undo, redo or reload mid-batch breaks
+the group, and the reply says so instead of merging steps. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
 Code, Codex CLI, Cursor, Claude Desktop or VS Code configs and only removes
 its own entry. Tools cover project inspection, script/text reads and exact
 multi-edits, an allowlisted blockloom-shell authoring batch (`run_commands`),

@@ -399,7 +399,7 @@ pub fn tools() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "run_commands",
-            description: "Run one or more Blockloom authoring commands, using blockloom-shell line syntax (for example: add-actor shape=Circle name=Coin). Only project authoring commands are allowed; destructive, project-management, build, plugin and account commands are refused. Commands run in order and stop at the first error. Optional expected_revision refuses stale edits.",
+            description: "Run one or more Blockloom authoring commands, using blockloom-shell line syntax (for example: add-actor shape=Circle name=Coin). Only project authoring commands are allowed; destructive, project-management, build, plugin and account commands are refused. Commands run in order and the whole batch is one undo step. By default it is atomic: if any command fails, every earlier one is rolled back. Optional expected_revision refuses stale edits.",
             access: Access::Edit,
             schema: with_studio(
                 props(vec![
@@ -415,6 +415,10 @@ pub fn tools() -> Vec<ToolSpec> {
                     (
                         "expected_revision",
                         json!({"type": "integer", "minimum": 0, "description": "Refuse the batch when the project is at another revision."}),
+                    ),
+                    (
+                        "atomic",
+                        json!({"type": "boolean", "description": "Roll back the whole batch when a command fails (default true). False keeps the commands that ran, still as one undo step."}),
                     ),
                 ]),
                 &["commands"],
