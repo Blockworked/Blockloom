@@ -3768,6 +3768,9 @@ pub(crate) fn run_build_game(
         ..
     } = params;
     blockloom_core::build_control::step("Checking build requirements")?;
+    // Before the long runtime build: a browser or Android player can't open
+    // a guest language's script.
+    build::check_script_languages(&project, target)?;
     let player = if let Some(player) = engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
     {
         // The project's runtime is the stock player with its plugins linked in.
@@ -3854,9 +3857,14 @@ pub(crate) fn run_build_game(
                 continue;
             }
             blockloom_core::build_control::check()?;
-            if let Err(error) =
-                script::compile_for_with_linker(&dir, path, script_target, linker.as_deref())
-            {
+            // A guest language builds through its own toolchain into the one
+            // module every desktop runs; only Rust is compiled per target.
+            let built = match lang::Language::of(path) {
+                Some(language) if !language.is_rust() => lang::build_guest(&dir, path).map(|_| ()),
+                _ => script::compile_for_with_linker(&dir, path, script_target, linker.as_deref())
+                    .map(|_| ()),
+            };
+            if let Err(error) = built {
                 blockloom_core::build_control::check()?;
                 failed = true;
                 let mut s = lock(state)?;

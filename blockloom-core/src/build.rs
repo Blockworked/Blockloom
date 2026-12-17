@@ -615,6 +615,7 @@ pub fn build(
     parent: &Path,
     options: BuildOptions,
 ) -> Result<Build, String> {
+    check_script_languages(project, target)?;
     if target.is_web() {
         return build_web(
             project,
@@ -1817,6 +1818,38 @@ fn copy_terrain(project: &Project, project_dir: &Path, game: &Path) -> Result<us
     Ok(count)
 }
 
+/// Refuses a script or game system the target's player can't open. The
+/// browser and Android players open only Rust scripts: a guest language's module (or a prebuilt
+/// `.wasm`) runs in the desktop sandbox alone, so a build for either would
+/// ship an actor whose script never loads. Desktops run every language.
+pub fn check_script_languages(project: &Project, target: &Target) -> Result<(), String> {
+    if !target.is_web() && !target.is_android() {
+        return Ok(());
+    }
+    let mut paths: Vec<&str> = project
+        .scenes
+        .iter()
+        .flat_map(|scene| scene.actors.iter())
+        .flat_map(|actor| actor.components.scripts())
+        .chain(crate::systems::script_paths(project))
+        .filter(|path| script::lang::Language::of(path).is_some_and(|l| !l.is_rust()))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    let Some(first) = paths.first() else {
+        return Ok(());
+    };
+    let language = script::lang::Language::of(first).map_or("another language", |l| l.name());
+    let others = match paths.len() {
+        1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+    Err(format!(
+        "{first}{others} is {language}, and the {} player runs only Rust scripts so far. Build for a desktop to keep it, or rewrite it in Rust",
+        target.label
+    ))
+}
+
 /// Copies each scripted actor's library for this platform to where the
 /// runtime looks for it. The build's own copy is flat, the way a project's
 /// is: which platform it was built for stops mattering once it has shipped.
@@ -2923,6 +2956,14 @@ mod tests {
         );
         let shipped = crate::script::lang::guest_wasm_path(&game, "assets/scripts/waves.py");
         assert_eq!(std::fs::read(shipped).unwrap(), b"fake-component");
+        // A web build runs Rust systems only, and says so before it starts.
+        assert!(check_script_languages(&project, desktop).is_ok());
+        let web = super::target("wasm32-unknown-unknown").unwrap();
+        let error = check_script_languages(&project, web).unwrap_err();
+        assert!(
+            error.starts_with("assets/scripts/ready.wasm (and 1 more)"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2963,8 +3004,20 @@ mod tests {
         assert!(game.join("assets/scripts/ready.wasm").is_file());
         assert!(!game.join("assets/scripts/walker.py").exists());
 
+        // A desktop runs every language; the browser and Android players
+        // refuse them up front, before any long step, naming the script.
+        assert!(check_script_languages(&project, target).is_ok());
+        let web = super::target("wasm32-unknown-unknown").unwrap();
+        let error = check_script_languages(&project, web).unwrap_err();
+        assert!(
+            error.starts_with("assets/scripts/ready.wasm (and 1 more)"),
+            "{error}"
+        );
+        assert!(error.contains("runs only Rust scripts"), "{error}");
+
         // Android can't run a guest yet, and says which script and why.
         let android = super::target(android::ARM64_TRIPLE).unwrap();
+        assert!(check_script_languages(&project, android).is_err());
         let runtime = root.join("libblockloom_runtime.so");
         std::fs::write(&runtime, b"fake-so").unwrap();
         let error =
