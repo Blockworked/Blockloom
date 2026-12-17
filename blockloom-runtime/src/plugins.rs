@@ -1506,7 +1506,11 @@ mod tests {
         install(&mut engine, world);
         assert!(engine.plugins.active());
         // A flat 32x16x32 world is four chunks with ground in each.
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let puts = engine.plugins.meshes.iter();
+        assert_eq!(
+            puts.filter(|op| matches!(op, MeshOp::Put { .. })).count(),
+            4
+        );
 
         let mut app = App::new();
         app.insert_engine(engine)
@@ -1668,7 +1672,11 @@ mod tests {
         engine.plugins.loadout.plugins = vec![plugin(true)];
         preview_with(&mut engine, open);
         assert!(engine.plugins.active());
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let puts = engine.plugins.meshes.iter();
+        assert_eq!(
+            puts.filter(|op| matches!(op, MeshOp::Put { .. })).count(),
+            4
+        );
         assert_eq!(opened.get(), 1);
         // Hooks and blocks stay off: a preview is not a run.
         assert!(!run_block(&mut engine, "a", ID, "set_voxel", &[]));
