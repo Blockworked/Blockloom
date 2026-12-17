@@ -41,7 +41,7 @@ impl Default for PlantSettings {
             mode: PlantMode::Locked,
             foot_height: 0.05,
             enter_reach: 0.1,
-            max_slip: 0.25,
+            max_slip: 0.12,
             teleport: 1.0,
             ease: 0.15,
         }
@@ -296,8 +296,9 @@ mod tests {
         let mut at = Vec3::new(0.0, 0.05, 0.0);
         let mut held = None;
         for tick in 0..30 {
-            // The animated foot drifts 1 cm a tick under a planted foot.
-            at.z += 0.01;
+            // The animated foot drifts half a centimetre a tick under a
+            // planted foot, inside the slip it allows.
+            at.z += 0.005;
             let input = FootInput {
                 animated: at,
                 in_stance: tick < 20,

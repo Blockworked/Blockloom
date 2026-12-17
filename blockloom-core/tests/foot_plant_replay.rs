@@ -78,11 +78,20 @@ fn rig() -> &'static Rig {
     })
 }
 
-fn locomotion() -> AnimationSpec {
+fn locomotion(cadence: Cadence) -> AnimationSpec {
     let mut spec = AnimationSpec::default();
     spec.add_model_clips(&human::clips());
     spec.add_locomotion(WALK, SPRINT);
+    if cadence == Cadence::Matched {
+        spec.measure_strides(human::GLB, &human::FEET).unwrap();
+    }
     spec
+}
+
+fn space(spec: &AnimationSpec) -> &blockloom_core::animation::BlendSpace {
+    spec.find_state(LOCOMOTION)
+        .and_then(|s| s.blend.as_ref())
+        .unwrap()
 }
 
 /// Each clip's blend weight at `speed`, the way the sample's state reads it.
@@ -106,7 +115,8 @@ fn weights(spec: &AnimationSpec, speed: f32) -> Vec<(usize, f32)> {
 enum Cadence {
     /// Today: Idle shares the cycle and playback stays at 1x.
     Today,
-    /// Idle out of the step cycle and playback scaled to body speed.
+    /// The sample's measured strides: steps keep pace with the ground and
+    /// Idle runs on its own clock, as the runtime plays them.
     Matched,
 }
 
@@ -227,7 +237,9 @@ const HELD: f32 = 0.02;
 
 fn replay(scenario: &Scenario, mode: PlantMode, render_hz: f32) -> Stats {
     let rig = rig();
-    let spec = locomotion();
+    let spec = locomotion(scenario.cadence);
+    let space = space(&spec);
+    let mut clock = 0.0f32;
     let settings = PlantSettings {
         mode,
         foot_height: FOOT_HEIGHT,
@@ -290,43 +302,55 @@ fn replay(scenario: &Scenario, mode: PlantMode, render_hz: f32) -> Stats {
             }
         }
 
-        // The animation: blend weights and one shared phase.
-        let mut blend = weights(&spec, speed.abs());
-        let playback = match scenario.cadence {
-            Cadence::Today => {
-                let cycle: f32 = blend.iter().map(|&(i, w)| rig.clips[i].duration * w).sum();
-                1.0 / cycle.max(1e-4)
-            }
+        // The animation: blend weights and one shared phase; under matched
+        // cadence Idle reads its own clock instead.
+        let blend = weights(&spec, speed.abs());
+        let own = |i: usize| scenario.cadence == Cadence::Matched && rig.clips[i].name == "Idle";
+        let cycle = match scenario.cadence {
+            Cadence::Today => blend.iter().map(|&(i, w)| rig.clips[i].duration * w).sum(),
             Cadence::Matched => {
-                blend.retain(|&(i, _)| rig.clips[i].name != "Idle");
-                let total: f32 = blend.iter().map(|b| b.1).sum();
-                if speed.abs() < 0.05 || total <= 0.0 {
-                    blend = vec![(0, 1.0)];
-                    1.0 / rig.clips[0].duration
-                } else {
-                    blend.iter_mut().for_each(|b| b.1 /= total);
-                    let stride: f32 = blend.iter().map(|&(i, w)| rig.clips[i].speed * w).sum();
-                    let cycle: f32 = blend.iter().map(|&(i, w)| rig.clips[i].duration * w).sum();
-                    speed.abs() / stride / cycle
-                }
+                let mixed = space.weights(speed.abs(), 0.0);
+                space.cycle(&mixed, speed.abs(), |name| {
+                    rig.clips
+                        .iter()
+                        .find(|c| c.name == name)
+                        .map_or(0.0, |c| c.duration)
+                })
             }
         };
-        if grounded {
-            phase = (phase + DT * playback).rem_euclid(1.0);
+        if grounded && cycle > 1e-4 {
+            phase = (phase + DT / cycle).rem_euclid(1.0);
         }
+        clock += DT;
+        let sync = (scenario.cadence == Cadence::Matched)
+            .then(|| space.sync(&space.weights(speed.abs(), 0.0)))
+            .flatten();
+        let at = |i: usize| {
+            if own(i) {
+                (clock / rig.clips[i].duration).rem_euclid(1.0)
+            } else {
+                sync.as_ref()
+                    .and_then(|sync| sync.local(&rig.clips[i].name, phase))
+                    .map_or(phase, |local| local.rem_euclid(1.0))
+            }
+        };
         let turn =
             Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_arc(rig.forward, Vec3::Z);
         let inputs: Vec<FootInput> = (0..2)
             .map(|f| {
                 let local: Vec3 = blend
                     .iter()
-                    .map(|&(i, w)| rig.clips[i].feet[f].at(phase) * w)
+                    .map(|&(i, w)| rig.clips[i].feet[f].at(at(i)) * w)
                     .sum();
+                // Stepping clips decide stance; Idle alone stands.
+                let stepping: f32 = blend.iter().filter(|&&(i, _)| !own(i)).map(|b| b.1).sum();
                 let vote: f32 = blend
                     .iter()
-                    .filter(|&&(i, _)| rig.clips[i].bands[f].contains(phase))
+                    .filter(|&&(i, _)| stepping <= 1e-4 || !own(i))
+                    .filter(|&&(i, _)| rig.clips[i].bands[f].contains(at(i)))
                     .map(|b| b.1)
-                    .sum();
+                    .sum::<f32>()
+                    / if stepping > 1e-4 { stepping } else { 1.0 };
                 let animated = body + turn * local;
                 FootInput {
                     animated,
@@ -455,6 +479,20 @@ fn scenarios() -> Vec<Scenario> {
             drive: walk_at(2.5),
         },
         Scenario {
+            name: "walk and run mixed 3.5, matched",
+            cadence: Cadence::Matched,
+            ground: Ground::default(),
+            start: Vec3::ZERO,
+            drive: |_| (3.5, false),
+        },
+        Scenario {
+            name: "sprint 8 m/s, matched",
+            cadence: Cadence::Matched,
+            ground: Ground::default(),
+            start: Vec3::ZERO,
+            drive: |_| (SPRINT, false),
+        },
+        Scenario {
             name: "15 cm step, matched",
             cadence: Cadence::Matched,
             ground: Ground {
@@ -531,7 +569,7 @@ fn the_human_clips_plant_each_foot_for_part_of_the_cycle() {
 
 #[test]
 fn idle_stretches_the_step_cycle_at_half_walk_speed() {
-    let spec = locomotion();
+    let spec = locomotion(Cadence::Today);
     let w = weights(&spec, WALK / 2.0);
     let cycle: f32 = w.iter().map(|&(i, w)| rig().clips[i].duration * w).sum();
     // 50% of a 10 s Idle and 50% of a 1 s Walk.

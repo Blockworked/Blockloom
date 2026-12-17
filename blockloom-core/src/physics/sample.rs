@@ -115,6 +115,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
     let clips = human::clips();
     animation.add_model_clips(&clips);
     animation.add_locomotion(motor.walk_speed, motor.sprint_speed);
+    // Steps keep pace with the ground, and Idle keeps its own clock.
+    let _ = animation.measure_strides(human::GLB, &human::FEET);
     // A footstep at each foot's plant.
     for clip in &mut animation.clips {
         let frames: &[usize] = match clip.name.as_str() {

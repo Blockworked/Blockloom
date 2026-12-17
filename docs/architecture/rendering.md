@@ -264,7 +264,23 @@ gradient bands. The animator keeps the shares (`AnimationPlayer::blend`), the
 blended cycle length and a shared `phase` on the tick, so every clip of a blend
 plays in step and root motion moves by the weighted share of each clip's
 motion. The heaviest clip is the one the state reports, and the one a 2D blend
-shows. On load `model::on_ready` puts every animation in one `AnimationGraph`
+shows.
+
+A blend point can carry a `stride`, how far one cycle of its clip carries the
+body, and `contacts`, where each foot plants and lifts in that cycle.
+`AnimationSpec::measure_strides` fills both from a model's feet
+(`foot_plant::trace_bone`, the longest run each foot stays low) and moves each
+point to the speed its feet were animated at. A strided blend
+(`BlendSpace::cycle`) then makes one cycle cover the mixed stride at the
+current speed, counting a point with no stride (an idle) as standing still, so
+planted feet move with the ground instead of sliding. That idle plays on its
+own clock (`AnimationPlayer::free`) rather than stretching the step cycle.
+`BlendSpace::sync` averages the mixed clips' contacts into one footfall
+schedule and `BlendSync::local` warps each clip onto it, so a walk and a run
+put a foot down and lift it together however long each keeps it there. Markers
+of a strided blend count on that warped cycle, so footsteps land with the
+feet. `foot_plant_replay` in blockloom-core replays the sample's clips through
+today's foot IK, a phase-gated follower and support-relative locks. On load `model::on_ready` puts every animation in one `AnimationGraph`
 with a `ModelRig` (name to node), looping the look's own animation through
 `AnimationTransitions` until the animator takes over. `model::drive_animations`
 is the drawing half: it removes the transitions and sets every node's weight

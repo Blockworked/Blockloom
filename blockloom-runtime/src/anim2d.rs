@@ -186,10 +186,13 @@ fn start(
         left: blend,
         total: blend,
         blend: std::mem::take(&mut player.blend),
+        free: std::mem::take(&mut player.free),
+        sync: player.sync.take(),
         phase: player.phase,
         cycle: player.cycle,
     });
     player.blend.clear();
+    player.free.clear();
     player.phase = 0.0;
     player.cycle = 0.0;
     player.clip = clip;
@@ -579,18 +582,26 @@ pub fn step_animations(
             .and_then(|state| state.blend.as_ref())
             .filter(|space| !space.points.is_empty());
         let mut blend_travel = None;
+        // A strided blend counts markers on the step cycle, not the clock.
+        let mut stepped = false;
         if let Some(space) = blending {
             let input = |name: &str| blend_input(&engine, actor, name);
-            let weights = space.weights(input(&space.x), input(&space.y));
+            let x = input(&space.x);
+            let weights = space.weights(x, input(&space.y));
             player.blend = weights
                 .iter()
                 .map(|&(i, w)| (space.points[i].clip.clone(), w))
                 .collect();
-            player.cycle = player
-                .blend
+            player.cycle = space.cycle(&weights, x, |name| {
+                spec.find_clip(name).map_or(0.0, AnimationClip::duration)
+            });
+            player.free = weights
                 .iter()
-                .map(|(name, w)| spec.find_clip(name).map_or(0.0, AnimationClip::duration) * w)
-                .sum();
+                .filter(|&&(i, _)| space.own_clock(i))
+                .map(|&(i, _)| space.points[i].clip.clone())
+                .collect();
+            player.sync = space.sync(&weights);
+            stepped = space.strided();
             let advanced = if player.playing && player.cycle > 1e-4 {
                 player.elapsed - before
             } else {
@@ -598,8 +609,21 @@ pub fn step_animations(
             };
             let moved = advanced / player.cycle.max(1e-4);
             player.phase += moved;
-            if let Some((heaviest, _)) = player.blend.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
-                player.clip = heaviest.clone();
+            // The heaviest clip in step names the state's clip, so an idle
+            // on its own clock never takes the footsteps.
+            let in_step = player
+                .blend
+                .iter()
+                .filter(|(name, _)| !player.free.contains(name))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .or_else(|| player.blend.iter().max_by(|a, b| a.1.total_cmp(&b.1)))
+                .map(|(name, _)| name.clone());
+            if let Some(heaviest) = in_step {
+                if stepped && player.clip != heaviest {
+                    // Counting starts afresh on the new clip, firing nothing.
+                    player.last_step = None;
+                }
+                player.clip = heaviest;
             }
             if player.root_motion {
                 let mut sum = [0.0, 0.0];
@@ -613,6 +637,8 @@ pub fn step_animations(
             }
         } else if !player.blend.is_empty() {
             player.blend.clear();
+            player.free.clear();
+            player.sync = None;
             player.cycle = 0.0;
         }
         let clip = spec.find_clip(&player.clip).cloned();
@@ -716,7 +742,22 @@ pub fn step_animations(
         } else if let Some(clip) = clip.as_ref().filter(|clip| clip.is_timed()) {
             // A model clip: the clock, markers and end run here, and the
             // model's own animation follows it in `model::drive_animations`.
-            let cursor = clip.cursor(player.elapsed);
+            let on_cycle = stepped && !player.free.contains(&player.clip);
+            let at = if on_cycle {
+                let phase = player.phase.max(0.0);
+                let local = player
+                    .sync
+                    .as_ref()
+                    .and_then(|sync| sync.local(&clip.name, phase))
+                    .unwrap_or(phase);
+                local * clip.duration()
+            } else {
+                player.elapsed
+            };
+            let cursor = clip.cursor(at);
+            if on_cycle && player.last_step.is_none() {
+                player.last_step = Some(cursor.step);
+            }
             markers.extend(
                 clip.markers_reached(player.last_step, cursor)
                     .into_iter()
@@ -1414,6 +1455,76 @@ mod tests {
             ("Walking", "Walk")
         );
         assert!(back.playing);
+    }
+
+    /// A strided blend steps at the pace its feet cover the ground: Idle
+    /// keeps its own clock, the cycle follows speed, and footsteps count on
+    /// the step cycle, so they land with the feet.
+    #[test]
+    fn a_strided_blend_steps_with_the_ground() {
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{
+                "initial": "Move",
+                "clips": [
+                    {"name":"Idle","seconds":4.0,"fps":30,"loop_mode":"Loop"},
+                    {"name":"Walk","seconds":1.0,"fps":30,"loop_mode":"Loop",
+                     "markers":[{"frame":0,"name":"step"},{"frame":15,"name":"step"}]},
+                    {"name":"Run","seconds":0.5,"fps":30,"loop_mode":"Loop"}
+                ],
+                "states": [
+                    {"name":"Move",
+                     "blend":{"x":"pace","points":[
+                        {"clip":"Idle","x":0},
+                        {"clip":"Walk","x":2,"stride":2,"contacts":[[0.0,0.4],[0.5,0.9]]},
+                        {"clip":"Run","x":6,"stride":3,"contacts":[[0.0,0.2],[0.5,0.7]]}]}}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut spec = spec;
+        spec.normalize();
+        let (mut app, entity) = player_app_in(spec, Mode::ThreeD);
+        let actor = app.world().get::<ActorId>(entity).unwrap().0.clone();
+        let pace = |app: &mut App, v: f64| {
+            app.world()
+                .non_send::<Engine>()
+                .variables
+                .write(&actor, "pace", Evaluated::Number(v));
+        };
+        // Half walking pace: Idle on its own clock, Walk at its own rate.
+        pace(&mut app, 1.0);
+        for _ in 0..3 {
+            app.update();
+        }
+        let slow = player(&app, entity);
+        assert_eq!(slow.free, vec!["Idle".to_string()]);
+        assert!((slow.cycle - 1.0).abs() < 1e-4, "cycle {}", slow.cycle);
+        assert_eq!(slow.clip, "Walk", "the stepping clip takes the footsteps");
+        assert!(slow.sync.is_some());
+
+        // At walking pace one cycle covers one 2 m stride.
+        pace(&mut app, 4.0);
+        app.update();
+        let quick = player(&app, entity);
+        assert!(quick.free.is_empty());
+        let weights: Vec<f32> = quick.blend.iter().map(|b| b.1).collect();
+        assert_eq!(weights.len(), 2, "walk and run mixed: {weights:?}");
+        assert!(
+            quick.cycle > 0.0 && quick.cycle < 1.0,
+            "cycle {}",
+            quick.cycle
+        );
+
+        // Standing still steps nowhere.
+        pace(&mut app, 0.0);
+        app.update();
+        let still = player(&app, entity);
+        assert_eq!(still.cycle, 0.0);
+        let phase = still.phase;
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(player(&app, entity).phase, phase);
     }
 
     /// The 3D animator is the same state machine over model clips: a clip
