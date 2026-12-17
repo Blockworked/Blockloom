@@ -1,5 +1,6 @@
 //! A disposable Loom document with bounded, embedded assets.
 mod models;
+mod plugins;
 mod sounds;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blockloom_core::{
@@ -48,13 +49,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     } else {
         Value::Null
     };
-    for key in [
-        "android",
-        "icon",
-        "localization",
-        "multiplayer",
-        "plugin_resources",
-    ] {
+    for key in ["android", "icon", "localization", "multiplayer"] {
         if copy[key] != defaults[key] {
             errors.push(format!(
                 "Unsupported {key}: reset it to the starter value for Loom"
@@ -170,6 +165,13 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             if let Err(reason) = web_parent(scene, actor) {
                 errors.push(format!("{at}: {reason}"));
             }
+            for part in data["components"].as_array().unwrap() {
+                if part["component"] == "Plugin"
+                    && let Err(reason) = plugins::component(part)
+                {
+                    errors.push(format!("{at}: {reason}"));
+                }
+            }
             let unsupported: Vec<_> = data["components"]
                 .as_array()
                 .unwrap()
@@ -188,6 +190,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                                 | "Collider"
                                 | "CharacterController"
                                 | "CharacterMotor"
+                                | "Plugin"
                         ))
                         && !matches!(
                             *kind,
@@ -226,6 +229,18 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             errors.push(format!("{name}: reduce the tilemaps to 4096 cells total"));
         }
     }
+    match plugins::records(
+        &copy["plugin_resources"],
+        !preset.is_null(),
+        root,
+        &mut images,
+    ) {
+        Ok(records) if records.is_empty() => {
+            copy.as_object_mut().unwrap().remove("plugin_resources");
+        }
+        Ok(records) => copy["plugin_resources"] = Value::Array(records),
+        Err(reason) => errors.push(reason),
+    }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
@@ -238,20 +253,21 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     copy["world"] = copy["scenes"][active]["world"].clone();
     let mut nodes = 100_000;
     inspect(&copy, "game", 0, &mut nodes)?;
+    // Loom finds the Meshes record first, then the Library; the plugin
+    // records it hands its player come after both.
+    let mut records = Vec::new();
+    if !images.meshes.is_empty() {
+        records.push(json!({"plugin":"com.blockworked.loom","type_id":"Meshes","schema_version":1,"payload":images.meshes}));
+    }
     if !images.items.is_empty() {
         images.nodes += 6;
-        copy["plugin_resources"] = json!([{"plugin":"com.blockworked.loom","type_id":"Library","schema_version":1,"payload":{}}]);
-        copy["plugin_resources"][0]["payload"] = Value::Object(images.items);
+        records.push(json!({"plugin":"com.blockworked.loom","type_id":"Library","schema_version":1,"payload":images.items}));
     }
-    if !images.meshes.is_empty() {
-        let record = json!({"plugin":"com.blockworked.loom","type_id":"Meshes","schema_version":1,"payload":images.meshes});
-        copy.as_object_mut()
-            .unwrap()
-            .entry("plugin_resources")
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .unwrap()
-            .insert(0, record);
+    if let Some(Value::Array(plugins)) = copy.as_object_mut().unwrap().remove("plugin_resources") {
+        records.extend(plugins);
+    }
+    if !records.is_empty() {
+        copy["plugin_resources"] = Value::Array(records);
     }
     let mut size = ByteCount(0);
     serde_json::to_writer(&mut size, &copy).map_err(|e| e.to_string())?;
@@ -561,7 +577,7 @@ fn convert_actor(
     let mut model = false;
     for part in parts.iter_mut() {
         let kind = part["component"].as_str().unwrap_or_default().to_owned();
-        if !seen.insert(kind.clone()) && kind != "Collider" {
+        if !seen.insert(kind.clone()) && !matches!(kind.as_str(), "Collider" | "Plugin") {
             return Err(format!("Duplicate {kind}: keep one per actor"));
         }
         match kind.as_str() {
@@ -627,6 +643,7 @@ fn convert_actor(
             | "Collider"
             | "CharacterController"
             | "CharacterMotor"
+            | "Plugin"
                 if three => {}
             "Render" | "Animation" | "Conveyor" | "Parent" => {}
             "Body" => {
@@ -1352,7 +1369,7 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraDirection CameraPosition Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
@@ -1376,7 +1393,34 @@ fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
                     "{at}: replace structured data with a number, text or boolean"
                 ));
             }
-            if v["kind"] == "Op" && !REPORTERS.split_whitespace().any(|k| v["op"] == k) {
+            if let Some(kind @ ("PluginBlock" | "WhenPlugin")) = v["kind"]["type"].as_str() {
+                let shape = if kind == "PluginBlock" {
+                    "statement"
+                } else {
+                    "hat"
+                };
+                let plugin = v["kind"]["plugin"].as_str().unwrap_or_default();
+                let block = v["kind"]["block"].as_str().unwrap_or_default();
+                if let Err(reason) = plugins::block(plugin, block, shape) {
+                    errors.push(format!("{at}: {reason}"));
+                }
+            }
+            if v["kind"] == "Op" && v["op"] == "PluginRead" {
+                let text = |i: usize| match &v["args"][i] {
+                    arg if arg["kind"] == "Text" => arg["value"].as_str(),
+                    _ => None,
+                };
+                match (text(0), text(1)) {
+                    (Some(plugin), Some(block)) => {
+                        if let Err(reason) = plugins::block(plugin, block, "reporter") {
+                            errors.push(format!("{at}: {reason}"));
+                        }
+                    }
+                    _ => errors.push(format!(
+                        "{at}: name the plugin and its reporter as text for Loom"
+                    )),
+                }
+            } else if v["kind"] == "Op" && !REPORTERS.split_whitespace().any(|k| v["op"] == k) {
                 errors.push(format!("{at}: replace unsupported reporter {}", v["op"]));
             }
             for child in map.values() {

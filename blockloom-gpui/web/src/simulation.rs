@@ -293,9 +293,17 @@ impl Simulation {
             }
         };
         let mut touch = |i: usize, j: usize, kind, grounded, impulse, speed| {
-            let state = motion.get_mut(&project.actors[i].id).unwrap();
-            state.touching.insert(project.actors[j].id.clone());
+            // Plugin terrain owns no actor: it grounds what stands on it
+            // and raises no hats, as on desktop.
+            let Some(me) = project.actors.get(i) else {
+                return;
+            };
+            let state = motion.get_mut(&me.id).unwrap();
             state.grounded |= grounded;
+            let Some(other) = project.actors.get(j) else {
+                return;
+            };
+            state.touching.insert(other.id.clone());
             if !self.contacts.insert((i, j, kind)) {
                 return;
             }

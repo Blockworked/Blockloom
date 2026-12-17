@@ -139,3 +139,20 @@ macro_rules! export_plugin {
         }
     };
 }
+
+/// Defines `$name`, the C entry of a [`Plugin`] linked into its host's own
+/// binary, without exporting a symbol, so several plugins can share a binary.
+/// The host registers it with `blockloom_plugin_host::linked::register`.
+#[macro_export]
+macro_rules! linked_plugin {
+    ($plugin:ty, $name:ident) => {
+        /// # Safety
+        /// Called by the host with the tables the C ABI describes.
+        pub unsafe extern "C" fn $name(
+            host: *const $crate::__private::abi::HostApi,
+            out: *mut $crate::__private::abi::PluginApi,
+        ) -> i32 {
+            unsafe { $crate::__private::entry::<$plugin>(host, out) }
+        }
+    };
+}

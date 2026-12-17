@@ -42,24 +42,27 @@ pub use serde_json::{self, Value, json};
 
 pub mod gpu;
 
-#[cfg(not(target_arch = "wasm32"))]
+// A plugin linked into a WebAssembly host's own binary (the `linked`
+// feature) speaks the C ABI through function pointers, as a native library
+// does, instead of exporting the portable guest's functions.
+#[cfg(any(not(target_arch = "wasm32"), feature = "linked"))]
 mod native;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "linked")))]
 mod wasm;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "linked"))]
 use native as imp;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "linked")))]
 use wasm as imp;
 
 /// What the macro expands against; not part of the SDK's own API.
 #[doc(hidden)]
 pub mod __private {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "linked"))]
     pub use crate::native::*;
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "linked")))]
     pub use crate::wasm::*;
     pub use blockloom_plugin_api::abi;
 }

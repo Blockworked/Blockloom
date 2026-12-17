@@ -1,4 +1,5 @@
-//! A local host for the block VM. No plugins, scripts or network. The page keeps saves.
+//! A local host for the block VM. It hosts only the plugins the player links
+//! (see `hosted`); no scripts or network. The page keeps saves.
 use std::collections::{HashMap, HashSet};
 
 use blockloom_core::{
@@ -10,6 +11,7 @@ use blockloom_core::{
     sense::{self, ActorSense, Sensors, TouchSense},
     vm::{Effect, Event, Vm},
 };
+use blockloom_plugin_api::schema::Stage;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -22,6 +24,8 @@ use flipbook::Player;
 mod director;
 #[path = "flat.rs"]
 mod flat;
+#[path = "hosted.rs"]
+mod hosted;
 #[path = "native.rs"]
 mod native;
 #[path = "parents.rs"]
@@ -163,6 +167,10 @@ pub struct Preview {
     quality: blockloom_core::quality::Settings,
     shadow_distance: Option<f32>,
     connected: [bool; 7],
+    /// The linked plugins the project uses, and what they made since the page last looked.
+    hosted: hosted::Hosted,
+    /// The fixed colliders of solid plugin meshes, by plugin and mesh name.
+    solids: std::collections::BTreeMap<(String, String), rapier3d::prelude::ColliderHandle>,
     time: f64,
     wall: f64,
     remainder: f64,
@@ -210,7 +218,7 @@ impl Preview {
         let parents = parents::Links::new(&mut project);
         let motion = Motion::for_scene(&project, &rigs);
         let emitters = particles::Emitters::new(&project);
-        Ok(Self {
+        let mut preview = Self {
             physics: project.world.mode.is_3d().then(Default::default),
             flat: (!project.world.mode.is_3d()).then(Default::default),
             maps: tilemap::Maps::new(&project),
@@ -244,11 +252,36 @@ impl Preview {
             touches: Vec::new(),
             touch_started: false,
             connected: [false; 7],
+            hosted: Default::default(),
+            solids: Default::default(),
             time: 0.,
             wall: 0.,
             remainder: 0.,
             speed: 1.,
-        })
+        };
+        hosted::set_files(hosted::files(&preview.project));
+        preview.hosted = hosted::Hosted::open(&preview.project, &mut preview.vm);
+        Ok(preview)
+    }
+
+    /// Plugin mesh changes since the last call, as JSON: `put` adds or
+    /// replaces a mesh by plugin and id, `remove` drops one, `visibility`
+    /// shows or hides one and `clear` drops them all.
+    #[wasm_bindgen(js_name = takePluginMeshes)]
+    pub fn take_plugin_meshes(&mut self) -> Option<String> {
+        if self.hosted.meshes.is_empty() {
+            return None;
+        }
+        serde_json::to_string(&std::mem::take(&mut self.hosted.meshes)).ok()
+    }
+
+    /// Run log lines since the last call, as a JSON list of strings.
+    #[wasm_bindgen(js_name = takeLog)]
+    pub fn take_log(&mut self) -> Option<String> {
+        if self.hosted.log.is_empty() {
+            return None;
+        }
+        serde_json::to_string(&std::mem::take(&mut self.hosted.log)).ok()
     }
 
     // Keep presses until a fixed tick runs, including taps between rendered frames.
@@ -487,8 +520,7 @@ struct PointerLock {
 fn wants_lock(project: &Project) -> bool {
     project.actors.iter().any(|a| {
         a.components.camera().is_some()
-            && a
-                .components
+            && a.components
                 .player_camera()
                 .is_some_and(|spec| spec.enabled && spec.look)
     })
@@ -559,7 +591,6 @@ impl Preview {
         ];
     }
 
-
     /// A look rig's view yaw in degrees, apart from the body's own turn.
     fn look_yaw(&self, id: &str) -> Option<f32> {
         let a = self.project.actor(id)?;
@@ -594,6 +625,12 @@ impl Preview {
             let result = controllers.scope(|| self.tick(&keys, guests));
             self.controllers = controllers;
             result?;
+        }
+        // Plugins see each drawn frame, paused or not, as on desktop.
+        let paused = self.vm.is_paused();
+        for stage in [Stage::RenderExtraction, Stage::Presentation] {
+            self.hosted
+                .stage(stage, seconds, paused, &self.project, &mut self.vm);
         }
         let frame: Vec<_> = self
             .project
@@ -695,7 +732,11 @@ impl Preview {
             mouse_down: self.mouse_buttons.contains("left"),
             mouse_buttons: self.mouse_buttons.clone(),
             gamepad_connected: self.pad.is_some(),
-            gamepad_axes: self.pad.as_ref().map(|p| p.axes.clone()).unwrap_or_default(),
+            gamepad_axes: self
+                .pad
+                .as_ref()
+                .map(|p| p.axes.clone())
+                .unwrap_or_default(),
             gamepad_buttons: self
                 .pad
                 .as_ref()
@@ -824,6 +865,12 @@ impl Preview {
         }
         self.audio.tick(DT, &mut sensors);
         sense::publish(sensors);
+        let paused = self.vm.is_paused();
+        for stage in [Stage::Input, Stage::PreSimulation] {
+            self.hosted
+                .stage(stage, dt, paused, &self.project, &mut self.vm);
+        }
+        self.place_solids();
         if let Some(physics) = &mut self.physics {
             physics.joints.publish(&self.project.actors);
         } else if let Some(world) = &mut self.flat {
@@ -847,6 +894,10 @@ impl Preview {
             self.audio.apply(&effect);
             self.apply(effect);
         }
+        for stage in [Stage::FixedSimulation, Stage::EffectApplication] {
+            self.hosted
+                .stage(stage, dt, paused, &self.project, &mut self.vm);
+        }
         for index in self.maps.refresh(&mut self.project.actors) {
             if let Some(world) = &mut self.physics {
                 world.invalidate(index);
@@ -859,14 +910,25 @@ impl Preview {
             self.enter_scene(index);
             return Ok(());
         }
+        self.place_solids();
         if dt > 0. && !self.vm.is_paused() {
             self.advance(dt as f32);
             if self.physics.is_some() {
                 self.emit(dt as f32);
             }
         }
+        self.hosted
+            .stage(Stage::PostPhysics, dt, paused, &self.project, &mut self.vm);
         self.parents.follow(&mut self.project);
         Ok(())
+    }
+
+    /// Gives physics the plugin meshes that turned solid or stopped being.
+    fn place_solids(&mut self) {
+        let solids = std::mem::take(&mut self.hosted.solids);
+        if let Some(physics) = &mut self.physics {
+            hosted::place(&mut physics.world, &mut self.solids, solids);
+        }
     }
 
     fn enter_scene(&mut self, index: usize) {
@@ -895,8 +957,10 @@ impl Preview {
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
+        self.solids.clear();
         blockloom_core::physics::controller::reset();
         blockloom_core::physics::motor::reset();
+        self.hosted.scene_changed(&self.project, &mut self.vm);
         self.vm.fire(Event::SceneStarted);
     }
 
@@ -918,6 +982,17 @@ impl Preview {
             return;
         }
         if self.saves.apply(&effect, &self.project, &self.vm) {
+            return;
+        }
+        if let Effect::PluginCall {
+            actor,
+            plugin,
+            block,
+            args,
+        } = &effect
+        {
+            self.hosted
+                .run_block(actor, plugin, block, args, &self.project, &mut self.vm);
             return;
         }
         use Effect::*;

@@ -372,7 +372,18 @@ impl ControllerService for Service<'_> {
         if delta != Vector::ZERO {
             let movement = controller.move_shape(r.dt, &queries, &shape, &pose, delta, |c| {
                 let collider = &self.world.colliders[c.handle];
-                let hit = &self.project.actors[collider.user_data as usize];
+                // Plugin terrain owns no actor, as on desktop.
+                let Some(hit) = self.project.actors.get(collider.user_data as usize) else {
+                    outcome.hits.push(RawHit {
+                        actor: String::new(),
+                        body: None,
+                        collider: ColliderId::from("#body"),
+                        point: xyz(c.hit.witness1),
+                        normal: xyz(c.hit.normal1),
+                        applied: xyz(c.translation_applied),
+                    });
+                    return;
+                };
                 outcome.hits.push(RawHit {
                     actor: hit.id.clone(),
                     body: collider

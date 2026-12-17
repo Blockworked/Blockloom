@@ -186,6 +186,7 @@ fn loom_worker_and_preview() {
         web_copy(&gazer(), None).unwrap(),
         web_copy(&jumper(), None).unwrap(),
         web_copy(&runner(), None).unwrap(),
+        web_copy(&digger(), None).unwrap(),
     ];
     child
         .stdin
@@ -1044,6 +1045,163 @@ fn runner() -> Project {
         ),
     ]);
     p
+}
+
+/// Stands on a flat voxel world with no other ground. Says the ground height
+/// the plugin reports and whether it is grounded; K sets a stone cell.
+fn digger() -> Project {
+    use blockloom_plugin_api::record::PluginRecord;
+    const VOXEL: &str = "com.blockworked.voxel";
+    let mut p =
+        blockloom_core::physics::sample::build("first-person", "Digger", Mode::ThreeD).unwrap();
+    p.actors
+        .retain(|a| a.components.character_motor().is_some());
+    p.plugin_resources.push(PluginRecord::new(
+        VOXEL,
+        "world",
+        1,
+        serde_json::json!({"preset": "flat", "size": [32, 16, 32]}),
+    ));
+    let player = &mut p.actors[0];
+    player.name = "Digger".into();
+    player.components.placement_mut().position = [16., 8., 16.];
+    player.components.insert(ActorComponent::Plugin {
+        record: PluginRecord::new(VOXEL, "viewer", 1, serde_json::json!({})),
+    });
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let read = |block: &str, args: Vec<Slot>| {
+        op(
+            "PluginRead",
+            [Slot::text(VOXEL), Slot::text(block)]
+                .into_iter()
+                .chain(args)
+                .collect(),
+        )
+    };
+    let shown = op(
+        "Join",
+        vec![
+            read("ground_height", vec![Slot::number(16.), Slot::number(16.)]),
+            op(
+                "Join",
+                vec![
+                    Slot::text("|"),
+                    op(
+                        "Join",
+                        vec![
+                            read(
+                                "voxel_at",
+                                vec![Slot::number(3.), Slot::number(10.), Slot::number(3.)],
+                            ),
+                            op(
+                                "Join",
+                                vec![
+                                    Slot::text("|"),
+                                    op("MotorNumber", vec![Slot::text("grounded")]),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    );
+    player.strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+                }),
+            ],
+        ),
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenKeyPressed { key: "k".into() }),
+                Instruction::new(InstructionKind::PluginBlock {
+                    plugin: VOXEL.into(),
+                    block: "set_voxel".into(),
+                    args: vec![
+                        Slot::number(3.),
+                        Slot::number(10.),
+                        Slot::number(3.),
+                        Slot::text("stone"),
+                    ],
+                }),
+            ],
+        ),
+    ]);
+    p
+}
+
+#[test]
+fn keeps_the_voxel_plugin_and_names_others() {
+    let copy = web_copy(&digger(), None).unwrap();
+    let records = copy["plugin_resources"].as_array().unwrap();
+    assert_eq!(records.last().unwrap()["type_id"], "world");
+
+    let mut other = digger();
+    other.plugin_resources[0].plugin = "com.example.weather".into();
+    let error = web_copy(&other, None).unwrap_err();
+    assert!(
+        error.contains("Loom can't run the com.example.weather plugin"),
+        "{error}"
+    );
+
+    let mut unknown = digger();
+    unknown.actors[0].strands[1].instructions[1] = Instruction::new(InstructionKind::PluginBlock {
+        plugin: "com.blockworked.voxel".into(),
+        block: "dig_tunnel".into(),
+        args: vec![],
+    });
+    let error = web_copy(&unknown, None).unwrap_err();
+    assert!(error.contains("no dig_tunnel block"), "{error}");
+
+    let mut gpu = digger();
+    gpu.plugin_resources[0].payload["gpu_meshing"] = serde_json::json!(true);
+    assert!(web_copy(&gpu, None).unwrap_err().contains("GPU meshing"));
+}
+
+#[test]
+fn packs_the_files_a_voxel_world_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("assets/blocks")).unwrap();
+    fs::write(
+        dir.path().join("assets/blocks/glass.blockdef"),
+        r##"{"name":"glass","color":"#a0d0ff"}"##,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("assets/blocks/set.blockset"),
+        r#"{"blocks":["assets/blocks/glass.blockdef"]}"#,
+    )
+    .unwrap();
+    let mut p = digger();
+    p.plugin_resources[0].payload["block_set"] = serde_json::json!("assets/blocks/set.blockset");
+    let copy = web_copy(&p, Some(dir.path())).unwrap();
+    let records = copy["plugin_resources"].as_array().unwrap();
+    let set = records.last().unwrap()["payload"]["block_set"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(set.starts_with("asset-") && set.len() == 38, "{set}");
+    let library = &records[0]["payload"];
+    let text = String::from_utf8(unhex(&library[&set]["data"])).unwrap();
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    let def = listed["blocks"][0].as_str().unwrap();
+    let def = def.strip_prefix("assets/").unwrap();
+    assert_eq!(
+        unhex(&library[def]["data"]),
+        br##"{"name":"glass","color":"#a0d0ff"}"##
+    );
+    assert_eq!(library[def]["name"], "glass.blockdef");
+
+    // Without the project folder the files can't be read.
+    assert!(web_copy(&p, None).unwrap_err().contains("Save the project"));
 }
 
 /// Keeps a volume setting. S saves 7 to the default slot, K saves 3 to

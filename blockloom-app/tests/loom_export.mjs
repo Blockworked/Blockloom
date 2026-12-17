@@ -84,6 +84,40 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors.some((a) => a.name === "Digger")) {
+    // The voxel plugin runs inside the player: its reporters and statements
+    // reach it, its chunks come out as meshes, and the player stands on them.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const at = project.actors.findIndex((a) => a.name === "Digger");
+      const ops = [];
+      const step = (keys = []) => {
+        const actor = JSON.parse(vm.step(1 / 60, JSON.stringify(keys)))[at];
+        const meshes = vm.takePluginMeshes();
+        if (meshes) ops.push(...JSON.parse(meshes));
+        return actor;
+      };
+      let me;
+      for (let i = 0; i < 180; i++) me = step();
+      const log = vm.takeLog();
+      const puts = ops.filter((op) => op.op === "put");
+      assert.ok(puts.length > 0 && puts.every((op) => op.mesh.positions.length > 0 && op.mesh.collider), JSON.stringify(ops.slice(0, 3)).slice(0, 400) + " " + log);
+      const [ground, cell, grounded] = me.say.split("|");
+      const y = me.components.find((c) => c.component === "Place").placement.position[1];
+      assert.equal(grounded, "1", "standing on the voxel ground: " + me.say + " at " + y + " " + log);
+      assert.ok(y > Number(ground) - 0.1 && y < 8, "the ground held at " + ground + ": " + y);
+      assert.equal(cell, "0", "an empty cell reads as material 0");
+      // A plugin statement changes the world, and the chunk is drawn again.
+      ops.length = 0;
+      step(["KeyK"]);
+      for (let i = 0; i < 3; i++) me = step();
+      assert.notEqual(me.say.split("|")[1], "0", "the cell is stone now: " + me.say);
+      assert.ok(ops.some((op) => op.op === "put"), "the edited chunk is redrawn");
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors.some((a) => a.name === "Runner")) {
     // The motor's readings and a jump, and ball queries that hit the near
     // wall or nothing, as on desktop.

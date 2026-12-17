@@ -19,6 +19,8 @@ crate-type = ["cdylib"]
 blockloom-example-palette = { path = "../../plugins/examples/palette", features = ["embedded"] }
 blockloom-voxel = { path = "../../plugins/voxel", features = ["embedded"] }
 blockloom-core = { path = "../../blockloom-core" }
+blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
+blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
 anyhow = "1"
 image = { version = "0.25", default-features = false }
 rapier2d = "=0.36.1"

@@ -124,14 +124,14 @@ impl Images {
     }
 }
 
-fn fnv(path: &str) -> u128 {
+pub(super) fn fnv(path: &str) -> u128 {
     path.bytes()
         .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
             (h ^ u128::from(b)).wrapping_mul(0x1000000000000000000013b)
         })
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {

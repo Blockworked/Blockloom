@@ -176,10 +176,22 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       their readings; the web already ran them through the shared motor
       and query code, and the export test checks jumps, motor events and
       ball queries against a wall and empty air.
-- [ ] Package `plugin_resources` and the Player's `Plugin` component.
+- [x] Package `plugin_resources` and the Player's `Plugin` component.
       Provide browser implementations for the `PluginBlock` calls and
       `PluginRead` queries used across Player, World and MainMenu. Identify
       missing plugins or operations by name during preflight.
+      Progress: Loom's player links the voxel plugin into itself and hosts
+      it as desktop Play does: its hooks run in their stages, its blocks
+      and reporters run, its chunks draw as meshes and stand as colliders
+      the player walks on. A game carries only the voxel records, blocks
+      and the files its world settings read (world file, block set and its
+      block definitions, worldgen file), never plugin code. Preflight names
+      any other plugin, block or setting Loom can't run, and GPU meshing.
+      Still desktop only: plugin saves last for the run, plugin meshes
+      draw untextured and only in 3D, and GPU, LOD, instanced and body
+      meshes are reported in the console as not shown yet. The Title,
+      Arena, Main Menu and Scene 1 projects aren't in the repo, so the
+      end-to-end checks below confirm their plugin use.
 
 ### End-to-end checks
 

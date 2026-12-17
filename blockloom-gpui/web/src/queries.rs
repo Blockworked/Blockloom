@@ -49,18 +49,23 @@ impl query::QueryService for Queries<'_> {
             .as_actor
             .as_deref()
             .and_then(|id| self.project.actor(id));
-        let actor = |c: &Collider| &self.project.actors[c.user_data as usize];
+        // Plugin terrain owns no actor: its owner reads empty, as on desktop.
+        let actor = |c: &Collider| self.project.actors.get(c.user_data as usize);
+        let owner = |c: &Collider| actor(c).map_or("", |a| a.id.as_str());
         let id = |c: &Collider| {
-            native::shape(actor(c), c.user_data).map_or_else(
-                || ColliderId::from(format!("{}#body", actor(c).id).as_str()),
-                |spec| spec.id.clone(),
-            )
+            actor(c)
+                .and_then(|a| native::shape(a, c.user_data))
+                .map_or_else(
+                    || ColliderId::from(format!("{}#body", owner(c)).as_str()),
+                    |spec| spec.id.clone(),
+                )
         };
         let allow = |_, c: &Collider| {
-            let a = actor(c);
             let groups = c.collision_groups();
             c.is_enabled()
-                && native::shape(a, c.user_data).is_none_or(|spec| spec.queryable)
+                && actor(c)
+                    .and_then(|a| native::shape(a, c.user_data))
+                    .is_none_or(|spec| spec.queryable)
                 && (!c.is_sensor() || filter.triggers.includes_triggers())
                 && groups.memberships.bits() & filter.layers != 0
                 && !asker.is_some_and(|me| {
@@ -69,11 +74,11 @@ impl query::QueryService for Queries<'_> {
                         .components
                         .character_controller()
                         .map_or(props.layer(), |s| s.layer);
-                    a.id == me.id
+                    owner(c) == me.id
                         || groups.memberships.bits() & u32::from(props.collision_mask) == 0
                         || groups.filter.bits() & (1 << layer.saturating_sub(1).min(7)) == 0
                 })
-                && !filter.exclude_actors.contains(&a.id)
+                && !filter.exclude_actors.iter().any(|x| x == owner(c))
                 && (filter.exclude_colliders.is_empty()
                     || !filter.exclude_colliders.contains(&id(c)))
         };
@@ -82,7 +87,7 @@ impl query::QueryService for Queries<'_> {
             .query_pipeline_with_filter(QueryFilter::default().predicate(&allow));
         let mut hits = Vec::new();
         let mut add = |c: &Collider, subshape, point, normal, distance, length, started_inside| {
-            let actor = actor(c).id.clone();
+            let actor = owner(c).to_owned();
             hits.push(QueryHit {
                 body: c.parent().map(|_| actor.clone()),
                 actor,
