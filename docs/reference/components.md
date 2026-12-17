@@ -985,6 +985,8 @@ Add component calls it "Sound zone".
 | `probe.intensity` | number | `1.0` | Scales what the probe gives back. |
 | `probe.box_projection` | switch | `true` | Reflections line up with the box's walls rather than sitting at infinity. Right for rooms, wrong for an open sky. |
 | `probe.auto_bake` | switch | `true` | Rebakes by itself in the scene view once the probe or the scene around it has changed since the last bake. |
+| `probe.dynamic` | switch | `false` | Relights itself as lights and actors move, from a voxel copy of the scene, instead of baking. Irradiance probes only. |
+| `probe.quality` | one of `Low`, `Medium`, `High` | `Medium` | How fine a dynamic probe sees the scene and how many rays a brick casts. |
 
 ## Terrain
 

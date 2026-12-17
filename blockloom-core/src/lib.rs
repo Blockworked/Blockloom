@@ -42,6 +42,7 @@ pub mod android;
 pub mod animation;
 pub mod assets;
 pub mod blocks;
+pub mod bounce;
 pub mod build;
 pub mod build_control;
 pub mod camera2d;

@@ -509,6 +509,40 @@ light shadows, cookie, both probe kinds, a bake leaving out its own actor).
 Those tests start their worlds one at a time: concurrent Vulkan instance
 creation crashes in the loader.
 
+An irradiance probe marked `dynamic` never bakes: `dynamic_bounce.rs` relights
+it while the world runs (study 031). About ten times a second it copies the
+opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
+their triangles, a terrain by its layer tints), gathers the
+Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
+task traces a share of the bricks (`BounceVolume::update`, capped by
+`RAYS_PER_PASS`). Rays that leave the copy see `sky::BounceSky`, an 8 texel a
+side `bounce::SkyMap` of the sky's diffuse light: `SkyParams::radiance` is
+`sky_radiance` in `shaders/sky.wesl` ported to the CPU for the physical and
+gradient kinds, and an HDRI reads its cube's level nearest 8 texels a side
+(`hdri_light`, decoding BC6H), kept when it loads. It carries the ambient
+dimmer and the volumes' `reflections`, is black when the sky doesn't light,
+and is remade only when `SkyParams` changes. Bevy drops the environment map's
+diffuse inside an irradiance volume and adds the flat ambient on top of it,
+so the probe takes the sky's place there and the ambient stays out of it. A
+small cube rather than one ambient cube keeps the horizon: an ambient cube's
+sides would leak half the zenith into a downward face. A brick's hit point reads the last pass's volume, which is the
+multi-bounce. A surface's albedo is its base color times its base color
+texture's mean linear color, and its emission likewise with the emissive
+texture (`texture_mean`, an even grid of at most 32 texels a side, leaving
+out what an alpha mask cuts away), cached per image and dropped on its
+asset event. A format Bevy can't read back (block-compressed) counts as
+white, so base color only, and so do terrain layers, whose arrays live in
+the render world only. `BounceVolume::notice` takes a new scene or light key as a
+reset: three passes without history, then a running mean up to 0.95. The
+grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.
+`quality` picks the cell size and rays per brick. The blocks `set live bounce`,
+`set bounce strength` and `set bounce quality` (`dynamic_bounce::
+apply_bounce_verbs`) are property writes on the actor's `Probe`, and
+`probe_actors` reads the run's copy, so they take effect at once; turning a
+probe off puts back the bake it covered (`LoadedProbes::forget_live`). The doorway test in
+`blockloom-core/tests/bounce_doorway.rs` holds the solver to a path-traced
+reference on error, leak, ghosting, response and flicker.
+
 ## Ray-traced lighting
 
 `blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default
