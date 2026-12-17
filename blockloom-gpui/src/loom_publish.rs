@@ -26,7 +26,111 @@ const STORAGE: &str = "Cannot save the Loom link: check Blockloom's data folder 
 pub struct Draft {
     pub id: String,
     pub revision: u64,
+    pub kind: String,
     pub preview_url: String,
+}
+
+/// One shared revision as Loom reports it: approved, pending, rejected or withdrawn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub id: String,
+    pub revision: u64,
+    pub state: String,
+    /// The reviewer's reason for a rejection or removal, if they gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// What Loom last said about the linked game. Releases are newest first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    pub draft: String,
+    pub kind: String,
+    pub revision: u64,
+    pub releases: Vec<Release>,
+    pub checked_at: u64,
+}
+
+impl Status {
+    /// The game link always opens the newest approved version.
+    pub fn url(&self) -> String {
+        format!("{ORIGIN}/?game={}", self.draft)
+    }
+
+    pub fn app(&self) -> bool {
+        self.kind == "app"
+    }
+
+    pub fn live(&self) -> Option<&Release> {
+        self.releases.iter().find(|r| r.state == "approved")
+    }
+
+    pub fn pending(&self) -> Option<&Release> {
+        self.releases.iter().find(|r| r.state == "pending")
+    }
+
+    /// The approved version the link falls back to if the live one is withdrawn.
+    pub fn fallback(&self) -> Option<&Release> {
+        self.releases
+            .iter()
+            .filter(|r| r.state == "approved")
+            .nth(1)
+    }
+
+    // Loom keeps no removal flag: admin removal rejects every public game revision.
+    fn latest_rejected(&self) -> Option<&Release> {
+        self.releases
+            .iter()
+            .find(|r| r.state != "withdrawn")
+            .filter(|r| r.state == "rejected")
+    }
+
+    /// The reviewer's words for the rejection the summary describes.
+    pub fn reason(&self) -> Option<&str> {
+        let shown = self.removed() || self.app() && self.pending().is_none();
+        self.latest_rejected()
+            .filter(|_| shown)
+            .and_then(|r| r.note.as_deref())
+    }
+
+    pub fn removed(&self) -> bool {
+        !self.app() && self.live().is_none() && self.latest_rejected().is_some()
+    }
+
+    /// Plain status for the publish sheet and the Hub.
+    pub fn summary(&self) -> String {
+        let live = self.live().map(|r| r.revision);
+        let stays = |text: &str| match live {
+            Some(v) => format!("{text} v{v} stays public."),
+            None => format!("{text} Nothing is public yet."),
+        };
+        if self.removed() {
+            return "Removed from Loom. Its public links no longer work.".into();
+        }
+        if let Some(pending) = self.pending() {
+            return stays(&format!("v{} is waiting for review.", pending.revision));
+        }
+        if self.app()
+            && let Some(rejected) = self.latest_rejected()
+        {
+            return stays(&format!("v{} wasn't approved.", rejected.revision));
+        }
+        match live {
+            Some(v) if self.revision > v => {
+                format!("Public: v{v}. The Loom draft has newer changes that aren't public.")
+            }
+            Some(v) => format!("Public: v{v}."),
+            None if self.releases.is_empty() => "Private draft. Nothing is public.".into(),
+            None => "Withdrawn. The game link no longer works.".into(),
+        }
+    }
+}
+
+/// Result of a publish or review request.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Released {
+    Public(String),
+    InReview(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,6 +138,8 @@ struct Saved {
     project_id: Option<String>,
     id: String,
     revision: u64,
+    #[serde(default = "game")]
+    kind: String,
     snapshot: String,
     media: Vec<String>,
 }
@@ -43,6 +149,7 @@ impl Saved {
         Draft {
             id: self.id.clone(),
             revision: self.revision,
+            kind: self.kind.clone(),
             preview_url: format!("{ORIGIN}/?draft={}", self.id),
         }
     }
@@ -61,6 +168,12 @@ struct Link {
     scope: String,
     saved: Option<Saved>,
     pending: Option<Attempt>,
+    #[serde(default)]
+    status: Option<Status>,
+}
+
+fn game() -> String {
+    "game".into()
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -129,15 +242,16 @@ impl Journal {
                 scope: self.scope.clone(),
                 saved: None,
                 pending: None,
+                status: None,
             }),
             Err(_) => Err(STORAGE.into()),
             Ok(bytes) => serde_json::from_slice::<Link>(&bytes)
                 .ok()
                 .filter(|l| {
                     l.scope == self.scope
-                        && l.saved
-                            .as_ref()
-                            .is_none_or(|s| valid_id(&s.id) && s.revision > 0)
+                        && l.saved.as_ref().is_none_or(|s| {
+                            valid_id(&s.id) && s.revision > 0 && matches!(&*s.kind, "game" | "app")
+                        })
                         && l.pending.as_ref().is_none_or(|a| {
                             a.upload.as_deref().is_none_or(valid_id)
                                 && a.request_id.as_deref().is_none_or(valid_id)
@@ -182,21 +296,175 @@ fn journal(session: &Session, root: &Path) -> Result<Journal, String> {
     )
 }
 
-/// A private upload also creates a local link. Only an approved release is public.
-pub fn has_public_release(session: &Session, root: &Path) -> Result<bool, String> {
-    let Some(saved) = journal(session, root)?.read()?.saved else {
-        return Ok(false);
+/// Read the linked game's Loom status and remember it for the Hub.
+/// Returns None for a folder that was never uploaded.
+pub fn status(session: &Session, root: &Path) -> Result<Option<Status>, String> {
+    let journal = journal(session, root)?;
+    let Some(saved) = journal.read()?.saved else {
+        return Ok(None);
     };
-    public_release(&Client::new(session), &saved.id)
+    let status = remote_status(&Client::new(session), &saved.id)?;
+    remember(&journal, &status);
+    Ok(Some(status))
 }
 
-fn public_release(api: &impl Api, id: &str) -> Result<bool, String> {
+fn remote_status(api: &impl Api, id: &str) -> Result<Status, String> {
     let rows = api.request("GET", "projects", &Value::Null)?.checked()?;
-    Ok(find(&rows, id)?["releases"]
-        .as_array()
-        .ok_or(INVALID)?
-        .iter()
-        .any(|release| release["state"] == "approved"))
+    let row = find(&rows, id)?;
+    let mut releases = Vec::new();
+    for r in row["releases"].as_array().ok_or(INVALID)? {
+        let state = r["state"].as_str().ok_or(INVALID)?;
+        if !matches!(state, "approved" | "pending" | "rejected" | "withdrawn") {
+            return Err(INVALID.into());
+        }
+        releases.push(Release {
+            id: self::id(&r["id"])?.into(),
+            revision: r["revision"].as_u64().ok_or(INVALID)?,
+            state: state.into(),
+            note: note(&r["review_note"])?,
+        });
+    }
+    releases.sort_by_key(|r| std::cmp::Reverse(r.revision));
+    Ok(Status {
+        draft: id.into(),
+        kind: row["kind"].as_str().ok_or(INVALID)?.into(),
+        revision: saved_revision(row)?,
+        releases,
+        checked_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+    })
+}
+
+// Loom caps reasons at 500 characters; keep one line of plain text either way.
+fn note(value: &Value) -> Result<Option<String>, String> {
+    let Some(text) = value.as_str() else {
+        return value
+            .is_null()
+            .then_some(None)
+            .ok_or_else(|| INVALID.into());
+    };
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(500)
+        .collect();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Ok((!text.is_empty()).then_some(text))
+}
+
+// Best effort: a running upload holds the lock and writes its own state.
+fn remember(journal: &Journal, status: &Status) {
+    let Ok(_lock) = journal.lock() else { return };
+    if let Ok(mut link) = journal.read()
+        && link.saved.as_ref().is_some_and(|s| s.id == status.draft)
+    {
+        link.status = Some(status.clone());
+        let _ = journal.write(&link);
+    }
+}
+
+/// Download the linked game's current Loom draft into a `.blockloom` file
+/// outside this folder, the same file Loom's own Download gives. The project
+/// and its link are left alone.
+pub fn save_copy(session: &Session, root: &Path, dest: &Path) -> Result<(), String> {
+    let saved = journal(session, root)?.read()?.saved.ok_or(CONFLICT)?;
+    if !outside(root, dest) {
+        return Err("Save the Loom copy outside this project folder.".into());
+    }
+    let bytes = loom_copy(&Client::new(session), &saved.id)?;
+    blockloom_core::files::write_atomic(dest, bytes)
+        .map_err(|e| format!("Couldn't save the Loom copy: {e}"))
+}
+
+fn outside(root: &Path, dest: &Path) -> bool {
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
+    let parent = parent.map_or_else(|| fs::canonicalize("."), fs::canonicalize);
+    match (parent, fs::canonicalize(root)) {
+        (Ok(parent), Ok(root)) => !parent.starts_with(root),
+        _ => false,
+    }
+}
+
+fn loom_copy(api: &impl Api, id: &str) -> Result<Vec<u8>, String> {
+    let mut remote = api
+        .request("GET", &format!("projects/{id}"), &Value::Null)?
+        .checked()?;
+    if remote["id"] != id || !remote["project"].is_object() {
+        return Err(INVALID.into());
+    }
+    let mut project = remote["project"].take();
+    Media::join(&mut project, &remote["media"])?;
+    Ok(serde_json::to_vec(&project).unwrap())
+}
+
+/// Withdraw one release of the linked game. Other versions stay as they are.
+pub fn withdraw(session: &Session, root: &Path, release: &str) -> Result<Status, String> {
+    let journal = journal(session, root)?;
+    let saved = journal.read()?.saved.ok_or(CONFLICT)?;
+    let status = take_down(&Client::new(session), &saved.id, release)?;
+    remember(&journal, &status);
+    Ok(status)
+}
+
+fn take_down(api: &impl Api, draft: &str, release: &str) -> Result<Status, String> {
+    let active = |s: &Status| {
+        s.releases
+            .iter()
+            .any(|r| r.id == release && matches!(&*r.state, "approved" | "pending"))
+    };
+    // Only a release of this folder's game, read fresh from Loom, can be withdrawn.
+    if !active(&remote_status(api, draft)?) {
+        return Err("That version is no longer shared: check the game on Loom.".into());
+    }
+    let reply = api.request(
+        "POST",
+        &format!("submissions/{release}/withdraw"),
+        &Value::Null,
+    );
+    // A lost or repeated withdraw is settled by reading the state again.
+    let lost = match reply {
+        Ok(Reply(404, _)) | Err(_) => true,
+        Ok(reply) => {
+            reply.checked()?;
+            false
+        }
+    };
+    let status = remote_status(api, draft)?;
+    if active(&status) {
+        return Err(if lost {
+            "Withdrawal is unconfirmed: check your connection and retry."
+        } else {
+            INVALID
+        }
+        .into());
+    }
+    Ok(status)
+}
+
+/// The status last seen by any account on this machine, without the network.
+pub fn known(root: &Path) -> Option<Status> {
+    known_in(
+        &blockloom_core::project::data_dir().join("loom-links"),
+        root,
+    )
+}
+
+fn known_in(dir: &Path, root: &Path) -> Option<Status> {
+    let root = root.canonicalize().ok()?;
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|account| {
+            let name = account.file_name().into_string().ok()?;
+            let scope = hash(&serde_json::to_vec(&(&name, &root)).ok()?);
+            let bytes = fs::read(account.path().join(format!("{scope}.json"))).ok()?;
+            let link = serde_json::from_slice::<Link>(&bytes).ok()?;
+            let saved = link.saved?;
+            link.status
+                .filter(|s| link.scope == scope && s.draft == saved.id && valid_id(&s.draft))
+        })
+        .max_by_key(|s| s.checked_at)
 }
 
 /// Save an exported game privately. Only an explicit fork may replace the link.
@@ -257,6 +525,8 @@ fn save(
         }
         let rows = api.request("GET", "projects", &Value::Null)?.checked()?;
         let remote = find(&rows, &saved.id)?;
+        // Keep the Game or App choice made on Loom. Review follows the kind.
+        body["kind"] = remote["kind"].clone();
         if remote["revision"] != saved.revision {
             // Only a lost conditional save can advance our base without user action.
             if remote["revision"].as_u64() != saved.revision.checked_add(1)
@@ -270,11 +540,14 @@ fn save(
             return finish(
                 journal,
                 link,
-                project_id,
-                saved_id(remote)?,
-                saved_revision(remote)?,
-                snapshot,
-                hashes,
+                Saved {
+                    project_id,
+                    id: saved_id(remote)?,
+                    revision: saved_revision(remote)?,
+                    kind: body["kind"].as_str().unwrap().into(),
+                    snapshot,
+                    media: hashes,
+                },
             );
         }
         if saved.snapshot == snapshot && link.pending.is_none() {
@@ -351,7 +624,19 @@ fn save(
     {
         return Err(INVALID.into());
     }
-    let draft = finish(journal, link, project_id, id, revision, snapshot, hashes)?;
+    let kind = body["kind"].as_str().unwrap().into();
+    let draft = finish(
+        journal,
+        link,
+        Saved {
+            project_id,
+            id,
+            revision,
+            kind,
+            snapshot,
+            media: hashes,
+        },
+    )?;
     if replayed {
         // A create receipt always describes revision 1, even after Studio edits.
         let rows = api.request("GET", "projects", &Value::Null)?.checked()?;
@@ -369,22 +654,10 @@ fn saved_revision(v: &Value) -> Result<u64, String> {
     v["revision"].as_u64().ok_or_else(|| INVALID.into())
 }
 
-fn finish(
-    journal: &Journal,
-    mut link: Link,
-    project_id: Option<String>,
-    id: String,
-    revision: u64,
-    snapshot: String,
-    media: Vec<String>,
-) -> Result<Draft, String> {
-    let saved = Saved {
-        project_id,
-        id,
-        revision,
-        snapshot,
-        media,
-    };
+fn finish(journal: &Journal, mut link: Link, saved: Saved) -> Result<Draft, String> {
+    if link.saved.as_ref().is_none_or(|s| s.id != saved.id) {
+        link.status = None;
+    }
     let draft = saved.draft();
     link.saved = Some(saved);
     link.pending = None;
@@ -396,7 +669,7 @@ fn find<'a>(rows: &'a Value, id: &str) -> Result<&'a Value, String> {
     rows.as_array()
         .ok_or(INVALID)?
         .iter()
-        .find(|r| r["id"] == id && r["kind"] == "game")
+        .find(|r| r["id"] == id && (r["kind"] == "game" || r["kind"] == "app"))
         .ok_or_else(|| CONFLICT.into())
 }
 
@@ -445,7 +718,7 @@ fn matches_remote(api: &impl Api, saved: &Saved, snapshot: &str) -> Result<bool,
         .map(|part| hash(&serde_json::to_vec(part).unwrap()))
         .collect();
     Ok(remote["id"] == saved.id
-        && remote["kind"] == "game"
+        && remote["kind"] == saved.kind
         && remote["revision"].as_u64() == saved.revision.checked_add(1)
         && fingerprint(&remote, &hashes) == snapshot)
 }
@@ -508,42 +781,53 @@ fn transfer(
     Ok(())
 }
 
-/// Publish exactly this revision with fresh consent and return its stable URL.
-pub fn publish(session: &Session, draft: &Draft, share_source: bool) -> Result<String, String> {
+/// Share exactly this revision with fresh consent. Games go public at the
+/// stable game link; apps wait for a Loom reviewer.
+pub fn publish(session: &Session, draft: &Draft, share_source: bool) -> Result<Released, String> {
     release(&Client::new(session), draft, share_source)
 }
 
-fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<String, String> {
+fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<Released, String> {
     if !share_source {
         return Err("Source sharing is required: confirm sharing the complete project.".into());
     }
 
-    if !valid_id(&draft.id) || draft.revision == 0 {
+    if !valid_id(&draft.id) || draft.revision == 0 || !matches!(&*draft.kind, "game" | "app") {
         return Err(INVALID.into());
     }
+    let app = draft.kind == "app";
     let url = format!("{ORIGIN}/?game={}", draft.id);
+    let outcome = |state: &Value| match state.as_str() {
+        Some("approved") => Some(Released::Public(url.clone())),
+        Some("pending") if app => Some(Released::InReview(draft.revision)),
+        _ => None,
+    };
     let data = json!({"revision":draft.revision,"shareSource":true});
-    match api.request("POST", &format!("projects/{}/publish", draft.id), &data) {
-        Ok(Reply(200 | 201, value)) if value["state"] == "approved" && value["gameUrl"] == url => {
-            Ok(url)
+    let action = if app { "submit" } else { "publish" };
+    match api.request("POST", &format!("projects/{}/{action}", draft.id), &data) {
+        Ok(Reply(200 | 201, value))
+            if value["gameUrl"] == url && outcome(&value["state"]).is_some() =>
+        {
+            Ok(outcome(&value["state"]).unwrap())
         }
         Ok(reply) if reply.0 != 409 && reply.0 < 500 => {
             reply.checked()?;
             Err("Publication is unconfirmed: check My projects on Loom.".into())
         }
         result => {
-            // Reconcile an uncertain result without issuing a second publish.
+            // Reconcile an uncertain result without issuing a second request.
             let rows = api.request("GET", "projects", &Value::Null)?.checked()?;
             let remote = find(&rows, &draft.id)?;
-            if remote["revision"] != draft.revision {
+            if remote["revision"] != draft.revision || remote["kind"] != draft.kind {
                 return Err(CONFLICT.into());
             }
-            if remote["releases"].as_array().is_some_and(|releases| {
+            if let Some(done) = remote["releases"].as_array().and_then(|releases| {
                 releases
                     .iter()
-                    .any(|r| r["revision"] == draft.revision && r["state"] == "approved")
+                    .filter(|r| r["revision"] == draft.revision)
+                    .find_map(|r| outcome(&r["state"]))
             }) {
-                return Ok(url);
+                return Ok(done);
             }
             result?.checked()?;
             Err(INVALID.into())

@@ -51,6 +51,10 @@ fn editor_name(editor: &Value) -> String {
     }
 }
 
+fn project_loom(data: &Value) -> Option<String> {
+    data["loom"]["summary"].as_str().map(str::to_owned)
+}
+
 fn actions() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
 }
@@ -529,8 +533,45 @@ impl Launcher {
                     .text_color(self.kit.c("textDim"))
                     .child(text(&project["path"]).to_owned()),
             )
-            .child(bar)
-            .child(div().pt_5().child(heading("Project editor")));
+            .child(bar);
+        if let Some(summary) = project_loom(data) {
+            view = view.child(div().pt_5().child(heading("Loom"))).child(
+                div()
+                    .pt_2()
+                    .child(summary)
+                    .children(
+                        data["loom"]["reason"]
+                            .as_str()
+                            .map(|reason| format!("Reviewer's note: {reason}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(self.kit.c("textDim"))
+                            .child("As of the last check in Publish to Loom. Open the project in its editor to publish changes."),
+                    ),
+            );
+            if let Some(url) = data["loom"]["url"].as_str() {
+                let (open, copy) = (url.to_owned(), url.to_owned());
+                view =
+                    view.child(
+                        actions()
+                            .pt_2()
+                            .child(
+                                frame::button(&self.kit, "Open on Loom", false)
+                                    .on_click(move |_, _, cx| cx.open_url(&open)),
+                            )
+                            .child(frame::button(&self.kit, "Copy link", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    this.hub.notice = "Copied the game link.".into();
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+            }
+        }
+        view = view.child(div().pt_5().child(heading("Project editor")));
         if active {
             view = view.child(div().pt_2().child("Close the project in its editor before changing the binding or restoring a backup."));
         }

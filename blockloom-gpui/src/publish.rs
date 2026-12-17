@@ -4,7 +4,7 @@ use crate::{
     backend::Command,
     frame,
     loom_auth::{self, Session},
-    loom_publish,
+    loom_publish::{self, Released, Status},
 };
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
@@ -109,10 +109,40 @@ fn fingerprint(copy: &Value) -> Result<[u8; 32], String> {
 enum Outcome {
     SignedIn(Session),
     SignedOut(Option<String>),
-    Checked([u8; 32], bool),
+    Checked([u8; 32], Option<Status>),
     Preview(String),
     Release(loom_publish::Draft, u64, String),
-    Published(String),
+    Published(Released),
+    Withdrawn(Status),
+    CopySaved(PathBuf),
+}
+
+// What a withdrawal leaves public, said before the user confirms it.
+fn withdraw_prompt(loom: &Status, release: &loom_publish::Release) -> String {
+    if release.state == "pending" {
+        return format!(
+            "Withdraw the review of v{}? It won't become public. Public versions stay as they are.",
+            release.revision
+        );
+    }
+    match loom.fallback() {
+        Some(older) => format!(
+            "Withdraw v{}? The game link will open v{} instead.",
+            release.revision, older.revision
+        ),
+        None => format!(
+            "Withdraw v{}? The game link will stop working. Your project and Loom draft stay.",
+            release.revision
+        ),
+    }
+}
+
+fn publish_label(loom: Option<&Status>, as_new: bool) -> &'static str {
+    match loom.filter(|_| !as_new) {
+        Some(s) if s.app() => "Submit for review",
+        Some(s) if s.live().is_some() => "Publish update",
+        _ => "Publish now",
+    }
 }
 
 pub(super) struct Form {
@@ -128,13 +158,18 @@ pub(super) struct Form {
     busy: Option<String>,
     committing: bool,
     checked: Option<[u8; 32]>,
-    has_release: bool,
+    loom: Option<Status>,
+    confirm: Option<(String, String)>,
     as_new: bool,
     preview: Option<String>,
     published: Option<String>,
+    in_review: Option<u64>,
     copied: bool,
     error: Option<String>,
     offer_new: bool,
+    offer_copy: bool,
+    copy_saved: Option<PathBuf>,
+    location: PathBuf,
 }
 
 impl EventEmitter<Dismiss> for Form {}
@@ -199,13 +234,18 @@ impl Form {
             busy: None,
             committing: false,
             checked: None,
-            has_release: false,
+            loom: None,
+            confirm: None,
             as_new: false,
             preview: None,
             published: None,
+            in_review: None,
             copied: false,
             error: None,
             offer_new: false,
+            offer_copy: false,
+            copy_saved: None,
+            location: PathBuf::from(state["default_project_location"].as_str().unwrap_or(".")),
         };
         if form.account.borrow().is_some() {
             form.request(Intent::Check, cx);
@@ -237,8 +277,15 @@ impl Form {
         let (title, description) = self.metadata(cx);
         let consent =
             matches!(&self.consent.read(cx).control, Control::Check(check) if check.checked);
+        // A pending review blocks sharing another revision until it is withdrawn.
+        let waiting = intent == Intent::Public
+            && !self.as_new
+            && self.loom.as_ref().is_some_and(|s| s.pending().is_some());
         self.busy.is_none()
             && self.published.is_none()
+            && self.in_review.is_none()
+            && self.confirm.is_none()
+            && !waiting
             && self.account.borrow().is_some()
             && allowed(
                 intent,
@@ -320,10 +367,12 @@ impl Form {
                 copy.sort_all_objects();
                 let digest = fingerprint(&copy)?;
                 if intent == Intent::Check {
-                    return Ok(Outcome::Checked(
-                        digest,
-                        !as_new && loom_publish::has_public_release(&session, &path)?,
-                    ));
+                    let loom = if as_new {
+                        None
+                    } else {
+                        loom_publish::status(&session, &path)?
+                    };
+                    return Ok(Outcome::Checked(digest, loom));
                 }
                 if checked != Some(digest) {
                     return Err("The game changed: check it again before sharing.".into());
@@ -338,6 +387,71 @@ impl Form {
             },
             cx,
         );
+    }
+
+    fn withdraw(&mut self, cx: &mut Context<Self>) {
+        let Some((release, _)) = self.confirm.clone() else {
+            return;
+        };
+        let Some(session) = self.account.borrow().clone() else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        let path = self.path.clone();
+        self.committing = true;
+        self.run(
+            "Withdrawing on Loom…".into(),
+            move || loom_publish::withdraw(&session, &path, &release).map(Outcome::Withdrawn),
+            cx,
+        );
+    }
+
+    // Downloads the linked draft beside the project, never into it.
+    fn save_copy(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let name = blockloom_core::project::folder_name(&self.metadata(cx).0);
+        let picker =
+            cx.prompt_for_new_path(&self.location, Some(&format!("{name} (Loom).blockloom")));
+        cx.spawn(async move |form, cx| {
+            let result = picker
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            let _ = form.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(dest))
+                        if dest
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("blockloom")) =>
+                    {
+                        let Some(session) = this.account.borrow().clone() else {
+                            return;
+                        };
+                        let root = this.path.clone();
+                        this.copy_saved = None;
+                        this.run(
+                            "Downloading the Loom copy…".into(),
+                            move || {
+                                loom_publish::save_copy(&session, &root, &dest)
+                                    .map(|()| Outcome::CopySaved(dest))
+                            },
+                            cx,
+                        );
+                    }
+                    Ok(Some(_)) => {
+                        this.error = Some("Choose a file name ending in .blockloom.".into())
+                    }
+                    Ok(None) => return,
+                    Err(e) => this.error = Some(format!("Couldn't choose where to save: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn run(
@@ -363,7 +477,9 @@ impl Form {
         match result {
             Err(e) => {
                 self.checked = None;
+                self.confirm = None;
                 self.offer_new |= e.contains("new game") || e.contains("different revision");
+                self.offer_copy |= e.contains("different revision");
                 self.error = Some(e);
             }
             Ok(Outcome::SignedIn(session)) => {
@@ -371,22 +487,30 @@ impl Form {
                 self.request(Intent::Check, cx);
             }
             Ok(Outcome::SignedOut(warning)) => {
-                self.has_release = false;
+                self.loom = None;
+                self.confirm = None;
                 self.error = warning;
                 self.account.replace(None);
                 self.preview = None;
                 self.checked = None;
                 self.offer_new = false;
+                self.offer_copy = false;
                 self.as_new = false;
                 self.reset_consent(cx);
             }
-            Ok(Outcome::Checked(copy, has_release)) => {
+            Ok(Outcome::Checked(copy, loom)) => {
                 self.checked = Some(copy);
-                self.has_release = has_release;
+                self.loom = loom;
+            }
+            Ok(Outcome::CopySaved(path)) => self.copy_saved = Some(path),
+            Ok(Outcome::Withdrawn(loom)) => {
+                self.confirm = None;
+                self.loom = Some(loom);
             }
             Ok(Outcome::Preview(url)) => {
                 self.as_new = false;
                 self.offer_new = false;
+                self.offer_copy = false;
                 cx.open_url(&url);
                 self.preview = Some(url);
             }
@@ -394,6 +518,7 @@ impl Form {
             Ok(Outcome::Release(draft, revision, owner)) => {
                 self.as_new = false;
                 self.offer_new = false;
+                self.offer_copy = false;
                 let Some(session) = self.account.borrow().clone() else {
                     return;
                 };
@@ -412,7 +537,8 @@ impl Form {
                     cx,
                 );
             }
-            Ok(Outcome::Published(url)) => self.published = Some(url),
+            Ok(Outcome::Published(Released::Public(url))) => self.published = Some(url),
+            Ok(Outcome::Published(Released::InReview(revision))) => self.in_review = Some(revision),
         }
         cx.notify();
     }
@@ -447,7 +573,10 @@ impl Render for Form {
             footer = footer.child(
                 frame::button(
                     kit,
-                    if self.published.is_some() || self.preview.is_some() {
+                    if self.published.is_some()
+                        || self.preview.is_some()
+                        || self.in_review.is_some()
+                    {
                         "Done"
                     } else {
                         "Cancel"
@@ -457,7 +586,12 @@ impl Render for Form {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
             );
         }
-        if let Some(error) = &self.error {
+        // The conflict panel below says the same in full.
+        if let Some(error) = self
+            .error
+            .as_ref()
+            .filter(|e| !(self.offer_copy && e.contains("different revision")))
+        {
             body = body.child(div().text_color(kit.c("danger")).child(error.clone()));
         }
         if let Some(busy) = &self.busy {
@@ -489,6 +623,17 @@ impl Render for Form {
                             }
                         })),
                 );
+        } else if let Some(revision) = self.in_review {
+            let public = self.loom.as_ref().and_then(Status::live).map_or(
+                String::from("Nothing is public until a reviewer approves it."),
+                |r| format!("v{} stays public while it waits.", r.revision),
+            );
+            body = body
+                .child(heading("Waiting for review"))
+                .child(format!("v{revision} is with Loom for review. {public}"))
+                .child(note(
+                    "Reopen Publish to Loom to see whether it was approved.",
+                ));
         } else if let Some(account) = self.account.borrow().as_ref() {
             body = body.child(
                 div()
@@ -548,9 +693,86 @@ impl Render for Form {
                             "Enter a one-line title and keep both fields within their limits.",
                         ));
                 }
+                if let Some(loom) = self.loom.clone().filter(|_| !self.as_new) {
+                    body = body.child(heading("On Loom")).child(loom.summary());
+                    if let Some(reason) = loom.reason() {
+                        body = body.child(format!("Reviewer's note: {reason}"));
+                    }
+                    if let Some((_, prompt)) = &self.confirm {
+                        body = body.child(prompt.clone()).child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(frame::button(kit, "Keep it", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    },
+                                )))
+                                .child(
+                                    frame::button(kit, "Withdraw", true)
+                                        .on_click(cx.listener(|this, _, _, cx| this.withdraw(cx))),
+                                ),
+                        );
+                    } else {
+                        let mut row = div().flex().flex_wrap().gap_2();
+                        if loom.live().is_some() {
+                            let url = loom.url();
+                            row = row.child(
+                                frame::button(kit, "Open on Loom", false)
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            );
+                        }
+                        for (release, label) in [
+                            (loom.live(), "Withdraw public version…"),
+                            (loom.pending(), "Withdraw review…"),
+                        ] {
+                            let Some(release) = release else { continue };
+                            let pick = (release.id.clone(), withdraw_prompt(&loom, release));
+                            row = row.child(frame::button(kit, label, false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.busy.is_none() {
+                                        this.confirm = Some(pick.clone());
+                                        cx.notify();
+                                    }
+                                }),
+                            ));
+                        }
+                        body = body.child(row);
+                    }
+                    if let Some(pending) = loom.pending() {
+                        body = body.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(kit.c("textDim"))
+                                .child(format!(
+                                    "Withdraw the review of v{} to share a newer version.",
+                                    pending.revision
+                                )),
+                        );
+                    }
+                }
+                if self.offer_copy && !self.as_new {
+                    body = body
+                        .child(heading("Loom has a newer version"))
+                        .child("This game changed on Loom after this project last matched it. Your project wasn't uploaded and nothing was overwritten.");
+                    if let Some(dest) = &self.copy_saved {
+                        let file = dest.file_name().unwrap_or_default().to_string_lossy();
+                        body = body.child(format!(
+                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a project…"
+                        ));
+                    }
+                }
                 if self.offer_new && !self.as_new {
-                    body = body.child(div().flex().child(
-                        frame::button(kit, "Save as a new game…", false).on_click(cx.listener(
+                    let mut row = div().flex().flex_wrap().gap_2();
+                    if self.offer_copy {
+                        row = row.child(
+                            frame::button(kit, "Save Loom copy…", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_copy(cx))),
+                        );
+                    }
+                    body = body.child(row.child(
+                        frame::button(kit, "Publish as new game…", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if this.busy.is_some() {
                                     return;
@@ -571,21 +793,26 @@ impl Render for Form {
                             cx.listener(|this, _, _, cx| this.request(Intent::Check, cx)),
                         ));
                 } else {
+                    let review = !self.as_new && self.loom.as_ref().is_some_and(Status::app);
                     body = body.child(heading("Local project check passed"))
                         .child(note("Save stays local. Test privately saves a draft only you can open and launches it in your browser."))
                         .child(self.consent.clone())
-                        .child("This includes scripts, comments, data and unused assets in the Loom copy. Anyone can play and download its source.")
+                        .child(if review {
+                            "This includes scripts, comments, data and unused assets in the Loom copy. Once a reviewer approves it, anyone can play and download its source."
+                        } else {
+                            "This includes scripts, comments, data and unused assets in the Loom copy. Anyone can play and download its source."
+                        })
                         .child(format!("Your name, {}, will be public. The game can appear in Discover.",account.name))
-                        .child(note("Publishing an update changes what players see at the same game link."));
+                        .child(note(if review {
+                            "This project is an app on Loom, so a reviewer checks each version. Public versions stay until a new one is approved."
+                        } else {
+                            "Publishing an update changes what players see at the same game link."
+                        }));
                     for (intent, label) in [
                         (Intent::Private, "Test privately"),
                         (
                             Intent::Public,
-                            if self.has_release && !self.as_new {
-                                "Publish update"
-                            } else {
-                                "Publish now"
-                            },
+                            publish_label(self.loom.as_ref(), self.as_new),
                         ),
                     ] {
                         let ready = self.can(intent, cx);
@@ -637,8 +864,58 @@ impl Render for Form {
 
 #[cfg(test)]
 mod tests {
-    use super::{Intent, allowed, fingerprint, snapshot, still_current, valid, verify};
+    use super::{
+        Intent, allowed, fingerprint, publish_label, snapshot, still_current, valid, verify,
+        withdraw_prompt,
+    };
+    use crate::loom_publish::{Release, Status};
     use serde_json::{Value, json};
+
+    fn loom(kind: &str, releases: &[(u64, &str)]) -> Status {
+        Status {
+            draft: "efecbdf8-24e4-4424-9f84-414c436bc168".into(),
+            kind: kind.into(),
+            revision: 3,
+            releases: releases
+                .iter()
+                .map(|(revision, state)| Release {
+                    id: format!("release-{revision}"),
+                    revision: *revision,
+                    state: (*state).into(),
+                    note: None,
+                })
+                .collect(),
+            checked_at: 0,
+        }
+    }
+
+    #[test]
+    fn withdraw_prompts_say_what_stays_public() {
+        let two = loom("game", &[(2, "approved"), (1, "approved")]);
+        assert_eq!(
+            withdraw_prompt(&two, two.live().unwrap()),
+            "Withdraw v2? The game link will open v1 instead."
+        );
+        let one = loom("game", &[(2, "approved"), (1, "withdrawn")]);
+        assert!(withdraw_prompt(&one, one.live().unwrap()).contains("will stop working"));
+        let review = loom("app", &[(3, "pending"), (2, "approved")]);
+        assert!(
+            withdraw_prompt(&review, review.pending().unwrap())
+                .starts_with("Withdraw the review of v3? It won't become public.")
+        );
+    }
+
+    #[test]
+    fn publish_button_matches_how_loom_shares_the_project() {
+        assert_eq!(publish_label(None, false), "Publish now");
+        let public = loom("game", &[(2, "approved")]);
+        assert_eq!(publish_label(Some(&public), false), "Publish update");
+        assert_eq!(publish_label(Some(&public), true), "Publish now");
+        let removed = loom("game", &[(2, "rejected")]);
+        assert_eq!(publish_label(Some(&removed), false), "Publish now");
+        let app = loom("app", &[]);
+        assert_eq!(publish_label(Some(&app), false), "Submit for review");
+    }
 
     #[test]
     fn local_snapshot_round_trip() {

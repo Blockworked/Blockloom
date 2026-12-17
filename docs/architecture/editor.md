@@ -28,6 +28,22 @@ a public action with fresh source consent advances the private draft to a
 release. The game link opens the latest public version. Ordinary Save and
 autosave stay local.
 
+The sheet reads the linked game's releases from Loom when it opens and shows
+what is public, waiting for review, not approved or removed. A project made an
+App on Loom keeps that kind: desktop saves don't reset it, and Publish becomes
+Submit for review. Withdraw takes down one public version or a pending review
+after a confirmation that says what the game link will open next. A pending
+review blocks sharing another revision until it is withdrawn. The last status
+is cached in the folder's link journal, and the Hub's project page shows it
+with Open on Loom and Copy link. The Hub never publishes.
+
+When Loom has a newer revision than the folder last matched, nothing is
+uploaded. The sheet offers Save Loom copy, which downloads the linked draft with
+its media back in place as a `.blockloom` file outside the project folder (the
+same file Loom's own Download gives), and Publish as new game. When a reviewer
+gives a reason for a rejection or removal, Loom keeps it on the release and the
+sheet and the Hub show it as the reviewer's note.
+
 The third-person template exports its character as a sampled mesh. Loom
 uses a kinematic controller capsule for the player and preserves dynamic
 bodies on scenery. The sample’s collision triggers a baked fall and recovery.
