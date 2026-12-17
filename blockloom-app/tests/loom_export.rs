@@ -262,6 +262,7 @@ fn loom_worker_and_preview() {
         web_copy(&rebinder(), None).unwrap(),
         web_copy(&flipper(), None).unwrap(),
         web_copy(&layers(), None).unwrap(),
+        web_copy(&trailer(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1629,6 +1630,33 @@ fn layers() -> Project {
                 axis: ParallaxAxis::Both,
                 value: Slot::number(1.),
             }),
+        ],
+    ));
+    p
+}
+
+/// A trailed actor that turns its trail off after half a second.
+fn trailer() -> Project {
+    use blockloom_core::material::TrailSpec;
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Trailer".into();
+    actor.components.insert(ActorComponent::Trail {
+        trail: TrailSpec {
+            interval: 0.05,
+            life: 0.4,
+            color: "#FF8800".into(),
+        },
+    });
+    actor.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::Wait {
+                duration: Slot::number(0.5),
+            }),
+            Instruction::new(InstructionKind::SetTrailEnabled { enabled: false }),
         ],
     ));
     p

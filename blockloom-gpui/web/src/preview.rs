@@ -60,6 +60,8 @@ mod view2d;
 mod screen;
 #[path = "sprite_fx.rs"]
 mod sprite_fx;
+#[path = "trails.rs"]
+mod trails;
 
 /// The steps a second Loom plays a world's `fixed_rate` at, with the most a
 /// browser frame keeps up with.
@@ -221,6 +223,7 @@ pub struct Preview {
     hitstop: u32,
     screen: screen::Screen,
     sprite_fx: sprite_fx::SpriteFx,
+    trails: trails::Trails,
     /// `bind` and `clear bindings` remaps for the run, by lowercased action.
     bindings: HashMap<String, Vec<InputBinding>>,
     /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
@@ -323,6 +326,7 @@ impl Preview {
             hitstop: 0,
             screen: Default::default(),
             sprite_fx: Default::default(),
+            trails: Default::default(),
             bindings: HashMap::new(),
             rumble: None,
             dt: 0.,
@@ -490,6 +494,12 @@ impl Preview {
     /// lays them out.
     pub fn floaters(&mut self) -> Option<String> {
         self.sprite_fx.floaters()
+    }
+
+    /// The Trail component's fading ghosts, as `trails::Trails::snapshot`
+    /// lays them out.
+    pub fn ghosts(&mut self) -> Option<String> {
+        self.trails.snapshot()
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -831,6 +841,17 @@ impl Preview {
                 }
             })
             .collect();
+        // Desktop stamps and fades ghosts on its scaled game clock.
+        self.trails.step(
+            drawn * self.speed as f32,
+            self.vm.is_paused(),
+            frame.iter().map(|f| trails::Drawn {
+                id: f.id,
+                components: &f.components,
+                sprite: f.sprite,
+                clip: f.sprite_clip,
+            }),
+        );
         serde_json::to_string(&frame)
             .map_err(|_| "Unable to draw the scene: restart the preview".into())
     }
@@ -1143,6 +1164,7 @@ impl Preview {
         self.parents = parents::Links::new(&mut self.project);
         self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.emitters = particles::Emitters::new(&self.project);
+        self.trails.clear();
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
@@ -1265,6 +1287,9 @@ impl Preview {
                         .log
                         .push(format!("\"{layer}\" has no Parallax component")),
                 }
+            }
+            Effect::SetTrailEnabled { actor, enabled } => {
+                self.trails.set_enabled(actor, *enabled);
             }
             Effect::RumbleGamepad { strength, duration } => {
                 if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {

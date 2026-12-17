@@ -281,6 +281,43 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Trailer") {
+    // A ghost is stamped where the actor stands every 0.05 s in the trail's
+    // color, at half alpha fading to nothing; once the trail turns off, the
+    // last ghost fades and the page hears it once.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      // The first ghost lands on the third 60 Hz frame, where the actor
+      // stands in that frame.
+      let frame, shown;
+      for (let i = 0; i < 3; i++) {
+        frame = JSON.parse(vm.step(1 / 60, "[]"));
+        shown = vm.ghosts();
+        assert.equal(shown === undefined, i < 2, String(shown));
+      }
+      const ghosts = JSON.parse(shown);
+      assert.equal(ghosts.length, 1, JSON.stringify(ghosts));
+      const [of, x, y, , , scale, , , frameIndex, clip, alpha, color] = ghosts[0];
+      const place = frame[0].components.find((c) => c.component === "Place").placement;
+      assert.deepEqual([of, x, y, scale, frameIndex, clip, color], [frame[0].id, place.position[0], place.position[1], place.scale, -1, -1, "#FF8800"]);
+      assert.equal(alpha, 0.5);
+      for (let i = 0; i < 30; i++) vm.step(1 / 60, "[]");
+      assert.ok(JSON.parse(vm.ghosts()).length >= 5);
+      let last;
+      for (let i = 0; i < 60; i++) last = vm.ghosts() ?? last;
+      for (let i = 0; i < 60; i++) {
+        vm.step(1 / 60, "[]");
+        last = vm.ghosts() ?? last;
+      }
+      assert.equal(last, "[]");
+      assert.equal(vm.ghosts(), undefined);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Rebinder") {
     // The run's remap moves Fire from F to G, and the rumble reaches the
     // page once, at half strength for two seconds.

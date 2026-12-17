@@ -289,6 +289,14 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       checks the live scroll and the missing-layer report, and a Loom test
       checks the offsets, wrap copies and fade; the drawn layers need a
       browser render check. 3D parallax layers stay refused.
+- [x] Export 2D `Trail` components and `set trail`. The web player stamps
+      a ghost of each trailed actor on its interval where it stands, with
+      its sprite frame, and fades it from half alpha over its life on the
+      game clock, as desktop does; the published player draws the ghosts
+      just behind the actor in the trail's color and keeps a deleted
+      actor's ghosts fading. The export test checks the stamp, the color,
+      the fade and the stop, and Loom tests check the drawn ghost; the
+      drawn ghosts need a browser render check. 3D trails stay refused.
 
 ### End-to-end checks
 
