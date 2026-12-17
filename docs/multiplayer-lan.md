@@ -217,6 +217,29 @@ physical LAN machine require manual qualification.
 
 Checked on this Linux host: `just build` for the whole workspace, 522 runtime unit tests (null audio; 69 GPU/manual tests ignored), 23 shell tests, and 18 transport/session tests (one network-matrix benchmark ignored).
 
+### Key press to movement (study 092, step 0)
+
+`lan::remote::tests::key_to_motion` (ignored: real time and loopback) holds
+`Move` in the LAN co-op template and counts 60 Hz frames from the press to the
+first frame the drawing world moves the player, then how often a held walk
+redraws. The guest's whole round trip is put on its send path with the
+transport's seeded impairment. Measured 2026-12-17 on the build container,
+7 presses each:
+
+| Way of playing | Frames to move (median, range) | Redraws a second |
+|---|---|---|
+| `BLOCKLOOM_SERVER=direct` | 1 (1 to 1) | 59 |
+| Integrated solo | 3 (3 to 3) | 59 |
+| Guest, 0 ms | 6 (6 to 7) | 20 |
+| Guest, 50 ms | 11 (8 to 15) | 8 |
+| Guest, 100 ms | 18 (17 to 19) | 5 |
+| Guest, 100 ms, 1% loss | 19 (15 to 19) | 5 |
+
+Solo play pays two frames for its server thread; a guest pays the round trip
+plus host and client ticks, and sees a new pose once an acknowledgement comes
+back, so movement steps at a few redraws a second. The quick test
+`a_direct_world_moves_on_the_frame_of_the_press` holds the direct row.
+
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest
 count at run start; opening LAN cannot exceed that limit.

@@ -37,9 +37,14 @@ pub struct RemoteServer {
 
 impl RemoteServer {
     pub fn connect(target: &JoinTarget) -> Result<Self, String> {
+        Self::connect_with(target, ClientOptions::default())
+    }
+
+    /// Joins with transport options of its own, such as a test's impairment.
+    pub fn connect_with(target: &JoinTarget, options: ClientOptions) -> Result<Self, String> {
         let invite = Invite::decode(&target.invite)?;
         let trusted = decode_hash(&target.trusted)?;
-        let client = LanClient::connect(invite, trusted, ClientOptions::default())?;
+        let client = LanClient::connect(invite, trusted, options)?;
         Ok(Self {
             client,
             failed: None,
@@ -584,5 +589,238 @@ mod tests {
         }
         let (x, shown) = pose(&mut host);
         assert!(shown && x > start + 30.0, "the host saw it too: {x}");
+    }
+
+    /// Step 0 of study 092: frames from a key press to the first drawn
+    /// motion, and how often a held move redraws, for each way of playing.
+    mod hop {
+        use crate::engine::{ActorId, Engine};
+        use blockloom_core::project::Project;
+        use blockloom_core::scene::Mode;
+        use std::time::{Duration, Instant};
+
+        const FRAME: Duration = Duration::from_micros(16_667);
+        /// Frames a held move is watched for redraws: short, since the
+        /// arena stops a long walk.
+        const HELD: u32 = 24;
+
+        /// What one way of playing measured over a few presses.
+        pub struct Hop {
+            pub frames: Vec<u32>,
+            pub redraws_per_second: f64,
+        }
+
+        impl Hop {
+            pub fn median(&self) -> u32 {
+                let mut f = self.frames.clone();
+                f.sort_unstable();
+                f[f.len() / 2]
+            }
+        }
+
+        pub fn co_op() -> Project {
+            blockloom_core::physics::sample::build("lan-co-op", "Co-op", Mode::TwoD).unwrap()
+        }
+
+        pub fn actor_id(project: &Project, name: &str) -> String {
+            project
+                .actors
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap()
+                .id
+                .clone()
+        }
+
+        /// Publishes player 1's `Move` held along `x` (-1 left, 1 right), or
+        /// let go at 0.
+        pub fn hold(x: f32) {
+            let mut sensors = blockloom_core::sense::Sensors::default();
+            if x != 0.0 {
+                sensors.actions.insert(
+                    "Move".into(),
+                    blockloom_core::input::ActionSense {
+                        held: true,
+                        value: 1.0,
+                        vector: [x, 0.0],
+                        ..Default::default()
+                    },
+                );
+            }
+            blockloom_core::sense::publish(sensors);
+        }
+
+        /// Where `id` is drawn, and whether it shows.
+        pub fn drawn(app: &mut bevy::prelude::App, id: &str) -> Option<(f32, bool)> {
+            use bevy::prelude::*;
+            let mut q = app
+                .world_mut()
+                .query::<(&ActorId, &Transform, &Visibility)>();
+            q.iter(app.world())
+                .find(|(a, _, _)| a.0 == id)
+                .map(|(_, t, v)| (t.translation.x, *v != Visibility::Hidden))
+        }
+
+        /// Presses `trials` times, right then left in turn. `frame` holds
+        /// `Move` along x, runs one display frame and answers where the
+        /// actor is drawn; `paced` keeps frames 1/60 s apart in real time.
+        pub fn measure(
+            trials: usize,
+            paced: bool,
+            mut frame: impl FnMut(f32) -> Option<(f32, bool)>,
+        ) -> Hop {
+            let mut next = Instant::now();
+            let mut step = |held: f32| {
+                if paced {
+                    next += FRAME;
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::sleep(next - now);
+                    } else {
+                        next = now;
+                    }
+                }
+                frame(held)
+            };
+            let mut frames = Vec::new();
+            let mut redraws = 0u32;
+            for trial in 0..trials {
+                let way = if trial % 2 == 0 { 1.0 } else { -1.0 };
+                // Let go until the actor shows and has stood still a while.
+                let mut still = 0;
+                let mut last = f32::NAN;
+                let mut waited = 0;
+                while still < 30 {
+                    let (x, shown) = step(0.0).unwrap_or((f32::NAN, false));
+                    still = if shown && x == last { still + 1 } else { 0 };
+                    last = x;
+                    waited += 1;
+                    assert!(waited < 3000, "the actor never settled: {x} {shown}");
+                }
+                let mut n = 0;
+                loop {
+                    n += 1;
+                    let (x, _) = step(way).unwrap();
+                    if (x - last).abs() > 1e-3 {
+                        last = x;
+                        break;
+                    }
+                    assert!(n < 600, "the press never moved the actor");
+                }
+                frames.push(n);
+                for _ in 0..HELD {
+                    let (x, _) = step(way).unwrap();
+                    if x != last {
+                        redraws += 1;
+                        last = x;
+                    }
+                }
+            }
+            Hop {
+                frames,
+                redraws_per_second: f64::from(redraws) * 60.0 / (f64::from(HELD) * trials as f64),
+            }
+        }
+
+        /// This world simulating itself (`BLOCKLOOM_SERVER=direct`).
+        pub fn direct(trials: usize) -> Hop {
+            let project = co_op();
+            let id = actor_id(&project, "Player");
+            blockloom_core::value::register_blockloom_operators();
+            let (_e, incoming) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(incoming, Mode::TwoD);
+            engine.vm.load(&project);
+            engine.project = project;
+            let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
+            measure(trials, false, |x| {
+                hold(x);
+                world.update();
+                drawn(&mut world, &id)
+            })
+        }
+
+        /// Solo play: this world following its own integrated server.
+        pub fn solo(trials: usize) -> Hop {
+            let project = co_op();
+            let id = actor_id(&project, "Player");
+            let server = crate::server::IntegratedServer::start(project.clone(), Mode::TwoD);
+            blockloom_core::value::register_blockloom_operators();
+            let (_e, incoming) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(incoming, Mode::TwoD);
+            engine.project = project;
+            let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
+            crate::server::follow(&mut world, server);
+            measure(trials, true, |x| {
+                hold(x);
+                world.update();
+                drawn(&mut world, &id)
+            })
+        }
+
+        /// A guest playing Player 2 through a host `rtt` away, losing `loss`
+        /// of what it sends.
+        pub fn guest(trials: usize, rtt: Duration, loss: f64) -> Hop {
+            let project = co_op();
+            let id = actor_id(&project, "Player 2");
+            let (mut host, _editor, target) = super::open_host(&project);
+            let options = blockloom_net::ClientOptions {
+                impairment: blockloom_net::Impairment {
+                    loss,
+                    delay: rtt,
+                    seed: 92,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let remote = super::RemoteServer::connect_with(&target, options).unwrap();
+            let (_e, incoming) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(incoming, Mode::TwoD);
+            engine.project = project;
+            let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
+            crate::server::follow(&mut world, remote);
+            measure(trials, true, |x| {
+                hold(x);
+                world.update();
+                host.update();
+                drawn(&mut world, &id)
+            })
+        }
+    }
+
+    /// Simulating itself, a world moves its actor on the frame of the press:
+    /// the reference every other way of playing is held to.
+    #[test]
+    fn a_direct_world_moves_on_the_frame_of_the_press() {
+        let got = hop::direct(3);
+        assert_eq!(got.frames, vec![1, 1, 1]);
+        assert!(got.redraws_per_second > 55.0, "{}", got.redraws_per_second);
+    }
+
+    /// The table step 0 of study 092 asks for. Real time and loopback, so
+    /// slow and noisy:
+    /// `cargo test -p blockloom-runtime --lib -- --ignored --nocapture key_to_motion`
+    #[test]
+    #[ignore]
+    fn key_to_motion() {
+        use std::time::Duration;
+        let trials = 7;
+        let row = |name: &str, h: hop::Hop| {
+            eprintln!(
+                "{name:<22} {:>6} {:>4} {:>4} {:>12.1}",
+                h.median(),
+                h.frames.iter().min().unwrap(),
+                h.frames.iter().max().unwrap(),
+                h.redraws_per_second
+            );
+        };
+        eprintln!("way of playing         median  min  max  redraws/s  (frames at 60 Hz)");
+        row("direct", hop::direct(trials));
+        row("integrated solo", hop::solo(trials));
+        for (rtt, loss) in [(0, 0.0), (50, 0.0), (100, 0.0), (100, 0.01)] {
+            row(
+                &format!("guest {rtt} ms {:.0}% loss", loss * 100.0),
+                hop::guest(trials, Duration::from_millis(rtt), loss),
+            );
+        }
     }
 }
