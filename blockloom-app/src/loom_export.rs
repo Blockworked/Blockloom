@@ -258,6 +258,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 errors.push(format!("{at}: {reason}"));
             }
             audit_blocks(data, &at, &mut errors);
+            // Loom's 3D renderer draws no smoke yet.
+            if three && uses_block(data, "PuffSmoke") {
+                errors.push(format!(
+                    "{at}: Loom draws smoke puffs in 2D games only for now"
+                ));
+            }
             let mut played = Vec::new();
             let embedded = sounds::rename(data, &mut sound_names, &mut played).and_then(|()| {
                 played
@@ -1557,7 +1563,7 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted PuffSmoke SetTrailEnabled SetParallax SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmosphere ActorLocalPosition MyLocalPosition MyParent IsClone NewActor TouchCount TouchX TouchY LightLevel QueryNumber QueryText RayHit RayDistance AngularVelocity JointNumber ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 /// The `set [look] to` dials the web player follows: the 2D camera's.
@@ -1566,6 +1572,17 @@ const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight B
 /// The `set sprite [dial] to` dials the web player follows: all but the
 /// effect shader's palette and outline.
 const SPRITE_DIALS: &str = "FlipX FlipY Order YSort Pop FloatNumber";
+
+/// Whether a script anywhere under `v` uses the `kind` block.
+fn uses_block(v: &Value, kind: &str) -> bool {
+    match v {
+        Value::Object(map) => {
+            v["kind"]["type"] == kind || map.values().any(|child| uses_block(child, kind))
+        }
+        Value::Array(items) => items.iter().any(|child| uses_block(child, kind)),
+        _ => false,
+    }
+}
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {

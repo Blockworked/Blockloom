@@ -60,6 +60,8 @@ mod view2d;
 mod screen;
 #[path = "sprite_fx.rs"]
 mod sprite_fx;
+#[path = "smoke.rs"]
+mod smoke;
 #[path = "trails.rs"]
 mod trails;
 
@@ -224,6 +226,8 @@ pub struct Preview {
     screen: screen::Screen,
     sprite_fx: sprite_fx::SpriteFx,
     trails: trails::Trails,
+    smoke: smoke::Smoke,
+    smoke_alpha: Vec<u8>,
     /// `bind` and `clear bindings` remaps for the run, by lowercased action.
     bindings: HashMap<String, Vec<InputBinding>>,
     /// The last `rumble gamepad` this frame: 0..1 strength and seconds.
@@ -327,6 +331,8 @@ impl Preview {
             screen: Default::default(),
             sprite_fx: Default::default(),
             trails: Default::default(),
+            smoke: Default::default(),
+            smoke_alpha: Vec::new(),
             bindings: HashMap::new(),
             rumble: None,
             dt: 0.,
@@ -500,6 +506,19 @@ impl Preview {
     /// lays them out.
     pub fn ghosts(&mut self) -> Option<String> {
         self.trails.snapshot()
+    }
+
+    /// `puff smoke`'s puffs, as `smoke::Smoke::snapshot` lays them out:
+    /// the list, then each puff's alpha, read with `smoke_alpha`.
+    pub fn smoke(&mut self) -> Option<String> {
+        let (list, alpha) = self.smoke.snapshot()?;
+        self.smoke_alpha = alpha;
+        Some(list)
+    }
+
+    #[wasm_bindgen(js_name = smokeAlpha)]
+    pub fn smoke_alpha(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.smoke_alpha)
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -1121,6 +1140,13 @@ impl Preview {
             if self.physics.is_some() {
                 self.emit(dt as f32);
             }
+            let world = &self.project.world;
+            let flat = !world.mode.is_3d();
+            let dials = world.wind.dials(&Default::default());
+            let time = self.time as f32;
+            self.smoke.step(dt as f32, |at| {
+                world.wind.sample(&dials, time, at, flat, &[])
+            });
         }
         self.hosted
             .stage(Stage::PostPhysics, dt, paused, &self.project, &mut self.vm);
@@ -1165,6 +1191,7 @@ impl Preview {
         self.motion = Motion::for_scene(&self.project, &self.rigs);
         self.emitters = particles::Emitters::new(&self.project);
         self.trails.clear();
+        self.smoke.clear();
         self.maps = tilemap::Maps::new(&self.project);
         self.physics = self.project.world.mode.is_3d().then(Default::default);
         self.flat = (!self.project.world.mode.is_3d()).then(Default::default);
@@ -1290,6 +1317,16 @@ impl Preview {
             }
             Effect::SetTrailEnabled { actor, enabled } => {
                 self.trails.set_enabled(actor, *enabled);
+            }
+            Effect::PuffSmoke {
+                at,
+                radius,
+                strength,
+            } => {
+                // Desktop drops a puff the paused world can't step.
+                if !self.vm.is_paused() {
+                    self.smoke.puff(*at, *radius, *strength);
+                }
             }
             Effect::RumbleGamepad { strength, duration } => {
                 if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {

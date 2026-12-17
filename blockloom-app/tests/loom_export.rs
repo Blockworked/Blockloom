@@ -138,6 +138,14 @@ fn refuses_unsupported_and_private_content() {
         vec![Instruction::new(InstructionKind::CaptureProbes)],
     ));
     assert!(web_copy(&p, None).unwrap_err().contains("CaptureProbes"));
+    // Smoke puffs draw in 2D only.
+    let mut p = smoker();
+    p.world.mode = Mode::ThreeD;
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("smoke puffs in 2D")
+    );
     // Sprite effects and their dials are named; flips, order and Y-sort pass.
     let mut p = flipper();
     let Some(ActorComponent::Sprite { sprite }) = p.actors[0].components.get_mut("Sprite") else {
@@ -266,6 +274,7 @@ fn loom_worker_and_preview() {
         web_copy(&flipper(), None).unwrap(),
         web_copy(&layers(), None).unwrap(),
         web_copy(&trailer(), None).unwrap(),
+        web_copy(&smoker(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1708,6 +1717,36 @@ fn trailer() -> Project {
                     duration: Slot::number(0.5),
                 }),
                 Instruction::new(InstructionKind::SetTrailEnabled { enabled: false }),
+            ],
+        )
+        .into(),
+    );
+    p
+}
+
+/// Puffs smoke two units across above (10, 20), then a puff with no
+/// radius, which desktop drops.
+fn smoker() -> Project {
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Smoker".into();
+    let puff = |radius: f64| {
+        Instruction::new(InstructionKind::PuffSmoke {
+            x: Slot::number(10.),
+            y: Slot::number(20.),
+            z: Slot::number(0.),
+            radius: Slot::number(radius),
+            strength: Slot::number(1.),
+        })
+    };
+    actor.strands.push(
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                puff(2.),
+                puff(0.),
             ],
         )
         .into(),

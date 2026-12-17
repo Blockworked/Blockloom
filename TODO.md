@@ -297,6 +297,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       actor's ghosts fading. The export test checks the stamp, the color,
       the fade and the stop, and Loom tests check the drawn ghost; the
       drawn ghosts need a browser render check. 3D trails stay refused.
+- [x] Export `puff smoke at` in 2D. The web player runs desktop's smoke
+      grid for each puff, drifting it in the wind and keeping at most 16,
+      and the published player draws each one as desktop's grey sprite
+      four radii across, sorted by its depth among the actors. The export
+      test checks the puff, its rise and fade and the page's last update;
+      the drawn smoke needs a browser render check. 3D smoke stays refused.
 
 ### End-to-end checks
 

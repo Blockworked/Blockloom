@@ -318,6 +318,49 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Smoker") {
+    // One puff rises from just above where it was puffed as a grey density
+    // plane, fades as it goes, and the page hears once when it is gone.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.step(1 / 60, "[]");
+      assert.deepEqual(JSON.parse(vm.smoke()), [[1, 10, 20, 0, 2]]);
+      const rows = (alpha) => {
+        let sum = 0,
+          weight = 0;
+        for (let i = 0; i < alpha.length; i++) {
+          sum += Math.floor(i / 64) * alpha[i];
+          weight += alpha[i];
+        }
+        return [sum / weight, weight];
+      };
+      const first = vm.smokeAlpha();
+      assert.equal(first.length, 64 * 64);
+      // Seeded a fifth of the way up, top row first, at most 180.
+      assert.ok(first[52 * 64 + 32] > 150 && Math.max(...first) <= 180, String(first[52 * 64 + 32]));
+      assert.equal(first[0], 0);
+      for (let i = 0; i < 60; i++) vm.step(1 / 60, "[]");
+      assert.equal(JSON.parse(vm.smoke()).length, 1);
+      const later = vm.smokeAlpha();
+      const [was, before] = rows(first);
+      const [now, after] = rows(later);
+      assert.ok(now < was - 2, `rises: ${was} to ${now}`);
+      assert.ok(after < before, `fades: ${before} to ${after}`);
+      let last;
+      for (let i = 0; i < 1200; i++) {
+        vm.step(1 / 60, "[]");
+        last = vm.smoke() ?? last;
+      }
+      assert.equal(last, "[]");
+      assert.equal(vm.smokeAlpha().length, 0);
+      assert.equal(vm.smoke(), undefined);
+      const log = vm.takeLog();
+      assert.ok(!log || !log.includes("Loom"), "no refusals: " + log);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Rebinder") {
     // The run's remap moves Fire from F to G, and the rumble reaches the
     // page once, at half strength for two seconds.
