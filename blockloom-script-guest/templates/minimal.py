@@ -1,13 +1,9 @@
 """Minimal Python guest: the same contract as minimal.rs and minimal.c.
 `start` says hello, `tick` reads its x and steps +1 along it, `on_event`
-answers. Built against the frozen world with componentize-py:
-
-    pip install componentize-py
-    componentize-py -d wit -w script componentize minimal -o minimal.wasm
-
-then put minimal.wasm under assets/scripts and add it as the actor's script.
+answers. Play builds it with componentize-py through python/build.sh,
+which puts the `blockloom` module (python/blockloom.py) beside it.
 """
-from wit_world.imports import acts, sensors
+from blockloom import acts, script, sensors
 
 # abi.rs verb numbers (blockloom-core/src/script/abi.rs).
 READ_POSITION = 1
@@ -15,6 +11,7 @@ ACT_CHANGE_POSITION = 3
 ACT_SAY = 10
 
 
+@script
 class Entry:
     def start(self):
         acts.act(ACT_SAY, "hello from wasm", "", "", [])

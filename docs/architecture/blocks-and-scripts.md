@@ -144,11 +144,14 @@ mapping (a `wit-parser` test also resolves the text). Guests live in
 freestanding C binding (`c/blockloom.h`, `templates/minimal.c`, built with
 `clang --target=wasm32 -nostdlib`; its verb numbers are held to `abi.rs` by
 `c_header_covers_every_abi_verb`) and a Python component
-(`templates/minimal.py`, componentize-py), a JavaScript component
-(`templates/minimal.mjs`, jco; TypeScript compiles to it first) and a Go one
-(`templates/minimal.go`, TinyGo wasm-unknown + wasm-tools), a C# one (`csharp/`, Mono on wasi-wasm,
+(`templates/minimal.py`, componentize-py; `python/blockloom.py` is one stable
+import over its generated modules), a JavaScript component
+(`templates/minimal.mjs`, componentize-js; TypeScript compiles to it first) and a Go one
+(`templates/minimal.go`, TinyGo wasm-unknown + wasm-tools, the `wit-bindgen-go`
+tool pinned by `go.mod.template`/`go.sum.template`), a C# one (`csharp/`, Mono on wasi-wasm,
 `templates/minimal.cs`) and a Kotlin one (`kotlin/`, Kotlin/Wasm WASI with a hand-written
-canonical-ABI binding, `templates/minimal.kt`; the host engine enables WasmGC and exceptions for
+canonical-ABI binding, `templates/minimal.kt`, wrapped with the WASI preview1 reactor adapter
+vendored beside its `build.sh`; the host engine enables WasmGC and exceptions for
 it). Each has a `build.sh`. Runtime tests build the Rust and C
 templates and hold their effects to the WAT fixture's.
 
@@ -183,7 +186,11 @@ its extension, Rust by default) and copies that language's
 `BLOCKLOOM_SCRIPT_GUEST`, else `script-guest/` beside the editor, else the
 repo's own folder. A runtime test builds `templates/minimal.c` through
 `build_guest` and opens it through `ScriptBackend`, holding its effects to the
-WAT fixture's.
+WAT fixture's. `every_guest_language_builds_and_runs_its_template` does the same
+for each component language whose toolchain is on the machine (C# also needs
+wasi-sdk at `WASI_SDK_PATH`); the CI `guests` job installs every toolchain at a
+pinned version and sets `BLOCKLOOM_REQUIRE_GUESTS`, so a missing one fails
+instead of skipping.
 
 ## Game systems
 

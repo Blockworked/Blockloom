@@ -22,9 +22,9 @@ pub enum Language {
     C,
     /// `.py`, a component through componentize-py.
     Python,
-    /// `.ts`, compiled to JavaScript and then a component through jco.
+    /// `.ts`, compiled to JavaScript and then a component through componentize-js.
     TypeScript,
-    /// `.js`/`.mjs`, a component through jco.
+    /// `.js`/`.mjs`, a component through componentize-js.
     JavaScript,
     /// `.go`, TinyGo plus wasm-tools.
     Go,
@@ -145,7 +145,7 @@ impl Language {
             Self::Python => &["componentize-py"],
             Self::TypeScript => &["npx"],
             Self::JavaScript => &["npx"],
-            Self::Go => &["tinygo", "wasm-tools"],
+            Self::Go => &["go", "tinygo", "wasm-tools"],
             Self::CSharp => &["dotnet", "wit-bindgen"],
             Self::Kotlin => &["gradle", "wasm-tools"],
         }
@@ -159,11 +159,15 @@ impl Language {
             Self::C => "install clang (the LLVM toolchain) and make sure it is on PATH",
             Self::Python => "pip install componentize-py",
             Self::TypeScript | Self::JavaScript => {
-                "install Node.js; jco is fetched by npx on first use"
+                "install Node.js; componentize-js is fetched by npx on first use"
             }
-            Self::Go => "install TinyGo and wasm-tools (cargo install wasm-tools)",
-            Self::CSharp => "install the .NET 10 SDK and wit-bindgen",
-            Self::Kotlin => "install Gradle (a JDK with it) and wasm-tools",
+            Self::Go => "install Go, TinyGo and wasm-tools (cargo install wasm-tools)",
+            Self::CSharp => {
+                "install the .NET 10 SDK with `dotnet workload install wasi-experimental`, wit-bindgen 0.40 and wasi-sdk 25 (WASI_SDK_PATH, default /opt/wasi-sdk)"
+            }
+            Self::Kotlin => {
+                "install Gradle on JDK 17 or newer and wasm-tools (cargo install wasm-tools)"
+            }
         }
     }
 
@@ -177,7 +181,11 @@ impl Language {
 
     /// Whether this machine can build this language right now, or why not.
     pub fn available(self) -> Result<(), String> {
-        match self.missing_program() {
+        let missing = self.missing_program().or_else(|| {
+            // C# links through wasi-sdk's own clang, which isn't on PATH.
+            (self == Self::CSharp && !wasi_sdk().join("bin/clang").is_file()).then_some("wasi-sdk")
+        });
+        match missing {
             None => Ok(()),
             Some(program) => Err(format!(
                 "{} scripts need {program}, which isn't on this machine: {}",
@@ -186,6 +194,13 @@ impl Language {
             )),
         }
     }
+}
+
+/// Where the C# build looks for wasi-sdk, as `csharp/build.sh` does.
+fn wasi_sdk() -> PathBuf {
+    std::env::var_os("WASI_SDK_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/opt/wasi-sdk"))
 }
 
 fn on_path(program: &str) -> bool {

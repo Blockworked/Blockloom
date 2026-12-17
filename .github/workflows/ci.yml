@@ -91,6 +91,64 @@ jobs:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
         run: cargo test -p blockloom-plugin-gpu --features engine -- --include-ignored
 
+  # Every guest language's toolchain, pinned, building and running its
+  # template through Play's own path (`lang::build_guest`, then the
+  # component host). BLOCKLOOM_REQUIRE_GUESTS turns a missing toolchain into
+  # a failure here instead of a skip.
+  guests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - name: Install Bevy's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - run: bash scripts/prepare-patched-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: guests
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-tools@1.264.0,wit-bindgen-cli@0.40.0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install componentize-py==0.26.0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+      - name: TinyGo and wasi-sdk
+        run: |
+          curl -sSfL -o /tmp/tinygo.deb \
+            https://github.com/tinygo-org/tinygo/releases/download/v0.45.0/tinygo_0.45.0_amd64.deb
+          sudo dpkg -i /tmp/tinygo.deb
+          curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-25/wasi-sdk-25.0-x86_64-linux.tar.gz \
+            | tar -xz -C "$RUNNER_TEMP"
+          echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-25.0-x86_64-linux" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet workload install wasi-experimental
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: "8.14.3"
+      - name: Every guest language builds and runs
+        env:
+          BLOCKLOOM_REQUIRE_GUESTS: py,ts,mjs,go,cs,kt
+        run: >
+          cargo test -p blockloom-runtime --lib
+          script_component::tests::every_guest_language_builds_and_runs_its_template
+          -- --nocapture
+
   gpui:
     runs-on: ubuntu-24.04
     steps:
