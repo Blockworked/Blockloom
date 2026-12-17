@@ -286,6 +286,11 @@ as written, and setting the value already there returns the file byte for
 byte. It refuses a pointer to a card or to nothing, and a file that names a
 key twice.
 
+In the editor, the World generation panel's Graph button draws the outline
+as a node board: each card one column left of what it feeds, exports left
+of their imports, a missing export named on the import's row, and what
+stops the draft from generating above the board.
+
 ## Compared with Hytale's Worldgen V2
 
 The structure follows V2: a noise-range world structure, biomes as terrain

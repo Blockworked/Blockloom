@@ -1,4 +1,5 @@
 //! Manage packages in the open project through the same transactions as Qt.
+mod board;
 mod create;
 mod dock;
 mod model;
@@ -255,6 +256,17 @@ impl Plugins {
                         None => {
                             self.panels.pictures.remove(&call.name());
                         }
+                    }
+                    if value["nodes"].is_array() {
+                        let board = crate::node_canvas::Board::from_answer(&value)?;
+                        let mut state =
+                            board::BoardState::new(board, (self.records.width - 28.) as f32);
+                        if let Some(old) = self.panels.boards.get(&call.name()) {
+                            state.keep(old);
+                        }
+                        self.panels.boards.insert(call.name(), state);
+                    } else {
+                        self.panels.boards.remove(&call.name());
                     }
                     self.message = format!("Completed {}.", call.name());
                     cx.emit(Action::ShowData);

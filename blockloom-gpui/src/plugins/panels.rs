@@ -53,7 +53,7 @@ fn bgra(picture: &Value) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         return Err(bad());
     }
     let mut pixels = Vec::with_capacity(rgb.len() / 6 * 4);
-    for pixel in rgb.chunks_exact(6) {
+    for pixel in rgb.as_chunks::<6>().0 {
         let byte = |i: usize| {
             std::str::from_utf8(&pixel[i..i + 2])
                 .ok()
@@ -145,6 +145,8 @@ pub(super) struct Panels {
     pub(super) playing: bool,
     /// The last picture each `plugin/command` answered with.
     pub(super) pictures: HashMap<String, Picture>,
+    /// The last node board each `plugin/command` answered with.
+    pub(super) boards: HashMap<String, super::board::BoardState>,
 }
 
 impl Panels {
@@ -402,6 +404,10 @@ impl Plugins {
                                                 .h(px(height.min(width))),
                                         )
                                     },
+                                )
+                                .when_some(
+                                    self.board_view(format!("{owner}/{name}"), cx),
+                                    |row, board| row.child(board),
                                 )
                         }
                         _ => row.child(

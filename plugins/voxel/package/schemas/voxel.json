@@ -2295,9 +2295,10 @@
     {
       "name": "worldgen",
       "title": "World generation",
-      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice.",
+      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice. Graph shows it as a node board.",
       "items": [
-        {"kind": "command", "command": "preview_worldgen", "label": "Preview"}
+        {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
+        {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
       ]
     }
   ],

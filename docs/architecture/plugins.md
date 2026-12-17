@@ -225,8 +225,15 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   the next answer. A `module` command run from the editor has no running
   world, so `plugin_call` also hands it the plugin's own resources as
   `$project.resources`, shaped as `world.start` takes them; no argument name
-  can start with `$`. The voxel plugin's World generation panel uses both to
-  draw a `.blockgen` preview.
+  can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
+  optional `label`, `family`, `fields` of `name`, `path` and `value`, and
+  `inputs` of `port` and `from` or `missing`, plus an optional `problem`) is
+  drawn as a node board (`blockloom-gpui/src/node_canvas.rs` places, culls and
+  hit-tests; `plugins/board.rs` draws): drag to pan, Ctrl or Cmd and scroll to
+  zoom, Zoom in, Zoom out and Fit buttons, and the selected card listed below
+  with Go buttons to the cards wired into it. A new answer keeps the view and
+  the selected card by id. The voxel plugin's World generation panel uses
+  these to draw a `.blockgen` preview and its graph.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything
