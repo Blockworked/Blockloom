@@ -241,6 +241,18 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Flipper") {
+    // The sprite keeps its Y-sort, flips and takes order 3.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const { sprite } = frame[0].components.find((c) => c.component === "Sprite");
+      assert.deepEqual([sprite.flip_x, sprite.flip_y, sprite.order, sprite.y_sort], [true, false, 3, true]);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Rebinder") {
     // The run's remap moves Fire from F to G, and the rumble reaches the
     // page once, at half strength for two seconds.

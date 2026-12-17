@@ -1175,6 +1175,37 @@ impl Preview {
                     .log
                     .push(format!("there's no input action named \"{action}\"")),
             },
+            Effect::SetSpriteDial { actor, dial, value } => {
+                use blockloom_core::blocks::SpriteDial as D;
+                let Some(a) = self.project.actors.iter_mut().find(|a| &a.id == actor) else {
+                    return true;
+                };
+                // An actor with no Sprite takes the default one, as desktop.
+                if a.components.get_mut("Sprite").is_none() {
+                    a.components.insert(ActorComponent::Sprite {
+                        sprite: Default::default(),
+                    });
+                }
+                let Some(ActorComponent::Sprite { sprite }) = a.components.get_mut("Sprite") else {
+                    return true;
+                };
+                let on = *value != 0. && value.is_finite();
+                match dial {
+                    D::FlipX => sprite.flip_x = on,
+                    D::FlipY => sprite.flip_y = on,
+                    D::YSort => sprite.y_sort = on,
+                    D::Order => {
+                        sprite.order = if value.is_finite() {
+                            value.round() as i32
+                        } else {
+                            0
+                        };
+                        sprite.normalize();
+                    }
+                    // The exporter refuses the effect dials.
+                    D::Palette | D::OutlineWidth | D::Pop | D::FloatNumber => {}
+                }
+            }
             Effect::RumbleGamepad { strength, duration } => {
                 if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {
                     self.rumble = Some(if *strength <= 0. || *duration <= 0. {

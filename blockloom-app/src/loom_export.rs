@@ -225,6 +225,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
                 .filter_map(|part| part["component"].as_str())
                 .filter(|kind| {
                     !(three && matches!(*kind, "Material" | "Light" | "Emitter" | "Plugin"))
+                        && !(!three && *kind == "Sprite")
                         && !matches!(
                             *kind,
                             "Camera"
@@ -787,6 +788,7 @@ fn convert_actor(
             "Light" if three => web_light(part)?,
             "Emitter" if three => web_emitter(part)?,
             "Plugin" if three => {}
+            "Sprite" => web_sprite(part)?,
             "Camera" | "PlayerCamera" => {}
             // Loom checks the shapes, bodies, controllers and joint targets itself.
             "Rigidbody"
@@ -1239,6 +1241,39 @@ fn web_material(part: &mut Value, root: Option<&Path>, images: &mut Images) -> R
 }
 
 /// Keeps a point or spot Light with the dials Loom's `validateSurface` plays.
+/// A 2D Sprite: Loom draws its flips, order and Y-sort. The settings that
+/// need the desktop's sprite effect shader or extra quads are named.
+fn web_sprite(part: &Value) -> Result<(), String> {
+    let s = &part["sprite"];
+    let mut set = Vec::new();
+    if !s["slice"].is_null() {
+        set.push("nine-slice");
+    }
+    if !s["stack"].is_null() {
+        set.push("stack");
+    }
+    if s["palette"].as_str().is_some_and(|p| !p.is_empty()) {
+        set.push("palette");
+    }
+    if s["outline_width"].as_f64().is_some_and(|w| w != 0.) {
+        set.push("outline");
+    }
+    if s["glow"].as_f64().is_some_and(|g| g != 0.) {
+        set.push("glow");
+    }
+    if s["casts_shadow"] == true {
+        set.push("shadow casting");
+    }
+    if set.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Loom does not support the sprite's {} yet",
+            set.join(", ")
+        ))
+    }
+}
+
 fn web_light(part: &Value) -> Result<(), String> {
     let l = &part["light"];
     if !matches!(l["kind"].as_str(), Some("Point" | "Spot")) {
@@ -1519,11 +1554,14 @@ fn pack_image(bytes: &[u8]) -> Vec<String> {
 }
 
 // Allow only instructions implemented by Preview or the shared VM.
-const BLOCKS: &str = "WhenStarted BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
+const BLOCKS: &str = "WhenStarted SetSpriteDial BindAction ClearActionBindings RumbleGamepad CameraShake SetLetterbox FadeScreen CastRay CastBall OverlapBall FindClosest AddTorque ControllerMove JointAct SetLightShadows SetExposure SetFogDensity SetWind SetLightIntensity SetEmissiveStrength SetTimeOfDay AdvanceTime BlendWeather WhenWeather SetClouds SetCloudLayer SetRayTracing SetGiBounces SetGiSamples SetParent SetTimeScale Hitstop NavigateTo TweenScale TweenRotation TweenColor PluginBlock WhenPlugin SetRenderSetting SetShadowDistance PlaySound PlaySoundAt StopSound SetSoundVolume SetSoundPitch SetBusVolume PauseGame ResumeGame SetMouseLocked MotorAct SetMotor SetController WhenMotor SetCameraView SetCameraPitch SetCameraFov SetLook2d SaveVariable ClearSavedVariable SwitchSaveSlot DeleteSaveSlot WhenTouched WhenClicked WhenKeyPressed WhenActionPressed WhenMessage WhenCollision WhenEnterRoom WhenAnimationEnds WhenAnimationMarker WhenSceneStarts WhenSceneEnds WhenParticles Broadcast Wait WaitUntil If While IfElse Repeat Forever Return EscapeLoop ContinueLoop StopAll SwitchScene CreateClone CreateActor DeleteActor WhenCloned Move GoTo ChangePosition Glide Turn SetRotation PointTowards SetScale SetBody SetTrigger SetCollisionLayer SetCollisionMask SetDensity SetMass AddForce ApplyImpulse SetVelocity SetGravity Say SetVisible SetColor BurstParticles SetEmitterDial SetEmitterPlaying StopTweens PlayAnimation StopAnimation SetAnimationSpeed FireAnimationTrigger PaintTile SetVariable ChangeVariable AddToList DeleteOfList DeleteAllOfList ReverseList ShiftList InsertIntoList ReplaceItemOfList LoadJsonIntoList LoadJsonIntoDict SetDictValue DeleteDictKey DeleteAllOfDict CallBlock BranchCallBlock RunBranch BlockHeader";
 const REPORTERS: &str = "TimeOfDay CurrentWeather IsNight SunElevation Atmosphere ActorLocalPosition MyLocalPosition MyParent IsClone NewActor TouchCount TouchX TouchY LightLevel QueryNumber QueryText RayHit RayDistance AngularVelocity JointNumber ActionDown ActionPressed ActionReleased ActionValue ActorCount ActorPosition Add And AnimationPlaying BusVolume CameraAtBounds CameraDirection CameraPosition CameraZoom Case CircleHit CollisionLayer ControllerNumber ControllerText CurrentClip CurrentFrame CurrentQuality CurrentScene DictAsJson DictHasKey DictKeys DictLength DictValue DistanceTo Div Eq False GamePaused GamepadAxis GamepadButtonDown GamepadConnected Gt Gte IndexOf IsGrounded IsScreenShaking IsTrigger IsTweening Join KeyDown LastIndexOf Length LetterOf ListAmount ListAsJson ListContains ListIsEmpty ListItem ListItemExists ListItemNumber ListLength Lt Lte Mass Math Mod MotorNumber MotorText MouseButtonDown MouseDeltaX MouseDeltaY MouseDown MouseLocked MouseX MouseY Mul MyPosition MyRotation Neq NewLine Not Or ParticleCount ParticleEventCount ParticleEventPosition Random RoomContaining Round SaveSlot SaveSlots SceneNames SoundPlaying Sub Tab TileAt Timer Touching True Velocity";
 
 /// The `set [look] to` dials the web player follows: the 2D camera's.
 const LOOK_DIALS: &str = "Zoom ZoomHeight Shake Hitstop BoundsLeft BoundsRight BoundsBottom BoundsTop LockX LockY PixelSnap";
+
+/// The `set sprite [dial] to` dials the web player follows.
+const SPRITE_DIALS: &str = "FlipX FlipY Order YSort";
 
 fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
     match v {
@@ -1540,6 +1578,15 @@ fn audit_blocks(v: &Value, at: &str, errors: &mut Vec<String>) {
                     "{at}: Loom does not support the {} block yet",
                     v["kind"]["verb"].as_str().unwrap_or(kind)
                 ));
+            }
+            // Loom draws a sprite's flips, order and Y-sort, not its effects.
+            if v["kind"]["type"] == "SetSpriteDial" {
+                let dial = v["kind"]["dial"].as_str().unwrap_or_default();
+                if !SPRITE_DIALS.split_whitespace().any(|d| d == dial) {
+                    errors.push(format!(
+                        "{at}: Loom does not support the {dial} sprite dial yet"
+                    ));
+                }
             }
             // Loom draws the 2D camera's pose, zoom and shake, but not its
             // roll or the screen effects on top.

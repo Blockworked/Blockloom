@@ -138,6 +138,28 @@ fn refuses_unsupported_and_private_content() {
         vec![Instruction::new(InstructionKind::CaptureProbes)],
     ));
     assert!(web_copy(&p, None).unwrap_err().contains("CaptureProbes"));
+    // Sprite effects and their dials are named; flips, order and Y-sort pass.
+    let mut p = flipper();
+    let Some(ActorComponent::Sprite { sprite }) = p.actors[0].components.get_mut("Sprite") else {
+        unreachable!()
+    };
+    sprite.outline_width = 2.;
+    sprite.glow = 1.;
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("sprite's outline, glow")
+    );
+    let mut p = flipper();
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![Instruction::new(InstructionKind::SetSpriteDial {
+            dial: blockloom_core::blocks::SpriteDial::Pop,
+            value: Slot::number(0.3),
+        })],
+    ));
+    assert!(web_copy(&p, None).unwrap_err().contains("Pop sprite dial"));
 
     let mut p = starter();
     p.systems = vec![blockloom_core::systems::GameSystem::new(
@@ -234,6 +256,7 @@ fn loom_worker_and_preview() {
         web_copy(&prober(), None).unwrap(),
         web_copy(&clocker(), None).unwrap(),
         web_copy(&rebinder(), None).unwrap(),
+        web_copy(&flipper(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1527,6 +1550,36 @@ fn gazer() -> Project {
             }),
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+            }),
+        ],
+    ));
+    p
+}
+
+/// A Y-sorted sprite that flips and moves up three orders when it starts.
+fn flipper() -> Project {
+    use blockloom_core::{blocks::SpriteDial, sprite2d::SpriteSpec};
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Flipper".into();
+    actor.components.insert(ActorComponent::Sprite {
+        sprite: SpriteSpec {
+            y_sort: true,
+            ..Default::default()
+        },
+    });
+    actor.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetSpriteDial {
+                dial: SpriteDial::FlipX,
+                value: Slot::number(1.),
+            }),
+            Instruction::new(InstructionKind::SetSpriteDial {
+                dial: SpriteDial::Order,
+                value: Slot::number(3.4),
             }),
         ],
     ));

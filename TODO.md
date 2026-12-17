@@ -271,6 +271,12 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       browser's gamepad vibration, which plays at most five seconds of one
       effect. The export test moves an action to a new key and checks the
       rumble request; a real pad's rumble needs a hardware check.
+- [x] Export 2D `Sprite` components and `set sprite [dial] to` for flips,
+      order and Y-sort. Loom draws the flips on images and sorts by order
+      (0.01 a step) and Y-sort (lower on screen in front, within 0.004)
+      as desktop does. Nine-slice, stacks, palettes, outlines, glow and
+      shadow casting, and the palette, outline, pop and floating number
+      dials, are refused by name until Loom has the sprite effect shader.
 
 ### End-to-end checks
 
