@@ -1082,6 +1082,60 @@ pub struct ModelIk {
     /// How hard the tail wags, 0 to 1, until a block sets it.
     #[serde(default = "default_tail_wag")]
     pub tail_wag: f32,
+    /// A walk with no clip: the feet step at the body's own speed and turn,
+    /// on the same plants and leg IK a clip gets. Four feet walk and trot
+    /// as left front, right front, left hind, right hind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gait: Option<GaitSpec>,
+}
+
+/// How a clipless walk steps, in metres and metres per second.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct GaitSpec {
+    /// The longest step a foot takes, back to front.
+    #[serde(default = "default_gait_stride")]
+    pub stride: f32,
+    /// How high a foot lifts mid-step.
+    #[serde(default = "default_gait_lift")]
+    pub lift: f32,
+    /// The speed a full stride is reached at.
+    #[serde(default = "default_gait_walk")]
+    pub walk_speed: f32,
+    /// The speed legs move in diagonal pairs from.
+    #[serde(default = "default_gait_trot")]
+    pub trot_speed: f32,
+}
+
+fn default_gait_stride() -> f32 {
+    0.35
+}
+
+fn default_gait_lift() -> f32 {
+    0.08
+}
+
+fn default_gait_walk() -> f32 {
+    0.8
+}
+
+fn default_gait_trot() -> f32 {
+    1.6
+}
+
+impl GaitSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, min: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(min, max)
+            } else {
+                default
+            }
+        };
+        self.stride = clean(self.stride, default_gait_stride(), 0.01, 5.0);
+        self.lift = clean(self.lift, default_gait_lift(), 0.0, 2.0);
+        self.walk_speed = clean(self.walk_speed, default_gait_walk(), 0.01, 50.0);
+        self.trot_speed = clean(self.trot_speed, default_gait_trot(), self.walk_speed, 100.0);
+    }
 }
 
 fn default_tail_sway() -> f32 {
@@ -1124,6 +1178,9 @@ impl ModelIk {
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
         self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
         self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
+        if let Some(gait) = &mut self.gait {
+            gait.normalize();
+        }
     }
 }
 

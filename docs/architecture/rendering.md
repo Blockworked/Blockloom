@@ -352,6 +352,24 @@ animated them, so a clipless tail swings about its bind pose instead of
 winding round, and a clip that does move the tail still gets the sway laid
 over it. Gameplay sets the wag, never the joints.
 
+`ik.gait` walks the legs `feet` names with no clip. `creature_motion::Gait`
+takes the body's speed along its facing and its turn rate, measured from how
+the actor moved between fixed ticks, and gives each foot where a clip would
+put it: sweeping back under the body at the body's own speed while it is
+down, so it doesn't skate, and arcing forward while it is up. Four feet walk
+hind left, front left, hind right, front right, and blend into a trot (the
+diagonals together, half the cycle down) between `walk_speed` and
+`trot_speed`. Slower than `walk_speed` the step shortens and the cadence
+slows, and turning in place still steps. Each foot's height is the ground
+under it plus its step's lift above its rest, so slopes and steps need no
+clip, and the feet then go through the same `FootPlanter` and `two_bone` as
+clip-driven ones. With a gait, `Follow` holds a foot only while its step is
+down. The rest pose is read from the bones the first time the gait runs.
+
+Every bone the IK names goes back each frame to the pose it had before the
+fixes when nothing animated it since, so the feet, hips, head and tail of a
+model with no clip don't wind further every frame.
+
 The `ragdoll` field lists the bones `go_limp` hands to physics
 (`ragdoll::apply_ragdoll_verbs`, on the tick, 3D only). Each bone gets a
 dynamic body at its world pose, shaped as a capsule to its first named child
