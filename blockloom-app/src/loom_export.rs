@@ -118,8 +118,17 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         }
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
-        for key in ["mode", "background", "gravity", "fixed_rate"] {
+        for key in [
+            "mode",
+            "background",
+            "gravity",
+            "fixed_rate",
+            "speech_bubble",
+        ] {
             expected[key] = doc["world"][key].clone();
+        }
+        if let Err(reason) = web_speech_bubble(&scene.world.speech_bubble) {
+            errors.push(format!("{name}: {reason}"));
         }
         if !(10.0..=240.0).contains(&scene.world.fixed_rate) {
             errors.push(format!(
@@ -328,6 +337,30 @@ fn valid_id(id: &str) -> bool {
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && s.encode_utf16().count() <= 150 && !s.chars().any(char::is_control)
 }
+/// Loom draws Say bubbles as the desktop does, within the same limits it
+/// clamps to, and has no way to load a custom bubble font yet.
+fn web_speech_bubble(style: &blockloom_core::scene::SpeechBubbleStyle) -> Result<(), String> {
+    if style
+        .font_asset
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+    {
+        return Err("Loom cannot use a custom speech bubble font yet".into());
+    }
+    let within = |v: f32, low: f32, high: f32| (low..=high).contains(&v);
+    if ![&style.background, &style.border, &style.text]
+        .into_iter()
+        .all(|c| color(c))
+        || !within(style.font_size, 1., 200.)
+        || !within(style.max_width, 40., 2000.)
+        || !style.padding.iter().all(|&v| within(v, 0., 200.))
+        || !style.offset.iter().all(|&v| within(v, -2000., 2000.))
+    {
+        return Err("use #RRGGBB speech bubble colors, a text size of 1 to 200, a width of 40 to 2000, padding up to 200 and an offset within 2000".into());
+    }
+    Ok(())
+}
+
 fn color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }

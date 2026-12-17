@@ -74,8 +74,10 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       color grade now exports too (white balance, lift, gamma, gain, and
       the tone shape's toe and shoulder), and Loom grades in the desktop's
       order with contrast in log space around middle grey. A world's fixed
-      step rate plays in the browser from 10 to 240 steps a second. Still
-      to do:
+      step rate plays in the browser from 10 to 240 steps a second, and Say
+      bubbles take the world's speech bubble colors, size, width, padding
+      and offset with the desktop's border and tail (a custom bubble font
+      is refused by name). Still to do:
       the settings Loom lacks, and checking the three worlds.
 - [ ] Preserve Arena and Title world `camera` settings and the Arena Player's
       custom camera. Check the view when switching scenes.

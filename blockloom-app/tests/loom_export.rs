@@ -102,6 +102,27 @@ fn refuses_unsupported_and_private_content() {
     let out = web_copy(&p, None).unwrap();
     assert_eq!(out["world"]["fixed_rate"], 30.);
     let mut p = starter();
+    let bubble = &mut p.active_scene_mut().world.speech_bubble;
+    bubble.background = "#102030".into();
+    bubble.font_size = 24.;
+    bubble.offset = [10., -30.];
+    let out = web_copy(&p, None).unwrap();
+    assert_eq!(out["world"]["speech_bubble"]["background"], "#102030");
+    assert_eq!(out["world"]["speech_bubble"]["offset"][1], -30.);
+    p.active_scene_mut().world.speech_bubble.max_width = 10.;
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("a width of 40 to 2000")
+    );
+    p.active_scene_mut().world.speech_bubble.max_width = 260.;
+    p.active_scene_mut().world.speech_bubble.font_asset = Some("fonts/round.ttf".into());
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("custom speech bubble font")
+    );
+    let mut p = starter();
     p.actors[0].strands.push(Strand::with_instructions(
         0,
         0,
