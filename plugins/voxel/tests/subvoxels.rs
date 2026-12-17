@@ -165,3 +165,44 @@ fn taking_the_lamp_out_and_filling_the_hole_leaves_the_plain_block() {
     assert_eq!(contents["block"], "stone");
     assert_eq!(call(&m, "get", json!({"x":4,"y":4,"z":4}))["shape"], "cube");
 }
+
+#[test]
+fn a_ray_picks_the_lamp_and_breaking_it_leaves_the_wall() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    call(&m, "carve", hole(json!({})));
+    let lamp = call(&m, "embed", hole(json!({"material":"lamp[lit=false]"})))["part"].clone();
+    // Where a cell sits in the world depends on the world's origin and
+    // voxel size, so aim from the top of the cell's own box.
+    let probe = call(
+        &m,
+        "cast",
+        json!({"x":-100,"y":-100,"z":-100,"dx":1,"dy":1,"dz":1,"reach":1000}),
+    );
+    let lo = probe["cell_box"].as_array().unwrap();
+    let size = lo[3].as_f64().unwrap() - lo[0].as_f64().unwrap();
+    let centre = [0, 1, 2].map(|a| lo[a].as_f64().unwrap() + size / 2.0);
+    let ray = json!({"x":centre[0],"y":centre[1] + 10.0 * size,"z":centre[2],
+        "dx":0,"dy":-1,"dz":0,"reach":100.0 * size});
+    let hit = call(&m, "cast", ray.clone());
+    assert_eq!(hit["cell"], json!([4, 4, 4]), "{hit}");
+    assert_eq!(hit["part"], lamp);
+    assert_eq!(hit["subcell"], json!([4, 7, 4]));
+    let broken = call(&m, "break", ray.clone());
+    assert_eq!(broken["part"], lamp);
+    let drops = broken["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["name"] == "part_dropped")
+        .count();
+    assert_eq!(drops, 1);
+    let contents = call(&m, "contents", json!({"x":4,"y":4,"z":4}));
+    assert_eq!(contents["block"], "stone");
+    assert_eq!(contents["parts"], json!([]));
+    // With the lamp gone, the next ray goes down into the empty hole.
+    let hit = call(&m, "cast", ray);
+    assert_eq!(hit["part"], Value::Null);
+    assert_eq!(hit["subcell"], json!([4, 5, 4]));
+}

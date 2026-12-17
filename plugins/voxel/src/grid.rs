@@ -54,6 +54,19 @@ pub struct Contents {
 }
 
 impl Contents {
+    /// Which member fills a subcell: `Some(None)` the host, `Some(Some(id))`
+    /// a part, `None` nothing.
+    pub fn at(&self, sub: [u8; 3]) -> Option<Option<PartId>> {
+        let [x, y, z] = sub.map(usize::from);
+        if self.host.get(x, y, z) {
+            return Some(None);
+        }
+        self.parts
+            .iter()
+            .find(|part| part.mask.get(x, y, z))
+            .map(|part| Some(part.id))
+    }
+
     /// Everything solid in the cell.
     pub fn filled(&self) -> Mask {
         self.parts
@@ -527,7 +540,14 @@ impl Grid {
                 .find(|&shape| Mask::of_shape(shape) == Some(contents.host))
         {
             self.contents.remove(&cell);
-            if shape == Shape::Cube {
+            // Back to what the block draws as by itself, or the shape it
+            // matches.
+            let own = self
+                .block_shapes
+                .get(&self.get(cell))
+                .copied()
+                .unwrap_or_default();
+            if shape == own {
                 self.shapes.remove(&cell);
             } else {
                 self.shapes.insert(cell, shape);
@@ -548,6 +568,48 @@ impl Grid {
                 revision: 0,
             },
         })
+    }
+
+    /// A saved or synced carved cell, checked against this grid: the cell
+    /// is solid, masks are disjoint and the parts' blocks exist.
+    fn check_saved(&self, saved: &SavedContents, palette_len: Block) -> Result<Contents, String> {
+        if !self.contains(saved.cell) || self.get(saved.cell) == 0 {
+            return Err("its cell isn't solid".into());
+        }
+        if saved.parts.len() > MAX_PARTS {
+            return Err(format!("more than {MAX_PARTS} parts"));
+        }
+        let contents = Contents {
+            host: Mask(saved.host),
+            parts: saved
+                .parts
+                .iter()
+                .map(|&(id, block, mask)| Part {
+                    id,
+                    block,
+                    mask: Mask(mask),
+                })
+                .collect(),
+            revision: 0,
+        };
+        let mut taken = contents.host;
+        let mut ids = BTreeSet::new();
+        for part in &contents.parts {
+            if part.id == 0
+                || !ids.insert(part.id)
+                || part.block == 0
+                || part.block > palette_len
+                || part.mask.is_empty()
+                || part.mask.overlaps(&taken)
+            {
+                return Err("a part is invalid".into());
+            }
+            taken = taken.or(part.mask);
+        }
+        if contents.host.is_empty() || (contents.host.is_full() && contents.parts.is_empty()) {
+            return Err("nothing is carved".into());
+        }
+        Ok(contents)
     }
 
     /// Cuts `region` out of a solid cell's block. The block keeps its id and
@@ -669,6 +731,19 @@ impl Grid {
         let part = contents.parts.remove(at);
         self.store_contents(cell, contents);
         Ok(part)
+    }
+
+    /// Breaks one part out of its cell: it goes the way a part whose host
+    /// went does, into the dropped list.
+    pub fn break_part(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        expected: Option<u64>,
+    ) -> Result<(), String> {
+        let part = self.remove_part(cell, id, expected)?;
+        self.dropped.push((cell, part));
+        Ok(())
     }
 
     /// Changes one part's block or state (a lamp switched on), keeping its
@@ -909,15 +984,7 @@ impl Grid {
             carved: self
                 .contents
                 .iter()
-                .map(|(&cell, contents)| SavedContents {
-                    cell,
-                    host: contents.host.0,
-                    parts: contents
-                        .parts
-                        .iter()
-                        .map(|part| (part.id, part.block, part.mask.0))
-                        .collect(),
-                })
+                .map(|(&cell, contents)| SavedContents::of(cell, contents))
                 .collect(),
             next_part: self.next_part,
         }
@@ -1026,42 +1093,16 @@ impl Grid {
             return Err("too many carved cells in the checkpoint".into());
         }
         let mut ids = BTreeSet::new();
-        for saved in snapshot.carved {
-            let cell = saved.cell;
-            if !grid.contains(cell) || grid.get(cell) == 0 || saved.parts.len() > MAX_PARTS {
-                return Err("invalid checkpoint carving".into());
-            }
-            let contents = Contents {
-                host: Mask(saved.host),
-                parts: saved
-                    .parts
-                    .into_iter()
-                    .map(|(id, block, mask)| Part {
-                        id,
-                        block,
-                        mask: Mask(mask),
-                    })
-                    .collect(),
-                revision: 0,
-            };
-            let mut taken = contents.host;
+        for saved in &snapshot.carved {
+            let contents = grid
+                .check_saved(saved, palette_len)
+                .map_err(|why| format!("invalid checkpoint carving: {why}"))?;
             for part in &contents.parts {
-                if part.id == 0
-                    || part.id >= snapshot.next_part
-                    || !ids.insert(part.id)
-                    || part.block == 0
-                    || part.block > palette_len
-                    || part.mask.is_empty()
-                    || part.mask.overlaps(&taken)
-                {
-                    return Err("invalid checkpoint part".into());
+                if part.id >= snapshot.next_part || !ids.insert(part.id) {
+                    return Err("invalid checkpoint part ids".into());
                 }
-                taken = taken.or(part.mask);
             }
-            if contents.host.is_empty() || (contents.host.is_full() && contents.parts.is_empty()) {
-                return Err("invalid checkpoint carving".into());
-            }
-            grid.store_contents(cell, contents);
+            grid.store_contents(saved.cell, contents);
         }
         grid.next_part = snapshot.next_part.max(1);
         if grid.generator.is_none() {
@@ -1261,14 +1302,20 @@ impl Grid {
             shapes: self
                 .shapes
                 .range(span.clone())
-                .filter(|(c, _)| inside(c))
+                .filter(|(c, s)| inside(c) && **s != Shape::Carved)
                 .map(|(&c, s)| (c, s.name()))
                 .collect(),
             densities: self
                 .densities
-                .range(span)
+                .range(span.clone())
                 .filter(|(c, _)| inside(c))
                 .map(|(&c, &d)| (c, d))
+                .collect(),
+            carved: self
+                .contents
+                .range(span)
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, contents)| SavedContents::of(c, contents))
                 .collect(),
         }
     }
@@ -1285,6 +1332,18 @@ impl Grid {
             return Err("a synced section is outside the world".into());
         }
         let streamed = self.generator.is_some();
+        // The record says what is carved here; nothing already carved in
+        // this copy drops, since the host dropped it already if it went.
+        let lo = chunk.map(|c| c * SECTION);
+        let mine: Vec<_> = self
+            .contents
+            .range(lo..[lo[0] + SECTION, 0, 0])
+            .map(|(&c, _)| c)
+            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
+            .collect();
+        for cell in mine {
+            self.contents.remove(&cell);
+        }
         let mut shapes = BTreeMap::new();
         for (cell, name) in &record.shapes {
             if cell.map(|v| v.div_euclid(SECTION)) != chunk {
@@ -1328,6 +1387,21 @@ impl Grid {
                 return Err("invalid synced density".into());
             }
             self.set_density(cell, density, self.get(cell));
+        }
+        if record.carved.len() > SECTION_CELLS {
+            return Err("invalid synced carving".into());
+        }
+        for saved in &record.carved {
+            if saved.cell.map(|v| v.div_euclid(SECTION)) != chunk {
+                return Err("a synced carved cell is outside its section".into());
+            }
+            let contents = self
+                .check_saved(saved, palette_len)
+                .map_err(|why| format!("invalid synced carving: {why}"))?;
+            if let Some(last) = contents.parts.iter().map(|p| p.id).max() {
+                self.next_part = self.next_part.max(last + 1);
+            }
+            self.store_contents(saved.cell, contents);
         }
         Ok(())
     }
@@ -1424,6 +1498,20 @@ pub struct SavedContents {
     pub parts: Vec<(PartId, Block, [u64; 8])>,
 }
 
+impl SavedContents {
+    fn of(cell: [i32; 3], contents: &Contents) -> Self {
+        SavedContents {
+            cell,
+            host: contents.host.0,
+            parts: contents
+                .parts
+                .iter()
+                .map(|part| (part.id, part.block, part.mask.0))
+                .collect(),
+        }
+    }
+}
+
 /// One section's whole state, as multiplayer sync carries it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SectionRecord {
@@ -1433,6 +1521,8 @@ pub struct SectionRecord {
     pub shapes: Vec<([i32; 3], String)>,
     #[serde(default)]
     pub densities: Vec<([i32; 3], i16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carved: Vec<SavedContents>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

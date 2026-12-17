@@ -2153,6 +2153,12 @@ impl Voxel {
                     "material": world.grid.get(hit.cell),
                     "distance": distance,
                     "value": distance,
+                    // In a carved cell: the subcell hit, the part there (or
+                    // null for the block itself) and the revision an edit
+                    // passes back.
+                    "subcell": hit.sub,
+                    "part": hit.sub.zip(world.grid.contents(hit.cell)).and_then(|(s, c)| c.at(s).flatten()),
+                    "revision": world.grid.contents(hit.cell).map_or(0, |c| c.revision),
                 })
             }
         })
@@ -2180,13 +2186,26 @@ impl Voxel {
                 && world.tick_rules.replaceable(world.grid.get(hit.before())))
             .then(|| hit.before()),
         });
-        let changed = target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0))));
+        // Breaking aims at what the ray hit: a part set in a carved cell
+        // comes out alone, leaving the block that holds it.
+        let part = hit.filter(|_| material.is_none()).and_then(|hit| {
+            let sub = hit.sub?;
+            world.grid.contents(hit.cell)?.at(sub)?
+        });
+        let changed = match (part, target) {
+            (Some(id), Some(at)) => {
+                world.grid.break_part(at, id, None).map_err(Error::new)?;
+                1
+            }
+            _ => target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0)))),
+        };
         if let Some(at) = target {
             world.touch(at, at);
         }
         let mut answer = Voxel::edited(world, changed);
         answer["hit"] = json!(hit.is_some());
         answer["cell"] = json!(target);
+        answer["part"] = json!(part);
         Ok(answer)
     }
 

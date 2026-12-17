@@ -435,7 +435,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   exact mask goes back to that shape. Writing over the cell drops its parts,
   each once, as a `part_dropped` event. The host and each part mesh from
   their subcell faces, hiding faces against each other where the materials
-  hide each other. Checkpoints save the masks, parts and next part id.
+  hide each other. Checkpoints save the masks, parts and next part id, and
+  multiplayer section records carry them, so a guest's copy holds the same
+  parts under the same ids without dropping anything itself. Rays walk a
+  carved cell subcell by subcell (smooth-world rays intersect its subcell
+  faces), so they pass through holes, and `cast` answers the `subcell`, the
+  `part` there and the cell's `revision`; `break` aimed at a part takes out
+  just that part. A part's block light shines from its cell, so a lamp set
+  into a wall lights the room. Collision follows the drawn faces.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees
