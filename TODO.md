@@ -130,7 +130,7 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       locked mouse moves turn the view, and Escape reaches the game as the
       pause key. Menus that stay live while paused wait for the shared UI
       core (study 091).
-- [ ] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
+- [x] Apply `SetRenderSetting`, `SetShadowDistance` and `SetBusVolume`
       live. Persist `SaveVariable` per game and verify settings after reload.
       Progress: exports now embed each sound a block plays, decoded to
       Loom's mono 22.05 kHz clips of up to 10 seconds and named by file, so
@@ -139,8 +139,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       caps the pixel ratio and sizes the sun's shadow map, resolution scale
       multiplies the pixel ratio, and shadow distance can pull the sun's
       single shadow map in (up to 7 m on Low, 14 m on Medium and High and
-      28 m on Ultra, since the browser has no cascades). Still to do: saved
-      variables.
+      28 m on Ultra, since the browser has no cascades). Saved variables
+      and save slots now work too: the page keeps every slot of a game in
+      its browser storage under the game's Loom address, hands them to the
+      VM when play starts and stores them again after each save, clear or
+      delete, so a settings menu's choices come back after a reload. Play
+      in a room and agent previews keep saves for the run only. One game
+      may keep 16 slots and 256 KB.
 
 ### Player, movement and plugins
 

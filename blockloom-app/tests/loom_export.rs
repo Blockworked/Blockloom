@@ -182,6 +182,7 @@ fn loom_worker_and_preview() {
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
+        web_copy(&saver(), None).unwrap(),
     ];
     child
         .stdin
@@ -819,6 +820,77 @@ fn looker() -> Project {
                 InstructionKind::ResumeGame,
                 InstructionKind::SetMouseLocked { locked: false },
             ],
+        ),
+    ]);
+    p
+}
+
+/// Keeps a volume setting. S saves 7 to the default slot, K saves 3 to
+/// "Slot 2", D deletes that slot; the actor says slot, volume and slots.
+fn saver() -> Project {
+    let mut p = starter();
+    p.actors[0].name = "Saver".into();
+    p.actors[0].graph.create_variable("volume").unwrap();
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let join = |a: Slot, b: Slot| op("Join", vec![a, b]);
+    let colon = || Slot::text(":");
+    let shown = join(
+        op("SaveSlot", vec![]),
+        join(
+            colon(),
+            join(
+                Slot::Var {
+                    name: "volume".into(),
+                },
+                join(colon(), op("SaveSlots", vec![])),
+            ),
+        ),
+    );
+    let key = |key: &str, then: Vec<InstructionKind>| {
+        let mut body = vec![Instruction::new(InstructionKind::WhenKeyPressed {
+            key: key.into(),
+        })];
+        body.extend(then.into_iter().map(Instruction::new));
+        Strand::with_instructions(0, 0, body)
+    };
+    let keep = |value: f64| {
+        [
+            InstructionKind::SetVariable {
+                name: "volume".into(),
+                value: Slot::number(value),
+            },
+            InstructionKind::SaveVariable {
+                name: "volume".into(),
+            },
+        ]
+    };
+    p.actors[0].strands.extend([
+        Strand::with_instructions(
+            0,
+            0,
+            vec![
+                Instruction::new(InstructionKind::WhenStarted),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+                }),
+            ],
+        ),
+        key("s", keep(7.).into()),
+        key(
+            "k",
+            [
+                vec![InstructionKind::SwitchSaveSlot {
+                    slot: Slot::text("Slot 2"),
+                }],
+                keep(3.).into(),
+            ]
+            .concat(),
+        ),
+        key(
+            "d",
+            vec![InstructionKind::DeleteSaveSlot {
+                slot: Slot::text("Slot 2"),
+            }],
         ),
     ]);
     p

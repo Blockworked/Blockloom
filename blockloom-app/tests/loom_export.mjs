@@ -17,6 +17,44 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
   validateProject(pack.manifest, { publish: true, detached: true });
   const restored = joinMedia(structuredClone(pack.manifest), [...parts(pack.media)]);
   assert.deepEqual(restored, project);
+  if (project.actors[0].name === "Saver") {
+    // Saves leave through takeSaves and come back through loadSaves, as
+    // the page keeps them across reloads.
+    const run = (saves) => {
+      const vm = new Preview(JSON.stringify(pack.manifest));
+      vm.loadSaves(saves);
+      return vm;
+    };
+    const say = (vm, keys = []) => {
+      vm.step(1 / 60, JSON.stringify(keys));
+      return JSON.parse(vm.step(1 / 60, "[]"))[0].say;
+    };
+    let vm = run("{}");
+    let saves;
+    try {
+      assert.equal(say(vm), "default:0:[]");
+      assert.equal(vm.takeSaves(), undefined);
+      assert.equal(say(vm, ["KeyS"]), 'default:7:["default"]');
+      saves = vm.takeSaves();
+      assert.deepEqual(Object.keys(JSON.parse(saves)), ["default"]);
+      assert.equal(vm.takeSaves(), undefined);
+      assert.throws(() => vm.loadSaves("[]"));
+      assert.throws(() => vm.loadSaves("x".repeat(300 * 1024)));
+    } finally {
+      vm.free();
+    }
+    vm = run(saves);
+    try {
+      assert.equal(say(vm), 'default:7:["default"]');
+      assert.equal(say(vm, ["KeyK"]), 'slot-2:3:["default","slot-2"]');
+      assert.deepEqual(Object.keys(JSON.parse(vm.takeSaves())), ["default", "slot-2"]);
+      assert.equal(say(vm, ["KeyD"]), 'slot-2:3:["default"]');
+      assert.deepEqual(Object.keys(JSON.parse(vm.takeSaves())), ["default"]);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Chirper") {
     // The tone plays, looping, on the effects bus at half volume.
     const vm = new Preview(JSON.stringify(pack.manifest));

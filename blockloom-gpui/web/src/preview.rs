@@ -1,4 +1,4 @@
-//! A local host for the block VM. No plugins, scripts, network or persistent saves.
+//! A local host for the block VM. No plugins, scripts or network. The page keeps saves.
 use std::collections::{HashMap, HashSet};
 
 use blockloom_core::{
@@ -32,6 +32,8 @@ mod particles;
 mod physics;
 #[path = "ragdoll.rs"]
 mod ragdoll;
+#[path = "saves.rs"]
+mod saves;
 #[path = "skeleton.rs"]
 mod skeleton;
 #[path = "surface.rs"]
@@ -143,6 +145,7 @@ pub struct Preview {
     touches: Vec<TouchSense>,
     touch_started: bool,
     pointer: PointerLock,
+    saves: saves::Saves,
     /// What `set render setting` and `set shadow distance` chose this run.
     quality: blockloom_core::quality::Settings,
     shadow_distance: Option<f32>,
@@ -208,6 +211,7 @@ impl Preview {
             cloud_layers: Default::default(),
             tracing_available: false,
             pointer: PointerLock::default(),
+            saves: Default::default(),
             quality: {
                 let mut quality = project.settings.quality.clone();
                 quality.normalize();
@@ -310,6 +314,23 @@ impl Preview {
     #[wasm_bindgen(js_name = setPointerLocked)]
     pub fn set_pointer_locked(&mut self, held: bool) {
         self.pointer.held = held;
+    }
+
+    /// The page's copy of this game's saves, every slot. Given once,
+    /// before the first step, so the default slot is loaded before any
+    /// strand reads a variable.
+    #[wasm_bindgen(js_name = loadSaves)]
+    pub fn load_saves(&mut self, saves: &str) -> Result<(), JsValue> {
+        self.saves
+            .load(saves, &self.project, &self.vm)
+            .map_err(JsValue::from_str)
+    }
+
+    /// Every slot again after a block saved, cleared or deleted one, for
+    /// the page to store. None when nothing changed since the last ask.
+    #[wasm_bindgen(js_name = takeSaves)]
+    pub fn take_saves(&mut self) -> Option<String> {
+        self.saves.take()
     }
 
     pub fn audio(&mut self) -> Option<String> {
@@ -582,6 +603,8 @@ impl Preview {
             keys: keys.clone(),
             touches: self.touches.clone(),
             current_scene: self.project.active_scene().name.clone(),
+            current_save_slot: self.saves.slot().to_owned(),
+            save_slots: self.saves.slots().to_vec(),
             scene_names: self.project.scenes.iter().map(|s| s.name.clone()).collect(),
             ..Default::default()
         };
@@ -775,6 +798,9 @@ impl Preview {
             ) {
                 self.environment_changed = true;
             }
+            return;
+        }
+        if self.saves.apply(&effect, &self.project, &self.vm) {
             return;
         }
         use Effect::*;
