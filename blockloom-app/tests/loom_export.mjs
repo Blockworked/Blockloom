@@ -266,6 +266,21 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Layers") {
+    // The layer's live scroll reaches the player through its component; a
+    // missing layer is logged, as desktop reports it.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      const frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const { parallax } = frame[0].components.find((c) => c.component === "Parallax");
+      assert.deepEqual(parallax, { scroll: [0.25, 0.5], wrap: [true, false], dim: 0.5 });
+      const log = JSON.parse(vm.takeLog() ?? "[]");
+      assert.ok(log.includes('there\'s no actor named "Ghost"'), JSON.stringify(log));
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Rebinder") {
     // The run's remap moves Fire from F to G, and the rumble reaches the
     // page once, at half strength for two seconds.

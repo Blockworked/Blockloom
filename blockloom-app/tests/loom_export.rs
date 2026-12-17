@@ -261,6 +261,7 @@ fn loom_worker_and_preview() {
         web_copy(&clocker(), None).unwrap(),
         web_copy(&rebinder(), None).unwrap(),
         web_copy(&flipper(), None).unwrap(),
+        web_copy(&layers(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1593,6 +1594,40 @@ fn flipper() -> Project {
             Instruction::new(InstructionKind::SetSpriteDial {
                 dial: SpriteDial::FloatNumber,
                 value: Slot::number(-5.),
+            }),
+        ],
+    ));
+    p
+}
+
+/// A wrapped parallax layer that slows its own x scroll and names a layer
+/// that isn't there.
+fn layers() -> Project {
+    use blockloom_core::tilemap::{ParallaxAxis, ParallaxSpec};
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Layers".into();
+    actor.components.insert(ActorComponent::Parallax {
+        parallax: ParallaxSpec {
+            scroll: [0.5, 0.5],
+            wrap: [true, false],
+            dim: 0.5,
+        },
+    });
+    actor.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetParallax {
+                layer: Slot::text("myself"),
+                axis: ParallaxAxis::X,
+                value: Slot::number(0.25),
+            }),
+            Instruction::new(InstructionKind::SetParallax {
+                layer: Slot::text("Ghost"),
+                axis: ParallaxAxis::Both,
+                value: Slot::number(1.),
             }),
         ],
     ));

@@ -280,6 +280,15 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       number dials run too: the pop squashes and stretches the drawn size
       for 0.4 seconds, and the number rises 56 pixels from the sprite's top
       and fades, red below zero and green above.
+- [x] Export 2D `Parallax` components and `set parallax of`. The web
+      player keeps each layer's live scroll in its component, and the
+      published player draws the layer where desktop's scroll formula puts
+      it against the view, with a copy on each side of a wrapped axis, and
+      fades a distant layer towards the background. The studio editor
+      shows layers where they stand, as desktop's does. The export test
+      checks the live scroll and the missing-layer report, and a Loom test
+      checks the offsets, wrap copies and fade; the drawn layers need a
+      browser render check. 3D parallax layers stay refused.
 
 ### End-to-end checks
 

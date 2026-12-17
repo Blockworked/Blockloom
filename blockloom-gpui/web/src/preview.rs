@@ -1230,6 +1230,42 @@ impl Preview {
                     D::Palette | D::OutlineWidth | D::Pop | D::FloatNumber => {}
                 }
             }
+            Effect::SetParallax {
+                actor,
+                layer,
+                axis,
+                value,
+            } => {
+                // The layer's live spec is its component: the player scrolls
+                // it against the view each frame, as desktop does the camera.
+                let wanted = layer.trim();
+                let gone = &self.gone;
+                let found = self.project.actors.iter_mut().find(|a| {
+                    !gone.contains(&a.id)
+                        && if wanted.eq_ignore_ascii_case("myself") || wanted.eq_ignore_ascii_case("me")
+                        {
+                            &a.id == actor
+                        } else {
+                            !wanted.is_empty()
+                                && (a.id == wanted || a.name.eq_ignore_ascii_case(wanted))
+                        }
+                });
+                let Some(a) = found else {
+                    self.hosted
+                        .log
+                        .push(format!("there's no actor named \"{layer}\""));
+                    return true;
+                };
+                match a.components.get_mut("Parallax") {
+                    Some(ActorComponent::Parallax { parallax }) => {
+                        axis.apply(&mut parallax.scroll, *value)
+                    }
+                    _ => self
+                        .hosted
+                        .log
+                        .push(format!("\"{layer}\" has no Parallax component")),
+                }
+            }
             Effect::RumbleGamepad { strength, duration } => {
                 if !self.vm.is_paused() && strength.is_finite() && duration.is_finite() {
                     self.rumble = Some(if *strength <= 0. || *duration <= 0. {
