@@ -380,6 +380,14 @@ ground within `perch` metres under the body, the wings fold back and the
 hips level. The flap counts in fixed ticks like the rest, so the tick rate
 and hitches don't change how many flaps there are.
 
+`cargo bench -p blockloom-core --bench creatures` times the generators per
+creature-tick. On 2026-12-17 (a 4-core cloud machine, release) a walker
+(four legs on foot plants and an eight-joint tail) took about 0.5 µs and a
+flyer (two wings and a two-joint tail) about 0.3 µs, the same at 1, 10 and
+100 creatures, against study 083's budget of 50 µs. That covers the pose
+only: the runtime's ground rays, two-bone IK, skinning and drawing are not
+in it.
+
 Every bone the IK names goes back each frame to the pose it had before the
 fixes when nothing animated it since, so the feet, hips, head, tail and
 wings of a model with no clip don't wind further every frame.

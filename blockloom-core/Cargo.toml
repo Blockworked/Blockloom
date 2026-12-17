@@ -56,3 +56,7 @@ wit-parser = { version = "0.250", default-features = false }
 [[bench]]
 name = "vm"
 harness = false
+
+[[bench]]
+name = "creatures"
+harness = false
