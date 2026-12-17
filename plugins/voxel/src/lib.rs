@@ -32,11 +32,15 @@ mod mesher;
 mod palette;
 mod ray;
 mod registry;
+#[cfg_attr(not(test), allow(dead_code))]
+mod route;
 mod section;
 mod shape;
 mod smooth;
 mod terrain;
 mod ticks;
+#[cfg_attr(not(test), allow(dead_code))]
+mod walk;
 mod worldgen;
 
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};

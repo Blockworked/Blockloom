@@ -1,25 +1,10 @@
-//! Biome regions for version 2 domains: patches of a bounded size, a rare
-//! biome in every region, pairs that never touch, and a chosen biome at
-//! the world's origin.
+//! Biome regions for version 2 domains: a rare biome in every region, a
+//! spawn biome at the origin, and pairs that never touch.
 //!
-//! A region is a square `size` cells across, split into `sites` by `sites`
-//! lattice cells. Each lattice cell holds one site, jittered by at most
-//! `jitter` of the spacing, and a column takes the biome of the site
-//! nearest it after a bounded warp. With jitter held under a fifth of the
-//! spacing, no two sites sit closer than 0.6 spacing and every column lies
-//! within 0.7 √2 spacing of one, so no patch is smaller than a disk of
-//! 0.3 spacing before warp, and only the eight sites around a site can
-//! border it.
-//!
-//! A region's plan is a pure function of the seed and its coordinates.
-//! First every site reads the climate chart at its own spot. Then the
-//! region keeps one site for each rare biome, reusing one that already has
-//! it, and the site that owns the origin keeps the spawn biome. Last, a
-//! site that borders a biome it must stay apart from yields to the buffer
-//! biome, unless it is kept and its neighbour is not, or its neighbour
-//! ranks lower. That last pass reads the first pass of the regions around,
-//! never their last pass, so no plan waits on itself and any page reads the
-//! same biome at any column in any order.
+//! Each region is a lattice of jittered sites; a column takes the biome of
+//! its nearest site after a bounded warp. Plans are pure functions of the
+//! seed and region, and the last pass reads only the neighbours' first
+//! pass, so pages agree in any order.
 
 use super::{Fbm, Graph, hash, unit};
 use std::collections::BTreeMap;
