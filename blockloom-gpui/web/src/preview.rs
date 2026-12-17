@@ -396,6 +396,25 @@ impl Preview {
         self.ui.pointer(point, down);
     }
 
+    /// A wheel over the overlay at a point in CSS pixels, `dy` CSS pixels
+    /// down, for the list under it.
+    #[wasm_bindgen(js_name = uiWheel)]
+    pub fn ui_wheel(&mut self, x: f32, y: f32, dy: f32) {
+        if x.is_finite() && y.is_finite() && dy.is_finite() {
+            self.ui.wheel([x, y], dy.clamp(-10000., 10000.));
+        }
+    }
+
+    /// Keys and an input method's text for the focused input, as
+    /// `blockloom_ui::play::edit_json` reads them.
+    #[wasm_bindgen(js_name = uiEdit)]
+    pub fn ui_edit(&mut self, edits: &str) -> Result<(), JsValue> {
+        let edits = blockloom_ui::play::edit_json(edits)
+            .ok_or_else(|| JsValue::from_str("Invalid interface typing: restart the preview"))?;
+        self.ui.edit(&edits);
+        Ok(())
+    }
+
     /// What the screen reader mirror asked for: an AccessKit action request
     /// as JSON, its `targetNode` a string as [`Self::interface`] gave it.
     #[wasm_bindgen(js_name = uiAct)]
@@ -410,8 +429,10 @@ impl Preview {
     }
 
     /// The interface's paint since the page last asked, or nothing when it
-    /// is the same: `{scale, items, access}`, as `blockloom_ui::play::paint_json`
-    /// lays the items out, with the AccessKit tree for the mirror.
+    /// is the same: `{scale, items, access, typing}`, as
+    /// `blockloom_ui::play::paint_json` lays the items out, with the
+    /// AccessKit tree for the mirror and the focused input's box in CSS
+    /// pixels, `[x, y, width, height]`, while one holds the keyboard.
     pub fn interface(&mut self) -> Option<String> {
         self.ui_paint.take()
     }
@@ -1404,6 +1425,7 @@ impl Preview {
             if let Some(access) = self.ui.access() {
                 paint["access"] = blockloom_ui::play::access_json(&access);
             }
+            paint["typing"] = serde_json::json!(self.ui.typing());
             self.ui_paint = serde_json::to_string(&paint).ok();
         }
     }
