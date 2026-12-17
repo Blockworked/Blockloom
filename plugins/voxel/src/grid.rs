@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 pub const SECTION: i32 = 32;
+/// Edge of one mesh tile; a section draws as eight of them.
+pub const TILE: i32 = 16;
+/// Every tile of a section.
+pub const ALL_TILES: u8 = 0xFF;
 pub type ColumnAddress = [i32; 2];
 pub type SectionAddress = [i32; 3];
 pub const SECTION_CELLS: usize = (SECTION * SECTION * SECTION) as usize;
@@ -59,6 +63,10 @@ pub struct Grid {
     /// Sections whose meshes are out of date: those written to, and the
     /// neighbours that see one of their cells across a boundary.
     dirty: BTreeSet<[i32; 3]>,
+    /// For dirty sections, which of their eight 16-cube mesh tiles an edit
+    /// reached (bit `(z * 2 + y) * 2 + x`). A section dirty for any other
+    /// reason has all eight bits set.
+    dirty_tiles: BTreeMap<[i32; 3], u8>,
     /// Sections whose own cells changed since multiplayer sync last asked.
     edited: BTreeSet<SectionAddress>,
     lod: crate::lod::Cache,
@@ -106,6 +114,7 @@ impl Grid {
             passable: Default::default(),
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            dirty_tiles: BTreeMap::new(),
             edited: BTreeSet::new(),
             lod: crate::lod::Cache::default(),
             revision: 0,
@@ -381,14 +390,18 @@ impl Grid {
             lo[a] = lo[a].min(at[a]);
             hi[a] = hi[a].max(at[a]);
         }
-        let lo = cell.map(|v| (v - 2).div_euclid(SECTION));
-        let hi = cell.map(|v| (v + 1).div_euclid(SECTION));
+        let lo = cell.map(|v| (v - 2).div_euclid(TILE));
+        let hi = cell.map(|v| (v + 1).div_euclid(TILE));
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
-                    let chunk = [x, y, z];
+                    let tile = [x, y, z];
+                    let chunk = tile.map(|t| t.div_euclid(SECTION / TILE));
                     if self.slot(chunk).is_some() {
                         self.dirty.insert(chunk);
+                        let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
+                        *self.dirty_tiles.entry(chunk).or_default() |=
+                            1 << ((bz * 2 + by) * 2 + bx);
                     }
                 }
             }
@@ -878,11 +891,24 @@ impl Grid {
     }
 
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
+        self.dirty_tiles.clear();
         std::mem::take(&mut self.dirty).into_iter().collect()
+    }
+
+    /// The dirty sections, each with the mesh tiles that need redrawing.
+    pub fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        let mut tiles = std::mem::take(&mut self.dirty_tiles);
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|c| (c, tiles.remove(&c).unwrap_or(ALL_TILES)))
+            .collect()
     }
 
     pub fn mark_all_dirty(&mut self) {
         let all: Vec<_> = self.section_addresses().collect();
+        for chunk in &all {
+            self.dirty_tiles.insert(*chunk, ALL_TILES);
+        }
         self.dirty.extend(all);
     }
 
@@ -902,6 +928,7 @@ impl Grid {
         self.shapes.clear();
         self.densities.clear();
         self.dirty.clear();
+        self.dirty_tiles.clear();
         self.edited.clear();
     }
 

@@ -202,7 +202,7 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
         json!(3)
     );
 
-    // A tower redraws the four occupied tiles of its section.
+    // A tower redraws only the tile it stands in (study 034).
     let before = scene.meshes.clone();
     let outcomes = world.run_block(
         ID,
@@ -229,7 +229,7 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
                 }
             ))
             .count(),
-        4
+        1
     );
     assert!(outcomes.iter().any(|o| matches!(
         o,
@@ -243,7 +243,7 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
     assert_ne!(scene.meshes["chunk/0/0/0"], before["chunk/0/0/0"]);
     assert_eq!(scene.meshes["chunk/1/0/1"], before["chunk/1/0/1"]);
 
-    // A cell on a tile edge redraws the covering section.
+    // A cell on a tile edge redraws the tiles on both sides of it.
     let outcomes = world.run_block(
         ID,
         "set_voxel",
@@ -261,7 +261,7 @@ fn a_run_draws_the_world_and_edits_redraw_only_what_they_touch() {
                 }
             ))
             .count(),
-        4
+        2
     );
 
     // Digging a hole through the floor shows in the reporters.
