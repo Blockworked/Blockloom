@@ -118,8 +118,13 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         }
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
-        for key in ["mode", "background", "gravity"] {
+        for key in ["mode", "background", "gravity", "fixed_rate"] {
             expected[key] = doc["world"][key].clone();
+        }
+        if !(10.0..=240.0).contains(&scene.world.fixed_rate) {
+            errors.push(format!(
+                "{name}: Loom plays 10 to 240 fixed steps a second: set the world's fixed rate inside that"
+            ));
         }
         if three {
             match web_world(&doc["world"], &mut expected, root, &mut images) {

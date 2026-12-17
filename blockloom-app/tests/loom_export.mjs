@@ -168,6 +168,20 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Stepper") {
+    // The world steps 30 times a second, so a second of 60 Hz frames runs
+    // its forever loop about 30 times, not 60.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      let frame;
+      for (let i = 0; i < 60; i++) frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const steps = Number(frame[0].say);
+      assert.ok(steps >= 28 && steps <= 32, "30 steps a second: " + steps);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Shaker") {
     // Look dials zoom and shake the 2D view and the reporters read them back;
     // the hitstop holds the world, timer included, for a quarter second.

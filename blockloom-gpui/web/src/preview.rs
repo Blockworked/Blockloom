@@ -53,7 +53,9 @@ mod view;
 #[path = "view2d.rs"]
 mod view2d;
 
-const DT: f64 = 1. / 60.;
+/// The steps a second Loom plays a world's `fixed_rate` at, with the most a
+/// browser frame keeps up with.
+const RATES: std::ops::RangeInclusive<f32> = 10. ..=240.;
 const TOO_BUSY: &str = "Preview limit reached: reduce simultaneous scripts and messages";
 
 struct Pad {
@@ -200,6 +202,9 @@ pub struct Preview {
     wall: f64,
     remainder: f64,
     speed: f64,
+    /// One fixed step: the world's fixed rate when play began, as desktop
+    /// sets its clock once.
+    dt: f64,
 }
 
 #[wasm_bindgen]
@@ -290,7 +295,10 @@ impl Preview {
             wall: 0.,
             remainder: 0.,
             speed: 1.,
+            dt: 0.,
         };
+        let rate = preview.project.world.fixed_rate;
+        preview.dt = 1. / f64::from(if RATES.contains(&rate) { rate } else { 60. });
         preview.files = hosted::files(&preview.project);
         preview.scripts = scripts::Scripts::open(&preview.project, &preview.files);
         hosted::set_files(preview.files.clone());
@@ -666,9 +674,9 @@ impl Preview {
             .map_err(|_| JsValue::from_str("Invalid keys: restart the preview"))?;
         let keys: HashSet<_> = codes.iter().take(64).map(|s| key_name(s)).collect();
         // Never simulate a hidden tab's entire backlog on the next frame.
-        self.remainder = (self.remainder + seconds.max(0.)).min(4. * DT);
-        while self.remainder >= DT {
-            self.remainder -= DT;
+        self.remainder = (self.remainder + seconds.max(0.)).min((4. * self.dt).max(4. / 60.));
+        while self.remainder >= self.dt {
+            self.remainder -= self.dt;
             let mut controllers = std::mem::take(&mut self.controllers);
             let result = controllers.scope(|| self.tick(&keys, guests));
             self.controllers = controllers;
@@ -776,11 +784,11 @@ impl Preview {
         keys: &HashSet<String>,
         guests: &[Option<HashSet<String>>],
     ) -> Result<(), JsValue> {
-        self.wall += DT;
+        self.wall += self.dt;
         let dt = if self.vm.is_paused() {
             0.
         } else {
-            DT * self.speed
+            self.dt * self.speed
         };
         self.time += dt;
         // A look camera takes the pointer once per run; a block can free it.
@@ -931,7 +939,7 @@ impl Preview {
                 },
             );
         }
-        self.audio.tick(DT, &mut sensors);
+        self.audio.tick(self.dt, &mut sensors);
         sensors.camera2d = self.view2d.sense();
         sense::publish(sensors);
         let paused = self.vm.is_paused();

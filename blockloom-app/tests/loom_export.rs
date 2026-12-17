@@ -91,8 +91,16 @@ fn refuses_unsupported_and_private_content() {
     p.name = "token=secret".into();
     assert!(web_copy(&p, None).unwrap_err().contains("game.name"));
     let mut p = starter();
-    p.active_scene_mut().world.fixed_rate = 12.;
-    assert!(web_copy(&p, None).unwrap_err().contains("fixed_rate"));
+    p.active_scene_mut().world.fixed_rate = 300.;
+    assert!(
+        web_copy(&p, None)
+            .unwrap_err()
+            .contains("10 to 240 fixed steps")
+    );
+    let mut p = starter();
+    p.active_scene_mut().world.fixed_rate = 30.;
+    let out = web_copy(&p, None).unwrap();
+    assert_eq!(out["world"]["fixed_rate"], 30.);
     let mut p = starter();
     p.actors[0].strands.push(Strand::with_instructions(
         0,
@@ -194,6 +202,7 @@ fn loom_worker_and_preview() {
         web_copy(&tuned(), None).unwrap(),
         web_copy(&looker(), None).unwrap(),
         web_copy(&shaker(), None).unwrap(),
+        web_copy(&stepper(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -686,6 +695,35 @@ fn shaker() -> Project {
             look(Look2dDial::Hitstop, "0.25"),
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Say { text: shown })],
+            }),
+        ],
+    ));
+    p
+}
+
+/// A world stepped 30 times a second whose actor counts its steps.
+fn stepper() -> Project {
+    let mut p = starter();
+    p.active_scene_mut().world.fixed_rate = 30.;
+    p.actors[0].name = "Stepper".into();
+    p.actors[0].graph.create_variable("steps").unwrap();
+    p.actors[0].strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![
+                    Instruction::new(InstructionKind::ChangeVariable {
+                        name: "steps".into(),
+                        value: Slot::number(1.),
+                    }),
+                    Instruction::new(InstructionKind::Say {
+                        text: Slot::Var {
+                            name: "steps".into(),
+                        },
+                    }),
+                ],
             }),
         ],
     ));
