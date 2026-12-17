@@ -81,7 +81,7 @@ impl Lattice {
     }
 
     /// A world point in cell units from the origin.
-    fn to_grid(&self, p: [f32; 2]) -> [f32; 2] {
+    fn to_grid(self, p: [f32; 2]) -> [f32; 2] {
         [
             (p[0] - self.origin[0]) / self.cell,
             (p[1] - self.origin[1]) / self.cell,
@@ -104,7 +104,7 @@ fn levels_for(span: f32) -> usize {
 }
 
 /// Where level `i`'s rays begin, in cells: 0, 1, 5, 21, ...
-fn interval_start(i: usize) -> f32 {
+pub fn interval_start(i: usize) -> f32 {
     ((4u64.pow(i as u32) - 1) / 3) as f32
 }
 
@@ -183,6 +183,8 @@ struct Scene {
 const FACE_SAMPLES: usize = 16;
 /// How far in front of a face its samples sit, in cells.
 const FACE_INSET: f32 = 0.25;
+/// How close two crossings are, per cell travelled, to count as one corner.
+const TIE: f32 = 1.0e-5;
 
 /// Neighbours in face order: west, east, south, north.
 const NEIGHBOURS: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
@@ -332,16 +334,24 @@ impl Scene {
                 t + ((edge - p[axis]) / dir[axis]).max(0.0)
             };
             let (nx, ny) = (next(0, cx), next(1, cy));
-            let face;
-            if nx <= ny {
+            // A ray through a cell corner, within rounding: it hits a wall on
+            // either side rather than slipping between them, so which way
+            // the tie falls never hangs on the last bit of a sum.
+            let take_x = if (nx - ny).abs() <= TIE * t.max(1.0) {
+                let solid = |x: i64, y: i64| self.inside(x, y) && self.is_solid(x, y);
+                solid(cx + step[0], cy) || !solid(cx, cy + step[1])
+            } else {
+                nx <= ny
+            };
+            let face = if take_x {
                 t = nx;
                 cx += step[0];
-                face = if step[0] > 0 { 0 } else { 1 };
+                if step[0] > 0 { 0 } else { 1 }
             } else {
                 t = ny;
                 cy += step[1];
-                face = if step[1] > 0 { 2 } else { 3 };
-            }
+                if step[1] > 0 { 2 } else { 3 }
+            };
             if t >= hi || !self.inside(cx, cy) {
                 return CLEAR;
             }
@@ -499,8 +509,10 @@ impl Level {
     }
 }
 
-/// Direction `a` of `n`, offset half a step so none lies on an axis.
-fn direction(a: usize, n: usize) -> [f32; 2] {
+/// Direction `a` of `n`, offset half a step so none lies on an axis. The
+/// graphics card reads these from a table rather than working them out, so a
+/// ray through a cell corner breaks the tie the same way on both.
+pub fn direction(a: usize, n: usize) -> [f32; 2] {
     let angle = (a as f32 + 0.5) / n as f32 * TAU;
     [angle.cos(), angle.sin()]
 }
@@ -662,6 +674,30 @@ pub fn indirect(
         height: lattice.height,
         data,
     }
+}
+
+/// The lattice's cells as a graphics card pass reads them: four values per
+/// cell, the light leaving its west, east, south and north faces, with the
+/// first face's alpha 1 for a wall and the second's the distance in cells to
+/// the nearest wall.
+pub fn pack(
+    lattice: Lattice,
+    surfaces: &[Surface],
+    direct: &dyn Fn([f32; 2]) -> [f32; 3],
+) -> Vec<[f32; 4]> {
+    let scene = Scene::build(lattice, surfaces, direct);
+    let mut out = Vec::with_capacity(lattice.cells() * 4);
+    for i in 0..lattice.cells() {
+        for (face, c) in scene.faces[i].iter().enumerate() {
+            let w = match face {
+                0 => f32::from(u8::from(scene.solid[i])),
+                1 => scene.distance[i],
+                _ => 0.0,
+            };
+            out.push([c[0], c[1], c[2], w]);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -964,6 +1000,32 @@ mod tests {
         let sense = neon([0.0, 0.0], &[]);
         let field = bounce(&sense, &[], [0.0, 0.0], 8.0);
         assert!(field.data.iter().all(|c| *c == [0.0; 3]));
+    }
+
+    #[test]
+    fn packed_cells_mark_walls_and_how_far_they_are() {
+        let walls = [wall(-8.0, -200.0, 8.0, 200.0)];
+        let surfaces = [Surface {
+            occluder: walls[0],
+            albedo: GREY,
+        }];
+        let sense = neon([-100.0, 0.0], &walls);
+        let lattice = Lattice::around([0.0, 0.0], [256.0, 256.0], 8.0);
+        let direct = |p: [f32; 2]| sense.direct_at(p);
+        let cells = pack(lattice, &surfaces, &direct);
+        assert_eq!(cells.len(), lattice.width * lattice.height * 4);
+        let row = lattice.height / 2 * lattice.width;
+        // The wall's west cell, facing the neon.
+        let x = ((-4.0 - lattice.origin[0]) / lattice.cell) as usize;
+        let wall = &cells[(row + x) * 4..][..4];
+        assert_eq!(wall[0][3], 1.0);
+        assert_eq!(wall[1][3], 0.0);
+        // The face toward the neon glows; the one against the wall's other
+        // cell doesn't.
+        assert!(wall[0][0] > 0.0 && wall[1][0] == 0.0, "{wall:?}");
+        let open = &cells[(row + x - 3) * 4..][..4];
+        assert_eq!(open[0][3], 0.0);
+        assert_eq!(open[1][3], 3.0, "{open:?}");
     }
 
     #[test]

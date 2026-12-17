@@ -7,6 +7,7 @@
 //! camera also bounce the lights once (`blockloom_core::radiance2d`), drawn
 //! from a small texture the layer samples.
 
+use crate::bounce_gpu::{GpuBounce, Pass};
 use crate::director::DirectorClock;
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
 use crate::tiles::Level;
@@ -20,6 +21,7 @@ use bevy::render::render_resource::{
     RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension,
     TextureFormat,
 };
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPlugin};
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
@@ -299,7 +301,47 @@ pub struct ShadowCache {
 pub struct BounceCache {
     print: u64,
     field: Option<IndirectField>,
-    running: Option<(u64, Task<IndirectField>)>,
+    running: Option<(u64, Running)>,
+    /// The card's pipelines: unset until a pass first asks, and `Some(None)`
+    /// where there is no compute or a pass on the card failed, which leaves
+    /// the bounce to the processor.
+    gpu: Option<Option<GpuBounce>>,
+}
+
+/// A bounce pass under way.
+enum Running {
+    Processor(Task<IndirectField>),
+    Card(Pass),
+}
+
+impl BounceCache {
+    /// Drops the field and any pass, and keeps the pipelines.
+    fn clear(&mut self) {
+        let gpu = self.gpu.take();
+        *self = Self {
+            gpu,
+            ..Self::default()
+        };
+    }
+
+    /// The card's pipelines, built the first time they're asked for.
+    fn card(&mut self, device: Option<&RenderDevice>) -> Option<&GpuBounce> {
+        let device = device?;
+        self.gpu
+            .get_or_insert_with(|| {
+                let gpu = GpuBounce::new(device.wgpu_device());
+                debug!(
+                    "2D bounce runs on the {}",
+                    if gpu.is_some() {
+                        "graphics card"
+                    } else {
+                        "processor"
+                    }
+                );
+                gpu
+            })
+            .as_ref()
+    }
 }
 
 /// The bounce field as a texture: half floats, filtered, clamped at the edge.
@@ -568,7 +610,12 @@ pub fn sync_lighting(
     placed: Query<(&ActorId, &Transform, &Visibility)>,
     cameras: Query<(&Transform, Option<&Projection>), (With<WorldCamera>, Without<ActorId>)>,
     (mut cache, mut bounce_cache): (ResMut<ShadowCache>, ResMut<BounceCache>),
-    (mut images, mut meshes): (ResMut<Assets<Image>>, ResMut<Assets<Mesh>>),
+    (mut images, mut meshes, device, queue): (
+        ResMut<Assets<Image>>,
+        ResMut<Assets<Mesh>>,
+        Option<Res<RenderDevice>>,
+        Option<Res<RenderQueue>>,
+    ),
     mut materials: ResMut<Assets<LightMapMaterial>>,
     mut layer: Local<Option<(Entity, Handle<LightMapMaterial>)>>,
     mut last: Local<Option<LightMapUniform>>,
@@ -584,7 +631,7 @@ pub fn sync_lighting(
             *last = None;
         }
         cache.maps.clear();
-        *bounce_cache = BounceCache::default();
+        bounce_cache.clear();
         sense::publish_light2d(Light2dSense::default());
         return;
     }
@@ -681,38 +728,70 @@ pub fn sync_lighting(
             &walls,
             settings.bounce,
         );
-        if let Some((done, task)) = bounce_cache.running.as_mut()
-            && let Some(field) = bevy::tasks::futures::check_ready(task)
-        {
-            bounce_cache.print = *done;
-            bounce_cache.field = Some(field);
-            bounce_cache.running = None;
-            bounce_changed = true;
+        let device = device.as_deref();
+        if let Some((done, running)) = bounce_cache.running.as_mut() {
+            let landed = match running {
+                Running::Processor(task) => bevy::tasks::futures::check_ready(task).map(Some),
+                Running::Card(pass) => device.and_then(|d| pass.poll(d.wgpu_device())),
+            };
+            if let Some(result) = landed {
+                let done = *done;
+                bounce_cache.running = None;
+                match result {
+                    Some(field) => {
+                        bounce_cache.print = done;
+                        bounce_cache.field = Some(field);
+                        bounce_changed = true;
+                    }
+                    // The card couldn't hand it back: the processor from now on.
+                    None => bounce_cache.gpu = Some(None),
+                }
+            }
         }
         let stale = bounce_cache.field.is_none() || bounce_cache.print != print;
         if stale && bounce_cache.running.is_none() {
             let strength = settings.bounce;
-            if bounce_cache.field.is_none() {
-                // The first pass runs here, so the scene opens lit.
-                let direct = |p: [f32; 2]| light_sense.direct_at(p);
-                bounce_cache.field = Some(blockloom_core::radiance2d::indirect(
-                    lattice, &walls, &direct, strength,
-                ));
-                bounce_cache.print = print;
-                bounce_changed = true;
-            } else {
-                let lit = light_sense.clone();
-                let walls = walls.clone();
-                let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
-                    let direct = |p: [f32; 2]| lit.direct_at(p);
-                    blockloom_core::radiance2d::indirect(lattice, &walls, &direct, strength)
-                });
-                bounce_cache.running = Some((print, task));
+            let first = bounce_cache.field.is_none();
+            let direct = |p: [f32; 2]| light_sense.direct_at(p);
+            let card = match (bounce_cache.card(device), device, queue.as_deref()) {
+                (Some(gpu), Some(device), Some(queue)) => {
+                    let cells = blockloom_core::radiance2d::pack(lattice, &walls, &direct);
+                    Some(gpu.start(device.wgpu_device(), queue, lattice, &cells, strength))
+                }
+                _ => None,
+            };
+            match card {
+                // The first pass is waited for, so the scene opens lit.
+                Some(pass) if first => match pass.wait(device.unwrap().wgpu_device()) {
+                    Some(field) => {
+                        bounce_cache.field = Some(field);
+                        bounce_cache.print = print;
+                        bounce_changed = true;
+                    }
+                    None => bounce_cache.gpu = Some(None),
+                },
+                Some(pass) => bounce_cache.running = Some((print, Running::Card(pass))),
+                None if first => {
+                    bounce_cache.field = Some(blockloom_core::radiance2d::indirect(
+                        lattice, &walls, &direct, strength,
+                    ));
+                    bounce_cache.print = print;
+                    bounce_changed = true;
+                }
+                None => {
+                    let lit = light_sense.clone();
+                    let walls = walls.clone();
+                    let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+                        let direct = |p: [f32; 2]| lit.direct_at(p);
+                        blockloom_core::radiance2d::indirect(lattice, &walls, &direct, strength)
+                    });
+                    bounce_cache.running = Some((print, Running::Processor(task)));
+                }
             }
         }
         light_sense.indirect = bounce_cache.field.clone();
     } else if bounce_cache.field.is_some() {
-        *bounce_cache = BounceCache::default();
+        bounce_cache.clear();
         bounce_changed = true;
     }
     *frame = LightFrame {
