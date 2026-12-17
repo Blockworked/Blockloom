@@ -83,6 +83,34 @@ the same way. Version 1 graphs keep `biome_map` ranges and pick exactly as
 before; `climate`, `temperature`, `moisture` and `priority` need version 2,
 and version 2 has no `biome_map`, `default_biome`, `min` or `max`.
 
+### Cave routes (version 2)
+
+`caves` lists up to 64 routes, each a tunnel through `points` (2 to 64
+`[x, y, z]` cells) that is sure to connect them, from a sink at the surface
+to a spring or a deep outlet.
+
+```json
+"caves": [
+  {"points": [[63, 48, -1], [63, -70, -1], [127, -70, 65]],
+   "radius": 3, "wander": 0.5, "seed": "upper", "water": {"level": -72}}
+]
+```
+
+- `radius`: 2 to 16 cells (default 3).
+- `wander`: 0 to 1 (default 0.5). Each stretch is cut where it crosses a
+  64-cell region and bends once inside each region, by up to this share of
+  its half length. The cuts sit on region faces, so neighbours always meet
+  and any page carves its part without generating the rock in between.
+- `water`: `level` and an optional `block` (default `water`). Cells of the
+  route at or below the level are that block, the rest air. This is static
+  fill for the generator; flowing water is still the fluid ticks' job.
+
+Caves only hollow out terrain that would be solid, so a route through open
+sky adds nothing. Where two routes overlap, water wins. Full columns and
+cubic pages carve the same cells. Routes are authored, so a world has the
+tunnels you list; procedural cave networks and shared aquifers are not
+generated yet.
+
 ## Density nodes
 
 A density is a number or `{"type": ..., "inputs": [...]}` (or one `input`).

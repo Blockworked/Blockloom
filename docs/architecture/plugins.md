@@ -396,7 +396,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   graph, and `Grid::set_graph` samples it for streamed pages.
   `graphgen/cubic.rs` is the opt-in cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
-  every floor, not yet streamed.
+  every floor, not yet streamed. `graphgen/caves.rs` carves version 2
+  cave routes: authored point lists cut at 64-cell region faces and bent
+  once per region, so every page carves its part alone.
   `plugins/voxel/samples/mini-survival` is the reference sample (a graph
   world, a survival block set, `setup.py` for a first-person project);
   `tests/sample.rs` plays it and holds its release budget. Saved edits are the `world` resource's

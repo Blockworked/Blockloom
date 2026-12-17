@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
 #[cfg_attr(not(test), allow(dead_code))]
 mod cubic;
 
+mod caves;
+use caves::{Carve, Caves};
+
 /// Nodes one graph may hold after its imports are expanded.
 pub const MAX_NODES: usize = 4096;
 /// The farthest a prop may reach from its anchor, in cells.
@@ -177,6 +180,7 @@ pub struct Graph {
     p: Vec<P>,
     biomes: Vec<Biome>,
     selector: Selector,
+    caves: Caves,
     transition: i32,
     terrain: Mutex<BTreeMap<ColumnKey, Arc<Column>>>,
     columns: Mutex<BTreeMap<ColumnKey, Arc<Vec<Block>>>>,
@@ -417,6 +421,19 @@ impl Graph {
         }
     }
 
+    /// Terrain solidity after caves, and the fluid a wet cave leaves.
+    /// Caves only hollow out rock, so a tunnel above ground adds nothing.
+    fn after_caves(&self, near: &[usize], p: [f64; 3], solid: bool) -> (bool, Option<Block>) {
+        if !solid || near.is_empty() {
+            return (solid, None);
+        }
+        match self.caves.at(near, p) {
+            Carve::Rock => (true, None),
+            Carve::Air => (false, None),
+            Carve::Water(b) => (false, Some(b)),
+        }
+    }
+
     /// The biome that owns the column at `x`, `z`.
     fn pick(&self, x: f64, z: f64) -> usize {
         let mut cache = Cache::new(self.d.len());
@@ -533,16 +550,18 @@ impl Graph {
         let (centre, weights) = self.biome_weights(x, z);
         let mut cache = Cache::new(self.d.len());
         let h = height.max(0) as usize;
-        let solid: Vec<bool> = (0..h)
+        let near = self.caves.near(x, z);
+        let (solid, wet): (Vec<bool>, Vec<Option<Block>>) = (0..h)
             .map(|y| {
                 let p = [f64::from(x), y as f64, f64::from(z)];
-                weights
+                let solid = weights
                     .iter()
                     .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, &mut cache))
                     .sum::<f64>()
-                    > 0.0
+                    > 0.0;
+                self.after_caves(&near, p, solid)
             })
-            .collect();
+            .unzip();
         // Depth into the floor counts down from each run's top; space is
         // the air above that run.
         let mut depth = vec![0; h];
@@ -577,7 +596,7 @@ impl Graph {
                     depth_up: depth_up[y],
                     space: space[y],
                 };
-                self.material(material, &here, &mut cache).unwrap_or(0)
+                wet[y].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
         let top = (0..h).rev().find(|y| solid[*y]).map_or(-1, |y| y as i32);
@@ -928,6 +947,11 @@ pub fn parse(
             props,
         });
     }
+    let caves = match doc.get("caves") {
+        None | Some(Value::Null) => Caves::default(),
+        Some(_) if !chart => return Err("caves are version 2: set version to 2".into()),
+        Some(list) => Caves::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
+    };
     let selector = match selector {
         Some((temperature, moisture)) => Selector::Chart {
             temperature,
@@ -956,6 +980,7 @@ pub fn parse(
         p: b.p,
         biomes,
         selector,
+        caves,
         transition: transition as i32,
         terrain: Mutex::new(BTreeMap::new()),
         columns: Mutex::new(BTreeMap::new()),

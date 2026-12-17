@@ -223,23 +223,25 @@ impl Graph {
         let above = reach.above().max(1);
         let (centre, weights) = self.biome_weights(x, z);
         let mut cache = Cache::new(self.d.len());
-        let solid: Vec<bool> = (from - below..to + above)
+        let near = self.caves.near(x, z);
+        let (solid, wet): (Vec<bool>, Vec<Option<Block>>) = (from - below..to + above)
             .map(|y| {
                 let p = [f64::from(x), f64::from(y), f64::from(z)];
-                weights
+                let solid = weights
                     .iter()
                     .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, &mut cache))
                     .sum::<f64>()
-                    > 0.0
+                    > 0.0;
+                self.after_caves(&near, p, solid)
             })
-            .collect();
+            .unzip();
         *samples += solid.len() as u64;
         let material = self.biomes[centre].material;
         let blocks = (from..to)
             .map(|y| {
                 let i = (y - from + below) as usize;
                 let here = classify(&solid, i, reach, [x, y, z]);
-                self.material(material, &here, &mut cache).unwrap_or(0)
+                wet[i].unwrap_or_else(|| self.material(material, &here, &mut cache).unwrap_or(0))
             })
             .collect();
         Strip {
@@ -372,6 +374,7 @@ mod tests {
     use super::super::parse;
     use super::super::tests::{PLAINS, blocks};
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn terrain(reach: Reach) -> Bounds {
         Bounds {
@@ -682,5 +685,157 @@ mod tests {
         let above = g.page(1, [0, 0, 0]).unwrap();
         assert_eq!(above.get([1, 0, 0]), Some(6), "the crown's top layer");
         assert_eq!(above.get([1, 1, 0]), Some(0));
+    }
+
+    /// Study 066's shape: a sink at the surface, a shaft across the x 63/64
+    /// and z -1/0 seams, a wet upper passage to a spring, and a spill down
+    /// past page -5/-4 to a second outlet far below.
+    fn karst(spill: &str) -> String {
+        format!(
+            r#"{{"version": 2, "transition": 0,
+                "climate": {{"temperature": 0, "moisture": 0}},
+                "caves": [
+                  {{"points": [[63, 48, -1], [63, -70, -1], [127, -70, 65]],
+                    "radius": 3, "seed": "upper", "water": {{"level": -72}}}},
+                  {{"points": {spill}, "radius": 2.5, "seed": "spill"}}],
+                "biomes": [{{"name": "rock",
+                  "terrain": {{"type": "less", "inputs": [{{"type": "y"}}, 48]}},
+                  "materials": {{"type": "solidity", "solid": "stone"}}}}]}}"#
+        )
+    }
+
+    const SPILL: &str = "[[63, -70, -1], [70, -129, 0], [-129, -190, -65]]";
+
+    /// Floods cave cells (air or water under the surface at 48) from `from`,
+    /// generating only the pages it walks into.
+    fn flood(g: &Graph, from: [i32; 3]) -> (BTreeSet<[i32; 3]>, usize) {
+        let mut pages: BTreeMap<[i32; 3], Page> = BTreeMap::new();
+        let mut cell = |c: [i32; 3]| {
+            let page = c.map(|v| v.div_euclid(SECTION));
+            pages
+                .entry(page)
+                .or_insert_with(|| g.page(3, page).unwrap())
+                .get(c)
+                .unwrap()
+        };
+        let open = |b: Block| b == 0 || b == 20;
+        let mut seen = BTreeSet::from([from]);
+        let mut todo = vec![from];
+        assert!(open(cell(from)), "start in the cave");
+        while let Some(c) = todo.pop() {
+            for d in [
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let n = [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+                if n[1] < 48 && !seen.contains(&n) && open(cell(n)) {
+                    seen.insert(n);
+                    todo.push(n);
+                }
+            }
+        }
+        let touched = pages.len();
+        (seen, touched)
+    }
+
+    #[test]
+    fn a_sink_reaches_both_outlets_through_isolated_pages() {
+        let g = parse(&karst(SPILL), 9, &blocks).unwrap();
+        let (cave, touched) = flood(&g, [63, 47, -1]);
+        assert!(cave.contains(&[127, -70, 65]), "the upper spring");
+        assert!(cave.contains(&[-129, -190, -65]), "the lower outlet");
+        // Only pages along the routes were made, not the volume between.
+        assert!(touched < 120, "{touched} pages");
+        // A fresh graph asked for one seam page alone agrees cell for cell.
+        let alone = parse(&karst(SPILL), 9, &blocks).unwrap();
+        let seam = g.page(3, [1, -3, -1]).unwrap();
+        assert_eq!(seam.blocks, alone.page(3, [1, -3, -1]).unwrap().blocks);
+    }
+
+    #[test]
+    fn a_gap_in_the_spill_cuts_the_lower_outlet_off() {
+        // Two routes that stop 40 cells apart never meet.
+        let broken = karst(SPILL).replace(
+            &format!(r#"{{"points": {SPILL}, "radius": 2.5, "seed": "spill"}}"#),
+            r#"{"points": [[63, -70, -1], [63, -100, 0]], "radius": 2.5, "seed": "a"},
+               {"points": [[63, -140, 0], [-129, -190, -65]], "radius": 2.5, "seed": "b"}"#,
+        );
+        let g = parse(&broken, 9, &blocks).unwrap();
+        let (cave, _) = flood(&g, [63, 47, -1]);
+        assert!(cave.contains(&[127, -70, 65]));
+        assert!(!cave.contains(&[-129, -190, -65]));
+    }
+
+    #[test]
+    fn water_fills_a_route_below_its_level_and_only_inside_rock() {
+        let g = parse(&karst(SPILL), 9, &blocks).unwrap();
+        let at = |c: [i32; 3]| {
+            g.page(3, c.map(|v| v.div_euclid(SECTION)))
+                .unwrap()
+                .get(c)
+                .unwrap()
+        };
+        // The route's end is fixed whatever the wander: its spring is wet
+        // under level -72 and dry above it.
+        assert_eq!(at([127, -73, 65]), 20);
+        assert_eq!(at([127, -70, 65]), 0);
+        // The spill route has no water.
+        assert_eq!(at([-129, -190, -65]), 0);
+        // Rock away from every route, and open sky above the sink.
+        assert_eq!(at([127, -70, -60]), 1);
+        assert_eq!(at([63, 50, -1]), 0);
+        // Full v1 columns see the shaft's mouth too.
+        let col = g.column(3, 63, -1, 64);
+        assert_eq!((col[45], col[46], col[47]), (0, 0, 0));
+        assert_eq!(g.column(3, 20, 20, 64)[30], 1);
+    }
+
+    #[test]
+    fn a_wet_route_leaves_open_sky_alone() {
+        let g = parse(
+            r#"{"version": 2, "climate": {"temperature": 0, "moisture": 0},
+                "caves": [{"points": [[0, 2, 0], [0, 30, 0]], "wander": 0,
+                           "water": {"level": 100}}],
+                "biomes": [{"name": "a",
+                  "terrain": {"type": "less", "inputs": [{"type": "y"}, 10]},
+                  "materials": {"type": "solidity", "solid": "stone"}}]}"#,
+            1,
+            &blocks,
+        )
+        .unwrap();
+        let page = g.page(1, [0, 0, 0]).unwrap();
+        assert_eq!(page.get([0, 5, 0]), Some(20), "the shaft in rock fills");
+        assert_eq!(page.get([0, 20, 0]), Some(0), "the sky stays air");
+        assert_eq!(page.get([9, 5, 0]), Some(1));
+    }
+
+    #[test]
+    fn bad_caves_say_what_is_wrong() {
+        let bad = |caves: &str| {
+            let text = format!(
+                r#"{{"version": 2, "climate": {{"temperature": 0, "moisture": 0}}, "caves": {caves},
+                    "biomes": [{{"name": "a", "terrain": 1, "materials": "stone"}}]}}"#
+            );
+            parse(&text, 1, &blocks).err().unwrap()
+        };
+        assert!(bad(r#"[{"points": [[0, 0, 0]]}]"#).contains("2 to 64 points"));
+        assert!(bad(r#"[{"points": [[0, 0.5, 0], [1, 1, 1]]}]"#).contains("whole cells"));
+        assert!(bad(r#"[{"points": [[0, 0, 0], [9, 9, 9]], "radius": 1}]"#).contains("2 to 16"));
+        assert!(
+            bad(r#"[{"points": [[0, 0, 0], [9, 9, 9]], "water": {"level": 0, "block": "air"}}]"#)
+                .contains("not air")
+        );
+        assert!(bad(r#"[{"points": [[-16000000, 0, 0], [16000000, 0, 0]]}]"#).contains("too many"));
+        let v1 = r#"{"caves": [], "biomes": [{"name": "a", "terrain": 1, "materials": "stone"}]}"#;
+        assert!(
+            parse(v1, 1, &blocks)
+                .err()
+                .unwrap()
+                .contains("set version to 2")
+        );
     }
 }
