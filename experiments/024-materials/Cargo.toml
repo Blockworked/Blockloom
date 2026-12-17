@@ -1,0 +1,11 @@
+[package]
+name = "blockloom-materials-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Headless probe behind Research study 024: sparse contact moisture transport against a local grid"
+
+# No Bevy, no renderer, no browser: shapes, contacts and two solvers.
+[dependencies]
+glam.workspace = true

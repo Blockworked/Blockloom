@@ -22,6 +22,7 @@ members = [
     "plugins/examples/tally-engine/engine",
     "plugins/examples/palette",
     "plugins/voxel",
+    "experiments/024-materials",
 ]
 resolver = "2"
 
