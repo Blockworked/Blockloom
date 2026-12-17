@@ -268,7 +268,13 @@ pub fn solve_ik(
     time: Res<Time>,
     engine: NonSend<Engine>,
     actors: Query<
-        (Entity, &ActorId, &ModelChild, Option<&LookTarget>),
+        (
+            Entity,
+            &ActorId,
+            &ModelChild,
+            Option<&LookTarget>,
+            Has<crate::ragdoll::GettingUp>,
+        ),
         Without<crate::ragdoll::Ragdoll>,
     >,
     mut rigs: Query<Option<&mut IkBones>, With<ModelRig>>,
@@ -284,7 +290,7 @@ pub fn solve_ik(
         *weight = (*weight + if on { step } else { -step }).clamp(0.0, 1.0);
     };
     let rapier = context.single().ok();
-    for (entity, id, child, look) in &actors {
+    for (entity, id, child, look, rising) in &actors {
         let Some(ik) = engine
             .actor(&id.0)
             .and_then(|a| a.components.animation())
@@ -344,7 +350,13 @@ pub fn solve_ik(
             ankles.push(ankle);
             hits.push(hit);
         }
-        let targets: Vec<Vec3> = if bones.spec.plant == PlantMode::Follow {
+        let targets: Vec<Vec3> = if rising && bones.spec.plant != PlantMode::Follow {
+            // Getting up from a ragdoll: nothing held from before it fell,
+            // and nothing planted until the animation has the body again.
+            bones.planter.reset();
+            bones.leg_weights.fill(0.0);
+            ankles.clone()
+        } else if bones.spec.plant == PlantMode::Follow {
             let mut targets = Vec::with_capacity(ankles.len());
             for (i, (ankle, hit)) in ankles.iter().zip(&hits).enumerate() {
                 let ground = hit.map(|(_, point)| point + up * bones.spec.foot_height);
@@ -681,8 +693,12 @@ mod tests {
         assert!((hips.y - 0.9).abs() < 0.01, "hips at {hips}");
     }
 
-    #[test]
-    fn a_locked_foot_rides_its_platform_while_the_animation_slides() {
+    /// A one-legged locked rig standing on a platform. `drive` runs each
+    /// frame before the IK with the frame number, and moves the platform,
+    /// the hero and the animated foot (`[platform, hero, foot]`) as it likes.
+    fn locked_leg(
+        drive: impl Fn(u32, [Entity; 3], &mut Query<&mut Transform>) + Send + Sync + 'static,
+    ) -> (App, Vec<Entity>, Entity, Entity) {
         use crate::engine::InsertEngine;
         use blockloom_core::animation::AnimationSpec;
         use blockloom_core::components::ActorComponent;
@@ -721,7 +737,7 @@ mod tests {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_secs_f32(0.05),
         ));
-        // A platform whose top is at y = 0, carrying the hero along +X.
+        // A platform whose top is at y = 0.
         let platform = app
             .world_mut()
             .spawn((
@@ -759,56 +775,68 @@ mod tests {
         app.world_mut().entity_mut(hero).add_child(scene);
         engine.entities.insert(id, hero);
         app.insert_engine(engine);
-        // Each frame the platform and hero move 2 cm, and the animated foot
-        // slides a further 5 mm, as a clip out of step with the ground would.
         let held = bones.clone();
         let reset = move |mut frame: Local<u32>, mut transforms: Query<&mut Transform>| {
             *frame += 1;
-            let carried = 0.02 * *frame as f32;
-            transforms.get_mut(platform).unwrap().translation.x = carried;
-            transforms.get_mut(hero).unwrap().translation.x = carried;
             for (entity, (_, at)) in held.iter().zip(rest) {
                 *transforms.get_mut(*entity).unwrap() = Transform::from_translation(at);
             }
-            transforms.get_mut(held[3]).unwrap().translation.x += 0.005 * *frame as f32;
+            drive(*frame, [platform, hero, held[3]], &mut transforms);
         };
         app.add_systems(Update, (reset, solve_ik).chain());
-        let ankle = |app: &mut App| {
-            let mut state = app.world_mut().query::<(&Transform, Option<&ChildOf>)>();
-            let world = app.world();
-            let mut entity = bones[3];
-            let mut out = Transform::IDENTITY;
-            loop {
-                let (local, parent) = state.get(world, entity).unwrap();
-                out = local.mul_transform(out);
-                match parent {
-                    Some(parent) => entity = parent.parent(),
-                    None => break,
-                }
+        (app, bones, hero, platform)
+    }
+
+    /// An entity's world transform, from the locals up its parents.
+    fn world_of(app: &mut App, mut entity: Entity) -> Transform {
+        let mut state = app.world_mut().query::<(&Transform, Option<&ChildOf>)>();
+        let world = app.world();
+        let mut out = Transform::IDENTITY;
+        loop {
+            let (local, parent) = state.get(world, entity).unwrap();
+            out = local.mul_transform(out);
+            match parent {
+                Some(parent) => entity = parent.parent(),
+                None => return out,
             }
+        }
+    }
+
+    /// Each frame the platform and hero move 2 cm along +X, and the animated
+    /// foot slides a further 5 mm, as a clip out of step with the ground.
+    fn carried(frame: u32, [platform, hero, foot]: [Entity; 3], t: &mut Query<&mut Transform>) {
+        let carried = 0.02 * frame as f32;
+        t.get_mut(platform).unwrap().translation.x = carried;
+        t.get_mut(hero).unwrap().translation.x = carried;
+        t.get_mut(foot).unwrap().translation.x += 0.005 * frame as f32;
+    }
+
+    #[test]
+    fn a_locked_foot_rides_its_platform_while_the_animation_slides() {
+        let (mut app, bones, _, platform) = locked_leg(carried);
+        let on_platform = |app: &mut App| {
+            let ankle = world_of(app, bones[3]).translation;
             let carried = app
                 .world()
                 .get::<Transform>(platform)
                 .unwrap()
                 .translation
                 .x;
-            (out.translation, carried)
+            (ankle, ankle.x - carried)
         };
         for _ in 0..3 {
             app.update();
         }
-        let (start, carried) = ankle(&mut app);
-        let on_platform = start.x - carried;
+        let (start, held) = on_platform(&mut app);
         assert!((start.y - 0.05).abs() < 0.01, "planted at {start}");
         for _ in 0..10 {
             app.update();
         }
         // The animated foot slid 5 cm over the platform; the planted one held.
-        let (now, carried) = ankle(&mut app);
+        let (now, at) = on_platform(&mut app);
         assert!(
-            (now.x - carried - on_platform).abs() < 0.002,
-            "held at {} on the platform, was {on_platform}",
-            now.x - carried
+            (at - held).abs() < 0.002,
+            "held at {at} on the platform, was {held}"
         );
         assert!((now.y - 0.05).abs() < 0.01, "on the ground at {now}");
         // Past the slip it allows, the foot lets go and steps to where the
@@ -816,11 +844,71 @@ mod tests {
         for _ in 0..20 {
             app.update();
         }
-        let (late, carried) = ankle(&mut app);
+        let (_, late) = on_platform(&mut app);
+        assert!(late > held + 0.05, "stepped on to {late}");
+    }
+
+    #[test]
+    fn a_locked_foot_turns_with_a_rotating_platform() {
+        // The platform turns 2 degrees a frame about its centre, carrying
+        // the hero a metre out; the animated foot slides 3 mm a frame.
+        let turn = |frame: u32| Quat::from_rotation_y((2.0 * frame as f32).to_radians());
+        let (mut app, bones, _, platform) = locked_leg(
+            move |frame, [platform, hero, foot], t: &mut Query<&mut Transform>| {
+                t.get_mut(platform).unwrap().rotation = turn(frame);
+                let mut body = t.get_mut(hero).unwrap();
+                body.translation = turn(frame) * Vec3::X;
+                body.rotation = turn(frame);
+                t.get_mut(foot).unwrap().translation.z -= 0.003 * frame as f32;
+            },
+        );
+        let local = |app: &mut App| {
+            let ankle = world_of(app, bones[3]).translation;
+            let frame = world_of(app, platform).compute_affine();
+            frame.inverse().transform_point3(ankle)
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        let held = local(&mut app);
+        for _ in 0..10 {
+            app.update();
+        }
+        let now = local(&mut app);
+        // 20 degrees round and 3 cm of slide later, the same spot on the
+        // platform.
+        assert!(now.distance(held) < 0.003, "held at {now}, was {held}");
+    }
+
+    #[test]
+    fn getting_up_lets_go_of_old_plants_and_then_plants_afresh() {
+        let (mut app, bones, hero, _) = locked_leg(carried);
+        for _ in 0..8 {
+            app.update();
+        }
+        let animated = |frame: u32| 0.02 * frame as f32 + 0.005 * frame as f32;
+        let planted = world_of(&mut app, bones[3]).translation;
         assert!(
-            late.x - carried > on_platform + 0.05,
-            "stepped on to {}",
-            late.x - carried
+            (planted.x - animated(8)).abs() > 0.02,
+            "held behind at {planted}"
+        );
+        app.world_mut()
+            .entity_mut(hero)
+            .insert(crate::ragdoll::GettingUp::new(Vec::new(), 1.0));
+        app.update();
+        // While it rises the foot goes where the animation has it.
+        let rising = world_of(&mut app, bones[3]).translation;
+        assert!((rising.x - animated(9)).abs() < 1e-3, "rising at {rising}");
+        app.world_mut()
+            .entity_mut(hero)
+            .remove::<crate::ragdoll::GettingUp>();
+        app.update();
+        // Up again, it plants where it is now and holds from there.
+        let fresh = world_of(&mut app, bones[3]).translation;
+        assert!((fresh.y - 0.05).abs() < 0.01, "planted at {fresh}");
+        assert!(
+            (fresh.x - animated(10)).abs() < 0.01,
+            "where it stands: {fresh}"
         );
     }
 }

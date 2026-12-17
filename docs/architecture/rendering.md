@@ -322,7 +322,10 @@ on (the collider's entity bits are the support id), so a planted foot rides a
 moving platform and stays put while the animation slides. It lets go when the
 foot lifts, the motor reads not grounded, the collider is gone, the body jumps
 more than a metre in a frame, or the animated foot strays past `max_slip`
-(12 cm). The planter does its own easing. The sample's third person character
+(12 cm). A held spot turns with its collider as well as moving with it.
+While the actor is getting up from a ragdoll the planter is cleared and the
+feet follow the animation, so nothing held from before the fall pulls a leg,
+and they plant afresh once it is up. The planter does its own easing. The sample's third person character
 uses `Locked`. The planter still advances once per render frame here, not on
 the fixed tick. The
 `look_at`, `look_at_point` and `stop_looking` verbs set
