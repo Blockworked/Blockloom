@@ -2872,6 +2872,8 @@ dependencies = [
  "tracing",
  "ureq",
  "uuid",
+ "wasm-encoder 0.260.0",
+ "wasmparser 0.260.0",
  "wesl",
  "wgsl-parse",
  "windows-sys 0.61.2",
@@ -3094,6 +3096,7 @@ dependencies = [
  "blockloom-plugin-gpu",
  "blockloom-plugin-host",
  "blockloom-protocol",
+ "blockloom-script-host",
  "blockloom-voxel",
  "bytemuck",
  "getrandom 0.4.3",
@@ -3134,6 +3137,17 @@ dependencies = [
 [[package]]
 name = "blockloom-script-guest"
 version = "0.0.1"
+
+[[package]]
+name = "blockloom-script-host"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "blockloom-plugin-api",
+ "blockloom-protocol",
+ "serde_json",
+ "wasmi",
+]
 
 [[package]]
 name = "blockloom-voxel"
@@ -12666,8 +12680,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c94519d78304dc4a4bb5925eda6ff153bf06167467cff9233dc9593bae28fdd"
 dependencies = [
  "bitflags 2.13.2",
+ "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "semver",
+ "serde",
 ]
 
 [[package]]

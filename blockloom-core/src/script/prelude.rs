@@ -4633,6 +4633,151 @@ impl Event {
     }
 }
 
+/// Hands each listed [`Actor`] method on to the actor a [`System`] borrows,
+/// so the system offers exactly these and nothing that acts on "myself".
+macro_rules! system_offers {
+    ($($(#[$doc:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)?;)*) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(&self $(, $arg: $ty)*) $(-> $ret)? {
+                self.host.$name($($arg),*)
+            }
+        )*
+    };
+}
+
+/// A game system's handle on the game. A system runs once per fixed tick with
+/// no actor of its own, so it offers the world-level half of [`Actor`]: the
+/// project's variables, lists and dictionaries, its own data, input, other
+/// actors by name, and actions that name what they act on. Anything that
+/// would act on "myself" isn't here, and the host refuses it if asked anyway.
+///
+/// ```ignore
+/// use blockloom::*;
+///
+/// fn tick(game: &System, dt: f32) {
+///     if game.every("wave", 10.0, dt) > 0 {
+///         game.create_clone("Enemy");
+///     }
+/// }
+///
+/// blockloom::export_system!(tick = tick);
+/// ```
+pub struct System {
+    host: Actor,
+}
+
+impl System {
+    /// # Safety
+    /// Only the generated entry points call this, with what the host handed
+    /// them; the borrow lasts no longer than the call.
+    #[doc(hidden)]
+    pub unsafe fn from_raw(ctx: *mut std::ffi::c_void, api: *const HostApi) -> System {
+        System {
+            host: unsafe { Actor::from_raw(ctx, api) },
+        }
+    }
+
+    /// The handle the entry points report panics and read events through.
+    #[doc(hidden)]
+    pub fn host(&self) -> &Actor {
+        &self.host
+    }
+
+    /// The world, for reaching actors by name.
+    pub fn world(&self) -> World {
+        self.host.world()
+    }
+
+    /// An actor by name or id. A system has no self, so an empty name
+    /// answers nothing and writes through it report an error.
+    pub fn actor(&self, name: &str) -> ActorRef {
+        self.host.world().actor(name)
+    }
+
+    system_offers! {
+        /// How many actors answer to `name` right now, clones included.
+        /// Empty counts every actor.
+        fn actor_count(&self, name: &str) -> usize;
+
+        /// The system's own numbers, kept for the scene and gone when it
+        /// switches. A missing key reads as zero.
+        fn data(&self, key: &str) -> f64;
+        fn data_text(&self, key: &str) -> String;
+        fn has_data(&self, key: &str) -> bool;
+        fn set_data(&self, key: &str, value: f64);
+        fn set_data_text(&self, key: &str, value: &str);
+        fn clear_data(&self, key: &str);
+        fn clear_all_data(&self);
+        /// True once, `seconds` after the first call with this key.
+        fn after(&self, key: &str, seconds: f32, dt: f32) -> bool;
+        /// How many `interval`s finished this tick, usually 0 or 1.
+        fn every(&self, key: &str, interval: f32, dt: f32) -> u32;
+        fn cooldown_ready(&self, key: &str) -> bool;
+        fn cooldown_trigger(&self, key: &str, seconds: f32);
+        fn cooldown_tick(&self, key: &str, dt: f32);
+
+        /// The project's variables. A system has no locals, so these are the
+        /// globals the blocks see.
+        fn variable(&self, name: &str) -> f64;
+        fn variable_text(&self, name: &str) -> String;
+        fn set_variable(&self, name: &str, value: f64);
+        fn set_variable_text(&self, name: &str, value: &str);
+        fn change_variable(&self, name: &str, by: f64);
+
+        fn list_len(&self, name: &str) -> usize;
+        fn list_number(&self, name: &str, index: usize) -> f64;
+        fn list_text(&self, name: &str, index: usize) -> String;
+        fn list_add(&self, name: &str, value: f64);
+        fn list_add_text(&self, name: &str, value: &str);
+        fn list_replace(&self, name: &str, index: usize, value: f64);
+        fn list_replace_text(&self, name: &str, index: usize, value: &str);
+        fn list_delete(&self, name: &str, index: usize);
+        fn list_clear(&self, name: &str);
+        fn list_json(&self, name: &str) -> String;
+        fn list_set_json(&self, name: &str, json: &str);
+
+        fn dict_size(&self, name: &str) -> usize;
+        fn dict_has_key(&self, name: &str, key: &str) -> bool;
+        fn dict_number(&self, name: &str, key: &str) -> f64;
+        fn dict_text(&self, name: &str, key: &str) -> String;
+        fn dict_set(&self, name: &str, key: &str, value: f64);
+        fn dict_set_text(&self, name: &str, key: &str, value: &str);
+        fn dict_delete(&self, name: &str, key: &str);
+        fn dict_json(&self, name: &str) -> String;
+
+        /// Seconds since the run started.
+        fn timer(&self) -> f64;
+        fn key_down(&self, key: &str) -> bool;
+        fn action_down(&self, action: &str) -> bool;
+        fn action_pressed(&self, action: &str) -> bool;
+        fn action_released(&self, action: &str) -> bool;
+        fn action_value(&self, action: &str) -> f32;
+
+        /// Copies an actor by id or name. It has to name one: a system has
+        /// nothing of its own to copy.
+        fn create_clone(&self, actor: &str);
+        /// A brand-new actor with no blocks, for this run only.
+        fn create_actor(&self, name: &str, x: f32, y: f32, z: f32);
+        /// Takes an actor out of the run, by id or name.
+        fn delete(&self, actor: &str);
+        /// Loads another scene; its systems start fresh.
+        fn switch_scene(&self, scene: &str, transition: &str);
+        /// Fires every `when I get` strand listening for it, in every actor.
+        fn broadcast(&self, message: &str);
+        /// A line in the editor's run log.
+        fn log(&self, message: &str);
+    }
+}
+
+/// The entry points a system leaves out.
+#[doc(hidden)]
+pub fn no_system_start(_: &System) {}
+#[doc(hidden)]
+pub fn no_system_tick(_: &System, _: f32) {}
+#[doc(hidden)]
+pub fn no_system_event(_: &System, _: &Event) {}
+
 /// The entry points a script leaves out.
 #[doc(hidden)]
 pub fn no_start(_: &Actor) {}
@@ -4777,5 +4922,85 @@ macro_rules! export {
     };
     ($($rest:tt)*) => {
         $crate::export!(@take [$crate::no_start, $crate::no_tick, $crate::no_frame, $crate::no_ui, $crate::no_stop, $crate::no_destroy, $crate::no_event] $($rest)*);
+    };
+}
+
+/// [`export!`] for a game system: names its `start`, `tick` and `event`,
+/// each taking a [`System`] instead of an [`Actor`]. Any may be left out.
+///
+/// `start` runs once when the scene opens, `event` once for each broadcast
+/// or input event of the tick before, and `tick` on every fixed step after
+/// them. Nothing runs while the game is paused.
+///
+/// ```ignore
+/// use blockloom::*;
+///
+/// fn event(game: &System, event: &Event) {
+///     if let Event::Message(message) = event {
+///         if message == "coin" {
+///             game.change_variable("score", 1.0);
+///         }
+///     }
+/// }
+///
+/// blockloom::export_system!(event = event);
+/// ```
+#[macro_export]
+macro_rules! export_system {
+    (@take [$start:path, $tick:path, $event:path]) => {
+        $crate::export_system!(@emit $start, $tick, $event);
+    };
+    (@take [$start:path, $tick:path, $event:path] start = $value:path $(, $($rest:tt)*)?) => {
+        $crate::export_system!(@take [$value, $tick, $event] $($($rest)*)?);
+    };
+    (@take [$start:path, $tick:path, $event:path] tick = $value:path $(, $($rest:tt)*)?) => {
+        $crate::export_system!(@take [$start, $value, $event] $($($rest)*)?);
+    };
+    (@take [$start:path, $tick:path, $event:path] event = $value:path $(, $($rest:tt)*)?) => {
+        $crate::export_system!(@take [$start, $tick, $value] $($($rest)*)?);
+    };
+    (@emit $start:path, $tick:path, $event:path) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn blockloom_script_abi() -> u32 {
+            $crate::ABI_VERSION
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn blockloom_script_start(
+            ctx: *mut ::std::ffi::c_void,
+            api: *const $crate::HostApi,
+        ) {
+            let game = unsafe { $crate::System::from_raw(ctx, api) };
+            $crate::guard(game.host(), "start", || $start(&game));
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn blockloom_script_tick(
+            ctx: *mut ::std::ffi::c_void,
+            api: *const $crate::HostApi,
+            dt: f32,
+        ) {
+            let game = unsafe { $crate::System::from_raw(ctx, api) };
+            $crate::guard(game.host(), "tick", || $tick(&game, dt));
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn blockloom_script_event(
+            ctx: *mut ::std::ffi::c_void,
+            api: *const $crate::HostApi,
+            kind: u32,
+            n0: f64,
+            n1: f64,
+            n2: f64,
+            n3: f64,
+        ) {
+            let game = unsafe { $crate::System::from_raw(ctx, api) };
+            if let Some(event) = $crate::Event::from_raw(game.host(), kind, [n0, n1, n2, n3]) {
+                $crate::guard(game.host(), "event", || $event(&game, &event));
+            }
+        }
+    };
+    ($($rest:tt)*) => {
+        $crate::export_system!(@take [$crate::no_system_start, $crate::no_system_tick, $crate::no_system_event] $($rest)*);
     };
 }

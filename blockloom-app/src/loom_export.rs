@@ -56,6 +56,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
     }
+    // Hosted Loom has no system host, so a game whose rules live in systems
+    // would publish without them.
+    if let Err(reason) = blockloom_core::systems::check_target(project, "Loom", false) {
+        errors.push(reason);
+    }
+    copy.as_object_mut().unwrap().remove("systems");
     if let Err(reason) = web_settings(&mut copy["settings"], &defaults["settings"]) {
         errors.push(reason);
     }

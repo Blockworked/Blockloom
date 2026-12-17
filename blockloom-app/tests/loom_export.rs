@@ -105,6 +105,16 @@ fn refuses_unsupported_and_private_content() {
         })],
     ));
     assert!(web_copy(&p, None).unwrap_err().contains("NavigateTo"));
+
+    let mut p = starter();
+    p.systems = vec![blockloom_core::systems::GameSystem::new(
+        "waves",
+        "assets/scripts/systems/waves.rs",
+    )];
+    let refused = web_copy(&p, None).unwrap_err();
+    assert!(refused.contains("Loom can't run"), "{refused}");
+    p.systems[0].enabled = false;
+    assert!(web_copy(&p, None).unwrap()["systems"].is_null());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::backend::Command;
 use blockloom_core::{
     android, assets, multiplayer::MultiplayerSettings, registry, scene::World,
-    settings::GameSettings,
+    settings::GameSettings, systems::GameSystem,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -391,6 +391,12 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
             vec![],
         ),
         Page::new(
+            "systems",
+            "Game systems",
+            "Systems are Rust files that run once per fixed tick with no actor, after every actor's scripts, in run order. Name a new one to make its file in assets/scripts/systems. Changes apply the next time you play.",
+            system_fields(project),
+        ),
+        Page::new(
             "publishing",
             "App info",
             "Images outside the project are copied into assets when you apply. Leave this blank to use the Blockloom icon.",
@@ -501,6 +507,90 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
     pages
 }
 
+fn systems_of(project: &Value) -> Vec<GameSystem> {
+    serde_json::from_value(project["systems"].clone()).unwrap_or_default()
+}
+
+fn system_fields(project: &Value) -> Vec<Setting> {
+    let systems = systems_of(project);
+    let mut fields: Vec<Setting> = systems
+        .iter()
+        .enumerate()
+        .map(|(i, system)| {
+            Setting::new(
+                &format!("system {i}"),
+                &format!("Run {}", system.id),
+                Kind::Toggle,
+                &json!(system.enabled),
+            )
+        })
+        .collect();
+    if systems.len() > 1 {
+        let order: Vec<&str> = systems.iter().map(|s| s.id.as_str()).collect();
+        fields.push(Setting::new(
+            "order",
+            "Run order",
+            Kind::Text,
+            &json!(order.join(", ")),
+        ));
+    }
+    fields.push(Setting::new("new", "New system", Kind::Text, &Value::Null));
+    fields
+}
+
+/// The Systems page's edits: one whole-list set for toggles and order, then a
+/// new system at the end.
+fn system_commands(
+    changes: &BTreeMap<String, Value>,
+    project: &Value,
+) -> Result<Vec<Command>, String> {
+    let before = systems_of(project);
+    let mut systems = before.clone();
+    for (i, system) in systems.iter_mut().enumerate() {
+        if let Some(on) = changes.get(&format!("system {i}")).and_then(Value::as_bool) {
+            system.enabled = on;
+        }
+    }
+    if let Some(order) = changes.get("order").and_then(Value::as_str) {
+        let ids: Vec<&str> = order
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut reordered = Vec::with_capacity(systems.len());
+        for id in &ids {
+            let Some(at) = systems.iter().position(|s| s.id == *id) else {
+                return Err(format!(
+                    "Run order: \"{id}\" isn't a system. List each system once."
+                ));
+            };
+            reordered.push(systems.remove(at));
+        }
+        if !systems.is_empty() {
+            return Err("Run order: list each system once.".into());
+        }
+        systems = reordered;
+    }
+    let mut commands = vec![];
+    if systems != before {
+        commands.push(("set_systems", json!({"systems": systems})));
+    }
+    if let Some(id) = changes
+        .get("new")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if before.iter().any(|s| s.id == id) {
+            return Err(format!(
+                "New system: \"{id}\" is taken. Choose another name."
+            ));
+        }
+        commands.push(("create_system", json!({"id": id})));
+    }
+    Ok(commands)
+}
+
 pub(super) fn commands(
     page: &Page,
     project: &Value,
@@ -557,6 +647,7 @@ pub(super) fn commands(
                 _ => ("set_sound_mixer", json!({"mixer":next})),
             }
         }
+        "systems" => return system_commands(&changes, project),
         "publishing" => {
             let path = changes["icon"].as_str().unwrap_or_default();
             if external_image(path) {
