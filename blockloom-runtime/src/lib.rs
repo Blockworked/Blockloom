@@ -129,6 +129,7 @@ mod space;
 mod sprites;
 mod ssr;
 mod streaming;
+pub(crate) mod systems;
 mod terrain;
 mod tiles;
 #[cfg(feature = "ray_tracing")]

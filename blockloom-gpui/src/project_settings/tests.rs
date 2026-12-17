@@ -160,3 +160,45 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     assert_eq!(saved["world"]["fixed_rate"], 90.);
     backend.shutdown();
 }
+
+#[test]
+fn the_systems_page_toggles_reorders_and_adds_in_one_apply() {
+    let mut project = json!(Project::starter("Draft", Mode::TwoD));
+    project["systems"] = json!([
+        {"id": "waves", "path": "assets/scripts/systems/waves.rs"},
+        {"id": "score", "path": "assets/scripts/systems/score.rs"}
+    ]);
+    let mut forms = pages(&project);
+    assert!(
+        forms
+            .iter()
+            .any(|p| p.group == "systems" && p.matches("run waves"))
+    );
+    edit(&mut forms, "systems", "system 0", "false");
+    edit(&mut forms, "systems", "order", "score, waves");
+    let page = edit(&mut forms, "systems", "new", "boss");
+    let cmds = commands(page, &project, Path::new(".")).unwrap();
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[0].0, "set_systems");
+    assert_eq!(
+        cmds[0].1["systems"],
+        json!([
+            {"id": "score", "path": "assets/scripts/systems/score.rs"},
+            {"id": "waves", "path": "assets/scripts/systems/waves.rs", "enabled": false}
+        ])
+    );
+    assert_eq!(cmds[1], ("create_system", json!({"id": "boss"})));
+
+    for (key, text) in [
+        ("order", "waves"),
+        ("order", "waves, score, ghost"),
+        ("new", "score"),
+    ] {
+        let mut forms = pages(&project);
+        let page = edit(&mut forms, "systems", key, text);
+        assert!(
+            commands(page, &project, Path::new(".")).is_err(),
+            "accepted {key} = {text}"
+        );
+    }
+}

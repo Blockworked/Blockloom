@@ -1883,6 +1883,7 @@ fn project_with_headers(
         physics: Default::default(),
         multiplayer: Default::default(),
         localization: Default::default(),
+        systems: Vec::new(),
         settings: Default::default(),
     }
 }

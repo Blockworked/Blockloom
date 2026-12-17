@@ -311,6 +311,7 @@ pub fn rebuild_world(
         crate::plugins::publish_nav(nav);
     }
     open_scripts(&mut engine, &project);
+    crate::systems::open_systems(&mut engine, &project);
     // A built game answers to nobody, so it says what it built in its own
     // log. The editor already shows all of this in its own panels.
     if !bridge::attached() {

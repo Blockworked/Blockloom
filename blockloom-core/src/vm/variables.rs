@@ -44,6 +44,9 @@ struct VariableState {
     scope_ids: FxHashMap<String, ScopeId>,
     /// Actor id and slots per scope; `None` once the actor is forgotten.
     scopes: Vec<Option<(String, Slots)>>,
+    /// While a game system's call runs: each write's slot (actor id, or
+    /// `None` for a global) and what it held, so a trap can put them back.
+    undo: Option<Vec<(Option<String>, VarId, Option<Evaluated>)>>,
 }
 
 impl VariableState {
@@ -96,8 +99,28 @@ impl VariableState {
             .unwrap_or(Evaluated::Number(0.0))
     }
 
+    /// Which slot [`Self::write`] is about to change, and what it holds.
+    fn slot_before(
+        &self,
+        actor: &str,
+        scope: Option<ScopeId>,
+        var: VarId,
+    ) -> (Option<String>, VarId, Option<Evaluated>) {
+        if let Some(value) = scope.and_then(|scope| get(self.slots(scope)?, var)) {
+            return (Some(actor.to_string()), var, Some(value.clone()));
+        }
+        if let Some(value) = get(&self.globals, var) {
+            return (None, var, Some(value.clone()));
+        }
+        (Some(actor.to_string()), var, None)
+    }
+
     /// The actor's slot, else the global, else a new actor slot.
     fn write(&mut self, actor: &str, scope: Option<ScopeId>, var: VarId, value: Evaluated) {
+        if self.undo.is_some() {
+            let before = self.slot_before(actor, scope, var);
+            self.undo.as_mut().unwrap().push(before);
+        }
         if let Some(slot) = scope
             .and_then(|scope| self.slots_mut(scope))
             .and_then(|slots| get_mut(slots, var))
@@ -212,6 +235,37 @@ impl Variables {
         let var = state.intern(name);
         let scope = state.scope_ids.get(actor).copied();
         state.write(actor, scope, var, value);
+    }
+
+    /// Starts recording writes so [`Self::finish_undo`] can take them back.
+    pub fn begin_undo(&self) {
+        self.0.borrow_mut().undo = Some(Vec::new());
+    }
+
+    /// Stops recording. With `roll_back`, every write since
+    /// [`Self::begin_undo`] is undone, newest first.
+    pub fn finish_undo(&self, roll_back: bool) {
+        let mut state = self.0.borrow_mut();
+        let Some(undo) = state.undo.take() else {
+            return;
+        };
+        if !roll_back {
+            return;
+        }
+        for (owner, var, value) in undo.into_iter().rev() {
+            let slots = match owner {
+                None => Some(&mut state.globals),
+                Some(actor) => match state.scope_ids.get(&actor).copied() {
+                    Some(scope) => state.slots_mut(scope),
+                    None => None,
+                },
+            };
+            if let Some(slots) = slots
+                && let Some(slot) = slots.get_mut(var.0 as usize)
+            {
+                *slot = value;
+            }
+        }
     }
 
     /// Gives `to` its own copy of `from`'s variables, as they stand. A clone
