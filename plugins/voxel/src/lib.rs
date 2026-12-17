@@ -1632,6 +1632,34 @@ impl World {
                 budget.max(1)
             };
             work.truncate(budget);
+            // A page's mesh reads a cell into each face neighbour, and an
+            // unmade graph page costs as much to make as to draw. Make the
+            // page and its neighbours one a frame first, so no single frame
+            // pays for several (study 045). Pages the player stands in load
+            // at once.
+            let mut made = false;
+            work.retain(|chunk| {
+                if self.collision_needed.contains(chunk) || self.partial.contains_key(chunk) {
+                    return true;
+                }
+                let faces = [0, 1, 2].into_iter().flat_map(|a| {
+                    [-1, 1].map(|d| {
+                        let mut n = *chunk;
+                        n[a] += d;
+                        n
+                    })
+                });
+                for page in std::iter::once(*chunk).chain(faces) {
+                    if !self.grid.page_ready(page) {
+                        if made {
+                            return false;
+                        }
+                        self.grid.prefetch(page);
+                        made = true;
+                    }
+                }
+                true
+            });
         }
         let rules = Some(light::LightRules::new(&self.registry, &self.palette));
         let family = self.registry.families();
@@ -1768,6 +1796,13 @@ impl World {
                                 continue;
                             }
                             meshed = true;
+                        } else if self.settings.streamed
+                            && self.surface == Surface::Cubes
+                            && !self.grid.loaded_region_has_solid(base, extent)
+                        {
+                            // An empty tile draws nothing, so its halo, which
+                            // can mean generating the next page, goes unread.
+                            continue;
                         }
                         let tile_field = lit.filter(|_| tiles != grid::ALL_TILES).map(|rules| {
                             light::LightField::compute(&self.grid, rules, base, extent)
@@ -3710,6 +3745,49 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    #[test]
+    fn streaming_makes_at_most_one_graph_page_a_frame() {
+        let settings = Settings {
+            preset: "graph".into(),
+            size: [512.0, 96.0, 512.0],
+            streamed: true,
+            stream_radius: 2,
+            vertical_radius: 1,
+            pages_per_tick: 1,
+            worldgen_file: "assets/hills.blockgen".into(),
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        world.load_graph(GEN, settings.seed).unwrap();
+        world.generate("graph", settings.seed).unwrap();
+        world.invoke(&[[8, 0, 8]]);
+        let wanted = world.pending.len();
+        assert!(wanted > 10, "{wanted} pages wanted");
+        // The first frame only makes the nearest page; nothing draws yet.
+        let first = world.flush();
+        assert!(first.is_empty(), "{} effects drawn", first.len());
+        assert_eq!(world.grid.cached_graph_pages().len(), 1);
+        let known = |w: &World| w.grid.resident_pages() + w.grid.cached_graph_pages().len();
+        let mut frames = 1;
+        let mut meshes = 0;
+        while !world.pending.is_empty() {
+            let before = known(&world);
+            meshes += world
+                .flush()
+                .iter()
+                .filter(|e| e["effect"] == "mesh")
+                .count();
+            assert!(
+                known(&world) <= before + 1,
+                "frame {frames} made several pages"
+            );
+            frames += 1;
+            assert!(frames < 4 * wanted, "streaming stalls");
+        }
+        assert_eq!(world.grid.resident_pages(), wanted);
+        assert!(meshes > 0);
     }
 
     fn deep(min_y: i32, height: f64) -> World {
