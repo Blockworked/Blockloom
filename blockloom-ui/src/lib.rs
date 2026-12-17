@@ -18,7 +18,7 @@ pub use anim::Motion;
 pub use bind::{Bindings, Bound};
 pub use frame::{Draw, DrawList, Look, Shadow, Span};
 pub use input::{Boxes, Button, Fired, Pointer};
-pub use layout::{Frame, Interface, Part, Parts, Placed, Viewport, aabb};
+pub use layout::{Frame, Interface, Local, Part, Parts, Placed, Viewport, aabb};
 pub use text::{Block, Fonts, Run, Segment};
 pub use tree::{Node, Screen};
 pub use widget::Widget;

@@ -78,6 +78,19 @@ pub struct Placed {
     pub visible: bool,
 }
 
+/// Where one widget's box sits inside its parent before rounding, for a
+/// painter that runs Taffy itself (the Bevy player): a node placed
+/// absolutely at these numbers rounds to the core's box, since Taffy rounds
+/// from the same unrounded positions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Local {
+    pub id: String,
+    /// From the parent's padding box (inside its border), physical pixels.
+    pub location: [f32; 2],
+    /// Its border box, physical pixels.
+    pub size: [f32; 2],
+}
+
 /// A box inside a widget that it draws itself: its words, a bar's track or
 /// a toggle's lamp. In physical pixels, placed like [`Placed`].
 #[derive(Debug, Clone, PartialEq)]
@@ -456,6 +469,26 @@ impl Interface {
                 t[1] + center[1],
             ],
         )
+    }
+
+    /// Every widget's unrounded box in its parent, in the order given.
+    /// Call after [`Self::compute`].
+    pub fn locals(&self) -> Vec<Local> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let l = self.tree.layout(entry.node).unwrap();
+                let border = self
+                    .tree
+                    .parent(entry.node)
+                    .map_or(taffy::Rect::ZERO, |p| self.tree.layout(p).unwrap().border);
+                Local {
+                    id: entry.widget.id.clone(),
+                    location: [l.location.x - border.left, l.location.y - border.top],
+                    size: [l.size.width, l.size.height],
+                }
+            })
+            .collect()
     }
 
     /// Every widget's box, in the order given.

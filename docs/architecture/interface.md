@@ -233,8 +233,8 @@ every line count equal; it was 100% when added. `tests/scale.rs` and
 Parley build carries ICU4X's Chinese/Japanese segmentation model (each logs
 that it is missing), so neither breaks Japanese by dictionary. Taffy's rounding is switched off and `Interface::placed`
 does it with Taffy's own formula, so a one-label relayout doesn't walk the
-whole tree. Nothing draws from the core yet; the player
-still lays out through `bevy_ui`.
+whole tree. The player places its widgets from the core (below); `bevy_ui`
+still draws them.
 
 `tree.rs` is the screen as it runs: `Screen` holds each widget's live state
 (the pure half of `UiManager`: `show`, `set`, `hide`, `delete`, visibility up
@@ -306,3 +306,17 @@ person's two-way writes, and `UiManager::rebind`: widgets a script, a hide or
 a person's input wrote over, so the bound value is put back the next tick as
 polling did. With the designer open that list folds into `rebind_all` past
 1,024 entries.
+
+The Bevy player places every widget node from the core
+(`ui_core::place_from_core`, in `PostUpdate` before `UiSystems::Prepare`).
+It reads the core's widgets off `UiManager` (`ui_core::widgets`), lays them
+out with the camera's viewport, `UiScale` folded into the scale factor and
+the device insets, and only when one of those changed. Each node is then made
+absolute at `Interface::locals`: the unrounded box in its parent's padding
+box. Taffy rounds from the same unrounded numbers, so Bevy lands on the
+core's box, and `ui_parity::the_player_placed_by_the_core_lands_where_the_core_says`
+wants every fixture widget within 1 px with equal line counts (100% when
+added). The anchor's self-shift and the rotation stay in each node's
+`UiTransform`, as before. A widget with a running `UiTween` keeps the size its
+tween writes, since the core doesn't tween sizes. Scroll offsets are still
+`bevy_ui`'s `ScrollPosition` on the list, applied over the placed rows.

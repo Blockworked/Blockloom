@@ -138,6 +138,7 @@ mod tiles;
 mod traced;
 mod transition;
 mod ui;
+mod ui_core;
 mod ui_design;
 #[cfg(test)]
 mod ui_parity;
@@ -707,6 +708,12 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             ui_design::report
                 .after(bevy::ui::UiSystems::PostLayout)
                 .after(bevy::ui::UiSystems::Stack),
+        );
+        // Every widget node goes where the interface core lays it out
+        // (study 091); `bevy_ui` then only rounds and draws.
+        app.add_systems(
+            PostUpdate,
+            ui_core::place_from_core.before(bevy::ui::UiSystems::Prepare),
         );
         // The fixed step's simulation is `simulation::add_simulation`; these
         // are the presentation systems that ran inside it, each ordered

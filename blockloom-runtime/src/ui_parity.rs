@@ -57,8 +57,18 @@ fn load(document: &UiDocument, text_scale: f32) -> UiManager {
     manager
 }
 
-/// Runs the player's interface systems headless and reads back every box.
+/// Runs the player's interface systems headless and reads back every box,
+/// laid out by `bevy_ui`'s flex as authored.
 pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<Seen>) {
+    run_player(document, setup, false)
+}
+
+/// The same with the player's nodes placed by the core, as the player runs.
+pub(crate) fn player_placed(document: &UiDocument, setup: Setup) -> (UiManager, Vec<Seen>) {
+    run_player(document, setup, true)
+}
+
+fn run_player(document: &UiDocument, setup: Setup, placed: bool) -> (UiManager, Vec<Seen>) {
     let (_sender, receiver) = std::sync::mpsc::channel();
     let engine = Engine::new(receiver, Mode::TwoD);
     let mut app = App::new();
@@ -110,6 +120,12 @@ pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<See
         )
             .chain(),
     );
+    if placed {
+        app.add_systems(
+            PostUpdate,
+            crate::ui_core::place_from_core.before(bevy::ui::UiSystems::Prepare),
+        );
+    }
     for _ in 0..6 {
         app.update();
     }
@@ -126,6 +142,18 @@ pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<See
         lines.insert(owner.0.clone(), count);
     }
     let manager = world.remove_resource::<UiManager>().unwrap();
+    if placed {
+        let mut nodes = world.query::<&Node>();
+        for id in manager.ids() {
+            if let Ok(node) = nodes.get(world, manager.get(id).unwrap().entity) {
+                assert_eq!(
+                    node.position_type,
+                    PositionType::Absolute,
+                    "{id} was not placed"
+                );
+            }
+        }
+    }
     let mut seen = Vec::new();
     let mut nodes = world.query::<(&ComputedNode, &UiGlobalTransform, Option<&BackgroundColor>)>();
     for id in manager.ids() {
@@ -145,36 +173,7 @@ pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<See
     (manager, seen)
 }
 
-/// The core's widgets, read off the player's element state.
-pub(crate) fn widgets(manager: &UiManager) -> Vec<blockloom_ui::Widget> {
-    let focused = manager.focus().unwrap_or_default().to_string();
-    manager
-        .ids()
-        .iter()
-        .map(|id| {
-            let node = manager.get(id).unwrap();
-            let paint = manager.paint(node);
-            blockloom_ui::Widget {
-                id: id.clone(),
-                parent: node.parent.clone(),
-                kind: node.kind,
-                anchor: node.spec.anchor,
-                offset: node.spec.offset,
-                size: node.spec.size,
-                layout: node.layout.clone(),
-                width: node.style.width,
-                height: node.style.height,
-                padding: node.style.padding,
-                border: paint.border_width.unwrap_or(0.).max(0.),
-                shown: node.visible && node.projected && node.tab_active,
-                shift: node.fx.offset,
-                rotation: node.fx.rotation,
-                text: crate::ui::display_text(node, *id == focused),
-                text_size: paint.text_size.unwrap_or(crate::ui::text_size()),
-            }
-        })
-        .collect()
-}
+pub(crate) use crate::ui_core::widgets;
 
 /// The core's own screen model, run from the document alone, with the same
 /// text scale the player's harness writes.
@@ -436,8 +435,12 @@ pub(crate) fn drift(a: &Seen, b: &Seen) -> (f32, bool) {
     (apart, lines)
 }
 
-#[test]
-fn the_core_lays_every_fixture_out_where_the_player_does() {
+/// How many visible widgets the player and the core agree on within 1 px
+/// with equal line counts, over every fixture and setup, and the line misses.
+fn agreement(
+    player: fn(&UiDocument, Setup) -> (UiManager, Vec<Seen>),
+    label: &str,
+) -> (f32, usize, usize) {
     let mut total = 0;
     let mut agree = 0;
     let mut line_misses = 0;
@@ -491,14 +494,29 @@ fn the_core_lays_every_fixture_out_where_the_player_does() {
     worst.sort_by(|a, b| b.0.total_cmp(&a.0));
     let share = agree as f32 / total.max(1) as f32;
     println!(
-        "core vs player: {agree}/{total} widgets agree ({:.2}%), {line_misses} line count misses",
+        "core vs {label}: {agree}/{total} widgets agree ({:.2}%), {line_misses} line count misses",
         share * 100.
     );
     for (apart, what) in worst.iter().take(10) {
         println!("  {apart:.1}px {what}");
     }
+    (share, line_misses, total)
+}
+
+#[test]
+fn the_core_lays_every_fixture_out_where_the_player_does() {
+    let (share, line_misses, total) = agreement(player, "player's flex");
     assert!(total > 1000, "{total}");
     assert!(share >= 0.98 && line_misses == 0, "{share}");
+}
+
+/// What the player runs: every node placed at the core's box. Bevy rounds
+/// from the same unrounded numbers, so nothing should be off.
+#[test]
+fn the_player_placed_by_the_core_lands_where_the_core_says() {
+    let (share, line_misses, total) = agreement(player_placed, "player placed by the core");
+    assert!(total > 1000, "{total}");
+    assert!(share >= 0.999 && line_misses == 0, "{share}");
 }
 
 #[test]
