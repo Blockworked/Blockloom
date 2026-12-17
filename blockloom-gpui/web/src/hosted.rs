@@ -24,7 +24,9 @@ use blockloom_plugin_host::{
     storage::MemoryStore,
     world::{Effect, Outcome, Preloaded, WorldPlugins},
 };
-use rapier3d::prelude::{Collider, ColliderBuilder, ColliderHandle, PhysicsWorld, Vector};
+use rapier3d::prelude::{
+    Collider, ColliderBuilder, ColliderHandle, PhysicsWorld, TriMeshFlags, Vector,
+};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -271,6 +273,13 @@ fn solid(mesh: &MeshData) -> Option<Collider> {
     }
     let shape = match mesh.collider_kind {
         ColliderKind::Trimesh => ColliderBuilder::trimesh(points, triangles).ok()?,
+        // Smoothed seams, as desktop builds them (research study 087).
+        ColliderKind::Terrain => ColliderBuilder::trimesh_with_flags(
+            points,
+            triangles,
+            TriMeshFlags::FIX_INTERNAL_EDGES | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+        )
+        .ok()?,
         ColliderKind::ConvexHull => ColliderBuilder::convex_hull(&points)?,
         ColliderKind::Aabb => {
             let (lo, hi) = points.iter().fold(
