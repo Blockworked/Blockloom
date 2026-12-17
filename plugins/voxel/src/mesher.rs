@@ -46,6 +46,8 @@ pub(crate) struct Shading<'a> {
     pub array: Option<&'a [String]>,
     /// See-through states mapped to their type, so water levels share faces.
     pub family: Option<&'a BTreeMap<crate::grid::Block, crate::grid::Block>>,
+    /// Fluid levels; with them a fluid draws at its level's height.
+    pub water: Option<&'a crate::water::Levels>,
 }
 
 impl Shading<'_> {
@@ -279,8 +281,10 @@ pub(crate) fn mesh_region_with(
                     base[2] + z as i32 - 1,
                 ];
                 let material = grid.get(cell);
+                // Fluids draw at their surface below, not as cubes.
+                let fluid = shading.water.is_some_and(|w| w.is_fluid(material));
                 cells.push(
-                    if material != 0 && grid.shape_at(cell) == crate::shape::Shape::Cube {
+                    if material != 0 && !fluid && grid.shape_at(cell) == crate::shape::Shape::Cube {
                         material
                     } else {
                         0
@@ -304,6 +308,19 @@ pub(crate) fn mesh_region_with(
         false,
         &mut TupleGroups::Textured(&mut groups),
     );
+    if let Some(levels) = shading.water {
+        water_faces(
+            grid,
+            palette,
+            registry,
+            shading,
+            levels,
+            base,
+            extent,
+            voxel,
+            &mut groups,
+        );
+    }
     // Custom mesh models draw over their cell's cube faces.
     if let Some(reg) = registry {
         emit_custom_models(
@@ -394,6 +411,124 @@ pub(crate) fn mesh_cubes_with(
         },
     );
     groups
+}
+
+/// Each fluid cell in the region drawn up to its surface: a top at its
+/// height unless the same fluid sits on it, and sides only where they show,
+/// down to a lower neighbour's surface or the floor.
+#[allow(clippy::too_many_arguments)]
+fn water_faces(
+    grid: &Grid,
+    palette: &Palette,
+    registry: Option<&crate::registry::Registry>,
+    shading: Shading,
+    levels: &crate::water::Levels,
+    base: [i32; 3],
+    extent: [i32; 3],
+    voxel: f32,
+    groups: &mut BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
+) {
+    for z in 0..extent[2] {
+        for y in 0..extent[1] {
+            for x in 0..extent[0] {
+                let cell = [base[0] + x, base[1] + y, base[2] + z];
+                let Some(water) = levels.at(grid, cell) else {
+                    continue;
+                };
+                let id = grid.get(cell);
+                let Some(look) = palette.get(id) else {
+                    continue;
+                };
+                let color = shading.lit(look.color, cell);
+                let h = water.height;
+                // How low a face toward `d` reaches, or None where it is hidden.
+                let shown = |d: [i32; 3]| -> Option<f32> {
+                    let next = [cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]];
+                    if let Some(other) = levels.at(grid, next)
+                        && other.family == water.family
+                    {
+                        return (d[1] == 0 && other.height < h).then_some(other.height);
+                    }
+                    let block = grid.get(next);
+                    // The surface stays open to a solid cell resting on it.
+                    let hidden = d[1] <= 0
+                        && block != 0
+                        && !levels.is_fluid(block)
+                        && grid.is_full(next)
+                        && shading.hides(id, block);
+                    (!hidden).then_some(0.0)
+                };
+                let mut faces: Vec<(Vec<[f32; 3]>, [f32; 3])> = Vec::new();
+                if shown([0, 1, 0]).is_some() {
+                    faces.push((
+                        vec![[0.0, h, 0.0], [0.0, h, 1.0], [1.0, h, 1.0], [1.0, h, 0.0]],
+                        [0.0, 1.0, 0.0],
+                    ));
+                }
+                if shown([0, -1, 0]).is_some() {
+                    faces.push((
+                        vec![
+                            [0.0, 0.0, 0.0],
+                            [1.0, 0.0, 0.0],
+                            [1.0, 0.0, 1.0],
+                            [0.0, 0.0, 1.0],
+                        ],
+                        [0.0, -1.0, 0.0],
+                    ));
+                }
+                for (axis, sign) in [(0usize, 1i32), (0, -1), (2, 1), (2, -1)] {
+                    let mut d = [0; 3];
+                    d[axis] = sign;
+                    let Some(lo) = shown(d) else {
+                        continue;
+                    };
+                    let plane = if sign > 0 { 1.0 } else { 0.0 };
+                    let other = 2 - axis;
+                    let corner = |u: f32, v: f32| {
+                        let mut p = [0.0; 3];
+                        p[axis] = plane;
+                        p[other] = u;
+                        p[1] = v;
+                        p
+                    };
+                    let mut normal = [0.0; 3];
+                    normal[axis] = sign as f32;
+                    faces.push((
+                        vec![
+                            corner(0.0, lo),
+                            corner(1.0, lo),
+                            corner(1.0, h),
+                            corner(0.0, h),
+                        ],
+                        normal,
+                    ));
+                }
+                let def = registry.and_then(|reg| reg.get(id));
+                let at = [x as f32, y as f32, z as f32];
+                for (mut points, normal) in faces {
+                    // Wind each face counter-clockwise seen from outside.
+                    let e1 = [0, 1, 2].map(|a| points[1][a] - points[0][a]);
+                    let e2 = [0, 1, 2].map(|a| points[2][a] - points[0][a]);
+                    let cross = [
+                        e1[1] * e2[2] - e1[2] * e2[1],
+                        e1[2] * e2[0] - e1[0] * e2[2],
+                        e1[0] * e2[1] - e1[1] * e2[0],
+                    ];
+                    if (0..3).map(|a| cross[a] * normal[a]).sum::<f32>() < 0.0 {
+                        points.reverse();
+                    }
+                    let texture = def
+                        .and_then(|def| def.texture_face(face_for_normal(normal)))
+                        .map(str::to_string);
+                    let points: Vec<[f32; 3]> = points
+                        .iter()
+                        .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
+                        .collect();
+                    group_for(groups, palette, def, id, texture).push_poly(&points, normal, color);
+                }
+            }
+        }
+    }
 }
 
 /// The group a block's faces go in: glowing and see-through blocks get one
@@ -567,9 +702,14 @@ fn mesh_shapes_inner(
         for face in shape.faces() {
             if let Some(e) = face.edge
                 && !smooth
-                && grid.is_full([cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]])
             {
-                continue;
+                let next = [cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]];
+                // Water stops short of the cell's top, so it hides
+                // nothing of a shape beside it.
+                if grid.is_full(next) && !shading.water.is_some_and(|w| w.is_fluid(grid.get(next)))
+                {
+                    continue;
+                }
             }
             let points: Vec<[f32; 3]> = face
                 .points
@@ -954,6 +1094,7 @@ mod tests {
             rules: Some(&rules),
             array: None,
             family: None,
+            water: None,
         };
         let groups = mesh_region_with(
             &grid,
@@ -974,6 +1115,92 @@ mod tests {
     }
 
     #[test]
+    fn water_draws_to_its_level_and_steps_down_between_levels() {
+        let reg = crate::water::tests::registry();
+        let levels = crate::water::Levels::new(&reg);
+        let colors: Vec<String> = (0..28).map(|_| "#3366cc".to_string()).collect();
+        let palette = Palette::new(&colors, &[]).unwrap();
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 0..6 {
+            grid.set([x, 0, 2], STONE);
+        }
+        grid.set([1, 1, 2], STONE);
+        grid.set([2, 1, 2], 20);
+        grid.set([3, 1, 2], 23);
+        let shading = Shading {
+            water: Some(&levels),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(&grid, &palette, Some(&reg), shading, [0; 3], [16; 3], 1.0);
+        let faces = |id| {
+            let group = &groups[&(Some(id), None)];
+            let at = |i: u32| {
+                let i = i as usize * 3;
+                [
+                    group.positions[i],
+                    group.positions[i + 1],
+                    group.positions[i + 2],
+                ]
+            };
+            let (mut area, mut top) = (0.0f32, f32::MIN);
+            for tri in group.indices.chunks(3) {
+                let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+                let ab = [0, 1, 2].map(|k| b[k] - a[k]);
+                let ac = [0, 1, 2].map(|k| c[k] - a[k]);
+                let cross = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                let n = tri[0] as usize * 3;
+                let normal = &group.normals[n..n + 3];
+                assert!(
+                    (0..3).map(|k| cross[k] * normal[k]).sum::<f32>() > 0.0,
+                    "faces wind toward their normals"
+                );
+                area += (cross.iter().map(|v| v * v).sum::<f32>()).sqrt() / 2.0;
+                if normal[1] == 1.0 {
+                    top = top.max(a[1]);
+                }
+            }
+            (area, top)
+        };
+        // The source: its top, two open sides and the strip above the lower
+        // level beside it; the stone and the floor hide the rest.
+        let (area, top) = faces(20);
+        assert!((top - (1.0 + 8.0 / 9.0)).abs() < 1e-5, "{top}");
+        assert!(
+            (area - (1.0 + 2.0 * 8.0 / 9.0 + 3.0 / 9.0)).abs() < 1e-4,
+            "{area}"
+        );
+        // Level 3: no side toward the higher source, three open sides.
+        let (area, top) = faces(23);
+        assert!((top - (1.0 + 5.0 / 9.0)).abs() < 1e-5, "{top}");
+        assert!((area - (1.0 + 3.0 * 5.0 / 9.0)).abs() < 1e-4, "{area}");
+        // The stone beside the water shows the face the water no longer covers.
+        let stone = &groups[&(None, None)];
+        assert!(
+            stone
+                .normals
+                .chunks(3)
+                .zip(stone.positions.chunks(3))
+                .any(|(n, p)| n[0] == 1.0 && p[0] == 2.0 && p[1] > 1.0),
+        );
+        // Water stacked on water fills its cell, with no face between them.
+        grid.set([2, 2, 2], 20);
+        let groups = mesh_region_with(&grid, &palette, Some(&reg), shading, [0; 3], [16; 3], 1.0);
+        let group = &groups[&(Some(20), None)];
+        assert!(
+            !group
+                .positions
+                .chunks(3)
+                .zip(group.normals.chunks(3))
+                .any(|(p, n)| n[1] != 0.0 && (p[1] - 2.0).abs() < 1e-5),
+            "no top or bottom at the seam"
+        );
+    }
+
+    #[test]
     fn array_faces_merge_tile_and_name_their_layer() {
         let mut grid = Grid::new([16, 16, 16]);
         for x in 2..6 {
@@ -985,6 +1212,7 @@ mod tests {
         let shading = Shading {
             array: Some(&layers),
             family: None,
+            water: None,
             ..Shading::default()
         };
         let groups = mesh_region_with(

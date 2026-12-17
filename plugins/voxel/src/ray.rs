@@ -40,6 +40,62 @@ pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<
     )
 }
 
+/// The first water surface along a ray, before any solid cell: the cell,
+/// the face entered (up when through the surface, zero when the ray starts
+/// in water) and the distance, in cell units. Solid picking is unchanged;
+/// this only answers where the ray meets water.
+pub fn water(
+    grid: &Grid,
+    levels: &crate::water::Levels,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+) -> Option<Hit> {
+    if levels.is_empty() {
+        return None;
+    }
+    walk(
+        origin,
+        dir,
+        reach,
+        [0; 3],
+        grid.size(),
+        |cell, t, end, normal, dir| {
+            if grid.stops(cell) {
+                // A miss: report nothing past the first solid.
+                return Some(Hit {
+                    cell,
+                    normal: [0; 3],
+                    distance: f32::NAN,
+                });
+            }
+            let water = levels.at(grid, cell)?;
+            let top = cell[1] as f32 + water.height;
+            let y = |t: f32| origin[1] + dir[1] * t;
+            if y(t) <= top + 1e-5 {
+                return Some(Hit {
+                    cell,
+                    normal,
+                    distance: t,
+                });
+            }
+            // Above the surface on entry: down through it within the cell.
+            if dir[1] < 0.0 {
+                let through = (top - origin[1]) / dir[1];
+                if through <= end + 1e-5 {
+                    return Some(Hit {
+                        cell,
+                        normal: [0, 1, 0],
+                        distance: through.max(t),
+                    });
+                }
+            }
+            None
+        },
+    )
+    .filter(|hit| hit.distance.is_finite())
+}
+
 fn walk(
     origin: [f32; 3],
     dir: [f32; 3],

@@ -35,6 +35,7 @@ mod shape;
 mod smooth;
 mod terrain;
 mod ticks;
+mod water;
 mod worldgen;
 
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
@@ -1414,6 +1415,7 @@ impl World {
             work.truncate(budget);
         }
         let rules = Some(light::LightRules::new(&self.registry, &self.palette));
+        let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
         let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
         // Past the array's size, faces keep one mesh per texture.
@@ -1439,6 +1441,7 @@ impl World {
                 rules: rules.as_ref(),
                 array: array.as_deref(),
                 family: Some(&family),
+                water: (!levels.is_empty()).then_some(&levels),
             };
             let sliced = cfg!(target_arch = "wasm32")
                 && self.settings.preset == "infinite"
@@ -1964,6 +1967,91 @@ impl Voxel {
                 })
             }
         })
+    }
+
+    /// Where a ray first meets water, before any solid cell: through the
+    /// surface at its level's height, or at the side it enters through.
+    fn water_cast(&mut self, args: &Value) -> Result<Value, Error> {
+        let origin = triple(args, ["x", "y", "z"])?;
+        let dir = triple(args, ["dx", "dy", "dz"])?;
+        let reach = args
+            .get("reach")
+            .filter(|r| !r.is_null())
+            .map_or(Ok(32.0), |_| number(args, "reach"))?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells = [0, 1, 2].map(|a| ((origin[a] - f64::from(world.origin[a])) / voxel) as f32);
+        let dir = dir.map(|d| d as f32);
+        let Some(hit) = ray::water(&world.grid, &levels, cells, dir, (reach / voxel) as f32) else {
+            return Ok(json!({"hit": false, "distance": -1.0, "value": -1.0}));
+        };
+        let len = dir.iter().map(|d| d * d).sum::<f32>().sqrt();
+        let point = [0, 1, 2].map(|a| {
+            round(world.origin[a] + (cells[a] + dir[a] / len * hit.distance) * world.voxel)
+        });
+        let water = levels.at(&world.grid, hit.cell);
+        let distance = round(hit.distance * world.voxel);
+        Ok(json!({
+            "hit": true,
+            "cell": hit.cell,
+            "normal": hit.normal,
+            "point": point,
+            "material": world.grid.get(hit.cell),
+            "level": water.map(|w| w.level),
+            "surface": water.map(|w| round(world.origin[1] + (hit.cell[1] as f32 + w.height) * world.voxel)),
+            "distance": distance,
+            "value": distance,
+        }))
+    }
+
+    /// The water at a point, if the point is under its surface: its level
+    /// and the height of the surface above it.
+    fn water_at(&mut self, args: &Value) -> Result<Value, Error> {
+        let at = triple(args, ["x", "y", "z"])?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells = [0, 1, 2].map(|a| ((at[a] - f64::from(world.origin[a])) / voxel) as f32);
+        Ok(match levels.under(&world.grid, cells) {
+            None => json!({"water": false, "depth": -1.0, "value": -1.0}),
+            Some(water) => {
+                let cell = cells.map(|c| c.floor() as i32);
+                let surface = world.origin[1] + (cell[1] as f32 + water.height) * world.voxel;
+                let depth = round(surface - at[1] as f32);
+                json!({
+                    "water": true,
+                    "cell": cell,
+                    "material": world.grid.get(cell),
+                    "level": water.level,
+                    "surface": round(surface),
+                    "depth": depth,
+                    "value": depth,
+                })
+            }
+        })
+    }
+
+    /// How much of a box is under water, 0 to 1, and the highest surface it
+    /// reaches: enough for a body to float, wade or swim.
+    fn submerged(&mut self, args: &Value) -> Result<Value, Error> {
+        let lo = triple(args, ["x", "y", "z"])?;
+        let size = triple(args, ["sx", "sy", "sz"])?;
+        let world = self.world()?;
+        let levels = water::Levels::new(&world.registry);
+        let voxel = f64::from(world.voxel);
+        let cells =
+            |p: [f64; 3]| [0, 1, 2].map(|a| ((p[a] - f64::from(world.origin[a])) / voxel) as f32);
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let (fraction, surface) = levels
+            .submerged(&world.grid, cells(lo), cells(hi))
+            .map_err(Error::bad_argument)?;
+        let fraction = f64::from(fraction);
+        Ok(json!({
+            "fraction": fraction,
+            "surface": surface.map(|s| round(world.origin[1] + s * world.voxel)),
+            "value": fraction,
+        }))
     }
 
     /// Breaks the first solid cell along a ray, or builds on the empty one
@@ -2608,6 +2696,9 @@ impl Plugin for Voxel {
                 Ok(json!({"height": top, "value": top}))
             }
             "cast" => self.cast(&args),
+            "water_cast" => self.water_cast(&args),
+            "water_at" => self.water_at(&args),
+            "submerged" => self.submerged(&args),
             "break" => self.dig(&args, false),
             "place" => self.dig(&args, true),
             "count" => {

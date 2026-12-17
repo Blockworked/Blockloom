@@ -383,6 +383,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   edits schedule (`World::touch`), so generated water rests. A fluid has no
   collider, rays pass it (`Grid::set_passable`) and placing replaces it; see-
   through states of one type hide shared faces (`Registry::families`).
+  `water.rs` answers where a fluid ends, once for everything: a level stands
+  `(spread + 1 - level) / (spread + 2)` of its cell and fills it under the
+  same fluid. The mesher draws that top and only the side strips that show
+  (down to a lower neighbour's surface), a solid's face beside water is drawn,
+  `ray::water` stops at the surface or a submerged side before any solid, and
+  the `water_cast`, `water_at` and `submerged` ops (`water_distance`,
+  `water_depth`, `submerged_fraction`) answer a ray, a point's depth and how
+  much of a box is under. LOD tiles still draw fluids as full cubes.
   `entities.rs` keeps block entities (`entity: {kind, slots, stack}`): made on
   first use, dropped when their block changes with an `entity_broken` event
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
