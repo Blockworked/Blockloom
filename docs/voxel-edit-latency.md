@@ -50,12 +50,27 @@ section. Same bench:
 | smooth | section edge | 23.5 | 27.8 | 8 | 1.2 MB |
 | smooth | six edits, one frame | 28.9 | | 12 | 1.1 MB |
 
-Lit worlds and GPU-meshed sections still redraw whole sections: light
-reaches past the tile, and GPU buffers are kept per section.
+## Lit worlds
+
+A lit edit now redraws only its tiles, each with its own light field, in
+the answer. Light reaches further, so the rest of those sections and every
+section the change can light queue for relighting, and the stream hook
+redraws one tile of them a frame. Nightfall relights a tile a frame too.
+After the queue drains the meshes match a full redraw exactly (unit test
+`a_lit_edit_draws_its_tiles_now_and_relights_the_rest_to_match_a_full_redraw`).
+
+| mode | cell | median ms | p95 ms | tile meshes | answer |
+|---|---|---|---|---|---|
+| cubes, lit | mid-tile | 4.7 | 6.6 | 2 | 114 KB |
+| cubes, lit | section edge | 23.9 | 35.0 | 8 | 669 KB |
+| cubes, lit | six edits, one frame | 42.5 | | 12 | 672 KB |
+
+Mini-survival sample nightfall: 14 ms a frame before, 4 ms now.
+
+GPU-meshed sections still redraw whole sections, because their GPU
+buffers are kept per section.
 
 ## Next
 
-1. Lit worlds: send the edited tiles first and relight the rest over the
-   following frames.
-2. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
-3. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
+1. Cut the cost of sending mesh effects (smaller encoding, or fewer bytes).
+2. Keep GPU buffers per tile so GPU-meshed sections redraw by tile too.
