@@ -4978,19 +4978,7 @@ pub(crate) fn create_script(
     actor_id: String,
     language: Option<String>,
 ) -> Result<String, String> {
-    let language = match language.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-        None => lang::Language::Rust,
-        Some(name) => lang::Language::named(name).ok_or_else(|| {
-            format!(
-                "\"{name}\" isn't a script language. Blockloom builds: {}",
-                lang::Language::every()
-                    .iter()
-                    .map(|l| l.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?,
-    };
+    let language = script_language(language)?;
     let mut s = lock(state)?;
     let dir = s
         .project_dir()
@@ -5018,14 +5006,34 @@ pub(crate) fn create_script(
     Ok(path)
 }
 
+/// A `language` argument: its name or its extension, Rust when empty.
+fn script_language(language: Option<String>) -> Result<lang::Language, String> {
+    match language.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        None => Ok(lang::Language::Rust),
+        Some(name) => lang::Language::named(name).ok_or_else(|| {
+            format!(
+                "\"{name}\" isn't a script language. Blockloom builds: {}",
+                lang::Language::every()
+                    .iter()
+                    .map(|l| l.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }),
+    }
+}
+
 /// Attaches another script to an actor that already runs one. Scripts run in
-/// component order: `start`, then `event`, then `tick`, top to bottom.
+/// component order: `start`, then `event`, then `tick`, top to bottom. A new
+/// file is in `language` (Rust by default); a named `path` carries its own.
 pub(crate) fn add_script(
     state: &SharedState,
     app: &AppHandle,
     actor_id: String,
     path: Option<String>,
+    language: Option<String>,
 ) -> Result<String, String> {
+    let language = script_language(language)?;
     let mut s = lock(state)?;
     let dir = s
         .project_dir()
@@ -5054,16 +5062,22 @@ pub(crate) fn add_script(
                 .flat_map(|a| a.components.scripts())
                 .map(str::to_string)
                 .collect();
-            let mut candidate = script::unused_path(&dir, &{
-                s.project()
+            let mut candidate = script::unused_path_in(
+                &dir,
+                &s.project()
                     .and_then(|p| p.actor(&actor_id))
                     .map(|a| a.name.clone())
-                    .unwrap_or_else(|| "script".to_string())
-            });
-            let stem = candidate.trim_end_matches(".rs").to_string();
+                    .unwrap_or_else(|| "script".to_string()),
+                language,
+            );
+            let extension = language.extension();
+            let stem = candidate
+                .trim_end_matches(extension)
+                .trim_end_matches('.')
+                .to_string();
             let mut n = 2;
             while taken.contains(&candidate) || script::source_path(&dir, &candidate).exists() {
-                candidate = format!("{stem}_{n}.rs");
+                candidate = format!("{stem}_{n}.{extension}");
                 n += 1;
             }
             candidate
@@ -5151,8 +5165,8 @@ fn resolve_actor_script(
         .ok_or_else(|| "This actor has no script".to_string())
 }
 
-/// Compiles one of an actor's scripts without playing, so the editor can show
-/// what rustc thinks of it. The message is the success line or the errors.
+/// Builds one of an actor's scripts without playing, so the editor can show
+/// what its toolchain (rustc, or the guest language's) thinks of it. The message is the success line or the errors.
 /// `path` names which script; empty means its first.
 pub(crate) fn check_script(
     state: &SharedState,
@@ -5171,7 +5185,12 @@ pub(crate) fn check_script(
     let name = actor.name.clone();
     let path = resolve_actor_script(actor, path)?;
     sync_ide(&dir);
-    let result = script::compile(&dir, &path);
+    // Each language is checked by building it the way Play will.
+    let result = match lang::Language::of(&path) {
+        Some(language) if language.is_prebuilt() => Ok(script::source_path(&dir, &path)),
+        Some(language) if !language.is_rust() => lang::build_guest(&dir, &path),
+        _ => script::compile(&dir, &path),
+    };
     s.record_script_status(
         &path,
         if result.is_ok() {
@@ -5279,12 +5298,15 @@ pub(crate) fn script_diagnostics(
         .ok_or("That actor isn't in this scene: pick one from the actor list")??;
     drop(s);
     sync_ide(&dir);
+    if script::guest_ide::is_guest(&path) {
+        return Ok(script::guest_ide::diagnostics_for(&dir, &path));
+    }
     Ok(script::ide::diagnostics_for(&dir, &path))
 }
 
-/// Runs `rustfmt` over one of an actor's scripts and writes the formatted
-/// source back. Answers the formatted text, so the editor shows what rustfmt
-/// did. `path` names which script; empty means its first.
+/// Runs the script's language formatter (rustfmt, gofmt, clang-format, ruff)
+/// over one of an actor's scripts and writes the formatted source back.
+/// Answers the formatted text, so the editor shows what it did. `path` names which script; empty means its first.
 pub(crate) fn format_script(
     state: &SharedState,
     app: &AppHandle,
@@ -5303,7 +5325,8 @@ pub(crate) fn format_script(
         .ok_or("That actor isn't in this scene: pick one from the actor list")??;
     let file = script::source_path(&dir, &path);
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let formatted = script::ide::format_source(&source)?;
+    let language = lang::Language::of(&path).unwrap_or(lang::Language::Rust);
+    let formatted = script::guest_ide::format_source(language, &source)?;
     if formatted != source {
         std::fs::write(&file, &formatted).map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(open) = &mut s.open {
@@ -5334,6 +5357,12 @@ pub(crate) fn clippy_script(
         .map(|actor| resolve_actor_script(actor, path))
         .ok_or("That actor isn't in this scene: pick one from the actor list")??;
     drop(s);
+    if let Some(language) = lang::Language::of(&path).filter(|l| !l.is_rust()) {
+        return Err(format!(
+            "Lint runs clippy, which reads Rust only: press Check to build this {} script",
+            language.name()
+        ));
+    }
     sync_ide(&dir);
     Ok(script::ide::clippy_for(&dir, &path))
 }

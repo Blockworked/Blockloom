@@ -70,6 +70,29 @@ class PackageTests(unittest.TestCase):
             self.assertFalse((root / "destination/skip.o").exists())
             self.assertFalse((root / "destination/nested/skip.cpp.o").exists())
 
+    def test_script_guest_kit_ships_without_build_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            kit = root / "kit"
+            for keep in ("python/build.sh", "kotlin/wasi_snapshot_preview1.reactor.wasm",
+                         "templates/minimal.py", "wit/world.wit"):
+                (kit / keep).parent.mkdir(parents=True, exist_ok=True)
+                (kit / keep).write_text("x")
+            for skip in ("kotlin/.gradle/cache", "kotlin/build/out", "target/debug/x"):
+                (kit / skip).parent.mkdir(parents=True, exist_ok=True)
+                (kit / skip).write_text("x")
+            packaging.stage_script_guest(kit, root / "editor/script-guest")
+            shipped = root / "editor/script-guest"
+            self.assertTrue((shipped / "python/build.sh").is_file())
+            self.assertTrue((shipped / "kotlin/wasi_snapshot_preview1.reactor.wasm").is_file())
+            self.assertFalse((shipped / "kotlin/.gradle").exists())
+            self.assertFalse((shipped / "kotlin/build").exists())
+            self.assertFalse((shipped / "target").exists())
+        # The real kit has every language's build script.
+        real = Path(__file__).resolve().parent.parent / "blockloom-script-guest"
+        for language in ("python", "js", "go", "csharp", "kotlin"):
+            self.assertTrue((real / language / "build.sh").is_file(), language)
+
     def test_framework_root_selects_outermost_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

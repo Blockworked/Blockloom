@@ -19,6 +19,7 @@
 pub mod abi;
 pub mod complete;
 pub mod data;
+pub mod guest_ide;
 pub mod ide;
 pub mod lang;
 pub mod symbols;
@@ -578,7 +579,7 @@ pub fn create(project_dir: &Path, relative: &str, actor: &str) -> Result<String,
             ));
         }
         return Err(format!(
-            "\"{relative}\" isn't a script path - a script lives in {SCRIPTS_DIR}/ and ends in .rs"
+            "\"{relative}\" isn't a script path - a script lives in {SCRIPTS_DIR}/ and ends in a language Blockloom builds (.rs, .c, .py, .go, ...)"
         ));
     }
     let path = source_path(project_dir, relative);
