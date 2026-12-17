@@ -526,7 +526,8 @@ fn wait(
     Err("Sign-in timed out: start again in Blockloom.".into())
 }
 
-pub fn sign_in(server: Server) -> Result<Session, String> {
+/// Signs in through the browser. When it can't be opened, `unopened` gets the link to open by hand.
+pub fn sign_in(server: Server, unopened: impl FnOnce(&str)) -> Result<Session, String> {
     let origin = server.origin();
     let attempt = ATTEMPT.fetch_add(1, Ordering::SeqCst) + 1;
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| LOOPBACK)?;
@@ -562,8 +563,10 @@ pub fn sign_in(server: Server) -> Result<Session, String> {
             },
         ),
     ]);
-    open::that_detached_with_timeout(url.as_str(), Duration::from_secs(3))
-        .map_err(|_| "Cannot open the browser: set a default browser and retry.")?;
+    if open::that_detached_with_timeout(url.as_str(), Duration::from_secs(3)).is_err() {
+        // Keep listening: the link works from any browser on this computer.
+        unopened(url.as_str());
+    }
     let code = wait(
         listener,
         &host,

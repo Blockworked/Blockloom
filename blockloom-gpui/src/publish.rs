@@ -134,6 +134,9 @@ pub(super) struct Form {
     preview: Option<String>,
     published: Option<String>,
     copied: bool,
+    // The sign-in link, shown only when the browser didn't open.
+    link: Option<String>,
+    link_copied: bool,
     error: Option<String>,
     offer_new: bool,
 }
@@ -206,6 +209,8 @@ impl Form {
             preview: None,
             published: None,
             copied: false,
+            link: None,
+            link_copied: false,
             error: None,
             offer_new: false,
         };
@@ -398,6 +403,8 @@ impl Form {
     fn finish(&mut self, result: Result<Outcome, String>, cx: &mut Context<Self>) {
         self.committing = false;
         self.busy = None;
+        self.link = None;
+        self.link_copied = false;
         match result {
             Err(e) => {
                 self.checked = None;
@@ -519,6 +526,29 @@ impl Render for Form {
         }
         if let Some(busy) = &self.busy {
             body = body.child(heading(label)).child(busy.clone());
+            if let Some(link) = self.link.clone() {
+                body = body
+                    .child(
+                        "Your browser didn't open. Open this link in a browser on this computer:",
+                    )
+                    .child(note(&link));
+                footer = footer.child(
+                    frame::button(
+                        kit,
+                        if self.link_copied {
+                            "Copied"
+                        } else {
+                            "Copy sign-in link"
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                        this.link_copied = true;
+                        cx.notify();
+                    })),
+                );
+            }
         } else if let Some(url) = &self.published {
             let open = url.clone();
             body = body
@@ -695,9 +725,26 @@ impl Render for Form {
                     |this, _, _, cx| {
                         if this.busy.is_none() && this.account.borrow().is_none() {
                             let server = this.server;
+                            let (sender, link) = async_channel::bounded::<String>(1);
+                            cx.spawn(async move |form, cx| {
+                                if let Ok(link) = link.recv().await {
+                                    let _ = form.update(cx, |this, cx| {
+                                        if this.busy.is_some() {
+                                            this.link = Some(link);
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
+                            .detach();
                             this.run(
                                 "Waiting for your browser…".into(),
-                                move || loom_auth::sign_in(server).map(Outcome::SignedIn),
+                                move || {
+                                    loom_auth::sign_in(server, |url| {
+                                        let _ = sender.try_send(url.to_owned());
+                                    })
+                                    .map(Outcome::SignedIn)
+                                },
                                 cx,
                             );
                         }
