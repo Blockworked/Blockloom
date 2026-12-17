@@ -4,7 +4,8 @@
 //! `(spread + 1) / (spread + 2)` of its cell, each flowing level one step
 //! less, and a cell with the same fluid above it fills all of it.
 
-use crate::grid::{Block, Grid};
+use crate::grid::{Block, Grid, Mask};
+use crate::subcell::N;
 use std::collections::BTreeMap;
 
 /// Each fluid state's type, level and that type's last level.
@@ -45,6 +46,11 @@ impl Levels {
         self.of.is_empty()
     }
 
+    /// A fluid state's type: the block its pools are kept as.
+    pub fn family(&self, block: Block) -> Option<Block> {
+        self.of.get(&block).map(|&(family, _, _)| family)
+    }
+
     /// Whether a block is one of the fluids' states.
     pub fn is_fluid(&self, block: Block) -> bool {
         self.of.contains_key(&block)
@@ -70,9 +76,25 @@ impl Levels {
         })
     }
 
-    /// The water at a point in cell units, if the point is under its surface.
+    /// The water at a point in cell units, if the point is under its
+    /// surface: a fluid cell's, or the water held in a carved cell's pocket,
+    /// whose surface is the top of the water in that column.
     pub fn under(&self, grid: &Grid, point: [f32; 3]) -> Option<Water> {
         let cell = point.map(|p| p.floor() as i32);
+        if let Some(pool) = grid.contents(cell).and_then(|c| c.water) {
+            let n = N as f32;
+            let [x, y, z] =
+                [0, 1, 2].map(|a| (((point[a] - cell[a] as f32) * n) as usize).min(N - 1));
+            if !pool.wet.get(x, y, z) {
+                return None;
+            }
+            let top = (y..N).take_while(|&up| pool.wet.get(x, up, z)).last()?;
+            return Some(Water {
+                family: pool.family,
+                level: 0,
+                height: (top + 1) as f32 / n,
+            });
+        }
         self.at(grid, cell)
             .filter(|water| point[1] - cell[1] as f32 <= water.height)
     }
@@ -101,6 +123,14 @@ impl Levels {
             for y in first[1]..=last[1] {
                 for x in first[0]..=last[0] {
                     let cell = [x, y, z];
+                    if let Some(pool) = grid.contents(cell).and_then(|c| c.water) {
+                        let (held, top) = pocket_overlap(pool.wet, cell, lo, hi);
+                        if held > 0.0 {
+                            wet += held;
+                            surface = Some(surface.map_or(top, |s| s.max(top)));
+                        }
+                        continue;
+                    }
                     let Some(water) = self.at(grid, cell) else {
                         continue;
                     };
@@ -117,6 +147,33 @@ impl Levels {
         let whole = (0..3).map(|a| hi[a] - lo[a]).product::<f32>();
         Ok(((wet / whole).clamp(0.0, 1.0), surface))
     }
+}
+
+/// How much of the box from `lo` to `hi` lies in a pocket's wet subcells,
+/// and the top of the highest one it touches.
+fn pocket_overlap(wet: Mask, cell: [i32; 3], lo: [f32; 3], hi: [f32; 3]) -> (f32, f32) {
+    let n = N as f32;
+    let (mut held, mut top) = (0.0f32, f32::MIN);
+    for z in 0..N {
+        for y in 0..N {
+            for x in 0..N {
+                if !wet.get(x, y, z) {
+                    continue;
+                }
+                let s = [x, y, z];
+                let span = |a: usize| {
+                    let from = cell[a] as f32 + s[a] as f32 / n;
+                    (hi[a].min(from + 1.0 / n) - lo[a].max(from)).max(0.0)
+                };
+                let volume = span(0) * span(1) * span(2);
+                if volume > 0.0 {
+                    held += volume;
+                    top = top.max(cell[1] as f32 + (y + 1) as f32 / n);
+                }
+            }
+        }
+    }
+    (held, top)
 }
 
 #[cfg(test)]

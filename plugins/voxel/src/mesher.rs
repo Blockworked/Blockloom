@@ -777,6 +777,9 @@ fn cell_faces(
     let members: Vec<(crate::grid::Block, crate::subcell::Mask)> =
         std::iter::once((host, contents.host))
             .chain(contents.parts.iter().map(|part| (part.block, part.mask)))
+            // Water held in the free room draws as its fluid, its top
+            // flat on the subcells it fills.
+            .chain(contents.water.map(|pool| (pool.family, pool.wet)))
             .collect();
     members
         .iter()

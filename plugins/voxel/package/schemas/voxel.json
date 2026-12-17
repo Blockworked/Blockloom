@@ -1376,6 +1376,108 @@
       }
     },
     {
+      "name": "pour_fluid",
+      "summary": "Pour fluid into the pocket of a carved cell's free room around one subcell; it rests on the pocket's floor. Refused if the pocket can't hold it all.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sy",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sz",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "fluid",
+          "type": "text",
+          "default": "water"
+        },
+        {
+          "name": "amount",
+          "type": "int",
+          "min": 1,
+          "max": 512,
+          "default": 64
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "pour"
+      }
+    },
+    {
+      "name": "drain_fluid",
+      "summary": "Take all the fluid out of the pocket of a carved cell around one subcell, answering how many subcells it filled.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sy",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sz",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "drain"
+      }
+    },
+    {
       "name": "break_voxel",
       "summary": "Remove the first solid cube along a ray.",
       "args": [

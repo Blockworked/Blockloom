@@ -110,6 +110,35 @@ pub fn water(
         [0; 3],
         grid.size(),
         |cell, t, end, normal, dir| {
+            // A carved cell: its water, or a miss at its first solid
+            // subcell, or on through its open room.
+            if let Some(contents) = grid.contents(cell) {
+                let filled = contents.filled();
+                let wet = contents.water.map(|pool| pool.wet);
+                let n = N as f32;
+                let local = [0, 1, 2].map(|a| (origin[a] - cell[a] as f32) * n);
+                return walk(
+                    local,
+                    dir,
+                    reach * n,
+                    [0; 3],
+                    [N as i32; 3],
+                    |s, ts, _, inner, _| {
+                        let [x, y, z] = s.map(|c| c as usize);
+                        let hit = |distance| Hit {
+                            cell,
+                            normal: if inner == [0; 3] { normal } else { inner },
+                            distance,
+                            sub: Some(s.map(|c| c as u8)),
+                        };
+                        if wet.is_some_and(|w| w.get(x, y, z)) {
+                            Some(hit(ts / n))
+                        } else {
+                            filled.get(x, y, z).then(|| hit(f32::NAN))
+                        }
+                    },
+                );
+            }
             if grid.stops(cell) {
                 // A miss: report nothing past the first solid.
                 return Some(Hit {

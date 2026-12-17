@@ -109,6 +109,70 @@ impl Mask {
     pub fn fraction(&self) -> f32 {
         self.count() as f32 / CELLS as f32
     }
+    /// Its separate pieces, each a set of subcells joined face to face,
+    /// ordered by their lowest subcell.
+    pub fn pieces(&self) -> Vec<Mask> {
+        let mut left = *self;
+        let mut pieces = Vec::new();
+        for start in Mask::low_order() {
+            let [x, y, z] = start;
+            if !left.get(x, y, z) {
+                continue;
+            }
+            let mut piece = Mask::EMPTY;
+            let mut stack = vec![start.map(|c| c as i32)];
+            piece.insert(x, y, z);
+            left = left.without(piece);
+            while let Some(p) = stack.pop() {
+                for d in [
+                    [1, 0, 0],
+                    [-1, 0, 0],
+                    [0, 1, 0],
+                    [0, -1, 0],
+                    [0, 0, 1],
+                    [0, 0, -1],
+                ] {
+                    let q = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+                    if left.get_signed(q) {
+                        let q_ = q.map(|c| c as usize);
+                        left = left.without(Mask::single(q_));
+                        piece.insert(q_[0], q_[1], q_[2]);
+                        stack.push(q);
+                    }
+                }
+            }
+            pieces.push(piece);
+        }
+        pieces
+    }
+
+    /// Its `count` lowest subcells: bottom layer first, and across a layer
+    /// in a fixed order, so the same pocket always settles the same way.
+    pub fn lowest(&self, count: u32) -> Mask {
+        let mut out = Mask::EMPTY;
+        let mut left = count;
+        for [x, y, z] in Mask::low_order() {
+            if left == 0 {
+                break;
+            }
+            if self.get(x, y, z) {
+                out.insert(x, y, z);
+                left -= 1;
+            }
+        }
+        out
+    }
+
+    fn single(p: [usize; 3]) -> Mask {
+        let mut m = Mask::EMPTY;
+        m.insert(p[0], p[1], p[2]);
+        m
+    }
+
+    /// Every subcell, bottom layer first, then by z, then by x.
+    fn low_order() -> impl Iterator<Item = [usize; 3]> {
+        (0..N).flat_map(|y| (0..N).flat_map(move |z| (0..N).map(move |x| [x, y, z])))
+    }
 }
 
 /// The faces `mask` shows: every subcell face whose neighbour inside the

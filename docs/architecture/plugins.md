@@ -461,6 +461,21 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   in the fragment, under the same ids, and nothing drops; editing it away
   in the fragment drops each part once as a `fragment_part_dropped` event
   (block, fragment id, world position, part id).
+  A carved cell's free room splits into pockets (pieces joined face to
+  face), and it can hold fluid (`grid::Pool`) counted in whole subcells:
+  `pour` fills the pocket around a subcell, refusing more than it holds or a
+  second fluid, and `drain` empties it. Each pocket's water rests in its
+  lowest subcells. Every edit that changes the room lays it out again with
+  no subcell lost: water an edit fills over moves to the room left in the
+  pocket it was in (lowest pocket first), pockets an edit joins pool their
+  water, and an edit that leaves water nowhere to go, or cuts the whole
+  block away from under it, is refused. `set`, `fill`, `sphere`, `break`
+  and `place` over a cell holding water are refused until it is drained;
+  anything else that writes over one reports a `water_spilled` event
+  (fluid, cell, subcells). Pocket water saves, syncs and breaks off with
+  the cell, draws from its subcell faces, and `water.rs`, `ray::water` and
+  `submerged` count it like any other water. It doesn't flow between cells
+  yet.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees

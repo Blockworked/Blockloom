@@ -32,6 +32,7 @@ fn settings() -> Value {
             r##"{"name":"lamp","id":20,"color":"#ffd27a","tags":["fixture"],
                 "properties":{"lit":["false","true"]},"embed":{"into":["*"],"except":["glass"]}}"##,
             r##"{"name":"glass","id":30,"layer":"translucent"}"##,
+            r##"{"name":"water","id":40,"layer":"translucent","color":"#3366cc","fluid":{}}"##,
         ],
     })
 }
@@ -306,4 +307,100 @@ fn a_carved_block_that_breaks_off_keeps_its_hole_and_lamp() {
     assert_eq!(drops[0]["args"][0], "lamp[lit=true]");
     assert_eq!(drops[0]["args"][1], id);
     assert_eq!(drops[0]["args"][5], lamp);
+}
+
+/// A channel cut in a block holds poured water at its floor; a dam splits
+/// it in two and opening the dam joins it again, with not one subcell of
+/// water lost. Edits that would spill it are turned away.
+#[test]
+fn water_in_a_carved_channel_splits_and_joins_without_loss() {
+    let m = module(Arc::new(MemoryStore::new()));
+    start(&m);
+    call(&m, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    let at = |extra: Value| {
+        let mut args = json!({"x":4,"y":4,"z":4});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let channel = json!({"x0":1,"y0":1,"z0":3,"x1":7,"y1":5,"z1":5});
+    let dam = json!({"x0":3,"y0":1,"z0":3,"x1":5,"y1":5,"z1":5});
+    call(&m, "carve", at(channel));
+    let poured = call(
+        &m,
+        "pour",
+        at(json!({"sx":2,"sy":3,"sz":3,"fluid":"water","amount":24})),
+    );
+    assert_eq!(poured["volume"], 24);
+
+    // The water draws in the channel, its surface two eighths up.
+    let mut top = f64::MIN;
+    for effect in poured["effects"].as_array().unwrap() {
+        if effect["effect"] != "mesh" || !effect["name"].as_str().unwrap().contains("glow40") {
+            continue;
+        }
+        let positions = effect["positions"].as_array().unwrap();
+        for v in 0..positions.len() / 3 {
+            if effect["normals"][v * 3 + 1].as_f64() == Some(1.0) {
+                top = top.max(positions[v * 3 + 1].as_f64().unwrap());
+            }
+        }
+    }
+    assert!((top - 4.375).abs() < 1e-4, "{top}");
+
+    // The water queries see the same surface: a point in the channel's
+    // water, a ray down the channel, and a box standing in it.
+    let (x, z) = (4.3, 4.5);
+    let under = call(&m, "water_at", json!({"x":x,"y":4.3,"z":z}));
+    assert_eq!(under["water"], true);
+    assert!((under["surface"].as_f64().unwrap() - 4.375).abs() < 1e-4);
+    assert_eq!(
+        call(&m, "water_at", json!({"x":x,"y":4.45,"z":z}))["water"],
+        false
+    );
+    let ray = json!({"x":x,"y":4.55,"z":z,"dx":0,"dy":-1,"dz":0,"reach":2});
+    let wet = call(&m, "water_cast", ray.clone());
+    assert_eq!(wet["cell"], json!([4, 4, 4]));
+    assert!(
+        (wet["point"][1].as_f64().unwrap() - 4.375).abs() < 1e-4,
+        "{wet}"
+    );
+    let box_ = json!({"x":4.25,"y":4.125,"z":4.375,"sx":0.25,"sy":0.5,"sz":0.25});
+    let wading = call(&m, "submerged", box_);
+    assert!(
+        (wading["fraction"].as_f64().unwrap() - 0.5).abs() < 1e-4,
+        "{wading}"
+    );
+
+    let volume = |m: &NativeModule| -> Vec<(u64, u64)> {
+        call(m, "contents", at(json!({})))["pockets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["room"].as_u64().unwrap(), p["water"].as_u64().unwrap()))
+            .collect()
+    };
+    assert_eq!(volume(&m), [(48, 24)]);
+    call(&m, "uncarve", at(dam.clone()));
+    let split = volume(&m);
+    assert_eq!(split.len(), 2);
+    assert_eq!(split.iter().map(|p| p.1).sum::<u64>(), 24);
+    assert!(split.iter().all(|p| p.1 > 0));
+    call(&m, "carve", at(dam));
+    assert_eq!(volume(&m), [(48, 24)]);
+
+    // Writing over the cell, or filling the channel, would spill it.
+    assert!(refused(&m, "set", at(json!({"material":"air"}))));
+    assert!(refused(&m, "uncarve", at(json!({}))));
+    assert!(refused(
+        &m,
+        "fill",
+        json!({"x1":3,"y1":3,"z1":3,"x2":5,"y2":5,"z2":5,"material":"stone"})
+    ));
+    // Draining it first lets the edit through.
+    let drained = call(&m, "drain", at(json!({"sx":2,"sy":1,"sz":3})));
+    assert_eq!(drained["volume"], 24);
+    assert_eq!(drained["fluid"], "water");
+    call(&m, "set", at(json!({"material":"air"})));
 }

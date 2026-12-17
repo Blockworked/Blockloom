@@ -42,12 +42,25 @@ pub struct Part {
     pub mask: Mask,
 }
 
+/// Water in a carved cell's free room. It counts whole subcells, so an
+/// edit can show it kept every one: each pocket's water lies in its lowest
+/// subcells, and an edit that leaves water nowhere to go is refused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pool {
+    /// The fluid's type (its source state).
+    pub family: Block,
+    /// The subcells it fills, all of them free.
+    pub wet: Mask,
+}
+
 /// What a carved cell holds besides its block: the subcells the host block
 /// still fills and the parts in the rest. Ordinary cells have none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contents {
     pub host: Mask,
     pub parts: Vec<Part>,
+    /// Water held in the free room, if any.
+    pub water: Option<Pool>,
     /// The grid revision of its last change: a click carries it, and a
     /// change since makes the click stale.
     pub revision: u64,
@@ -74,10 +87,76 @@ impl Contents {
             .fold(self.host, |all, part| all.or(part.mask))
     }
 
+    /// The room nothing solid fills.
+    pub fn free(&self) -> Mask {
+        Mask::FULL.without(self.filled())
+    }
+
+    /// How many subcells of water the cell holds.
+    pub fn volume(&self) -> u32 {
+        self.water.map_or(0, |pool| pool.wet.count())
+    }
+
+    /// Lays the water out again after an edit changed the room, given the
+    /// free room before it. Water still in free room stays with its pocket;
+    /// water an edit filled over moves to the free room left in the pocket
+    /// it was in, lowest pocket first; pockets an edit joined pool their
+    /// water. Each pocket's water then rests in its lowest subcells. Every
+    /// subcell of water is kept, or the edit is refused.
+    pub fn settle(&mut self, before: Mask) -> Result<(), String> {
+        let Some(pool) = self.water else {
+            return Ok(());
+        };
+        let free = self.free();
+        let pockets = free.pieces();
+        let mut volume: Vec<u32> = pockets.iter().map(|p| pool.wet.and(*p).count()).collect();
+        for old in before.pieces() {
+            let mut moved = pool.wet.and(old).without(free).count();
+            if moved == 0 {
+                continue;
+            }
+            for (pocket, held) in pockets.iter().zip(volume.iter_mut()) {
+                if !pocket.overlaps(&old) {
+                    continue;
+                }
+                let room = pocket.count() - *held;
+                let take = room.min(moved);
+                *held += take;
+                moved -= take;
+            }
+            if moved > 0 {
+                return Err("there's no room for the water there".into());
+            }
+        }
+        let wet = pockets
+            .iter()
+            .zip(&volume)
+            .fold(Mask::EMPTY, |wet, (pocket, &held)| {
+                wet.or(pocket.lowest(held))
+            });
+        debug_assert_eq!(wet.count(), pool.wet.count());
+        self.water = (!wet.is_empty()).then_some(Pool { wet, ..pool });
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|part| part.id == id)
     }
+}
+
+/// The pocket of free room around a subcell.
+fn pocket_at(contents: &Contents, sub: [u8; 3]) -> Result<Mask, String> {
+    if sub.iter().any(|&c| usize::from(c) >= crate::subcell::N) {
+        return Err("that subcell is outside the cell".into());
+    }
+    let [x, y, z] = sub.map(usize::from);
+    contents
+        .free()
+        .pieces()
+        .into_iter()
+        .find(|pocket| pocket.get(x, y, z))
+        .ok_or_else(|| "that subcell is solid".into())
 }
 
 pub struct Grid {
@@ -102,6 +181,8 @@ pub struct Grid {
     next_part: PartId,
     /// Parts whose host went away, each listed once, for the world to drop.
     dropped: Vec<([i32; 3], Part)>,
+    /// Water whose carved cell was written over, for the world to report.
+    spilled: Vec<([i32; 3], Pool)>,
     /// The shape a block's model gives every cell of it (a stair state).
     block_shapes: std::sync::Arc<BTreeMap<Block, Shape>>,
     /// Blocks rays pass through (fluids and other non-colliding blocks).
@@ -150,6 +231,7 @@ impl Grid {
             contents: BTreeMap::new(),
             next_part: 1,
             dropped: Vec::new(),
+            spilled: Vec::new(),
             block_shapes: Default::default(),
             passable: Default::default(),
             densities: BTreeMap::new(),
@@ -460,6 +542,9 @@ impl Grid {
         // their support and drop, once each. Carving itself goes through
         // `carve`, never through here.
         if let Some(contents) = self.contents.remove(&cell) {
+            if let Some(pool) = contents.water {
+                self.spilled.push((cell, pool));
+            }
             self.dropped
                 .extend(contents.parts.into_iter().map(|part| (cell, part)));
         }
@@ -506,6 +591,12 @@ impl Grid {
         std::mem::take(&mut self.dropped)
     }
 
+    /// Water lost when a carved cell holding it was written over, each
+    /// listed once.
+    pub fn take_spilled(&mut self) -> Vec<([i32; 3], Pool)> {
+        std::mem::take(&mut self.spilled)
+    }
+
     /// How much of the cell is solid, host and parts, 0 to 1.
     pub fn filled_fraction(&self, cell: [i32; 3]) -> f32 {
         match self.contents.get(&cell) {
@@ -545,6 +636,7 @@ impl Grid {
     fn store_contents(&mut self, cell: [i32; 3], mut contents: Contents) {
         self.dirty_sample(cell);
         if contents.parts.is_empty()
+            && contents.water.is_none()
             && let Some(shape) = [Shape::Cube, Shape::Slab, Shape::TopSlab, Shape::Post]
                 .into_iter()
                 .chain(crate::shape::Facing::all().map(Shape::Stair))
@@ -594,6 +686,7 @@ impl Grid {
             None => Contents {
                 host: self.host_mask(cell)?,
                 parts: Vec::new(),
+                water: None,
                 revision: 0,
             },
         })
@@ -619,6 +712,10 @@ impl Grid {
                     mask: Mask(mask),
                 })
                 .collect(),
+            water: saved.water.map(|(family, wet)| Pool {
+                family,
+                wet: Mask(wet),
+            }),
             revision: 0,
         };
         let mut taken = contents.host;
@@ -637,6 +734,18 @@ impl Grid {
         }
         if contents.host.is_empty() || (contents.host.is_full() && contents.parts.is_empty()) {
             return Err("nothing is carved".into());
+        }
+        if let Some(pool) = contents.water {
+            let mut settled = contents.clone();
+            settled.settle(contents.free())?;
+            if pool.family == 0
+                || pool.family > palette_len
+                || pool.wet.is_empty()
+                || pool.wet.overlaps(&taken)
+                || settled.water != contents.water
+            {
+                return Err("its water is invalid".into());
+            }
         }
         Ok(contents)
     }
@@ -668,9 +777,14 @@ impl Grid {
             if !contents.parts.is_empty() {
                 return Err("leave some of the block to hold what's set in it".into());
             }
+            if contents.water.is_some() {
+                return Err("the water in it would spill; drain it first".into());
+            }
             return Ok(self.set(cell, 0));
         }
+        let before = contents.free();
         contents.host = host;
+        contents.settle(before)?;
         self.store_contents(cell, contents);
         Ok(true)
     }
@@ -698,7 +812,9 @@ impl Grid {
         if host == contents.host {
             return Ok(false);
         }
+        let before = contents.free();
         contents.host = host;
+        contents.settle(before)?;
         self.store_contents(cell, contents);
         Ok(true)
     }
@@ -728,13 +844,15 @@ impl Grid {
         if region.overlaps(&contents.filled()) {
             return Err("it doesn't fit: carve room for it first".into());
         }
-        let id = self.next_part;
-        self.next_part += 1;
+        let before = contents.free();
         contents.parts.push(Part {
-            id,
+            id: self.next_part,
             block,
             mask: region,
         });
+        contents.settle(before)?;
+        let id = self.next_part;
+        self.next_part += 1;
         self.store_contents(cell, contents);
         Ok(id)
     }
@@ -757,7 +875,9 @@ impl Grid {
             .iter()
             .position(|part| part.id == id)
             .ok_or("that part isn't there any more; pick it again")?;
+        let before = contents.free();
         let part = contents.parts.remove(at);
+        contents.settle(before)?;
         self.store_contents(cell, contents);
         Ok(part)
     }
@@ -773,6 +893,80 @@ impl Grid {
         let part = self.remove_part(cell, id, expected)?;
         self.dropped.push((cell, part));
         Ok(())
+    }
+
+    /// Pours `amount` subcells of a fluid into the pocket of free room at
+    /// `sub`, where it settles to the bottom. Refused if the pocket can't
+    /// hold it all or holds another fluid. Answers the cell's whole volume.
+    pub fn pour(
+        &mut self,
+        cell: [i32; 3],
+        sub: [u8; 3],
+        family: Block,
+        amount: u32,
+        expected: Option<u64>,
+    ) -> Result<u32, String> {
+        self.check(cell, expected)?;
+        if family == 0 || family == KEEP || amount == 0 {
+            return Err("pour some fluid".into());
+        }
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("carve room for it first")?;
+        let pocket = pocket_at(&contents, sub)?;
+        let wet = contents.water.map_or(Mask::EMPTY, |pool| pool.wet);
+        if contents.water.is_some_and(|pool| pool.family != family) {
+            return Err("another fluid is in it".into());
+        }
+        let held = wet.and(pocket).count();
+        if held + amount > pocket.count() {
+            return Err(format!("that pocket holds {} more", pocket.count() - held));
+        }
+        contents.water = Some(Pool {
+            family,
+            wet: wet.without(pocket).or(pocket.lowest(held + amount)),
+        });
+        let volume = contents.volume();
+        self.store_contents(cell, contents);
+        Ok(volume)
+    }
+
+    /// Takes all the water out of the pocket at `sub`: its fluid and how
+    /// many subcells it filled.
+    pub fn drain(
+        &mut self,
+        cell: [i32; 3],
+        sub: [u8; 3],
+        expected: Option<u64>,
+    ) -> Result<(Block, u32), String> {
+        self.check(cell, expected)?;
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("there's no water in that cell")?;
+        let pocket = pocket_at(&contents, sub)?;
+        let pool = contents.water.ok_or("there's no water in that cell")?;
+        let taken = pool.wet.and(pocket).count();
+        if taken == 0 {
+            return Err("that pocket is dry".into());
+        }
+        let wet = pool.wet.without(pocket);
+        contents.water = (!wet.is_empty()).then_some(Pool { wet, ..pool });
+        self.store_contents(cell, contents);
+        Ok((pool.family, taken))
+    }
+
+    /// The first carved cell from `lo` to `hi` (inclusive) that holds water.
+    pub fn wet_in(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<[i32; 3]> {
+        self.contents
+            .iter()
+            .find(|(cell, contents)| {
+                contents.water.is_some() && (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]))
+            })
+            .map(|(&cell, _)| cell)
     }
 
     /// Changes one part's block or state (a lamp switched on), keeping its
@@ -1525,6 +1719,9 @@ pub struct SavedContents {
     pub host: [u64; 8],
     /// `(id, block, mask)` per part.
     pub parts: Vec<(PartId, Block, [u64; 8])>,
+    /// `(fluid, wet subcells)` for water held in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<(Block, [u64; 8])>,
 }
 
 impl SavedContents {
@@ -1537,6 +1734,7 @@ impl SavedContents {
                 .iter()
                 .map(|part| (part.id, part.block, part.mask.0))
                 .collect(),
+            water: contents.water.map(|pool| (pool.family, pool.wet.0)),
         }
     }
 }
@@ -1928,5 +2126,138 @@ mod carving_tests {
                 .set_part_block([1, 1, 1], lamp, LAMP_ON, Some(now))
                 .unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod pocket_tests {
+    use super::*;
+
+    const STONE: Block = 1;
+    const LAMP: Block = 2;
+    const WATER: Block = 20;
+
+    /// A channel cut inside a stone cell: 6 eighths long, 4 deep, 2 wide.
+    fn channel() -> Mask {
+        Mask::block([1, 1, 3], [7, 5, 5])
+    }
+
+    /// A wall across the middle of the channel.
+    fn dam() -> Mask {
+        Mask::block([3, 1, 3], [5, 5, 5])
+    }
+
+    fn cut() -> Grid {
+        let mut grid = Grid::new([4, 4, 4]);
+        grid.set([1, 1, 1], STONE);
+        grid.carve([1, 1, 1], channel(), None).unwrap();
+        grid
+    }
+
+    fn water(grid: &Grid) -> Mask {
+        grid.contents([1, 1, 1])
+            .and_then(|c| c.water)
+            .map_or(Mask::EMPTY, |pool| pool.wet)
+    }
+
+    fn pockets(grid: &Grid) -> Vec<(u32, u32)> {
+        let contents = grid.contents([1, 1, 1]).unwrap();
+        contents
+            .free()
+            .pieces()
+            .iter()
+            .map(|p| (p.count(), water(grid).and(*p).count()))
+            .collect()
+    }
+
+    #[test]
+    fn poured_water_rests_on_the_floor_of_its_pocket() {
+        let mut grid = cut();
+        assert_eq!(grid.pour([1, 1, 1], [4, 4, 3], WATER, 24, None), Ok(24));
+        // Two full layers along the bottom of the channel.
+        assert_eq!(water(&grid), Mask::block([1, 1, 3], [7, 3, 5]));
+        assert_eq!(
+            grid.pour([1, 1, 1], [1, 1, 3], WATER, 25, None),
+            Err("that pocket holds 24 more".into())
+        );
+        assert!(
+            grid.pour([1, 1, 1], [0, 0, 0], WATER, 1, None).is_err(),
+            "solid"
+        );
+        assert!(
+            grid.pour([1, 1, 1], [2, 2, 3], 21, 1, None).is_err(),
+            "another fluid"
+        );
+        assert_eq!(grid.drain([1, 1, 1], [5, 1, 4], None), Ok((WATER, 24)));
+        assert!(grid.contents([1, 1, 1]).unwrap().water.is_none());
+    }
+
+    #[test]
+    fn a_dam_splits_the_water_and_opening_it_joins_it_again_with_none_lost() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let level = water(&grid);
+        // The dam fills over 8 subcells of water; they move to the room
+        // left in the pocket they were in, and every subcell is kept.
+        grid.fill([1, 1, 1], dam(), None).unwrap();
+        assert_eq!(pockets(&grid), [(16, 16), (16, 8)]);
+        assert_eq!(water(&grid).count(), 24);
+        // The pockets are separate now: draining one leaves the other.
+        assert_eq!(grid.drain([1, 1, 1], [6, 1, 3], None), Ok((WATER, 8)));
+        assert_eq!(pockets(&grid), [(16, 16), (16, 0)]);
+        grid.pour([1, 1, 1], [6, 1, 3], WATER, 8, None).unwrap();
+        // Opening the dam pools both and the water settles back level.
+        grid.carve([1, 1, 1], dam(), None).unwrap();
+        assert_eq!(pockets(&grid), [(48, 24)]);
+        assert_eq!(water(&grid), level);
+    }
+
+    #[test]
+    fn a_part_pushes_water_up_or_is_refused_when_it_has_nowhere_to_go() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let level = water(&grid);
+        // A block on the channel floor lifts the water above it.
+        let floor = Mask::block([1, 1, 3], [7, 2, 5]);
+        let id = grid.place_part([1, 1, 1], LAMP, floor, None).unwrap();
+        assert_eq!(water(&grid), Mask::block([1, 2, 3], [7, 4, 5]));
+        // Taking it out lets the water fall back.
+        grid.remove_part([1, 1, 1], id, None).unwrap();
+        assert_eq!(water(&grid), level);
+        // A part that leaves less room than the water needs is refused and
+        // nothing changes.
+        let revision = grid.contents([1, 1, 1]).unwrap().revision;
+        let big = Mask::block([1, 1, 3], [7, 4, 5]);
+        assert_eq!(
+            grid.place_part([1, 1, 1], LAMP, big, None),
+            Err("there's no room for the water there".into())
+        );
+        assert_eq!(grid.contents([1, 1, 1]).unwrap().revision, revision);
+        assert_eq!(water(&grid), level);
+        assert!(grid.fill([1, 1, 1], big, None).is_err());
+        // Nor may the whole block be cut away from under it.
+        assert_eq!(
+            grid.carve([1, 1, 1], Mask::FULL, None),
+            Err("the water in it would spill; drain it first".into())
+        );
+    }
+
+    #[test]
+    fn pocket_water_survives_a_checkpoint_and_writing_over_it_reports_the_spill() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let restored = Grid::restore(grid.snapshot(), WATER).unwrap();
+        assert_eq!(water(&restored), water(&grid));
+        // Saved water that isn't resting on the floor is refused.
+        let mut snapshot = grid.snapshot();
+        snapshot.carved[0].water = Some((WATER, Mask::block([1, 3, 3], [7, 5, 5]).0));
+        assert!(Grid::restore(snapshot, WATER).is_err());
+        assert_eq!(grid.wet_in([0; 3], [3; 3]), Some([1, 1, 1]));
+        grid.set([1, 1, 1], 0);
+        let spilled = grid.take_spilled();
+        assert_eq!(spilled.len(), 1);
+        assert_eq!(spilled[0].1.wet.count(), 24);
+        assert!(grid.take_spilled().is_empty());
+        assert_eq!(grid.wet_in([0; 3], [3; 3]), None);
     }
 }

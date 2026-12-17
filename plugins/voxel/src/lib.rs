@@ -1765,6 +1765,17 @@ fn fragment_id(args: &Value) -> Result<u64, Error> {
     Ok(id as u64)
 }
 
+/// Refuses an edit over carved cells holding water, which writing over
+/// them would destroy: drain the water first.
+fn dry(world: &World, lo: [i32; 3], hi: [i32; 3]) -> Result<(), Error> {
+    match world.grid.wet_in(lo, hi) {
+        Some([x, y, z]) => Err(Error::bad_argument(format!(
+            "the cell at {x} {y} {z} holds water that would spill; drain it first"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn number(args: &Value, key: &str) -> Result<f64, Error> {
     args[key]
         .as_f64()
@@ -1917,6 +1928,18 @@ impl Voxel {
     }
 
     fn edited(world: &mut World, changed: u64) -> Value {
+        // Water a carved cell held when something else overwrote the cell.
+        for (cell, pool) in world.grid.take_spilled() {
+            let [x, y, z] = cell;
+            let fluid = world
+                .registry
+                .get(pool.family)
+                .map_or_else(|| pool.family.to_string(), |d| d.type_name.clone());
+            world
+                .events
+                .push(json!({"effect":"event","name":"water_spilled",
+                "args":[fluid, x, y, z, pool.wet.count()]}));
+        }
         // Parts whose host went away fall out as their block, once each.
         for (cell, part) in world.grid.take_dropped() {
             let [x, y, z] = cell;
@@ -1943,6 +1966,7 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        dry(world, at, at)?;
         let changed = u64::from(world.grid.set(at, material));
         world.touch(at, at);
         Ok(Voxel::edited(world, changed))
@@ -1957,6 +1981,11 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        dry(
+            world,
+            [0, 1, 2].map(|i| a[i].min(b[i])),
+            [0, 1, 2].map(|i| a[i].max(b[i])),
+        )?;
         let changed = world
             .fill_box(a, b, material)
             .map_err(Error::bad_argument)?;
@@ -2061,6 +2090,57 @@ impl Voxel {
     /// What a cell holds: its block and, when carved, which subcells the
     /// block keeps and each part in it, with the revision a later edit
     /// passes back to say what it picked.
+    /// Pours fluid into the pocket of a carved cell's free room around one
+    /// subcell, or with `drain` takes the pocket's water out.
+    fn pour(&mut self, args: &Value, drain: bool) -> Result<Value, Error> {
+        let at = cell(args)?;
+        let sub = [int(args, "sx")?, int(args, "sy")?, int(args, "sz")?];
+        if sub.iter().any(|c| !(0..8).contains(c)) {
+            return Err(Error::bad_argument("sx, sy and sz are 0 to 7"));
+        }
+        let sub = sub.map(|c| c as u8);
+        let expected = revision(args)?;
+        let world = self.world()?;
+        let mut answer = if drain {
+            let (family, volume) = world
+                .grid
+                .drain(at, sub, expected)
+                .map_err(Error::bad_argument)?;
+            world.touch(at, at);
+            let mut answer = Voxel::edited(world, 1);
+            answer["fluid"] = json!(world.registry.get(family).map(|d| d.type_name.clone()));
+            answer["volume"] = json!(volume);
+            answer["value"] = json!(volume);
+            answer
+        } else {
+            let fluid = world
+                .material_id(&args["fluid"])
+                .map_err(Error::bad_argument)?;
+            let family = water::Levels::new(&world.registry)
+                .family(fluid)
+                .ok_or_else(|| Error::bad_argument("that block isn't a fluid"))?;
+            let amount = if args["amount"].is_null() {
+                64
+            } else {
+                int(args, "amount")?
+            };
+            if !(1..=512).contains(&amount) {
+                return Err(Error::bad_argument("amount is 1 to 512 subcells"));
+            }
+            let volume = world
+                .grid
+                .pour(at, sub, family, amount as u32, expected)
+                .map_err(Error::bad_argument)?;
+            world.touch(at, at);
+            let mut answer = Voxel::edited(world, 1);
+            answer["volume"] = json!(volume);
+            answer["value"] = json!(volume);
+            answer
+        };
+        answer["revision"] = json!(world.grid.contents(at).map_or(0, |c| c.revision));
+        Ok(answer)
+    }
+
     fn contents(&mut self, args: &Value) -> Result<Value, Error> {
         let at = cell(args)?;
         let world = self.world()?;
@@ -2085,7 +2165,13 @@ impl Voxel {
                 "revision": contents.revision, "host": mask(&contents.host),
                 "filled": contents.filled().fraction(),
                 "parts": contents.parts.iter().map(|p| json!({"part": p.id,
-                    "block": name(p.block), "subcells": mask(&p.mask)})).collect::<Vec<_>>()}),
+                    "block": name(p.block), "subcells": mask(&p.mask)})).collect::<Vec<_>>(),
+                "water": contents.water.map(|pool| json!({"fluid": name(pool.family),
+                    "volume": pool.wet.count(), "subcells": mask(&pool.wet)})),
+                "pockets": contents.free().pieces().iter().map(|pocket| json!({
+                    "room": pocket.count(),
+                    "water": contents.water.map_or(0, |pool| pool.wet.and(*pocket).count())}))
+                    .collect::<Vec<_>>()}),
         })
     }
 
@@ -2099,10 +2185,11 @@ impl Voxel {
         let material = world
             .material_id(&args["material"])
             .map_err(Error::bad_argument)?;
+        let r = radius.ceil() as i32;
+        dry(world, centre.map(|c| c - r), centre.map(|c| c + r))?;
         let changed = world
             .fill_sphere(centre, radius, material)
             .map_err(Error::bad_argument)?;
-        let r = radius.ceil() as i32;
         world.touch(centre.map(|c| c - r), centre.map(|c| c + r));
         Ok(Voxel::edited(world, changed))
     }
@@ -2285,7 +2372,12 @@ impl Voxel {
                 world.grid.break_part(at, id, None).map_err(Error::new)?;
                 1
             }
-            _ => target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0)))),
+            _ => {
+                if let Some(at) = target {
+                    dry(world, at, at)?;
+                }
+                target.map_or(0, |at| u64::from(world.grid.set(at, material.unwrap_or(0))))
+            }
         };
         if let Some(at) = target {
             world.touch(at, at);
@@ -2784,6 +2876,8 @@ impl Plugin for Voxel {
             "remove_part" => self.part(&args, true),
             "set_part" => self.part(&args, false),
             "contents" => self.contents(&args),
+            "pour" => self.pour(&args, false),
+            "drain" => self.pour(&args, true),
             "generate" => self.regenerate(&args),
             "get" => {
                 let at = cell(&args)?;
