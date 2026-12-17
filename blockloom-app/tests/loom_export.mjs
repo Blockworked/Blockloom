@@ -220,6 +220,27 @@ for (const project of JSON.parse(readFileSync(0, "utf8"))) {
     }
     continue;
   }
+  if (project.actors[0].name === "Clocker") {
+    // A 2D world runs the day clock, the original knows the clone it made
+    // and is no clone itself, and touches count.
+    const vm = new Preview(JSON.stringify(pack.manifest));
+    try {
+      vm.step(1 / 60, "[]");
+      vm.setTouches(JSON.stringify([[{ id: 1, position: [10, 20] }, { id: 2, position: [30, 40] }], true]));
+      const frame = JSON.parse(vm.step(1 / 60, "[]"));
+      const [time, night, clone, made, touches, parent] = frame[0].say.split(" ");
+      assert.ok(Math.abs(time - 22) < 0.01, frame[0].say);
+      // 2D lighting is off, so night reads false, as on desktop.
+      assert.equal(night, "false", frame[0].say);
+      assert.equal(clone, "false", frame[0].say);
+      assert.ok(frame.some((a, i) => i > 0 && a.id === made && a.of === frame[0].id), frame[0].say);
+      assert.equal(touches, "2", frame[0].say);
+      assert.equal(parent, "parent:", frame[0].say);
+    } finally {
+      vm.free();
+    }
+    continue;
+  }
   if (project.actors[0].name === "Prober") {
     // The ray, its query reporters and the one-shot ray reporter all find
     // the wall's near face 280 along; the torque spins the box at 3.

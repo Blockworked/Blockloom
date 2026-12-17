@@ -232,6 +232,7 @@ fn loom_worker_and_preview() {
         web_copy(&tweener(), None).unwrap(),
         web_copy(&weatherman(), None).unwrap(),
         web_copy(&prober(), None).unwrap(),
+        web_copy(&clocker(), None).unwrap(),
         web_copy(&brazier(), None).unwrap(),
         web_copy(&sheet(dir.path()), Some(dir.path())).unwrap(),
         web_copy(&chirper(dir.path()), Some(dir.path())).unwrap(),
@@ -1014,6 +1015,46 @@ fn prober() -> Project {
                         ]),
                     }),
                 ],
+            }),
+        ],
+    ));
+    p
+}
+
+/// A 2D actor that sets the clock to 10 PM and clones itself, saying the
+/// time, whether it is night, whether it is a clone, what it made, the
+/// touch count and its parent.
+fn clocker() -> Project {
+    let mut p = starter();
+    let actor = &mut p.actors[0];
+    actor.name = "Clocker".into();
+    let op = |name: &str, args: Vec<Slot>| Slot::op(Op::from_name(name), args);
+    let join = |parts: Vec<Slot>| {
+        parts
+            .into_iter()
+            .reduce(|a, b| op("Join", vec![a, op("Join", vec![Slot::text(" "), b])]))
+            .unwrap()
+    };
+    actor.strands.push(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(InstructionKind::WhenStarted),
+            Instruction::new(InstructionKind::SetTimeOfDay {
+                time: Slot::number(22.),
+            }),
+            Instruction::new(InstructionKind::CreateClone { of: String::new() }),
+            Instruction::new(InstructionKind::Forever {
+                body: vec![Instruction::new(InstructionKind::Say {
+                    text: join(vec![
+                        op("TimeOfDay", vec![]),
+                        op("IsNight", vec![]),
+                        op("IsClone", vec![]),
+                        op("NewActor", vec![]),
+                        op("TouchCount", vec![]),
+                        op("Join", vec![Slot::text("parent:"), op("MyParent", vec![])]),
+                    ]),
+                })],
             }),
         ],
     ));

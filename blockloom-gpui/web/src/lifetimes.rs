@@ -18,7 +18,7 @@ impl Preview {
     /// False for any other effect.
     pub(super) fn apply_lifetime(&mut self, effect: &Effect) -> bool {
         match effect {
-            Effect::CreateClone { clone, of, .. } => {
+            Effect::CreateClone { actor, clone, of } => {
                 let Some(template) = self.project.actor(of) else {
                     return true;
                 };
@@ -30,18 +30,24 @@ impl Preview {
                 let root = self.clone_of.get(of).cloned().unwrap_or_else(|| of.clone());
                 if self.place(copy) {
                     self.clone_of.insert(clone.clone(), root);
+                    self.last_created.insert(actor.clone(), clone.clone());
                     self.parents.adopt(&mut self.project, clone);
                 } else {
                     self.vm.delete_actor(clone, "");
                 }
             }
             Effect::CreateActor {
-                id, name, position, ..
+                actor,
+                id,
+                name,
+                position,
             } => {
                 let mut made = Actor::blank(name.clone(), self.project.world.mode);
                 made.id = id.clone();
                 made.components.placement_mut().position = *position;
-                if !self.place(made) {
+                if self.place(made) {
+                    self.last_created.insert(actor.clone(), id.clone());
+                } else {
                     self.vm.delete_actor(id, "");
                 }
             }
@@ -120,6 +126,8 @@ impl Preview {
         self.project.actors[index] = empty;
         self.motion.remove(id);
         self.clone_of.remove(id);
+        // Nobody is left pointing at it as the actor they just made.
+        self.last_created.retain(|_, made| made != id);
         self.parents.forget(id);
         self.slot_changed(index, false);
     }

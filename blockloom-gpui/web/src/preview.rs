@@ -196,6 +196,8 @@ pub struct Preview {
     gone: HashSet<String>,
     /// Each clone's authored actor, for the parts the page keeps.
     clone_of: HashMap<String, String>,
+    /// The actor each actor last cloned or made, for `new actor`.
+    last_created: HashMap<String, String>,
     removed: usize,
     /// The 2D camera, framed as desktop Play frames it.
     view2d: view2d::View2d,
@@ -295,6 +297,7 @@ impl Preview {
             files: Default::default(),
             gone: Default::default(),
             clone_of: Default::default(),
+            last_created: Default::default(),
             removed: 0,
             view2d: Default::default(),
             nav: Default::default(),
@@ -846,9 +849,10 @@ impl Preview {
             scene_names: self.project.scenes.iter().map(|s| s.name.clone()).collect(),
             ..Default::default()
         };
+        // The day clock and weather run in 2D as well, as on desktop.
+        self.director
+            .sense(&self.project.world, &mut sensors.atmosphere);
         if self.physics.is_some() {
-            self.director
-                .sense(&self.project.world, &mut sensors.atmosphere);
             sensors.atmosphere.ray_tracing_available = self.tracing_available;
             sensors.atmosphere.ray_tracing =
                 self.tracing_available && self.project.world.lighting.ray_tracing.enabled;
@@ -953,6 +957,8 @@ impl Preview {
                     anim_frame: state.player.index.map_or(0, |_| state.player.frame + 1),
                     anim_playing: state.player.playing,
                     has_body: props.body != BodyKind::None,
+                    is_clone: self.clone_of.contains_key(&a.id),
+                    last_created: self.last_created.get(&a.id).cloned().unwrap_or_default(),
                     particles: self.emitters.sense(&a.id),
                     ..Default::default()
                 },
@@ -1061,6 +1067,7 @@ impl Preview {
         self.original = Some(self.project.active_scene().clone());
         self.gone.clear();
         self.clone_of.clear();
+        self.last_created.clear();
         self.view2d.reset();
         self.nav.reset();
         self.cloud_layers
@@ -1086,7 +1093,7 @@ impl Preview {
         if self.apply_lifetime(&effect) {
             return;
         }
-        if self.physics.is_some() && self.director.apply(&self.project.world, &effect) {
+        if self.director.apply(&self.project.world, &effect) {
             return;
         }
         if surface::apply(&mut self.project, &effect) {
@@ -1302,19 +1309,6 @@ impl Preview {
                 }
                 return;
             }
-            // A 3D world's wind is the director's; a 2D one's only blows
-            // particles, so the block writes it straight in.
-            SetWind { property, value } => {
-                let mut over = blockloom_core::wind::WindOverrides::default();
-                over.set(*property, *value);
-                let wind = &mut self.project.world.wind;
-                let dials = wind.dials(&over);
-                wind.direction = dials.direction;
-                wind.speed = dials.speed;
-                wind.gust = dials.gust;
-                wind.storm = dials.storm;
-                return;
-            }
             SetParent { actor, parent } => {
                 self.parents.set(&mut self.project, actor, parent);
                 return;
@@ -1520,11 +1514,9 @@ impl Preview {
     }
 
     fn advance(&mut self, dt: f32) {
-        if self.physics.is_some() {
-            self.environment_changed |=
-                self.director
-                    .step(&mut self.project.world, &mut self.vm, dt);
-        }
+        self.environment_changed |= self
+            .director
+            .step(&mut self.project.world, &mut self.vm, dt);
         for actor in &mut self.project.actors {
             let state = self.motion.get_mut(&actor.id).unwrap();
             if !state.limp {

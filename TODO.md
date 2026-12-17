@@ -250,6 +250,13 @@ preserve the data in `blockloom-app/src/loom_export.rs`, and verify that
       and joint reading blocks. The export test checks a ray, its readings
       and a torque spin; controller moves and joints share the motor's
       path, which the motor test covers.
+- [x] Run the day clock and weather in 2D worlds too, as desktop does, and
+      export the reporters the browser answers: time of day, weather, sun
+      elevation, the atmosphere readings, is night and light level (both
+      read as unlit, since 2D lighting doesn't export), local position and
+      parent, is clone and new actor (now tracked on the web), and the
+      touch count and points. The atmosphere's scene luminance reads 0 on
+      the web, which can't measure the drawn frame.
 
 ### End-to-end checks
 
