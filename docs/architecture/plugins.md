@@ -219,6 +219,30 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   resource or command. The snapshot's `plugins.panels` carries each panel with
   its owner and the commands its buttons run; each panel is a dock tab
   (bottom by default) like the built-in panels. QML test: `tests/qml/tst_PluginPanels.qml`.
+  In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
+  answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six
+  hex digits a pixel, rows top down) has it drawn under its Run button until
+  the next answer. A `module` command run from the editor has no running
+  world, so `plugin_call` also hands it the plugin's own resources as
+  `$project.resources`, shaped as `world.start` takes them; no argument name
+  can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
+  optional `label`, `family`, `fields` of `name`, `path` and `value`, and
+  `inputs` of `port` and `from` or `missing`, plus an optional `problem`) is
+  drawn as a node board (`blockloom-gpui/src/node_canvas.rs` places, culls and
+  hit-tests; `plugins/board.rs` draws): drag to pan, Ctrl or Cmd and scroll to
+  zoom, Zoom in, Zoom out and Fit buttons, and the selected card listed below
+  with Go buttons to the cards wired into it. A new answer keeps the view and
+  the selected card by id. An answer may add `edit` (`command`, `file`, and optionally `expose`): the
+  selected card's values become boxes, and Set values calls that command once
+  per changed box with `text` (the draft so far), `file`, `path` and `value`.
+  Its answers carry the new `text`, which the board keeps as an unsaved draft
+  with Undo, Discard draft and Save draft (`write_text_asset` over `file`),
+  and other items of the same plugin get the draft as their empty `text`
+  argument. With `expose`, each number on the selected card has an Expose
+  button that calls that command with `path` and a fresh `name`; an answer's
+  `parameters` (`name`, `path`, `value`, `unit`) are boxes above the card
+  that Set parameters sets the same way. The voxel plugin's World generation panel uses
+  these to draw a `.blockgen` preview and its graph.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything
@@ -388,11 +412,21 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
   checkpoint. `graphgen.rs` is the `graph` preset: a `worldgen_file`
   (`.blockgen`, after Hytale's Worldgen V2, `docs/voxel-worldgen.md`) of
-  biomes picked by `biome_map` ranges and blended over `transition`, each a
+  biomes picked by `biome_map` ranges (or, in version 2, the nearest
+  temperature by moisture rectangle) and blended over `transition`, each a
   terrain density tree (positive is solid; `exports` copied in by `import`),
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
+  `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
+  one signed 32-cell cube from bounded reads (`Graph::reach`), props on
+  every floor, and graph worlds fill from it, streamed or whole. The
+  grid's cells are signed: a world runs from `min_cell` for `size` cells,
+  below zero too, and LOD counts from that corner. `graphgen/caves.rs` carves version 2
+  cave routes: authored point lists cut at 64-cell region faces and bent
+  once per region, so every page carves its part alone.
+  `graphgen/preview.rs` holds the generator id, request tokens and box and
+  map sampling over cubic pages for a future editor preview.
   `plugins/voxel/samples/mini-survival` is the reference sample (a graph
   world, a survival block set, `setup.py` for a first-person project);
   `tests/sample.rs` plays it and holds its release budget. Saved edits are the `world` resource's

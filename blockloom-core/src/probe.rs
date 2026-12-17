@@ -52,6 +52,46 @@ pub struct ProbeSpec {
     /// around it has changed since the last bake.
     #[serde(default = "default_true")]
     pub auto_bake: bool,
+    /// Relights itself as lights and actors move, from a voxel copy of the
+    /// scene, instead of baking. Irradiance probes only.
+    #[serde(default)]
+    pub dynamic: bool,
+    /// How fine a dynamic probe sees the scene and how many rays a brick
+    /// casts.
+    #[serde(default)]
+    pub quality: BounceQuality,
+}
+
+/// A dynamic irradiance probe's cost against its detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Schema)]
+pub enum BounceQuality {
+    /// Half-metre cells, 64 rays a brick.
+    Low,
+    /// Quarter-metre cells, 128 rays a brick.
+    #[default]
+    Medium,
+    /// Eighth-metre cells, 256 rays a brick.
+    High,
+}
+
+impl BounceQuality {
+    /// Scene cell size in metres.
+    pub fn cell(self) -> f32 {
+        match self {
+            BounceQuality::Low => 0.5,
+            BounceQuality::Medium => 0.25,
+            BounceQuality::High => 0.125,
+        }
+    }
+
+    /// Rays each brick casts per update.
+    pub fn rays(self) -> u32 {
+        match self {
+            BounceQuality::Low => 64,
+            BounceQuality::Medium => 128,
+            BounceQuality::High => 256,
+        }
+    }
 }
 
 fn default_size() -> [f32; 3] {
@@ -89,6 +129,8 @@ impl Default for ProbeSpec {
             intensity: default_intensity(),
             box_projection: true,
             auto_bake: true,
+            dynamic: false,
+            quality: BounceQuality::Medium,
         }
     }
 }
@@ -105,6 +147,11 @@ impl ProbeSpec {
 
     pub fn bricks(&self) -> [u32; 3] {
         self.grid.map(|n| n.clamp(1, MAX_GRID))
+    }
+
+    /// Lit live by `bounce` rather than from a bake.
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic && self.kind == ProbeKind::Irradiance
     }
 
     pub fn half_extents(&self) -> [f32; 3] {

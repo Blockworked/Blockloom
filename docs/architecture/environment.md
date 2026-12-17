@@ -348,6 +348,34 @@ The GPU half is the ignored `embed` tests `a_lake_tints_the_floor_under_it`
 and `a_planar_mirror_reflects_what_stands_over_the_water`; on lavapipe the
 water's pipelines take a few hundred frames to compile.
 
+## Moisture
+
+A `Moisture` component (`blockloom-core/src/material_flow.rs`,
+`MoistureSpec`) makes an actor hold and pass water: cloth, soil, a seed, a
+basin that never runs dry, or a hydrophobic body that passes none. Research
+study 024 picked the model. Every Moisture actor is a node with a capacity,
+a permeability and its moisture; its head is moisture over capacity. Two
+nodes share an edge while their shapes come within `ContactRules::for_mode`
+(4 px in 2D, 0.05 m in 3D; once made, an edge holds out to half again as
+far, so a body resting on the margin does not flicker). Each fixed tick `Flow::step` moves
+`k * dt * min(Ca, Cb) * (ha - hb)` along every edge, `k` the smaller
+permeability, all from the old state, then scales flows so no node goes
+below empty or above full. A basin holds its head at 1 and the refill
+counts as supplied; evaporation counts as lost; `Flow::imbalance` is what
+is left over and stays at rounding. A node with `sprout_at` sprouts after
+its head has stayed at or over it for `sprout_after` seconds. Steady ticks
+allocate nothing.
+
+`blockloom-runtime/src/moisture.rs` builds the graph. Each node's shape is
+its solid colliders, measured with parry's exact distance, or a box the
+size of its look when it has none, so a strip at an angle touches what it
+touches rather than what its bounds reach. Bounds are swept along x first.
+Nodes and edges are ordered by a hash of the actor id, so spawn order does
+not change the result. `wick_2d` and `wick_3d` run in the simulation set
+before the VM, publish `MoistureSense` with `sense::publish_moisture`, and
+forget everything when the run stops. `experiments/024-materials` is the
+study's probe: the puzzle, its controls, a grid baseline and the timings.
+
 ## Particles and VFX
 
 An `Emitter` component (`ParticleSpec`, `blockloom-core/src/material.rs`)
@@ -480,6 +508,40 @@ modes, and its decoder matches bcdec bit for bit. The GPU half is the ignored `e
 light shadows, cookie, both probe kinds, a bake leaving out its own actor).
 Those tests start their worlds one at a time: concurrent Vulkan instance
 creation crashes in the loader.
+
+An irradiance probe marked `dynamic` never bakes: `dynamic_bounce.rs` relights
+it while the world runs (study 031). About ten times a second it copies the
+opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
+their triangles, a terrain by its layer tints), gathers the
+Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
+task traces a share of the bricks (`BounceVolume::update`, capped by
+`RAYS_PER_PASS`). Rays that leave the copy see `sky::BounceSky`, an 8 texel a
+side `bounce::SkyMap` of the sky's diffuse light: `SkyParams::radiance` is
+`sky_radiance` in `shaders/sky.wesl` ported to the CPU for the physical and
+gradient kinds, and an HDRI reads its cube's level nearest 8 texels a side
+(`hdri_light`, decoding BC6H), kept when it loads. It carries the ambient
+dimmer and the volumes' `reflections`, is black when the sky doesn't light,
+and is remade only when `SkyParams` changes. Bevy drops the environment map's
+diffuse inside an irradiance volume and adds the flat ambient on top of it,
+so the probe takes the sky's place there and the ambient stays out of it. A
+small cube rather than one ambient cube keeps the horizon: an ambient cube's
+sides would leak half the zenith into a downward face. A brick's hit point reads the last pass's volume, which is the
+multi-bounce. A surface's albedo is its base color times its base color
+texture's mean linear color, and its emission likewise with the emissive
+texture (`texture_mean`, an even grid of at most 32 texels a side, leaving
+out what an alpha mask cuts away), cached per image and dropped on its
+asset event. A format Bevy can't read back (block-compressed) counts as
+white, so base color only, and so do terrain layers, whose arrays live in
+the render world only. `BounceVolume::notice` takes a new scene or light key as a
+reset: three passes without history, then a running mean up to 0.95. The
+grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.
+`quality` picks the cell size and rays per brick. The blocks `set live bounce`,
+`set bounce strength` and `set bounce quality` (`dynamic_bounce::
+apply_bounce_verbs`) are property writes on the actor's `Probe`, and
+`probe_actors` reads the run's copy, so they take effect at once; turning a
+probe off puts back the bake it covered (`LoadedProbes::forget_live`). The doorway test in
+`blockloom-core/tests/bounce_doorway.rs` holds the solver to a path-traced
+reference on error, leak, ghosting, response and flicker.
 
 ## Ray-traced lighting
 

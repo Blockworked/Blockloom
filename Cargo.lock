@@ -2818,6 +2818,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "windows-sys 0.61.2",
  "winres",
  "x11-dl",
  "x11rb",
@@ -2980,6 +2981,14 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "blockloom-materials-probe"
+version = "0.0.1"
+dependencies = [
+ "blockloom-core",
+ "glam 0.32.1",
 ]
 
 [[package]]

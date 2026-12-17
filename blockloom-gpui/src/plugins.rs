@@ -1,4 +1,5 @@
 //! Manage packages in the open project through the same transactions as Qt.
+mod board;
 mod create;
 mod dock;
 mod model;
@@ -238,6 +239,10 @@ impl Plugins {
         let Some(request) = self.pending.remove(&token) else {
             return;
         };
+        let edit = match &request {
+            Request::Panel(call) if call.is_edit() => Some(call.name()),
+            _ => None,
+        };
         let outcome = result.and_then(|value| {
             match request {
                 Request::List => {
@@ -248,6 +253,15 @@ impl Plugins {
                 }
                 Request::Create(plugin) => self.created(plugin, &value, cx)?,
                 Request::Panel(call) => {
+                    match panels::picture(&value)? {
+                        Some(picture) => {
+                            self.panels.pictures.insert(call.name(), picture);
+                        }
+                        None => {
+                            self.panels.pictures.remove(&call.name());
+                        }
+                    }
+                    self.board_answer(&call, &value, cx)?;
                     self.message = format!("Completed {}.", call.name());
                     cx.emit(Action::ShowData);
                 }
@@ -272,6 +286,7 @@ impl Plugins {
                         result: value,
                     });
                 }
+                Request::WriteText { board, path, .. } => self.board_saved(&board, &path),
                 Request::Apply(_) => {
                     self.message = model::changes(&value).join("\n");
                     self.page = Page::Installed;
@@ -281,6 +296,9 @@ impl Plugins {
             Ok(())
         });
         if let Err(error) = outcome {
+            if let Some(key) = edit {
+                self.board_failed(&key);
+            }
             if !self.error.is_empty() {
                 self.error.push('\n');
             }

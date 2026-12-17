@@ -24,6 +24,6 @@ Publishing, sharing, account changes, plugin trust, building installers, Android
 
 ## Editing model
 
-Document edits go through the backend's undo history: most authoring commands are one undo step, and `undo` / `redo` revert them. Script and text file writes through `multi_edit` write files directly and do not enter the document undo stack, so keep edits small, exact and reviewable. Before changing anything you cannot describe how to reverse, stop and ask the user.
+Document edits go through the backend's undo history: one `run_commands` call is one undo step however many commands it runs, and `undo` / `redo` revert it. A batch is atomic by default: when a command fails, the commands before it are rolled back and the error says so; pass `atomic: false` to keep them, still as one undo step. Script and text file writes through `multi_edit` write files directly and do not enter the document undo stack, so keep edits small, exact and reviewable. Before changing anything you cannot describe how to reverse, stop and ask the user.
 
 When you need a command that `run_commands` refuses, say which command was refused and ask the user to run it in Blockloom; never look for a workaround.

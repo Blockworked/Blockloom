@@ -6,7 +6,7 @@ mod media;
 #[cfg(test)]
 mod tests;
 
-use crate::loom_auth::{ORIGIN, Session};
+use crate::loom_auth::{Server, Session};
 use http::{Api, Client, Reply};
 use media::Media;
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,9 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub draft: String,
+    /// The Loom it came from, so the game link opens on the same server.
+    #[serde(default = "production")]
+    pub origin: String,
     pub kind: String,
     pub revision: u64,
     pub releases: Vec<Release>,
@@ -54,7 +57,7 @@ pub struct Status {
 impl Status {
     /// The game link always opens the newest approved version.
     pub fn url(&self) -> String {
-        format!("{ORIGIN}/?game={}", self.draft)
+        format!("{}/?game={}", self.origin, self.draft)
     }
 
     pub fn app(&self) -> bool {
@@ -145,12 +148,12 @@ struct Saved {
 }
 
 impl Saved {
-    fn draft(&self) -> Draft {
+    fn draft(&self, origin: &str) -> Draft {
         Draft {
             id: self.id.clone(),
             revision: self.revision,
             kind: self.kind.clone(),
-            preview_url: format!("{ORIGIN}/?draft={}", self.id),
+            preview_url: format!("{origin}/?draft={}", self.id),
         }
     }
 }
@@ -176,6 +179,10 @@ fn game() -> String {
     "game".into()
 }
 
+fn production() -> String {
+    Server::Production.origin().into()
+}
+
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -194,10 +201,11 @@ fn id(value: &Value) -> Result<&str, String> {
 struct Journal {
     path: PathBuf,
     scope: String,
+    origin: String,
 }
 
 impl Journal {
-    fn new(owner: &str, root: &Path, dir: PathBuf) -> Result<Self, String> {
+    fn new(origin: &str, owner: &str, root: &Path, dir: PathBuf) -> Result<Self, String> {
         let root = root
             .canonicalize()
             .map_err(|_| "Missing project: reopen its folder.")?;
@@ -213,12 +221,14 @@ impl Journal {
         {
             return Err(STORAGE.into());
         }
-        let account = hash(&serde_json::to_vec(&(ORIGIN, owner)).unwrap());
+        // Links are per server and account, so canary drafts never meet production ones.
+        let account = hash(&serde_json::to_vec(&(origin, owner)).unwrap());
         let dir = dir.join(&account);
         let scope = hash(&serde_json::to_vec(&(account, root)).map_err(|_| STORAGE)?);
         Ok(Self {
             path: dir.join(format!("{scope}.json")),
             scope,
+            origin: origin.into(),
         })
     }
 
@@ -290,6 +300,7 @@ impl Journal {
 
 fn journal(session: &Session, root: &Path) -> Result<Journal, String> {
     Journal::new(
+        session.origin(),
         &session.owner_id,
         root,
         blockloom_core::project::data_dir().join("loom-links"),
@@ -327,6 +338,7 @@ fn remote_status(api: &impl Api, id: &str) -> Result<Status, String> {
     releases.sort_by_key(|r| std::cmp::Reverse(r.revision));
     Ok(Status {
         draft: id.into(),
+        origin: api.origin().into(),
         kind: row["kind"].as_str().ok_or(INVALID)?.into(),
         revision: saved_revision(row)?,
         releases,
@@ -551,7 +563,7 @@ fn save(
             );
         }
         if saved.snapshot == snapshot && link.pending.is_none() {
-            return Ok(saved.draft());
+            return Ok(saved.draft(&journal.origin));
         }
         body["revision"] = json!(saved.revision);
         if !hashes.is_empty() && hashes == saved.media {
@@ -658,7 +670,7 @@ fn finish(journal: &Journal, mut link: Link, saved: Saved) -> Result<Draft, Stri
     if link.saved.as_ref().is_none_or(|s| s.id != saved.id) {
         link.status = None;
     }
-    let draft = saved.draft();
+    let draft = saved.draft(&journal.origin);
     link.saved = Some(saved);
     link.pending = None;
     journal.write(&link)?;
@@ -796,7 +808,7 @@ fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<Released
         return Err(INVALID.into());
     }
     let app = draft.kind == "app";
-    let url = format!("{ORIGIN}/?game={}", draft.id);
+    let url = format!("{}/?game={}", api.origin(), draft.id);
     let outcome = |state: &Value| match state.as_str() {
         Some("approved") => Some(Released::Public(url.clone())),
         Some("pending") if app => Some(Released::InReview(draft.revision)),

@@ -47,6 +47,16 @@
           "description": "Exact cell bounds along x, y and z. Stored in sparse 32-cell sections. At most 4 million cells."
         },
         {
+          "name": "min_cell",
+          "type": "vec3",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "The world's lowest cell along x, y and z, each a multiple of 32. Cells run from here for size cells, so [0, -4096, 0] puts 4096 cells of rock and caves under height 0. Only graph and empty worlds move it."
+        },
+        {
           "name": "voxel_size",
           "type": "number",
           "min": 0.05,
@@ -1217,6 +1227,155 @@
       }
     },
     {
+      "name": "preview_worldgen",
+      "summary": "Answer an overhead map or a vertical slice of a .blockgen draft, generated exactly as Play would, with its generator id.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to preview; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to preview instead of the file."
+        },
+        {
+          "name": "view",
+          "type": "choice",
+          "options": ["map", "slice"],
+          "default": "map"
+        },
+        {"name": "x0", "type": "int", "default": 0},
+        {"name": "x1", "type": "int", "default": 64},
+        {"name": "z0", "type": "int", "default": 0},
+        {"name": "z1", "type": "int", "default": 64},
+        {"name": "y0", "type": "int", "default": 0},
+        {"name": "y1", "type": "int", "default": 64},
+        {"name": "z", "type": "int", "default": 0},
+        {
+          "name": "seed",
+          "type": "text",
+          "default": "",
+          "max_len": 32,
+          "ui": {"label": "Preview seed"},
+          "description": "A seed to preview with instead of the world's. It changes only this preview, never the world or its saves."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.preview"
+      }
+    },
+    {
+      "name": "outline_worldgen",
+      "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to outline; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to outline instead of the file."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.outline"
+      }
+    },
+    {
+      "name": "set_worldgen_value",
+      "summary": "Set one number, word or switch in a .blockgen draft by JSON pointer, changing only that value's bytes, and answer the new text with its outline.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the value, as the outline names it, such as /constants/base."
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "default": "",
+          "max_len": 4096,
+          "description": "The new value: 64, true or \"sand\" as JSON; a bare word is a word."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.set"
+      }
+    },
+    {
+      "name": "expose_worldgen_value",
+      "summary": "Turn one number in a .blockgen draft into a named parameter with that number as its value, so it can be tuned without opening the graph. The cells and generator id stay the same.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the number, as the outline names it."
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "",
+          "max_len": 64,
+          "description": "The parameter's name: letters, digits and _, starting with a letter."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.expose"
+      }
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
@@ -2177,6 +2336,17 @@
         "do": "module",
         "op": "daylight"
       }
+    }
+  ],
+  "panels": [
+    {
+      "name": "worldgen",
+      "title": "World generation",
+      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice. Graph shows it as a node board: pick a card to set its values, then save the draft or discard it. Preview shows the unsaved draft.",
+      "items": [
+        {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
+        {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
+      ]
     }
   ],
   "tools": [

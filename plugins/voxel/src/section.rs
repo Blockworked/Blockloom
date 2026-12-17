@@ -79,6 +79,7 @@ impl Packed {
     }
 
     /// Drops palette entries nothing uses any more.
+    #[cfg(test)]
     pub fn compact(&mut self) {
         *self = Packed::from_cells(&self.unpack());
     }

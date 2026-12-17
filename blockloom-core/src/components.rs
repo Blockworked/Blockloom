@@ -478,6 +478,11 @@ pub enum ActorComponent {
     Water { water: WaterSpec },
     /// Floats a body on whatever water it is in.
     Buoyancy { buoyancy: BuoyancySpec },
+    /// Holds water and passes it to the moist bodies it touches: cloth
+    /// wicks, soil soaks, a seed sprouts.
+    Moisture {
+        moisture: crate::material_flow::MoistureSpec,
+    },
     /// A 2D layer that scrolls at its own rate against the camera.
     Parallax { parallax: ParallaxSpec },
     /// A 2D room: bounds the camera keeps inside, and `when actor enters
@@ -533,6 +538,7 @@ impl ActorComponent {
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
             ActorComponent::Buoyancy { .. } => "Buoyancy",
+            ActorComponent::Moisture { .. } => "Moisture",
             ActorComponent::Parallax { .. } => "Parallax",
             ActorComponent::Room { .. } => "Room",
             ActorComponent::Persist => "Persist",
@@ -1027,6 +1033,14 @@ impl Components {
     pub fn buoyancy(&self) -> Option<&BuoyancySpec> {
         match self.get("Buoyancy") {
             Some(ActorComponent::Buoyancy { buoyancy }) => Some(buoyancy),
+            _ => None,
+        }
+    }
+
+    /// How the actor holds water, if it does.
+    pub fn moisture(&self) -> Option<&crate::material_flow::MoistureSpec> {
+        match self.get("Moisture") {
+            Some(ActorComponent::Moisture { moisture }) => Some(moisture),
             _ => None,
         }
     }

@@ -54,6 +54,11 @@ pub enum Trigger {
     Weather {
         weather: String,
     },
+    /// An actor with a Moisture component sprouted, by id or name. Empty is
+    /// the strand's own actor.
+    Sprouted {
+        actor: String,
+    },
     /// The playing cutscene passed the named signal marker. Empty matches
     /// any signal.
     CutsceneSignal {
@@ -245,6 +250,10 @@ pub enum Action {
     },
     SetWater {
         property: crate::water::WaterProperty,
+        value: Value,
+    },
+    SetMoisture {
+        actor: Value,
         value: Value,
     },
     PaintTile {
@@ -691,6 +700,9 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             InstructionKind::WhenWeather { weather } => Some(Trigger::Weather {
                 weather: weather.trim().to_string(),
             }),
+            InstructionKind::WhenSprouts { actor } => Some(Trigger::Sprouted {
+                actor: actor.trim().to_string(),
+            }),
             InstructionKind::WhenSceneEnds => Some(Trigger::SceneEnded),
             InstructionKind::WhenTestRuns { name } => Some(Trigger::Test(name.trim().to_string())),
             InstructionKind::WhenPlayerJoins { player } => {
@@ -985,6 +997,7 @@ fn action_values(action: &Action) -> Vec<&Value> {
         }
         Action::SetUiProp { id, value, .. } => vec![id, value],
         Action::BlendWeather { weather, seconds } => vec![weather, seconds],
+        Action::SetMoisture { actor, value } => vec![actor, value],
         Action::PlayCutscene { cutscene } => vec![cutscene],
         Action::CameraShake { amount } => vec![amount],
         Action::SetTimeScale { scale } => vec![scale],
@@ -1259,6 +1272,10 @@ fn lift_action(action: Action, ctx: &mut LiftCtx) -> Action {
         },
         Action::SetWater { property, value } => Action::SetWater {
             property,
+            value: lift_one(value, ctx),
+        },
+        Action::SetMoisture { actor, value } => Action::SetMoisture {
+            actor: lift_one(actor, ctx),
             value: lift_one(value, ctx),
         },
         Action::SetCloudDrift(mut t) => {
@@ -1895,6 +1912,7 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
         | K::WhenQualityDrops
         | K::WhenSceneStarts
         | K::WhenWeather { .. }
+        | K::WhenSprouts { .. }
         | K::WhenSceneEnds
         | K::WhenTestRuns { .. }
         | K::WhenPlayerJoins { .. }
@@ -2141,6 +2159,10 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
         })),
         K::SetWater { property, value } => steps.push(Step::Action(Action::SetWater {
             property: *property,
+            value: value.clone(),
+        })),
+        K::SetMoisture { actor, value } => steps.push(Step::Action(Action::SetMoisture {
+            actor: actor.clone(),
             value: value.clone(),
         })),
         K::SetCloudLayer {

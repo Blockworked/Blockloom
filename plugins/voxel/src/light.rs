@@ -2,7 +2,7 @@
 //! can be shaded. Light loses one level a cell, so a margin of 16 cells is
 //! all a region's faces can see: the result is exact, not an estimate.
 
-use crate::grid::{Block, Grid, Shape};
+use crate::grid::{Block, Grid, SECTION, Shape};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const MAX: u8 = 15;
@@ -59,6 +59,91 @@ impl LightRules {
     }
 }
 
+/// Cells a column may read one at a time above a light field before it
+/// counts as shaded: a graph whose bounds prove nothing up there is taken as
+/// roofed, never as open sky it has not seen.
+const SKY_READS: i32 = 2048;
+/// Columns proven together before each is asked alone.
+const SKY_BLOCK: i32 = 8;
+
+/// Whether open sky reaches the top of a field, column by column.
+///
+/// In a graph world a column is open only when every cell above the field
+/// is proven air, by the graph's bounds or by reading the cells themselves;
+/// pages the bounds clear are never generated. Other worlds scan down from
+/// their known height.
+struct Sky {
+    from: i32,
+    lo: [i32; 3],
+    /// Where each block of columns stops being proven air, for graph worlds.
+    blocks: Option<Vec<i32>>,
+    across: i32,
+}
+
+impl Sky {
+    fn new(grid: &Grid, lo: [i32; 3], dims: [i32; 3], from: i32) -> Sky {
+        let hi = [lo[0] + dims[0] - 1, lo[2] + dims[2] - 1];
+        let across = (dims[0] + SKY_BLOCK - 1) / SKY_BLOCK;
+        let blocks = grid.graph_air_until([lo[0], lo[2]], hi, from).map(|whole| {
+            let top = grid.max()[1] - 1;
+            let down = (dims[2] + SKY_BLOCK - 1) / SKY_BLOCK;
+            (0..down)
+                .flat_map(|bz| (0..across).map(move |bx| (bx, bz)))
+                .map(|(bx, bz)| {
+                    if whole > top {
+                        return whole;
+                    }
+                    let a = [lo[0] + bx * SKY_BLOCK, lo[2] + bz * SKY_BLOCK];
+                    let b = [
+                        (a[0] + SKY_BLOCK - 1).min(hi[0]),
+                        (a[1] + SKY_BLOCK - 1).min(hi[1]),
+                    ];
+                    grid.graph_air_until(a, b, whole).unwrap_or(whole)
+                })
+                .collect()
+        });
+        Sky {
+            from,
+            lo,
+            blocks,
+            across,
+        }
+    }
+
+    fn open(&self, grid: &Grid, rules: &LightRules, x: i32, z: i32) -> bool {
+        let Some(blocks) = &self.blocks else {
+            return grid.height_at(x, z).is_none_or(|top| {
+                !(self.from..=top).any(|y| {
+                    let cell = [x, y, z];
+                    rules.blocks(grid, cell, grid.get(cell))
+                })
+            });
+        };
+        let top = grid.max()[1] - 1;
+        let (bx, bz) = ((x - self.lo[0]) / SKY_BLOCK, (z - self.lo[2]) / SKY_BLOCK);
+        let mut y = blocks[(bz * self.across + bx) as usize];
+        let mut read = 0;
+        while y <= top {
+            // Read the rest of this page, then ask the bounds again.
+            let end = ((y.div_euclid(SECTION) + 1) * SECTION - 1).min(top);
+            for y in y..=end {
+                let cell = [x, y, z];
+                if rules.blocks(grid, cell, grid.get(cell)) {
+                    return false;
+                }
+            }
+            read += end - y + 1;
+            if read >= SKY_READS {
+                return false;
+            }
+            y = grid
+                .graph_air_until([x, z], [x, z], end + 1)
+                .unwrap_or(end + 1);
+        }
+        true
+    }
+}
+
 /// Sky and block light over a region and its margin.
 #[derive(Debug)]
 pub struct LightField {
@@ -81,18 +166,13 @@ impl LightField {
         };
         let mut solid = vec![false; total];
         let mut queue = VecDeque::new();
+        let top_y = lo[1] + dims[1] - 1;
+        let sky = Sky::new(grid, lo, dims, top_y + 1);
         for z in 0..dims[2] {
             for x in 0..dims[0] {
                 let (wx, wz) = (lo[0] + x, lo[2] + z);
-                let top_y = lo[1] + dims[1] - 1;
                 // Shade the field's top when anything opaque stands above it.
-                let mut lit = true;
-                if let Some(top) = grid.height_at(wx, wz) {
-                    lit = !(top_y + 1..=top).any(|y| {
-                        let cell = [wx, y, wz];
-                        rules.blocks(grid, cell, grid.get(cell))
-                    });
-                }
+                let mut lit = sky.open(grid, rules, wx, wz);
                 for y in (0..dims[1]).rev() {
                     let cell = [wx, lo[1] + y, wz];
                     let i = field.index([x, y, z]);
@@ -235,6 +315,73 @@ mod tests {
         clear.clear.insert(1);
         let field = LightField::compute(&grid, &clear, [0, 0, 0], [32, 32, 32]);
         assert_eq!(field.level([21, 5, 16], 0.0), 9);
+    }
+
+    /// Land from 26 to 59 and a wide island from 400 to 407 over x and z
+    /// -40 to 40.
+    const ISLAND: &str = r#"{
+      "version": 2,
+      "domains": [
+        {"name": "ground", "priority": 0, "transition": 0,
+         "climate": {"temperature": 0, "moisture": 0},
+         "biomes": [{"name": "meadow",
+           "terrain": {"type": "multiply", "inputs": [
+             {"type": "less", "inputs": [{"type": "y"}, 60]},
+             {"type": "greater", "inputs": [{"type": "y"}, 25]}]},
+           "materials": {"type": "solidity", "solid": "stone"},
+           "props": [{"positions": {"type": "grid", "spacing": 7}, "chance": 1,
+                      "prop": {"type": "column", "material": "stone", "height": 3}}]}]},
+        {"name": "island", "priority": 1, "transition": 0,
+         "climate": {"temperature": 0, "moisture": 0},
+         "biomes": [{"name": "rock",
+           "terrain": {"type": "multiply", "inputs": [
+             {"type": "greater", "inputs": [{"type": "y"}, 399]},
+             {"type": "less", "inputs": [{"type": "y"}, 408]},
+             {"type": "less", "inputs": [{"type": "abs", "input": {"type": "x"}}, 41]},
+             {"type": "less", "inputs": [{"type": "abs", "input": {"type": "z"}}, 41]}]},
+           "materials": {"type": "solidity", "solid": "stone"}}]}
+      ]
+    }"#;
+
+    fn island_world() -> Grid {
+        let graph = crate::graphgen::parse(ISLAND, 5, &|_| Ok(1)).expect("the island graph parses");
+        let mut grid = Grid::with_bounds([-2048, -8192, -2048], [4096, 16384, 4096]);
+        grid.stream("graph", 5);
+        grid.set_graph(std::sync::Arc::new(graph));
+        grid
+    }
+
+    #[test]
+    fn graph_sky_is_proven_open_or_shaded_without_the_pages_between() {
+        let mut grid = island_world();
+        let rules = LightRules::default();
+        // A field over the land, far from the island: open sky, proven
+        // without generating a single page above the field.
+        let open = LightField::compute(&grid, &rules, [492, 100, 492], [16, 16, 16]);
+        assert_eq!(open.level([500, 110, 500], 1.0), MAX);
+        assert!(
+            grid.cached_graph_pages()
+                .iter()
+                .all(|p| p[1] <= 131 / SECTION),
+            "nothing above the field is generated"
+        );
+        // Under the middle of the island, 270 cells below it, the sky is
+        // shaded. The pages between the field and the island are never made.
+        let under = LightField::compute(&grid, &rules, [-8, 100, -8], [16, 16, 16]);
+        assert_eq!(under.level([0, 110, 0], 1.0), 0);
+        let pages = grid.cached_graph_pages();
+        assert!(
+            pages
+                .iter()
+                .all(|p| p[1] <= 131 / SECTION || p[1] == 400 / SECTION),
+            "only the field's pages and the island's are made: {pages:?}"
+        );
+        // An edited roof 3000 cells up shades its column too; light from the
+        // open columns beside it still reaches in one level down.
+        grid.set([500, 3000, 500], 1);
+        let roofed = LightField::compute(&grid, &rules, [492, 100, 492], [16, 16, 16]);
+        assert_eq!(roofed.level([500, 110, 500], 1.0), MAX - 1);
+        assert_eq!(roofed.level([501, 110, 500], 1.0), MAX);
     }
 
     #[test]

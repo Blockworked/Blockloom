@@ -12,23 +12,15 @@ const PROTOCOL_DEFAULT: &str = "2025-06-18";
 
 /// Runs the MCP stdio loop until stdin closes.
 pub fn run() -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        unix::run()
-    }
-    #[cfg(not(unix))]
-    {
-        Err("The Blockloom MCP bridge needs a local socket, which isn't available on this platform yet: run Blockloom on Linux or macOS.".into())
-    }
+    link::run()
 }
 
-#[cfg(unix)]
-mod unix {
+mod link {
     use super::{PROTOCOL_DEFAULT, Value, json};
+    use crate::mcp::transport::{self, Conn};
     use crate::mcp::{socket_dir, tools_json};
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -37,15 +29,15 @@ mod unix {
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
     struct StudioLink {
-        reader: BufReader<UnixStream>,
-        writer: UnixStream,
+        reader: BufReader<Conn>,
+        writer: Conn,
         studio_id: String,
         info: Value,
     }
 
     impl StudioLink {
         fn connect(path: &Path, client_name: &str, client_version: &str) -> Result<Self, String> {
-            let writer = UnixStream::connect(path).map_err(|e| e.to_string())?;
+            let writer = transport::connect(path, INFO_TIMEOUT)?;
             let reader = BufReader::new(writer.try_clone().map_err(|e| e.to_string())?);
             let mut link = StudioLink {
                 reader,
@@ -140,17 +132,7 @@ mod unix {
         }
 
         fn socket_paths() -> Vec<PathBuf> {
-            let dir = socket_dir();
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return Vec::new();
-            };
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("sock"))
-                .collect();
-            paths.sort();
-            paths
+            transport::discover(&socket_dir())
         }
 
         fn refresh_links(&mut self) {
@@ -361,7 +343,27 @@ mod unix {
         }
     }
 
-    fn tool_success(value: Value) -> Value {
+    fn tool_success(mut value: Value) -> Value {
+        // A tool that returns a picture carries it under IMAGE_KEY; it goes
+        // out as an MCP image block beside the rest as text.
+        let image = value
+            .as_object_mut()
+            .and_then(|object| object.remove(crate::mcp::tools::IMAGE_KEY))
+            .filter(|image| image["data"].is_string() && image["mimeType"].is_string());
+        let mut result = tool_text(value);
+        if let Some(image) = image {
+            result["content"]
+                .as_array_mut()
+                .expect("content is a list")
+                .insert(
+                    0,
+                    json!({"type": "image", "data": image["data"], "mimeType": image["mimeType"]}),
+                );
+        }
+        result
+    }
+
+    fn tool_text(value: Value) -> Value {
         let text = match &value {
             Value::String(text) => text.clone(),
             other => serde_json::to_string_pretty(other).unwrap_or_else(|_| "null".into()),
@@ -489,5 +491,29 @@ mod unix {
             }
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_image_result_becomes_an_image_block_beside_its_text() {
+            let result = tool_success(json!({
+                "mcp_image": {"mimeType": "image/jpeg", "data": "AAAA"},
+                "width": 4,
+            }));
+            let content = result["content"].as_array().unwrap();
+            assert_eq!(content.len(), 2);
+            assert_eq!(
+                content[0],
+                json!({"type": "image", "data": "AAAA", "mimeType": "image/jpeg"})
+            );
+            assert_eq!(content[1]["type"], "text");
+            assert!(!content[1]["text"].as_str().unwrap().contains("AAAA"));
+            assert_eq!(result["structuredContent"], json!({"width": 4}));
+            let plain = tool_success(json!({"width": 4}));
+            assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+        }
     }
 }

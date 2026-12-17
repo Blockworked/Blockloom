@@ -87,6 +87,23 @@ pub struct ModelCache(HashMap<PathBuf, (SystemTime, Handle<Gltf>, Handle<WorldAs
 
 /// Whether the runtime can draw `path` as a scene. OBJ and FBX have no Bevy
 /// loader, so they keep the box.
+/// Where a blend's cycle stands `ahead` seconds on. A zero cycle steps
+/// nowhere, as when only an idle shows.
+fn cycle_phase(phase: f32, ahead: f32, cycle: f32) -> f32 {
+    if cycle > 1e-4 {
+        phase + ahead / cycle
+    } else {
+        phase
+    }
+}
+
+/// A blend clip's own cycle position, warped onto the footfall schedule.
+fn synced(sync: &Option<blockloom_core::animation::BlendSync>, clip: &str, phase: f32) -> f32 {
+    sync.as_ref()
+        .and_then(|sync| sync.local(clip, phase))
+        .unwrap_or(phase)
+}
+
 pub fn is_gltf(path: &str) -> bool {
     let lower = path.to_lowercase();
     lower.ends_with(".gltf") || lower.ends_with(".glb")
@@ -393,9 +410,18 @@ pub fn drive_animations(
         if logical.blend.is_empty() {
             put(&logical.clip, fade_in, logical.elapsed + now, None);
         } else {
-            let phase = logical.phase + now / logical.cycle.max(1e-4);
+            let phase = cycle_phase(logical.phase, now, logical.cycle);
             for (name, w) in &logical.blend {
-                put(name, w * fade_in, 0.0, Some(phase));
+                if logical.free.contains(name) {
+                    put(name, w * fade_in, logical.elapsed + now, None);
+                } else {
+                    put(
+                        name,
+                        w * fade_in,
+                        0.0,
+                        Some(synced(&logical.sync, name, phase)),
+                    );
+                }
             }
         }
         if let Some(fade) = &logical.fade {
@@ -404,9 +430,13 @@ pub fn drive_animations(
             if fade.blend.is_empty() {
                 put(&fade.clip, out, fade.elapsed + then, None);
             } else {
-                let phase = fade.phase + then / fade.cycle.max(1e-4);
+                let phase = cycle_phase(fade.phase, then, fade.cycle);
                 for (name, w) in &fade.blend {
-                    put(name, w * out, 0.0, Some(phase));
+                    if fade.free.contains(name) {
+                        put(name, w * out, fade.elapsed + then, None);
+                    } else {
+                        put(name, w * out, 0.0, Some(synced(&fade.sync, name, phase)));
+                    }
                 }
             }
         }

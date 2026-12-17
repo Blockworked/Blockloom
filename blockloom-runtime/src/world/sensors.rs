@@ -508,6 +508,8 @@ pub fn publish_sensors(
         performance: scaling.map(|s| s.sample()).unwrap_or_default(),
         atmosphere: atmosphere.map(|air| air.0.clone()).unwrap_or_default(),
         water: water.map(|water| water.0.clone()).unwrap_or_default(),
+        // Set on the fixed tick by `moisture::wick_2d/3d`; carried over.
+        moisture: blockloom_core::sense::read(|s| s.moisture.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

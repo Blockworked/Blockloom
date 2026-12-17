@@ -158,7 +158,9 @@ the project toolbar opens `blockloom-gpui/src/mcp_ui.rs`: the enable switch,
 access level (read, edit or full local access), connected clients, quick
 connect for supported client configs and a copyable stdio config. Settings live
 in `<data dir>/mcp-server.json` (disabled by default, edit access first);
-while enabled the host listens on `<data dir>/mcp/<studio_id>.sock`.
+while enabled the host listens on `<data dir>/mcp/<studio_id>.sock`, or on
+Windows a token-guarded 127.0.0.1 port named in `<studio_id>.port`
+(`mcp/transport.rs`; `BLOCKLOOM_MCP_TRANSPORT=tcp` forces it for tests).
 `blockloom-app/src/mcp/` owns the tool catalog (`mod.rs`), handlers
 (`tools.rs`), quick connect (`quick.rs`) and socket host (`host.rs`).
 `blockloom-app/src/bin/mcp.rs` builds the `blockloom-mcp` stdio bridge clients

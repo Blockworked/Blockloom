@@ -34,6 +34,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
+- [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
 - [Persist](#persist)
@@ -692,6 +693,8 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.states[].blend.points[].clip` | text |  |  |
 | `animation.states[].blend.points[].x` | number | `0.0` |  |
 | `animation.states[].blend.points[].y` | number | `0.0` |  |
+| `animation.states[].blend.points[].stride` | number | `0.0` | How far the clip carries the body in one cycle, in metres. Zero keeps the clip on its own clock. |
+| `animation.states[].blend.points[].contacts` | list of list of number | `[]` | Where each foot plants and lifts in the clip's cycle, as fractions of it. Clips mixed in step are warped so these line up, so a walk and a run put a foot down together however long each keeps it there. |
 | `animation.initial` | text |  | The state the player starts in when the run does. Empty starts idle. |
 | `animation.crossfade` | number | `0.0` | Crossfade seconds for a transition that doesn't set its own. |
 | `animation.rig` | text |  | A skeletal rig file (Spine or DragonBones JSON) under the project's assets. Empty, or a file that won't load, plays the flipbooks. |
@@ -710,6 +713,7 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.foot_height` | number | `0.0` | The ankle's height above the sole, in metres. |
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
+| `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |
@@ -981,6 +985,8 @@ Add component calls it "Sound zone".
 | `probe.intensity` | number | `1.0` | Scales what the probe gives back. |
 | `probe.box_projection` | switch | `true` | Reflections line up with the box's walls rather than sitting at infinity. Right for rooms, wrong for an open sky. |
 | `probe.auto_bake` | switch | `true` | Rebakes by itself in the scene view once the probe or the scene around it has changed since the last bake. |
+| `probe.dynamic` | switch | `false` | Relights itself as lights and actors move, from a voxel copy of the scene, instead of baking. Irradiance probes only. |
+| `probe.quality` | one of `Low`, `Medium`, `High` | `Medium` | How fine a dynamic probe sees the scene and how many rays a brick casts. |
 
 ## Terrain
 
@@ -1231,6 +1237,20 @@ A 2D world starts it with its own defaults.
 | `buoyancy.angular_drag` | number | `1.0` | How hard it damps the body's spin, per second. |
 | `buoyancy.points` | whole number from 0 | `4` | Where the water is sampled: 1 at the centre, 4 on the corners of the footprint (tips and rolls with the waves), 8 on the box's corners. |
 | `buoyancy.splash` | switch | `true` | Whether this body splashes when it hits the water. |
+
+## Moisture
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `moisture` | record |  |  |
+| `moisture.preset` | one of `Cloth`, `Soil`, `Seed`, `Basin`, `Hydrophobic`, `Custom` | `Cloth` |  |
+| `moisture.capacity` | number from 0 | `1.0` | Used when `preset` is `Custom`. Water the body can hold. |
+| `moisture.permeability` | number from 0 (/s) | `1.0` | Used when `preset` is `Custom`. How fast water crosses into or out of it, per second. 0 takes none. |
+| `moisture.evaporation` | number 0 to 1 (/s) | `0.0` | Used when `preset` is `Custom`. Share of held water lost each second. |
+| `moisture.reservoir` | switch | `false` | Used when `preset` is `Custom`. Stays full whatever flows out. |
+| `moisture.sprout_at` | number 0 to 1 | `0.0` | Used when `preset` is `Custom`. How wet (0-1) it must stay to sprout. 0 never sprouts. |
+| `moisture.sprout_after` | number from 0 (s) | `0.0` | Used when `preset` is `Custom`. Seconds it must stay that wet. |
+| `moisture.start` | number 0 to 1 | `0.0` | How wet (0-1) it starts. |
 
 ## Parallax
 

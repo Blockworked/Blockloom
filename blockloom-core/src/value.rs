@@ -89,6 +89,18 @@ fn with_me<R>(f: impl FnOnce(&sense::ActorSense) -> R) -> Result<R, String> {
     sense::with_me(f)
 }
 
+/// An actor's moisture by id or name, empty for the running actor.
+fn moisture_of(target: &str) -> Result<crate::material_flow::MoistureReading, String> {
+    let id = if target.trim().is_empty() {
+        sense::current_actor().ok_or_else(|| "no actor is running".to_string())?
+    } else {
+        sense::read(|sensors| sensors.find_id(target).map(str::to_string))
+            .ok_or_else(|| format!("there's no actor named \"{target}\""))?
+    };
+    sense::read(|sensors| sensors.moisture.bodies.get(&id).copied())
+        .ok_or_else(|| format!("\"{}\" has no Moisture component", target.trim()))
+}
+
 /// One interface element, or an error naming the id nothing answers to -
 /// a missing element is a mistake worth reporting, the way a missing actor
 /// is, rather than a silent empty string.
@@ -1142,6 +1154,23 @@ static OPERATORS: &[ExtOperator] = &[
         },
     },
     ExtOperator {
+        kind: "MoistureOf",
+        op: "MoistureOf",
+        arity: 1,
+        default_args: || vec![text("")],
+        // How wet an actor with a Moisture component is, 0 dry to 1 full,
+        // as of this fixed tick. Empty names the running actor itself.
+        eval: |args| moisture_of(&args[0].as_text()).map(|m| Evaluated::Number(m.head as f64)),
+    },
+    ExtOperator {
+        kind: "HasSprouted",
+        op: "HasSprouted",
+        arity: 1,
+        default_args: || vec![text("")],
+        // Whether an actor with a Moisture component has sprouted this run.
+        eval: |args| moisture_of(&args[0].as_text()).map(|m| Evaluated::Bool(m.sprouted)),
+    },
+    ExtOperator {
         kind: "TileAt",
         op: "TileAt",
         arity: 4,
@@ -2047,5 +2076,45 @@ mod tests {
             assert_eq!(under("").eval(), Ok(Evaluated::Bool(true)));
         });
         assert!(under("whale").eval().is_err());
+    }
+
+    #[test]
+    fn moisture_reporters_read_the_ticks_sample() {
+        use crate::material_flow::{MoistureReading, MoistureSense};
+        register_blockloom_operators();
+        let mut sensors = Sensors::default();
+        for id in ["seed", "rock"] {
+            sensors.actors.insert(
+                id.to_string(),
+                ActorSense {
+                    name: format!("The {id}"),
+                    ..Default::default()
+                },
+            );
+        }
+        sensors.moisture = MoistureSense {
+            bodies: [(
+                "seed".to_string(),
+                MoistureReading {
+                    head: 0.75,
+                    sprouted: true,
+                },
+            )]
+            .into(),
+        };
+        sense::publish(sensors);
+        let read =
+            |op: &str, who: &str| Value::op(Op::from_name(op), vec![Value::text(who)]).eval();
+        assert_eq!(read("MoistureOf", "seed"), Ok(Evaluated::Number(0.75)));
+        assert_eq!(read("HasSprouted", "the seed"), Ok(Evaluated::Bool(true)));
+        sense::with_actor("seed", || {
+            assert_eq!(read("MoistureOf", ""), Ok(Evaluated::Number(0.75)));
+        });
+        assert!(
+            read("MoistureOf", "rock")
+                .unwrap_err()
+                .contains("no Moisture")
+        );
+        assert!(read("HasSprouted", "whale").is_err());
     }
 }

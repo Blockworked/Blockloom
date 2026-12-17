@@ -49,6 +49,7 @@ mod dim2;
 mod dim3;
 mod director;
 mod display;
+mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod embed;
@@ -71,6 +72,7 @@ mod luminance;
 mod materials;
 mod model;
 pub mod module;
+mod moisture;
 mod motor;
 mod player_camera;
 mod post2d;
@@ -516,6 +518,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     module::AddModule::add_module(app, wind::WindModule);
     vfx::register(app, mode);
     water::register(app, mode);
+    moisture::register(app);
     edit::configure(app);
     api::build_engine_modules(app);
     // Both of these only exist to talk to an editor, and a built game has
@@ -634,6 +637,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         culling::register(app);
         probes::register(app);
         light_probes::register(app);
+        dynamic_bounce::register(app);
         pbr_patch::register(app);
         sky::register(app);
         space::register(app);
@@ -782,6 +786,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                         shadows::apply_shadows,
                         ray_tracing::apply_ray_tracing,
                         light_probes::load_baked,
+                        dynamic_bounce::relight,
                         light_probes::sync_probes,
                     )
                         .chain()

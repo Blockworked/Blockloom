@@ -16,7 +16,7 @@ use blockloom_core::water::{BuoyancySpec, WaterSense, buoyant_force, submerged};
 
 /// Half extents of an actor's look, scale included: what the sample points
 /// spread over.
-fn half_extents(actor: &Actor, scale: Vec3) -> Vec3 {
+pub(crate) fn half_extents(actor: &Actor, scale: Vec3) -> Vec3 {
     let half = match actor.visual() {
         Some(Visual::Rect { size, .. } | Visual::Image { size, .. }) => {
             Vec3::new(size[0] * 0.5, size[1] * 0.5, 0.0)
