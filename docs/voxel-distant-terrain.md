@@ -74,7 +74,33 @@ same in the browser build. A test holds every frame to one new page.
 
 Mesh counts are unchanged.
 
+## Study 046: does coarse terrain come first?
+
+046 asks whether coarse tiles can show distant ground before the full
+pages under them load. Blockloom already has the coarse path (levels 1 to
+4, complete-cut publication), and its edit and stale-tile cases are
+covered by `lod_publish` and `lod_mesh` tests. What was never measured is
+how soon a coarse surface appears. The ignored test
+`lod_mesh::coarse_first::coarse_first_against_full_first` times one coarse
+tile against loading and meshing the pages it covers (infinite preset):
+
+| coarse tile                  | full pages first | coarse first | frames to first surface |
+|------------------------------|------------------|--------------|-------------------------|
+| level 2 (4-cell samples, 32 wide) | 4.0 ms      | 13.9 ms      | 90                      |
+| level 3 (8-cell samples, 64 wide) | 26.5 ms     | 108.8 ms     | 720                     |
+
+Coarse first is about four times the CPU of full first and, at its frame
+budget, takes 12 seconds at 60 frames a second to show a 64-cell tile. It
+fails 046's own test (coarse-first convergence more than 10% slower than
+full-first). The reason: a coarse sample reduces every cell under it, read
+one at a time through `Grid::get`, so an 8-cell sample reads 512 cells; and
+the per-frame budget for procedural worlds (1024 cell visits) was set when
+each read could generate a column, leaving frames at 0.3 ms.
+
 ## Next
 
-- Studies 046 (coarse terrain first) and 047 (fading terrain in) are mostly
-  Architect work; the VOXEL side of 046 is a headless coarse-first fixture.
+- Read a coarse tile's cells in bulk, as page meshing now does, and reduce
+  them in one pass; then size the frame budget by time, not cell visits.
+  The oracle is the existing per-cell reduction, sample for sample.
+- Study 047 is about Architect's renderer and asks not to copy Blockloom
+  code, so it has no Blockloom work.

@@ -580,3 +580,73 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod coarse_first {
+    use super::*;
+    use std::time::Instant;
+
+    fn world() -> Grid {
+        let mut grid = Grid::with_bounds([0, 0, 0], [512, 128, 512]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        grid
+    }
+
+    /// Study 046: how soon a coarse surface shows against loading the pages
+    /// it covers. Run with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn coarse_first_against_full_first() {
+        let palette = Palette::new(&[], &[]).unwrap();
+        for (level, pages) in [(2u8, 1i32), (3, 2)] {
+            // Full first: load and mesh the pages under one coarse tile.
+            let mut grid = world();
+            let t = Instant::now();
+            let mut tiles = 0;
+            for pz in 2..2 + pages {
+                for py in 0..pages {
+                    for px in 2..2 + pages {
+                        grid.load_page([px, py, pz]);
+                        for i in 0..8 {
+                            let base = [
+                                px * 32 + (i & 1) * 16,
+                                py * 32 + ((i >> 1) & 1) * 16,
+                                pz * 32 + (i >> 2) * 16,
+                            ];
+                            let g = mesher::mesh_region(&grid, &palette, base, [16; 3], 1.0);
+                            tiles += usize::from(!g.is_empty());
+                        }
+                    }
+                }
+            }
+            let full = t.elapsed().as_secs_f64() * 1e3;
+            // Coarse first: one tile over the same cells, polled frame by frame.
+            let mut grid = world();
+            let mut cache = Cache::default();
+            let tile = [2 * 32 / (TILE << level), 0, 2 * 32 / (TILE << level)];
+            let key = Key { level, tile };
+            let t = Instant::now();
+            let mut polls = 0;
+            let mut slowest = 0f64;
+            loop {
+                let p = Instant::now();
+                let done = cache
+                    .poll(key, &mut grid, &palette, Surface::Cubes, 1.0)
+                    .unwrap()
+                    .groups
+                    .is_some();
+                slowest = slowest.max(p.elapsed().as_secs_f64() * 1e3);
+                polls += 1;
+                if done {
+                    break;
+                }
+            }
+            let coarse = t.elapsed().as_secs_f64() * 1e3;
+            println!(
+                "level {level} ({} cells wide): full {pages}^3 pages {full:.1} ms ({tiles} drawn tiles); coarse {coarse:.1} ms over {polls} frames, slowest frame {slowest:.2} ms",
+                TILE << level
+            );
+        }
+    }
+}
