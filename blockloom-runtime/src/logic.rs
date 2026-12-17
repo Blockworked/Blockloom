@@ -1374,7 +1374,7 @@ mod tests {
             }))
             .unwrap(),
         };
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1542,7 +1542,7 @@ mod tests {
                 args,
             })
         };
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1654,7 +1654,7 @@ mod tests {
         actor.id = "a1".to_string();
         // The green flag heals by a plugin's own reading, and the plugin's
         // `changed` event calls the block again with a quoted text slot.
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1676,7 +1676,7 @@ mod tests {
                 }),
             ],
         ));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             400,
             vec![
@@ -1782,7 +1782,7 @@ mod tests {
         actor.id = "a1".to_string();
         // The template counts to 5, clones itself, and the copy counts one
         // more onto the number it inherited.
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1794,7 +1794,7 @@ mod tests {
                 Instruction::new(K::CreateClone { of: String::new() }),
             ],
         ));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             400,
             vec![

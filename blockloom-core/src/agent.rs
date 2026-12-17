@@ -148,13 +148,13 @@ fn sprite(name: &str, x: f32, y: f32, radius: f32, action: K) -> Actor {
     );
     actor.components.placement_mut().position = [x, y, 0.0];
     actor.components.set_layer(12);
-    actor.strands.push(Strand::with_instructions(
+    actor.push_strand(Strand::with_instructions(
         48,
         36,
         vec![
             Instruction::new(K::WhenStarted),
             Instruction::new(K::Forever {
-                body: vec![Instruction::new(action)],
+                body: vec![Instruction::new(action)].into(),
             }),
         ],
     ));
@@ -182,7 +182,8 @@ pub fn stage(project: &Project, proposal: &serde_json::Value) -> Result<Project,
                 name: a.counter.into(),
                 value: Value::number(a.points.into()),
             }),
-        ],
+        ]
+        .into(),
     };
     let mut coin = sprite(a.name, a.x.into(), a.y.into(), 15.0, pickup);
     coin.variables.push(zero(PICKED));

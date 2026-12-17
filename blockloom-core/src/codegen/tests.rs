@@ -24,8 +24,7 @@ fn project_with(instructions: Vec<Instruction>) -> Project {
     actor.id = "a1".to_string();
     actor
         .graph
-        .strands
-        .push(Strand::with_instructions(0, 0, instructions));
+        .push_strand(Strand::with_instructions(0, 0, instructions));
     project.actors.push(actor);
     project
 }
@@ -48,8 +47,7 @@ fn with_block(body: Vec<K>, block: Vec<Instruction>) -> Project {
     header.extend(block);
     project.actors[0]
         .graph
-        .strands
-        .push(Strand::with_instructions(0, 400, header));
+        .push_strand(Strand::with_instructions(0, 400, header));
     project.actors[0].graph.block_defs.push(BlockDef {
         id: "b1".to_string(),
         pieces: vec![
@@ -179,9 +177,10 @@ fn an_actors_canvas_becomes_a_function_the_entry_table_points_at() {
 #[test]
 fn a_key_trigger_carries_the_key_it_normalizes_to() {
     let mut project = started(vec![]);
-    project.actors[0].graph.strands[0].instructions[0] = Instruction::new(K::WhenKeyPressed {
-        key: "Space".to_string(),
-    });
+    std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]).instructions[0] =
+        Instruction::new(K::WhenKeyPressed {
+            key: "Space".to_string(),
+        });
     let source = compile(&project).expect("a key strand compiles");
 
     assert!(
@@ -261,7 +260,8 @@ fn a_repeat_counts_down_in_a_slot_of_its_own() {
         count: Value::number(3.0),
         body: vec![Instruction::new(K::Move {
             steps: Value::number(1.0),
-        })],
+        })]
+        .into(),
     })]);
     let source = compile(&project).expect("a repeat compiles");
 
@@ -280,7 +280,8 @@ fn a_loop_gives_the_frame_back_at_its_back_edge() {
     let project = started(vec![Instruction::new(K::Forever {
         body: vec![Instruction::new(K::Move {
             steps: Value::number(1.0),
-        })],
+        })]
+        .into(),
     })]);
     let source = compile(&project).expect("a forever compiles");
 
@@ -313,7 +314,8 @@ fn an_escape_jumps_past_the_loop_it_is_in_and_a_continue_at_its_back_edge() {
         body: vec![
             Instruction::new(K::EscapeLoop),
             Instruction::new(K::ContinueLoop),
-        ],
+        ]
+        .into(),
     })]);
     let source = compile(&project).expect("escape and continue compile");
 
@@ -566,8 +568,7 @@ fn a_clone_trigger_is_an_entry_like_any_other() {
     let mut project = started(vec![Instruction::new(K::CreateClone { of: String::new() })]);
     project.actors[0]
         .graph
-        .strands
-        .push(Strand::with_instructions(
+        .push_strand(Strand::with_instructions(
             0,
             400,
             vec![
@@ -633,7 +634,7 @@ fn two_scenes() -> Project {
         },
     );
     actor.id = "b1".to_string();
-    actor.graph.strands.push(Strand::with_instructions(
+    actor.graph.push_strand(Strand::with_instructions(
         0,
         0,
         vec![
@@ -733,7 +734,8 @@ fn loading_a_scene_swaps_which_program_runs() {
 #[test]
 fn quality_drop_has_a_dedicated_trigger() {
     let mut project = started(vec![]);
-    project.actors[0].graph.strands[0].instructions[0] = Instruction::new(K::WhenQualityDrops);
+    std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]).instructions[0] =
+        Instruction::new(K::WhenQualityDrops);
     let source = compile(&project).expect("quality drop compiles");
     assert!(source.contains("trigger: \"QualityDropped\""));
     fn nop(_h: &mut dyn Host, s: &mut State, _a: &mut Actors) {

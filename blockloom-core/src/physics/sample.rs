@@ -159,7 +159,11 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         args,
     };
     let strand = |x: i32, kinds: Vec<K>| {
-        Strand::with_instructions(x, 0, kinds.into_iter().map(Instruction::new).collect())
+        Strand::with_instructions(
+            x,
+            0,
+            kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+        )
     };
     actor.graph.strands = vec![
         strand(
@@ -196,7 +200,10 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
                 verb("look_at", vec![Value::text("Boulder")]),
             ],
         ),
-    ];
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     // A boulder that drops onto where the player starts.
     let boulder = scene.add_actor({

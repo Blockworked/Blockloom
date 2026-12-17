@@ -897,11 +897,16 @@ mod tests {
                         condition: Value::op(Op::from_name("KeyDown"), vec![Value::text("space")]),
                         body: vec![Instruction::new(InstructionKind::Move {
                             steps: Value::number(5.0),
-                        })],
-                    })],
+                        })]
+                        .into(),
+                    })]
+                    .into(),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let mut project = Project::starter("server", mode);
         project.actors = vec![actor];
         project
@@ -1093,7 +1098,10 @@ mod tests {
                     steps: Value::number(40.0),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let server = IntegratedServer::start(project.clone(), Mode::TwoD);
         blockloom_core::value::register_blockloom_operators();
         let (_editor, incoming) = channel();
@@ -1190,7 +1198,7 @@ mod tests {
                     size: [1., 1.],
                 },
             );
-            title_flow.graph.strands.push(Strand::with_instructions(
+            title_flow.graph.push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -1214,7 +1222,7 @@ mod tests {
                     size: [1., 1.],
                 },
             );
-            arena_flow.graph.strands.push(Strand::with_instructions(
+            arena_flow.graph.push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![

@@ -217,7 +217,11 @@ mod tests {
             name: name.to_string(),
         }];
         kinds.extend(body);
-        Strand::with_instructions(0, 0, kinds.into_iter().map(Instruction::new).collect())
+        Strand::with_instructions(
+            0,
+            0,
+            kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+        )
     }
 
     fn project() -> Project {
@@ -228,7 +232,7 @@ mod tests {
             .find(|a| a.name == "Player")
             .unwrap();
         // The game counts up; the tests watch it.
-        player.graph.strands.push(Strand::with_instructions(
+        player.graph.push_strand(Strand::with_instructions(
             0,
             0,
             [
@@ -237,12 +241,13 @@ mod tests {
                     body: vec![Instruction::new(K::ChangeVariable {
                         name: "count".into(),
                         value: Value::number(1.0),
-                    })],
+                    })]
+                    .into(),
                 },
             ]
             .into_iter()
             .map(Instruction::new)
-            .collect(),
+            .collect::<Vec<_>>(),
         ));
         let count_over = |n: f64| {
             Value::op(
@@ -255,36 +260,39 @@ mod tests {
                 ],
             )
         };
-        player.graph.strands.extend([
-            test_strand(
-                "counts",
-                vec![
-                    K::Wait {
-                        duration: Value::number(0.5),
-                    },
-                    verb("expect", vec![count_over(10.0), Value::text("too few")]),
-                    verb("pass_test", vec![]),
-                ],
-            ),
-            test_strand(
-                "overshoots",
-                vec![
-                    K::Wait {
-                        duration: Value::number(0.5),
-                    },
-                    verb(
-                        "expect",
-                        vec![count_over(1000.0), Value::text("not yet 1000")],
-                    ),
-                    verb("pass_test", vec![]),
-                ],
-            ),
-            test_strand(
-                "gives up",
-                vec![verb("fail_test", vec![Value::text("on purpose")])],
-            ),
-            test_strand("hangs", vec![]),
-        ]);
+        player.graph.strands.extend(
+            [
+                test_strand(
+                    "counts",
+                    vec![
+                        K::Wait {
+                            duration: Value::number(0.5),
+                        },
+                        verb("expect", vec![count_over(10.0), Value::text("too few")]),
+                        verb("pass_test", vec![]),
+                    ],
+                ),
+                test_strand(
+                    "overshoots",
+                    vec![
+                        K::Wait {
+                            duration: Value::number(0.5),
+                        },
+                        verb(
+                            "expect",
+                            vec![count_over(1000.0), Value::text("not yet 1000")],
+                        ),
+                        verb("pass_test", vec![]),
+                    ],
+                ),
+                test_strand(
+                    "gives up",
+                    vec![verb("fail_test", vec![Value::text("on purpose")])],
+                ),
+                test_strand("hangs", vec![]),
+            ]
+            .map(std::sync::Arc::new),
+        );
         let mut other = Actor::new(
             "Other",
             Visual::Rect {
@@ -293,7 +301,7 @@ mod tests {
             },
         );
         // A second actor's test of the same name is the same test.
-        other.graph.strands.push(test_strand("counts", vec![]));
+        other.graph.push_strand(test_strand("counts", vec![]));
         project.actors.push(other);
         project
     }
@@ -324,7 +332,7 @@ mod tests {
     #[test]
     fn a_block_error_fails_the_test() {
         let mut project = Project::starter("T", Mode::TwoD);
-        project.actors[0].graph.strands.push(test_strand(
+        project.actors[0].graph.push_strand(test_strand(
             "deletes nobody",
             vec![
                 K::DeleteActor {

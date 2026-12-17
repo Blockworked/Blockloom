@@ -2258,8 +2258,7 @@ mod tests {
             }
             project.actors[0]
                 .graph
-                .strands
-                .push(Strand::with_instructions(0, 0, blocks));
+                .push_strand(Strand::with_instructions(0, 0, blocks));
             let (set, index, errors) = run_world_sending(
                 project,
                 |_| {},
@@ -2542,7 +2541,7 @@ mod tests {
                 }
             }
             if let Some(enabled) = switch {
-                room.actors[0].graph.strands.push(Strand::with_instructions(
+                room.actors[0].graph.push_strand(Strand::with_instructions(
                     0,
                     0,
                     vec![
@@ -4140,7 +4139,7 @@ mod tests {
         room.world.lightning.decay = 2.0;
         room.world.lightning.thunder = false;
         let at = Value::number;
-        room.actors[0].graph.strands.push(Strand::with_instructions(
+        room.actors[0].graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -4310,8 +4309,8 @@ mod tests {
             }),
         ];
         let graph = &mut project.actors[0].graph;
-        graph.strands.push(Strand::with_instructions(0, 0, show));
-        graph.strands.push(Strand::with_instructions(0, 400, hide));
+        graph.push_strand(Strand::with_instructions(0, 0, show));
+        graph.push_strand(Strand::with_instructions(0, 400, hide));
         project
     }
 
@@ -4731,8 +4730,7 @@ mod tests {
             }
             room.actors[0]
                 .graph
-                .strands
-                .push(Strand::with_instructions(0, 0, blocks));
+                .push_strand(Strand::with_instructions(0, 0, blocks));
             let (set, index, reports) = run_world_reporting(
                 room,
                 |_| {},
@@ -4835,7 +4833,7 @@ mod tests {
             },
         });
         room.actors.push(cube);
-        room.actors[0].graph.strands.push(Strand::with_instructions(
+        room.actors[0].graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
