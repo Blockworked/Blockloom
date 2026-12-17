@@ -21,6 +21,20 @@ pub struct Run {
     pub italic: bool,
 }
 
+/// Words that share a line and a look, placed in physical pixels from the
+/// top left of their text box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub text: String,
+    /// Which of the block's runs they come from.
+    pub run: usize,
+    pub line: usize,
+    pub x: f32,
+    pub baseline: f32,
+    pub size: f32,
+    pub advance: f32,
+}
+
 /// The font database and shaping scratch every text block shares.
 pub struct Fonts {
     pub(crate) font: FontContext,
@@ -50,6 +64,7 @@ impl Default for Fonts {
 /// tightly as it can be.
 pub struct Block {
     pub(crate) layout: parley::Layout<u32>,
+    text: String,
     pub(crate) min: [f32; 2],
     pub(crate) max: [f32; 2],
     sizes: Vec<(u32, [f32; 2])>,
@@ -118,6 +133,7 @@ impl Block {
         let max = dimensions(&layout);
         Self {
             layout,
+            text,
             min,
             max,
             sizes: Vec::new(),
@@ -158,6 +174,39 @@ impl Block {
         let lines = self.layout.len();
         self.lines = Some((key, lines));
         lines
+    }
+
+    /// The words as they sit at a content width in physical pixels: one
+    /// segment per run of one look on one line, placed from the box's top
+    /// left corner.
+    pub fn segments(&mut self, width: f32) -> Vec<Segment> {
+        self.layout.break_all_lines(Some(width));
+        self.layout
+            .align(Alignment::Start, AlignmentOptions::default());
+        self.lines = Some((width.to_bits(), self.layout.len()));
+        let mut out = Vec::new();
+        for (line, l) in self.layout.lines().enumerate() {
+            for item in l.items() {
+                let parley::PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                    continue;
+                };
+                let range = glyphs.run().text_range();
+                let text = self.text.get(range).unwrap_or_default();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                out.push(Segment {
+                    text: text.trim_end_matches(['\n', '\r']).to_string(),
+                    run: glyphs.style().brush as usize,
+                    line,
+                    x: glyphs.offset(),
+                    baseline: glyphs.baseline(),
+                    size: glyphs.run().font_size(),
+                    advance: glyphs.advance(),
+                });
+            }
+        }
+        out
     }
 
     /// The text block's answer to Taffy, as `bevy_ui`'s text measure gives it.

@@ -253,3 +253,12 @@ D-pad's spatial score from `ui_systems::navigation`), `activate` and
 `focus_order`, each answering a `Fired` list the engine turns into events.
 `ui_parity::the_core_hits_what_the_player_hits` probes a 48x36 grid on every
 fixture with the player's own boxes.
+`frame.rs` is the draw list: `Screen::draw` walks the laid-out parts back to
+front and answers `Rect` (fill, radius, border, shadow), `Image`, `Text`
+(Parley's glyph runs as positioned segments with a look per rich-text run) and
+`Clip`/`Unclip` around a list's rows, all in physical pixels. It follows
+`overlay::draw_ui`: a bar's track and fill come from its normal style, a
+radial bar is the same 64 turned dots, a toggle's lamp follows its border
+color, and everything fades by `opacity_of`.
+`ui_parity::the_core_draws_the_fills_the_player_paints` wants every visible
+box the player fills to carry the same color in the core's list.

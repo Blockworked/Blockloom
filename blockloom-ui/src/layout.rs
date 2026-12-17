@@ -2,7 +2,7 @@
 //! so a change to one label only measures that label again.
 
 use crate::style::{Node, Val};
-use crate::text::{Block, Fonts, Run};
+use crate::text::{Block, Fonts, Run, Segment};
 use crate::widget::{Inner, KNOB, TRACK_HEIGHT, Widget};
 use blockloom_core::ui::UiKind;
 use std::collections::HashMap;
@@ -76,6 +76,27 @@ pub struct Placed {
     pub rect: [f32; 4],
     pub lines: Option<usize>,
     pub visible: bool,
+}
+
+/// A box inside a widget that it draws itself: its words, a bar's track or
+/// a toggle's lamp. In physical pixels, placed like [`Placed`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub size: [f32; 2],
+    pub transform: [f32; 6],
+}
+
+/// A placed widget with the parts a painter needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parts {
+    pub placed: Placed,
+    pub widget: Widget,
+    /// Its text box and the words in it.
+    pub text: Option<(Part, Vec<Segment>)>,
+    /// A bar's track or a toggle's lamp.
+    pub inner: Option<Part>,
+    /// Ids of the widgets it holds, in order.
+    pub children: Vec<String>,
 }
 
 struct Entry {
@@ -197,6 +218,11 @@ impl Interface {
 
     fn sf(&self) -> f32 {
         self.viewport.scale_factor
+    }
+
+    /// Physical pixels per logical pixel.
+    pub fn scale_factor(&self) -> f32 {
+        self.sf()
     }
 
     /// The screen's own box: the window less its insets, scaled down when the
@@ -482,6 +508,54 @@ impl Interface {
             });
         }
         placed
+    }
+
+    /// Every widget's box with its parts, in the order given.
+    pub fn parts(&mut self) -> Vec<Parts> {
+        let placed = self.placed();
+        let rounded = self.rounded();
+        let mut children: Vec<Vec<String>> = vec![Vec::new(); self.entries.len()];
+        for entry in &self.entries {
+            if let Some(&p) = self.index.get(&entry.widget.parent) {
+                children[p].push(entry.widget.id.clone());
+            }
+        }
+        let mut out = Vec::with_capacity(placed.len());
+        for ((i, placed), children) in placed.into_iter().enumerate().zip(children) {
+            let node = self.entries[i].node;
+            let part = |child: NodeId| {
+                let (size, local) = self.local(&rounded[&child], placed.size, None, 0., 1.);
+                Part {
+                    size,
+                    transform: mul(placed.transform, local),
+                }
+            };
+            let kids = self.tree.children(node).unwrap();
+            let text_node = self.entries[i].text;
+            let inner = kids
+                .iter()
+                .copied()
+                .find(|k| Some(*k) != text_node)
+                .map(part);
+            let text_part = text_node.map(part);
+            let text = text_node.zip(text_part).map(|(t, p)| {
+                let width = rounded[&t].content_width;
+                let segments = self
+                    .tree
+                    .get_node_context_mut(t)
+                    .map(|block| block.segments(width))
+                    .unwrap_or_default();
+                (p, segments)
+            });
+            out.push(Parts {
+                placed,
+                widget: self.entries[i].widget.clone(),
+                text,
+                inner,
+                children,
+            });
+        }
+        out
     }
 
     /// The widgets in the order they were laid out, parents first.

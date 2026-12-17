@@ -19,6 +19,8 @@ pub(crate) struct Seen {
     pub rect: [f32; 4],
     pub lines: Option<usize>,
     pub visible: bool,
+    /// The fill its own box is painted, straight RGBA, where it was read.
+    pub background: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,10 +127,10 @@ pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<See
     }
     let manager = world.remove_resource::<UiManager>().unwrap();
     let mut seen = Vec::new();
-    let mut nodes = world.query::<(&ComputedNode, &UiGlobalTransform)>();
+    let mut nodes = world.query::<(&ComputedNode, &UiGlobalTransform, Option<&BackgroundColor>)>();
     for id in manager.ids() {
         let node = manager.get(id).unwrap();
-        let Ok((computed, transform)) = nodes.get(world, node.entity) else {
+        let Ok((computed, transform, background)) = nodes.get(world, node.entity) else {
             continue;
         };
         let size = computed.size().to_array();
@@ -137,6 +139,7 @@ pub(crate) fn player(document: &UiDocument, setup: Setup) -> (UiManager, Vec<See
             rect: blockloom_ui::aabb(size, transform.to_cols_array(), setup.scale_factor),
             lines: lines.get(id).copied(),
             visible: manager.shown(node) && size[0] > 0. && size[1] > 0.,
+            background: background.map(|b| b.0.to_srgba().to_f32_array()),
         });
     }
     (manager, seen)
@@ -213,6 +216,7 @@ pub(crate) fn core_alone(document: &UiDocument, setup: Setup) -> Vec<Seen> {
             rect: p.rect,
             lines: p.lines,
             visible: p.visible,
+            background: None,
         })
         .collect()
 }
@@ -618,4 +622,51 @@ fn the_core_hits_what_the_player_hits() {
         }
     }
     assert!(checked > 10_000);
+}
+
+#[test]
+fn the_core_draws_the_fills_the_player_paints() {
+    let close = |a: [f32; 4], b: [f32; 4]| (0..4).all(|i| (a[i] - b[i]).abs() < 1e-3);
+    let mut checked = 0;
+    for (name, document) in fixtures() {
+        for setup in setups() {
+            let (_, seen) = player(&document, setup);
+            let mut screen = screen_model(&document, setup);
+            let mut interface = screen.lay_out(
+                blockloom_ui::Viewport {
+                    physical: setup.physical(),
+                    scale_factor: setup.scale_factor,
+                },
+                [0.; 4],
+            );
+            let list = screen.draw(&mut interface);
+            let sizes: std::collections::HashMap<String, [f32; 2]> = interface
+                .placed()
+                .into_iter()
+                .map(|p| (p.id, p.size))
+                .collect();
+            for theirs in &seen {
+                let Some(fill) = theirs.background.filter(|c| c[3] > 0.) else {
+                    continue;
+                };
+                if !theirs.visible {
+                    continue;
+                }
+                // A widget's own box is its first rect the size it was placed at.
+                let size = sizes[&theirs.id];
+                let ours = list.of(&theirs.id).find_map(|d| match d {
+                    blockloom_ui::Draw::Rect { at, color, .. } if at.size == size => Some(*color),
+                    _ => None,
+                });
+                assert!(
+                    ours.is_some_and(|c| close(c, fill)),
+                    "{name} {}: player {fill:?}, core {ours:?}",
+                    theirs.id
+                );
+                checked += 1;
+            }
+        }
+    }
+    eprintln!("core vs player fills: {checked} boxes agree");
+    assert!(checked > 100);
 }

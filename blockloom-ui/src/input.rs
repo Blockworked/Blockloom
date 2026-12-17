@@ -138,7 +138,7 @@ impl Screen {
         })
     }
 
-    fn bubbled(&self, id: &str, event: &'static str, out: &mut Vec<Fired>) {
+    pub(crate) fn bubbled(&self, id: &str, event: &'static str, out: &mut Vec<Fired>) {
         for target in self.bubble(id) {
             out.push(Fired::Event { id: target, event });
         }
