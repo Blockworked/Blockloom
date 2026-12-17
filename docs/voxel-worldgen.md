@@ -117,9 +117,16 @@ the surface. The biome plan is read once per column and density only
 through the cube plus the reach its `depth` providers need: a floor stack
 of thickness T with `min_space` A reads T + A - 1 cells above, a ceiling
 stack of thickness T reads T below. A page reading more than 1024 cells
-past itself is refused. Away from a v1 world's floor and ceiling a page
-matches `column` cell for cell. Pages hold terrain only: props, the grid
-and the canvas don't use them yet.
+past itself is refused. Away from a v1 world's floor and ceiling a page's
+terrain matches `column` cell for cell.
+
+Props in a page stand on every floor (a solid cell under air), not only on
+a column's highest one, so an island, the valley under it and a cave each
+grow their own; use `on` and `where` to pick floors. A page finds every
+anchor whose prop can reach it, so a tree across a page corner comes out
+whole whichever page loads first. In a cubic world a prop reaches at most
+64 cells above or below its anchor. The grid and the canvas don't use
+pages yet.
 
 ## Compared with Hytale's Worldgen V2
 
