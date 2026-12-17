@@ -228,6 +228,13 @@ pub struct Preview {
     /// Drawn frames left to hold the world still after `hitstop`.
     hitstop: u32,
     screen: screen::Screen,
+    /// The scene's interface at play: the core lays it out and draws it,
+    /// the page paints the list.
+    ui: blockloom_ui::Player,
+    /// The last interface paint the page hasn't taken, as JSON.
+    ui_paint: Option<String>,
+    /// Raw key codes held last frame, for the interface's D-pad.
+    ui_keys: HashSet<String>,
     sprite_fx: sprite_fx::SpriteFx,
     trails: trails::Trails,
     smoke: smoke::Smoke,
@@ -335,6 +342,9 @@ impl Preview {
             speed: 1.,
             hitstop: 0,
             screen: Default::default(),
+            ui: Default::default(),
+            ui_paint: None,
+            ui_keys: HashSet::new(),
             sprite_fx: Default::default(),
             trails: Default::default(),
             smoke: Default::default(),
@@ -351,6 +361,7 @@ impl Preview {
         preview.scripts = scripts::Scripts::open(&preview.project, &preview.files);
         hosted::set_files(preview.files.clone());
         preview.hosted = hosted::Hosted::open(&preview.project, &mut preview.vm);
+        preview.load_interface();
         Ok(preview)
     }
 
@@ -358,6 +369,51 @@ impl Preview {
     #[wasm_bindgen(js_name = setViewport)]
     pub fn set_viewport(&mut self, width: f32, height: f32) {
         self.view2d.set_viewport(width, height);
+    }
+
+    /// The interface overlay's size in CSS pixels and the device's pixel
+    /// ratio, which the core lays the screens out for.
+    #[wasm_bindgen(js_name = setUiViewport)]
+    pub fn set_ui_viewport(&mut self, width: f32, height: f32, scale: f32) {
+        let finite = |n: f32, low: f32| if n.is_finite() { n.max(low) } else { low };
+        let scale = finite(scale, 0.25).min(8.);
+        let physical = [width, height].map(|n| (finite(n, 1.) * scale).round().min(16384.) as u32);
+        self.ui.set_viewport(
+            blockloom_ui::Viewport {
+                physical,
+                scale_factor: scale,
+            },
+            [0.; 4],
+        );
+    }
+
+    /// The primary pointer over the overlay in CSS pixels, before `click`
+    /// and `step`: off the page when `inside` is false. A press the
+    /// interface takes is kept from the world.
+    #[wasm_bindgen(js_name = uiPointer)]
+    pub fn ui_pointer(&mut self, x: f32, y: f32, down: bool, inside: bool) {
+        let point = (inside && x.is_finite() && y.is_finite()).then_some([x, y]);
+        self.ui.pointer(point, down);
+    }
+
+    /// What the screen reader mirror asked for: an AccessKit action request
+    /// as JSON.
+    #[wasm_bindgen(js_name = uiAct)]
+    pub fn ui_act(&mut self, request: &str) -> Result<(), JsValue> {
+        if request.len() > 4096 {
+            return Err("Invalid interface action: restart the preview".into());
+        }
+        let request: blockloom_ui::accesskit::ActionRequest = serde_json::from_str(request)
+            .map_err(|_| JsValue::from_str("Invalid interface action: restart the preview"))?;
+        self.ui.act(&request);
+        Ok(())
+    }
+
+    /// The interface's paint since the page last asked, or nothing when it
+    /// is the same: `{scale, items, access}`, as `blockloom_ui::play::paint_json`
+    /// lays the items out, with the AccessKit tree for the mirror.
+    pub fn interface(&mut self) -> Option<String> {
+        self.ui_paint.take()
     }
 
     /// The last frame's 2D view as JSON `[x, y, zoom]`, zoom in pixels per
@@ -412,6 +468,10 @@ impl Preview {
 
     // The canvas raycasts locally. Only IDs from this project can trigger a hat.
     pub fn click(&mut self, actor: &str) {
+        // A press the interface took never reaches the world, as on desktop.
+        if self.ui.took_press {
+            return;
+        }
         if self.vm.pending_events().len() < 128 && self.motion.contains_key(actor) {
             self.vm.fire(Event::Click {
                 actor: actor.to_owned(),
@@ -784,6 +844,7 @@ impl Preview {
         let codes: Vec<String> = serde_json::from_str(keys)
             .map_err(|_| JsValue::from_str("Invalid keys: restart the preview"))?;
         let keys: HashSet<_> = codes.iter().take(64).map(|s| key_name(s)).collect();
+        self.ui_input(&codes);
         // Never simulate a hidden tab's entire backlog on the next frame.
         self.remainder = (self.remainder + seconds.max(0.)).min((4. * self.dt).max(4. / 60.));
         // A hitstop holds every world step for its frames, as desktop stops
@@ -814,6 +875,7 @@ impl Preview {
             None => {}
         }
         let drawn = seconds.clamp(0., 0.1) as f32;
+        self.ui_frame(drawn);
         self.view = self.view2d.frame(&self.project, drawn);
         // Desktop shakes a 2D camera on its plane only.
         self.screen.step(drawn);
@@ -1121,6 +1183,9 @@ impl Preview {
         }
         self.audio.tick(self.dt, &mut sensors);
         sensors.camera2d = self.view2d.sense();
+        sensors.ui = self.ui.senses();
+        sensors.ui_focus = self.ui.screen.focus().unwrap_or_default().to_owned();
+        sensors.screens = self.ui.screen_states();
         sense::publish(sensors);
         let paused = self.vm.is_paused();
         for stage in [Stage::Input, Stage::PreSimulation] {
@@ -1252,7 +1317,92 @@ impl Preview {
         blockloom_core::physics::motor::reset();
         self.hosted.scene_changed(&self.project, &mut self.vm);
         self.scripts = scripts::Scripts::open(&self.project, &self.files);
+        self.load_interface();
         self.vm.fire(Event::SceneStarted);
+    }
+
+    /// The scene's interface and its screen layers, composed from the files
+    /// the game was packed with, as desktop composes them from its folder.
+    fn load_interface(&mut self) {
+        let files = &self.files;
+        let read = |path: &str| -> Result<String, String> {
+            let bytes = files
+                .get(path)
+                .ok_or_else(|| format!("{path} wasn't packed with the game: export it again"))?;
+            String::from_utf8(bytes.clone()).map_err(|_| format!("{path} isn't text"))
+        };
+        let composed = blockloom_core::ui_layers::scene_interface_from(
+            Some(&read),
+            &self.project.world,
+            &self.project.settings,
+        );
+        self.ui.load(composed);
+        self.ui_keys.clear();
+        self.ui_acts();
+    }
+
+    /// The interface's D-pad from newly held keys, then whatever the
+    /// pointer and the keys made it fire.
+    fn ui_input(&mut self, codes: &[String]) {
+        let held: HashSet<String> = codes.iter().take(64).cloned().collect();
+        for code in held.difference(&self.ui_keys) {
+            match code.as_str() {
+                "ArrowDown" | "Tab" => self.ui.navigate([0., 1.]),
+                "ArrowUp" => self.ui.navigate([0., -1.]),
+                "ArrowLeft" => self.ui.navigate([-1., 0.]),
+                "ArrowRight" => self.ui.navigate([1., 0.]),
+                "Enter" | "NumpadEnter" | "Space" => self.ui.confirm(),
+                _ => {}
+            }
+        }
+        self.ui_keys = held;
+        self.ui_acts();
+    }
+
+    /// Hands the VM what the interface fired and wrote.
+    fn ui_acts(&mut self) {
+        for act in self.ui.take_acts() {
+            match act {
+                blockloom_ui::Act::Fire(event) => {
+                    if self.vm.pending_events().len() < 128 {
+                        self.vm.fire(event);
+                    }
+                }
+                blockloom_ui::Act::Write { actor, name, value } => {
+                    self.vm.variable_store().write(&actor, &name, value)
+                }
+                // Loom keeps no custom components, so there is nothing to write.
+                blockloom_ui::Act::Component { .. } => {}
+                blockloom_ui::Act::Error(message) => {
+                    if self.hosted.log.len() < 256 {
+                        self.hosted.log.push(message);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bindings, animations and the layout for one drawn frame, on the wall
+    /// clock so a paused world still animates its menus.
+    fn ui_frame(&mut self, drawn: f32) {
+        let variables = self.vm.variable_store();
+        self.ui
+            .bind(variables.take_touched(), &[], |source| match source {
+                blockloom_core::ui::UiSource::Variable { actor, name } => {
+                    Some(variables.read(actor, name))
+                }
+                blockloom_core::ui::UiSource::Component { .. } => None,
+            });
+        self.ui_acts();
+        if self.ui.frame(drawn).is_some() {
+            let mut paint = self
+                .ui
+                .draws()
+                .map(blockloom_ui::play::paint_json)
+                .unwrap_or_default();
+            paint["access"] = serde_json::to_value(self.ui.access()).unwrap_or_default();
+            self.ui_paint = serde_json::to_string(&paint).ok();
+        }
     }
 
     /// `bind`, `clear bindings` and `rumble gamepad`, as desktop's
@@ -1398,6 +1548,15 @@ impl Preview {
 
     fn apply(&mut self, effect: Effect) {
         if self.apply_lifetime(&effect) {
+            return;
+        }
+        if self.ui.apply(&effect) {
+            return;
+        }
+        // Strands a UI event started still tick while paused, so a pause
+        // menu answers, as on desktop.
+        if let Effect::SetPaused { paused } = effect {
+            self.vm.set_paused(paused);
             return;
         }
         if self.director.apply(&self.project.world, &effect) {

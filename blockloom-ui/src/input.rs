@@ -220,6 +220,30 @@ impl Screen {
         out
     }
 
+    /// What a press of the primary button does where it lands, as the
+    /// desktop player's clicks do: a slider jumps to the point, a text input
+    /// takes the keyboard and anything else gives it back, and the widget
+    /// is activated. None when it lands on no widget, so the world gets it.
+    pub fn click(&mut self, point: [f32; 2], boxes: &Boxes) -> Option<Vec<Fired>> {
+        let id = self.hit(point, boxes)?.to_string();
+        let node = self.get(&id)?.clone();
+        let mut out = Vec::new();
+        if matches!(node.kind, UiKind::Slider | UiKind::Scrollbar)
+            && let Some([x, _, width, _]) = boxes.rect(&id)
+        {
+            let fraction = (point[0] - x) / width.max(1.);
+            let value = slider_at(node.range, node.step(), fraction);
+            if let Some(value) = self.changed(&id, Evaluated::Number(value)) {
+                out.push(Fired::Changed {
+                    id: id.clone(),
+                    value,
+                });
+            }
+        }
+        out.extend(self.activate(&id));
+        Some(out)
+    }
+
     /// What a click, Enter or the gamepad's confirm does to a widget: a row
     /// picks its item and closes its select, a toggle flips, a select opens
     /// or closes, an input takes the keyboard, and the click bubbles.

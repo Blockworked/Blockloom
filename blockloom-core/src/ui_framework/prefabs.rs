@@ -613,13 +613,24 @@ impl UiDocument {
         Ok(())
     }
     pub fn with_stylesheets(&self, dir: &std::path::Path) -> Result<Self, String> {
+        self.with_stylesheets_from(&|path: &str| {
+            let full = crate::assets::resolve(dir, path)
+                .ok_or_else(|| format!("Invalid stylesheet path: {path}"))?;
+            crate::vfs::read_to_string(&full).map_err(|e| format!("{path}: {e}"))
+        })
+    }
+
+    /// [`Self::with_stylesheets`] over any store of files: `read` answers a
+    /// project path's text. The browser player reads its packed files.
+    pub fn with_stylesheets_from(
+        &self,
+        read: &dyn Fn(&str) -> Result<String, String>,
+    ) -> Result<Self, String> {
         let mut result = self.clone();
         let mut styles = BTreeMap::new();
         let mut tokens = UiTokens::default();
         for path in &self.stylesheets {
-            let full = crate::assets::resolve(dir, path)
-                .ok_or_else(|| format!("Invalid stylesheet path: {path}"))?;
-            let text = crate::vfs::read_to_string(&full).map_err(|e| format!("{path}: {e}"))?;
+            let text = read(path)?;
             let is_theme = path
                 .rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(STYLE_EXTENSION));
