@@ -30,7 +30,7 @@ pub enum LookTarget {
     Point(Vec3),
 }
 
-/// `look_at`, `look_at_point` and `stop_looking`, on the tick.
+/// `look_at`, `look_at_point`, `stop_looking` and `wag_tail`, on the tick.
 pub fn apply_look_verbs(
     mut commands: Commands,
     effects: Res<PendingEffects>,
@@ -41,7 +41,7 @@ pub fn apply_look_verbs(
     }
     let number =
         |args: &[Value], at: usize| args.get(at).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-    for verb in ["look_at", "look_at_point", "stop_looking"] {
+    for verb in ["look_at", "look_at_point", "stop_looking", "wag_tail"] {
         for (actor, args) in calls(&effects, verb) {
             let Some(&entity) = engine.entities.get(actor) else {
                 continue;
@@ -58,6 +58,14 @@ pub fn apply_look_verbs(
                         number(args, 1),
                         number(args, 2),
                     )));
+                }
+                "wag_tail" => {
+                    let amount = number(args, 0);
+                    target.insert(TailWag(if amount.is_finite() {
+                        amount.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }));
                 }
                 _ => {
                     target.remove::<LookTarget>();
