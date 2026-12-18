@@ -3,7 +3,7 @@
 //! all a region's faces can see: the result is exact, not an estimate.
 
 use crate::grid::{Block, Grid, SECTION, Shape};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 pub const MAX: u8 = 15;
 /// Cells around a region that can still light the cells beside its faces.
@@ -11,10 +11,12 @@ const MARGIN: i32 = MAX as i32 + 1;
 
 /// How each block treats light: what it gives off and whether it lets light
 /// through (cutout and translucent blocks do).
+///
+/// Kept as tables indexed by block id: a light field asks once per cell.
 #[derive(Clone, Debug, Default)]
 pub struct LightRules {
-    emit: BTreeMap<Block, u8>,
-    clear: BTreeSet<Block>,
+    emit: Vec<u8>,
+    clear: Vec<bool>,
 }
 
 impl LightRules {
@@ -27,50 +29,73 @@ impl LightRules {
                 .and_then(|d| d.light)
                 .unwrap_or(if glows { MAX } else { 0 });
             if level > 0 {
-                rules.emit.insert(id, level);
+                rules.set_emit(id, level);
             }
             if def.is_some_and(|d| d.layer != crate::registry::Layer::Opaque) {
-                rules.clear.insert(id);
+                rules.set_clear(id);
             }
         }
         for def in registry.ids().into_iter().filter_map(|id| registry.get(id)) {
             if let Some(level) = def.light.filter(|l| *l > 0) {
-                rules.emit.insert(def.id, level);
+                rules.set_emit(def.id, level);
             }
             if def.layer != crate::registry::Layer::Opaque {
-                rules.clear.insert(def.id);
+                rules.set_clear(def.id);
             }
         }
         rules
     }
 
+    fn set_emit(&mut self, id: Block, level: u8) {
+        let i = id as usize;
+        if self.emit.len() <= i {
+            self.emit.resize(i + 1, 0);
+        }
+        self.emit[i] = level;
+    }
+
+    fn set_clear(&mut self, id: Block) {
+        let i = id as usize;
+        if self.clear.len() <= i {
+            self.clear.resize(i + 1, false);
+        }
+        self.clear[i] = true;
+    }
+
+    fn emit_of(&self, id: Block) -> Option<u8> {
+        self.emit.get(id as usize).copied().filter(|l| *l > 0)
+    }
+
     /// Whether a block lets light (and the faces behind it) be seen.
     pub fn is_clear(&self, id: Block) -> bool {
-        id == 0 || self.clear.contains(&id)
+        id == 0 || self.clear.get(id as usize).copied().unwrap_or(false)
     }
 
     /// Whether swapping one block for the other leaves every light level alone.
     pub fn same_light(&self, a: Block, b: Block) -> bool {
-        self.is_clear(a) == self.is_clear(b) && self.emit.get(&a) == self.emit.get(&b)
+        self.is_clear(a) == self.is_clear(b) && self.emit_of(a) == self.emit_of(b)
     }
 
     /// The block light a cell gives off: its block's, or the brightest part
     /// set into it, such as a lamp in a carved wall.
     fn emits(&self, grid: &Grid, cell: [i32; 3], id: Block) -> Option<u8> {
-        let own = self.emit.get(&id).copied();
+        let own = self.emit_of(id);
+        if !grid.has_contents() {
+            return own;
+        }
         let Some(contents) = grid.contents(cell) else {
             return own;
         };
         contents
             .parts
             .iter()
-            .filter_map(|part| self.emit.get(&part.block).copied())
+            .filter_map(|part| self.emit_of(part.block))
             .chain(own)
             .max()
     }
 
     fn blocks(&self, grid: &Grid, cell: [i32; 3], id: Block) -> bool {
-        !self.is_clear(id) && grid.shape_at(cell) == Shape::Cube
+        !self.is_clear(id) && grid.shape_of(cell, id) == Shape::Cube
     }
 }
 
@@ -183,6 +208,9 @@ impl LightField {
         let mut queue = VecDeque::new();
         let top_y = lo[1] + dims[1] - 1;
         let sky = Sky::new(grid, lo, dims, top_y + 1);
+        // One read of the whole box: cell by cell, unloaded neighbours
+        // would be generated again for every cell.
+        let ids = grid.gather(lo, dims);
         for z in 0..dims[2] {
             for x in 0..dims[0] {
                 let (wx, wz) = (lo[0] + x, lo[2] + z);
@@ -191,7 +219,7 @@ impl LightField {
                 for y in (0..dims[1]).rev() {
                     let cell = [wx, lo[1] + y, wz];
                     let i = field.index([x, y, z]);
-                    let id = grid.get(cell);
+                    let id = ids[i];
                     if rules.blocks(grid, cell, id) {
                         solid[i] = true;
                         lit = false;
@@ -444,7 +472,7 @@ mod tests {
 
     fn rules_with_lamp(lamp: Block) -> LightRules {
         let mut rules = LightRules::default();
-        rules.emit.insert(lamp, 14);
+        rules.set_emit(lamp, 14);
         rules
     }
 
@@ -486,7 +514,7 @@ mod tests {
         assert_eq!(field.level([21, 5, 16], 0.0), 7);
         // A see-through block lets it pass.
         let mut clear = rules.clone();
-        clear.clear.insert(1);
+        clear.set_clear(1);
         let field = LightField::compute(&grid, &clear, [0, 0, 0], [32, 32, 32]);
         assert_eq!(field.level([21, 5, 16], 0.0), 9);
     }
@@ -602,5 +630,37 @@ mod tests {
         }
         assert_eq!(brightness(15), 1.0);
         assert!(brightness(0) > 0.0 && brightness(0) < brightness(1));
+    }
+
+    #[test]
+    fn a_field_over_unloaded_pages_reads_what_loading_them_would() {
+        let world = || {
+            let mut grid = Grid::with_bounds([-64, 0, -64], [128, 128, 128]);
+            grid.stream("infinite", 7);
+            grid.set_worldgen(crate::worldgen::Worldgen::default());
+            grid
+        };
+        let rules = rules_with_lamp(2);
+        let mut sparse = world();
+        sparse.load_page([0, 2, 0]);
+        let base = [0, 32, 0];
+        // A lamp in the field's margin, on a page that stays generated.
+        sparse.set([-6, 40, 4], 2);
+        let mut full = world();
+        for chunk in full.section_addresses().collect::<Vec<_>>() {
+            full.load_page(chunk);
+        }
+        full.set([-6, 40, 4], 2);
+        let a = LightField::compute(&sparse, &rules, base, [SECTION; 3]);
+        let b = LightField::compute(&full, &rules, base, [SECTION; 3]);
+        for z in -1..=SECTION {
+            for y in base[1] - 1..=base[1] + SECTION {
+                for x in -1..=SECTION {
+                    let cell = [x, y, z];
+                    assert_eq!(a.level(cell, 1.0), b.level(cell, 1.0), "{cell:?}");
+                }
+            }
+        }
+        assert!(b.level([0, 40, 4], 0.0) > 0, "the margin's lamp reaches in");
     }
 }

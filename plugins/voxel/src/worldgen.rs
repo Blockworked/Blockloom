@@ -486,6 +486,20 @@ pub struct Column {
     crowns: [u64; 3],
 }
 impl Column {
+    /// The highest cell `sample` fills, or -1 for an empty column.
+    pub fn highest(&self) -> i32 {
+        let crown = (0..3).rev().find(|&w| self.crowns[w] != 0).map_or(-1, |w| {
+            (w * 64 + 63 - self.crowns[w].leading_zeros() as usize) as i32
+        });
+        let ground = self.ground + i32::from(self.rock);
+        let trunk = if self.trunk_end > self.top {
+            self.trunk_end
+        } else {
+            -1
+        };
+        ground.max(trunk).max(crown).min(128)
+    }
+
     pub fn sample(&self, y: i32) -> crate::grid::Block {
         if !(0..=128).contains(&y) {
             return 0;
@@ -826,6 +840,29 @@ fn fbm(seed: u32, x: f64, z: f64, octaves: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_knows_its_highest_cell() {
+        let wg = Worldgen::default();
+        let seed = seed32(7);
+        let mut trees = 0;
+        for x in -40..40 {
+            for z in -40..40 {
+                let column = column(&wg, seed, x, z, &builtin_id, &|x, z| {
+                    wg.column_height(seed, x, z)
+                });
+                let highest = (0..=128)
+                    .rev()
+                    .find(|&y| column.sample(y) != 0)
+                    .unwrap_or(-1);
+                assert!(column.highest() >= highest, "a bound at {x},{z}");
+                assert_eq!(column.sample(column.highest()) != 0, highest >= 0);
+                assert_eq!(column.highest(), highest, "exact at {x},{z}");
+                trees += usize::from(column.trunk_end > column.top);
+            }
+        }
+        assert!(trees > 0, "some columns hold trees");
+    }
 
     #[test]
     fn render_distance_steps_by_chunk() {

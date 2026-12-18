@@ -750,6 +750,19 @@ impl Grid {
             .unwrap_or_default()
     }
 
+    /// `shape_at` for a cell whose block is already known.
+    pub fn shape_of(&self, cell: [i32; 3], id: Block) -> Shape {
+        if !self.shapes.is_empty()
+            && let Some(shape) = self.shapes.get(&cell)
+        {
+            return *shape;
+        }
+        if self.block_shapes.is_empty() {
+            return Shape::Cube;
+        }
+        self.block_shapes.get(&id).copied().unwrap_or_default()
+    }
+
     /// Which blocks draw as a shape by their model.
     pub fn set_block_shapes(&mut self, shapes: std::sync::Arc<BTreeMap<Block, Shape>>) {
         self.block_shapes = shapes;
@@ -943,6 +956,11 @@ impl Grid {
     /// A carved cell's host subcells and parts.
     pub fn contents(&self, cell: [i32; 3]) -> Option<&Contents> {
         self.contents.get(&cell)
+    }
+
+    /// Whether any cell is carved.
+    pub fn has_contents(&self) -> bool {
+        !self.contents.is_empty()
     }
 
     /// Parts whose host was replaced or removed since the last call.
@@ -2048,15 +2066,16 @@ impl Grid {
                 return self.graph_height_at(x, z);
             }
             let base = if preset == "infinite" {
-                self.worldgen.as_ref().map_or(-1, |wg| {
-                    crate::worldgen::height_bound_infinite(wg, *seed, x, z)
-                })
+                // The cached column knows its exact top, without the noise
+                // a bound would sample again.
+                self.infinite_column(x, z)
+                    .map_or(-1, |column| column.highest())
             } else {
                 crate::terrain::height_bound(self.size, preset, *seed, x, z)
             };
             self.edits
-                .iter()
-                .filter(|(c, m)| c[0] == x && c[2] == z && **m != 0)
+                .range([x, i32::MIN, i32::MIN]..=[x, i32::MAX, i32::MAX])
+                .filter(|(c, m)| c[2] == z && **m != 0)
                 .map(|(c, _)| c[1])
                 .max()
                 .unwrap_or(lo[1] - 1)

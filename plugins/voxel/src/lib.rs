@@ -1737,15 +1737,29 @@ impl World {
                 .as_ref()
                 .filter(|_| self.settings.lighting && self.surface == Surface::Cubes);
             // A whole section shares one light field; a few tiles each
-            // light their own, which is cheaper.
-            let field = lit.filter(|_| tiles == grid::ALL_TILES).map(|rules| {
-                light::LightField::compute(
-                    &self.grid,
-                    rules,
-                    chunk.map(|c| c * SECTION),
-                    [SECTION; 3],
-                )
-            });
+            // light their own, which is cheaper. A streamed section with
+            // nothing solid meshes no tile, so it lights nothing either.
+            // Loaded first, so what the field and the meshes read is the page.
+            if self.settings.streamed {
+                self.grid.load_page(chunk);
+            }
+            let section_base = chunk.map(|c| c * SECTION);
+            let section_extent =
+                [0, 1, 2].map(|a| (self.grid.max()[a] - section_base[a]).clamp(0, SECTION));
+            let draws = !(self.settings.streamed && self.surface == Surface::Cubes && !sliced)
+                || self
+                    .grid
+                    .loaded_region_has_solid(section_base, section_extent);
+            let field = lit
+                .filter(|_| tiles == grid::ALL_TILES && draws)
+                .map(|rules| {
+                    light::LightField::compute(
+                        &self.grid,
+                        rules,
+                        chunk.map(|c| c * SECTION),
+                        [SECTION; 3],
+                    )
+                });
             let colored = self.settings.colored_sun && !filters.is_empty();
             let tinted =
                 |grid: &grid::Grid, field: &light::LightField, base: [i32; 3], extent: [i32; 3]| {
@@ -1790,9 +1804,6 @@ impl World {
             }
             if !sliced {
                 self.pending.remove(&chunk);
-            }
-            if self.settings.streamed {
-                self.grid.load_page(chunk);
             }
             if start == 0 && self.surface == Surface::Cubes {
                 effects.push(self.cull_cells(chunk));
