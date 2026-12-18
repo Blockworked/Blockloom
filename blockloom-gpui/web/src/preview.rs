@@ -1239,17 +1239,25 @@ impl Preview {
                 .map(|a| (a.id.clone(), a.name.clone()))
                 .collect()
         };
+        let mut asks = self.audio.asks(&self.project);
         let (vm, scripts) = (&mut self.vm, &mut self.scripts);
         // The VM also enforces its own STEP_BUDGET per strand. Scripts run
         // in the same physics scope, so their ray and shape queries work.
+        // Sounds ask after the blocks and scripts so their own queries come first.
         let run = || {
             vm.tick_at(self.time, self.wall, &mut effects);
             scripts.step(&names, vm, &heard, dt as f32, &mut effects);
+            if let Some(asks) = &mut asks {
+                asks.answer();
+            }
         };
         if let Some(world) = self.physics.as_mut() {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
         } else if let Some(world) = &mut self.flat {
             world.with_services(&mut self.project, &mut self.motion, dt as f32, run);
+        }
+        if let Some(asks) = asks {
+            self.audio.heard(asks);
         }
         if effects.len() > 4096 || self.vm.pending_events().len() > 128 {
             self.vm.stop_all();

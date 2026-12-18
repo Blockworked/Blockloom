@@ -269,7 +269,9 @@ and installs only the bridge beside the editor.
   event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds),
   `controller.rs` (Rapier's `KinematicCharacterController` against Unity's skin
   width, step offset, slopes, overlap recovery and platform carry) and
-  `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). Findings to
+  `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). `audibility.rs`
+  runs the shared audibility query (`blockloom-core/src/audibility.rs`) on
+  Rapier rays. Findings to
   keep in mind before touching physics: queries are stale until
   `detect_collisions` runs, and syncing a never-stepped velocity-based kinematic
   body freezes it until `wake_up`; Rapier's `offset` is Unity's skin width but its

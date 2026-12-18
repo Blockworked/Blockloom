@@ -3022,6 +3022,7 @@ dependencies = [
 name = "blockloom-physics-probes"
 version = "0.0.1"
 dependencies = [
+ "blockloom-core",
  "rapier2d",
  "rapier3d",
 ]

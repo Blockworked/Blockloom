@@ -41,6 +41,7 @@ pub mod ai;
 pub mod android;
 pub mod animation;
 pub mod assets;
+pub mod audibility;
 pub mod blocks;
 pub mod bounce;
 pub mod build;

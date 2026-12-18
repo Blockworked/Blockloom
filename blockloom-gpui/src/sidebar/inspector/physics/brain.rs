@@ -7,12 +7,14 @@ use serde_json::{Value, json};
 
 // Match the recursion guard in blockloom-runtime's behavior evaluator.
 const MAX_DEPTH: usize = 32;
-const TYPES: [(&str, &str); 7] = [
+const TYPES: [(&str, &str); 9] = [
     ("Selector", "Selector"),
     ("Sequence", "Sequence"),
     ("CanSeeTarget", "Sees target"),
+    ("CanHearTarget", "Hears target"),
     ("TargetNear", "Target near"),
     ("NavigateToTarget", "Navigate"),
+    ("NavigateToSound", "Go toward sound"),
     ("FleeTarget", "Flee"),
     ("Idle", "Idle"),
 ];
@@ -87,6 +89,14 @@ fn step(
             Some(0.),
         );
     }
+    if tree["node"] == "CanHearTarget" {
+        rows.number(
+            &format!("{path}/loudness"),
+            "Loudness",
+            &tree["loudness"],
+            Some(0.),
+        );
+    }
     if let Some(children) = children
         && depth < MAX_DEPTH
     {
@@ -150,6 +160,13 @@ pub(super) fn edit(spec: &mut Value, path: &str, value: &Value) -> Option<()> {
             }
             node["distance"] = value.clone();
         }
+        "loudness" if node["node"] == "CanHearTarget" => {
+            let loudness = value.as_f64()?;
+            if !(0.0..=100.0).contains(&loudness) {
+                return None;
+            }
+            node["loudness"] = value.clone();
+        }
         "node" => {
             let (kind, _) = TYPES.iter().find(|(_, label)| value == *label)?;
             if matches!(*kind, "Selector" | "Sequence") {
@@ -167,6 +184,8 @@ pub(super) fn edit(spec: &mut Value, path: &str, value: &Value) -> Option<()> {
                 return None;
             } else if *kind == "TargetNear" {
                 *node = json!({"node":kind,"distance":2.0});
+            } else if *kind == "CanHearTarget" {
+                *node = json!({"node":kind,"loudness":blockloom_core::ai::DEFAULT_LOUDNESS});
             } else {
                 *node = json!({"node":kind});
             }
@@ -265,6 +284,27 @@ mod tests {
         assert_eq!(
             saved["component"]["brain"]["tree"],
             json!(BehaviorNode::default())
+        );
+    }
+
+    #[test]
+    fn a_hearing_step_starts_at_the_default_loudness_and_stays_in_range() {
+        let part = brain(BrainSpec::default());
+        let heard = change(&part, "/tree/children/0/node", json!("Hears target")).unwrap();
+        assert_eq!(
+            heard.form(false).value["tree"]["children"][0],
+            json!({"node":"CanHearTarget","loudness":blockloom_core::ai::DEFAULT_LOUDNESS})
+        );
+        let louder = change(&heard, "/tree/children/0/loudness", json!(55.0)).unwrap();
+        assert_eq!(
+            louder.form(false).value["tree"]["children"][0]["loudness"],
+            55.0
+        );
+        assert!(change(&louder, "/tree/children/0/loudness", json!(150.0)).is_none());
+        let walk = change(&louder, "/tree/children/0/node", json!("Go toward sound")).unwrap();
+        assert_eq!(
+            walk.form(false).value["tree"]["children"][0],
+            json!({"node":"NavigateToSound"})
         );
     }
 
