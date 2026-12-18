@@ -14,6 +14,8 @@ name = "blockloom_gpui"
 blockloom-app = { path = "../blockloom-app" }
 blockloom-core = { path = "../blockloom-core" }
 blockloom-ui = { path = "../blockloom-ui" }
+blockloom-node-canvas = { path = "../blockloom-node-canvas" }
+blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 anyhow = "1"
 base64.workspace = true

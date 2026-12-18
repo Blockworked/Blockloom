@@ -241,11 +241,12 @@ of the shared file.
 
 Open **Material > Node graph**. The graph starts from the current built-in
 effect or loads the nodes saved with a generated shader. Choose **Add node**
-to insert an input or operation. Click an input such as A or B, then
-click the source node's header to connect it. Drag the canvas to pan.
-**Find output** brings the output back into view. The editor arranges
-nodes automatically. **Show list** opens the compact editor. **Use as output**
-chooses which node colors the surface. The preview samples a thumbnail
+to insert an input or operation, or press A on the canvas. Drag from a
+card's output to an input such as A or B to connect them. Drag the empty
+canvas or scroll to pan, Ctrl+scroll to zoom and press F to fit every card. Ctrl+Z undoes
+and Ctrl+Shift+Z redoes. **Find output** brings the output back into view.
+Select a card to see its inputs and edit a constant's colour. **Use as
+output** chooses which node colors the surface. The preview samples a thumbnail
 of the actor's image or albedo texture with its tint and UV settings.
 If a texture cannot load, the preview shows a warning and falls back to
 the tint. Box projection shows one flat face. Time-dependent graphs show

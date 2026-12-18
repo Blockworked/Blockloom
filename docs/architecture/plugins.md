@@ -215,9 +215,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   package's `panels` list a name, title and items - `text`, `resource` (a
   `PluginRecordForm` over one of its resources, written through
   `set_plugin_resource`) and `command` (a form over the command's arguments and
-  a button that runs `plugin_call`). `check_definition` refuses an unknown
-  resource or command. The snapshot's `plugins.panels` carries each panel with
-  its owner and the commands its buttons run; each panel is a dock tab
+  a button that runs `plugin_call`) and `graph` (a node canvas over an opaque
+  resource field holding a `GraphDef`, with the package's `nodes` as its
+  catalogue; GPUI only, `blockloom-gpui/src/plugins/graphs.rs` over
+  `blockloom-node-canvas`, saved like the resource form). `check_definition`
+  refuses an unknown resource or command, and a graph over a field that is
+  missing or not opaque, or in a package with no nodes. The snapshot's `plugins.panels` carries each panel with
+  its owner, the commands its buttons run and, for a panel with a graph, the
+  owner's nodes; each panel is a dock tab
   (bottom by default) like the built-in panels. QML test: `tests/qml/tst_PluginPanels.qml`.
   In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
   answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six

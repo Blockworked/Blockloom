@@ -21,6 +21,7 @@ use workspace::{Panels, Tab, Workspace};
 mod edits;
 use blockloom_gpui::{frame, loom_auth, loom_publish};
 mod game;
+mod graph_canvas;
 mod library;
 mod mcp_ui;
 #[cfg(target_os = "linux")]

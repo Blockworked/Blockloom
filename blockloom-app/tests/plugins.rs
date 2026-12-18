@@ -558,8 +558,10 @@ fn a_command_can_set_or_append_to_a_resource_field() {
             "resources": [{"type_id": "journal", "fields": [
                 {"name": "title", "type": "text", "default": "none"},
                 {"name": "lines", "type": "list", "item": {"type": "text"}, "max_len": 2, "default": []},
-                {"name": "trail", "type": "list", "item": {"type": "text"}, "max_len": 8, "default": []}
+                {"name": "trail", "type": "list", "item": {"type": "text"}, "max_len": 8, "default": []},
+                {"name": "route", "type": "opaque", "default": {"nodes": []}}
             ]}],
+            "nodes": [{"name": "step", "title": "Step", "outputs": [{"name": "out", "type": "number"}]}],
             "tools": [{"name": "walk", "title": "Walk", "cast": "cast", "command": "trail_at",
                 "drag": true, "outline": "box", "args": {"x": "$hit.cell.0"}},
                 {"name": "stamp", "title": "Stamp", "cast": "cast", "command": "title_at",
@@ -567,7 +569,8 @@ fn a_command_can_set_or_append_to_a_resource_field() {
                 "options": [{"name": "who", "type": "text", "default": "me"}]}],
             "panels": [{"name": "main", "title": "Journal", "items": [
                 {"kind": "resource", "resource": "journal"},
-                {"kind": "command", "command": "add_line", "label": "Add"}
+                {"kind": "command", "command": "add_line", "label": "Add"},
+                {"kind": "graph", "resource": "journal", "field": "route"}
             ]}],
             "commands": [
                 {"name": "add_line", "summary": "Append a line.",
@@ -611,6 +614,8 @@ fn a_command_can_set_or_append_to_a_resource_field() {
     assert_eq!(shown[0]["plugin"], "com.example.journal");
     assert_eq!(shown[0]["panel"]["title"], "Journal");
     assert_eq!(shown[0]["commands"]["add_line"]["args"][0]["name"], "value");
+    // A graph item brings its owner's nodes as the canvas catalogue.
+    assert_eq!(shown[0]["nodes"][0]["name"], "step");
     let add = |text: &str| {
         backend.dispatch(
             "plugin_call",

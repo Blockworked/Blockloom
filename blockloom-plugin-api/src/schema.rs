@@ -1505,6 +1505,9 @@ pub enum PanelItem {
     Text { text: String },
     /// A form for one of the package's resources.
     Resource { resource: String },
+    /// A node canvas over a resource field holding a `GraphDef`, with the
+    /// package's `nodes` as its catalogue.
+    Graph { resource: String, field: String },
     /// A form for a command's arguments with a button that runs it.
     Command {
         command: String,
@@ -1534,6 +1537,32 @@ impl PanelSchema {
                 }
                 PanelItem::Command { command, .. } if all.command(command).is_none() => {
                     return Err(format!("panel {}: unknown command {command}", self.name));
+                }
+                PanelItem::Graph { resource, field } => {
+                    let Some(schema) = all.resource(resource) else {
+                        return Err(format!("panel {}: unknown resource {resource}", self.name));
+                    };
+                    match schema.fields.iter().find(|f| f.name == *field) {
+                        Some(f) if f.ty == FieldType::Opaque => {}
+                        Some(_) => {
+                            return Err(format!(
+                                "panel {}: {resource}.{field} holds a graph, so its type must be opaque",
+                                self.name
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "panel {}: {resource} has no field {field}",
+                                self.name
+                            ));
+                        }
+                    }
+                    if all.nodes.is_empty() {
+                        return Err(format!(
+                            "panel {}: a graph needs nodes: add some to the package's nodes",
+                            self.name
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -1953,6 +1982,30 @@ mod tests {
         assert!(e.unwrap_err().contains("unknown resource"));
         let e = with(json!([{"kind": "command", "command": "nope"}]));
         assert!(e.unwrap_err().contains("unknown command"));
+    }
+
+    #[test]
+    fn a_graph_item_names_an_opaque_field_and_needs_nodes() {
+        let with = |field: Value, nodes: Value| -> Result<(), String> {
+            let c: Contributions = serde_json::from_value(json!({
+                "resources": [{"type_id": "Gen", "fields": [field]}],
+                "nodes": nodes,
+                "panels": [{"name": "main", "title": "Main",
+                    "items": [{"kind": "graph", "resource": "Gen", "field": "graph"}]}]
+            }))
+            .unwrap();
+            c.check_definition()
+        };
+        let node = json!([{"name": "noise", "title": "Noise",
+            "outputs": [{"name": "out", "type": "field"}]}]);
+        let opaque = json!({"name": "graph", "type": "opaque"});
+        with(opaque.clone(), node.clone()).unwrap();
+        let e = with(json!({"name": "graph", "type": "text"}), node.clone());
+        assert!(e.unwrap_err().contains("must be opaque"));
+        let e = with(json!({"name": "other", "type": "opaque"}), node);
+        assert!(e.unwrap_err().contains("has no field graph"));
+        let e = with(opaque, json!([]));
+        assert!(e.unwrap_err().contains("needs nodes"));
     }
 
     #[test]

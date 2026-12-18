@@ -2795,6 +2795,8 @@ dependencies = [
  "base64 0.22.1",
  "blockloom-app",
  "blockloom-core",
+ "blockloom-node-canvas",
+ "blockloom-plugin-api",
  "blockloom-protocol",
  "blockloom-ui",
  "blockstitch-core",
@@ -3005,6 +3007,15 @@ dependencies = [
  "socket2",
  "tokio",
  "tokio-quiche",
+]
+
+[[package]]
+name = "blockloom-node-canvas"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
