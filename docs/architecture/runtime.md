@@ -276,7 +276,14 @@ a guest's world follows the host through `lan/remote.rs`, the other
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing
-world instead, to compare. `SteppedServer` is the server itself, one fixed
+world instead, to compare. A run whose loadout hosts world plugins also plays
+in the drawing world (`server::plugins_play_here`, from `switch_link`): the
+server is headless, so a plugin's presentation hook (the voxel world's
+streaming, which builds, lights and queues collision pages) never runs there
+and nothing carries its sections to the client. An idle world leaves its own
+server when such a loadout arrives (`pump_editor` holds that run's Start a
+frame for it) and follows a fresh one once the loadout is empty; a LAN guest
+never switches. `SteppedServer` is the server itself, one fixed
 tick per `step`: the thread paces it, and on the web `JsonServer` wraps it
 in the JSON the worker's messages carry. The fixed step advances a scene
 transition's cover on the wall clock even without presentation, and a

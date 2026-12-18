@@ -53,6 +53,14 @@ pub fn pump_editor(
                     following.editor(message);
                     continue;
                 }
+                // A run with world plugins plays here (`server::switch_link`
+                // leaves the server first): start it next frame, once it has.
+                EditorMessage::Start
+                    if crate::plugins::hosts_world(&engine) && !following.remote() =>
+                {
+                    engine.restart = true;
+                    break;
+                }
                 // Sent when this world's own run begins (`begin_run`).
                 EditorMessage::Start => {}
                 EditorMessage::Load { .. }

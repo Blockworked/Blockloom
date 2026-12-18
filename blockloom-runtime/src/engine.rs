@@ -471,6 +471,10 @@ pub struct Engine {
     /// False in a client of an integrated server: the server runs the blocks
     /// and physics, and events this world sees go to it instead.
     pub authority: bool,
+    /// This world left its integrated server to play a run with world
+    /// plugins itself (`server::plugins_play_here`); it follows one again
+    /// once the loadout is empty.
+    pub plugins_here: bool,
     /// Events a client saw since it last told its server.
     pub forwarded: Vec<blockloom_core::vm::Event>,
     /// A client's run began: its server presses the green flag next.
@@ -753,6 +757,7 @@ impl Engine {
             scene_serial: 0,
             scene_transition: String::new(),
             client_scene_switches: Vec::new(),
+            plugins_here: false,
             scene_switch_wait: 0.0,
             scene_switch_warned: false,
             interface_stale: false,

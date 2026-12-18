@@ -523,7 +523,6 @@ impl Following {
     }
 
     /// Whether the server is a host on another machine.
-    #[cfg(test)]
     pub fn remote(&self) -> bool {
         self.server.lock().expect("server link").remote()
     }
@@ -622,6 +621,7 @@ fn client_verbs(effects: Res<PendingEffects>, mut request: ResMut<LinkRequest>) 
 
 /// Joins a host, or comes back from one, and starts this world's run over.
 fn switch_link(world: &mut World) {
+    plugins_play_here(world);
     let Some(change) = world.resource_mut::<LinkRequest>().0.take() else {
         return;
     };
@@ -632,18 +632,8 @@ fn switch_link(world: &mut World) {
                 actor: String::new(),
                 message: why,
             });
-            if integrated() {
-                let engine = world.non_send::<Engine>();
-                let mode = world.resource::<crate::engine::Dimension>().0;
-                let server = IntegratedServer::spawn(mode, engine.project.world.fixed_rate);
-                server.editor(EditorMessage::Load {
-                    project: Box::new(engine.project.clone()),
-                    dir: engine
-                        .project_dir
-                        .as_ref()
-                        .map(|dir| dir.to_string_lossy().into_owned()),
-                });
-                world.insert_resource(Following::new(Box::new(server)));
+            if integrated() && !world.non_send::<Engine>().plugins_here {
+                serve_again(world);
             } else {
                 world.remove_resource::<Following>();
                 world.non_send_mut::<Engine>().authority = true;
@@ -651,6 +641,61 @@ fn switch_link(world: &mut World) {
             world.non_send_mut::<Engine>().restart = true;
         }
     }
+}
+
+/// The integrated server is headless: it has no presentation stage, so a
+/// world plugin's streaming hook (which builds and lights what is drawn, and
+/// queues the pages collision needs) never runs there, and nothing carries
+/// its sections to the drawing world. Until it can, a run whose loadout hosts
+/// world plugins plays in the drawing world, the way
+/// `BLOCKLOOM_SERVER=direct` does; the world follows a fresh server again
+/// once the loadout is empty. Only an idle world switches, and only away
+/// from its own server, never a LAN host.
+fn plugins_play_here(world: &mut World) {
+    let engine = world.non_send::<Engine>();
+    if engine.running || engine.starting {
+        return;
+    }
+    let wants = crate::plugins::hosts_world(engine);
+    let here = engine.plugins_here;
+    match world.get_resource::<Following>() {
+        Some(following) if wants && !following.remote() => {
+            world.remove_resource::<Following>();
+            let mut engine = world.non_send_mut::<Engine>();
+            engine.authority = true;
+            engine.plugins_here = true;
+            if let Some(recorder) = crate::record::Recorder::from_env() {
+                world.insert_resource(recorder);
+            }
+        }
+        None if here && !wants => {
+            world.non_send_mut::<Engine>().plugins_here = false;
+            if integrated() {
+                world.remove_resource::<crate::record::Recorder>();
+                world.non_send_mut::<Engine>().authority = false;
+                serve_again(world);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Follows a new integrated server that holds this world's project.
+fn serve_again(world: &mut World) {
+    let engine = world.non_send::<Engine>();
+    let mode = world.resource::<crate::engine::Dimension>().0;
+    let server = IntegratedServer::spawn(mode, engine.project.world.fixed_rate);
+    server.editor(EditorMessage::Load {
+        project: Box::new(engine.project.clone()),
+        dir: engine
+            .project_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned()),
+    });
+    server.editor(EditorMessage::Plugins {
+        loadout: engine.plugins.loadout.clone(),
+    });
+    world.insert_resource(Following::new(Box::new(server)));
 }
 
 #[cfg(all(
@@ -1041,6 +1086,63 @@ mod tests {
         let numbers: Vec<u64> = ticks.iter().map(|t| t.tick).collect();
         assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
         drop(server);
+    }
+
+    /// A run with world plugins plays in the drawing world, where their
+    /// streaming hook runs; with the plugins gone it follows a server again.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_run_with_world_plugins_plays_in_the_drawing_world() {
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, LoadoutPlugin};
+        let project = walker(Mode::ThreeD);
+        let server = IntegratedServer::start(project.clone(), Mode::ThreeD);
+        blockloom_core::value::register_blockloom_operators();
+        let (editor, incoming) = channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        engine.project = project;
+        let mut client = crate::simulation::headless(engine, Mode::ThreeD, false);
+        client.add_systems(Update, crate::world::pump_editor);
+        follow(&mut client, server);
+        // `headless` pressed Play before the world followed: stop first.
+        editor.send(EditorMessage::Stop).unwrap();
+        client.update();
+        let plugin = LoadoutPlugin {
+            id: "com.example.world".into(),
+            runtime: CodeRuntime::Linked(LinkedModule {
+                plugin: "com.example.world".into(),
+                hash: "0".into(),
+                capabilities: Default::default(),
+            }),
+            hooks: vec![],
+            blocks: vec![],
+            preview: false,
+            nodes: vec![],
+        };
+        let mut loadout = blockloom_plugin_api::loadout::Loadout::default();
+        loadout.plugins.push(plugin);
+        // The loadout and the green flag arrive together, as the editor sends them.
+        editor.send(EditorMessage::Plugins { loadout }).unwrap();
+        editor.send(EditorMessage::Start).unwrap();
+        for _ in 0..4 {
+            client.update();
+        }
+        assert!(!client.world().contains_resource::<Following>());
+        let engine = client.world().non_send::<Engine>();
+        assert!(engine.authority && engine.plugins_here && engine.running);
+        assert!(!engine.start_server, "the run began here, not on a server");
+
+        editor.send(EditorMessage::Stop).unwrap();
+        editor
+            .send(EditorMessage::Plugins {
+                loadout: Default::default(),
+            })
+            .unwrap();
+        for _ in 0..3 {
+            client.update();
+        }
+        assert!(client.world().contains_resource::<Following>());
+        let engine = client.world().non_send::<Engine>();
+        assert!(!engine.authority && !engine.plugins_here);
     }
 
     /// A client world built from the same document, running nothing itself:
