@@ -61,11 +61,13 @@ struct Stack {
 }
 
 impl TextureArrays {
-    /// The array for these layers: white until every source has loaded (or
-    /// failed, which leaves that layer white).
+    /// The array for these layers, project paths read from `dir`: white
+    /// until every source has loaded (or failed, which leaves that layer
+    /// white).
     pub fn array(
         &mut self,
         layers: &[String],
+        dir: Option<&std::path::Path>,
         server: Option<&AssetServer>,
         images: &mut Assets<Image>,
     ) -> Handle<Image> {
@@ -75,7 +77,7 @@ impl TextureArrays {
         let sources = server.map_or_else(Vec::new, |server| {
             layers
                 .iter()
-                .map(|path| server.load(path.clone()))
+                .map(|path| server.load(crate::world::asset_path(dir, path)))
                 .collect()
         });
         let array = images.add(stacked(1, 1, vec![[255; 4]; layers.len()]));

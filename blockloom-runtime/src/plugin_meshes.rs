@@ -368,9 +368,12 @@ pub fn sync(
                 // the handle; a missing file keeps the vertex colors alone.
                 let texture_handle = mesh.texture.as_ref().and_then(|path| {
                     state.textures.get(path).cloned().or_else(|| {
+                        // The path is the project's (`assets/...`); Bevy's
+                        // root is this process's folder.
+                        let file = crate::world::asset_path(engine.project_dir.as_deref(), path);
                         images
                             .as_ref()
-                            .map(|server| server.load::<Image>(path.clone()))
+                            .map(|server| server.load::<Image>(file))
                             .inspect(|handle| {
                                 state.textures.insert(path.clone(), handle.clone());
                             })
@@ -462,8 +465,12 @@ pub fn sync(
                             .arrays
                             .entry(key)
                             .or_insert_with(|| {
-                                let array =
-                                    arrays.array(&mesh.texture_layers, images.as_deref(), pool);
+                                let array = arrays.array(
+                                    &mesh.texture_layers,
+                                    engine.project_dir.as_deref(),
+                                    images.as_deref(),
+                                    pool,
+                                );
                                 materials.add(crate::plugin_arrays::ArrayMaterial {
                                     base: StandardMaterial {
                                         base_color: Color::WHITE,
