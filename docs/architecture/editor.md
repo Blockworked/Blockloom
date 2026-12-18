@@ -146,6 +146,34 @@ actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
 overrides for supported actions. See the [GPUI guide](../../blockloom-gpui/README.md)
 and [Game view study](gpui-game-view.md) for interaction and runtime details.
 
+`blockloom-node-canvas/` is the generic typed node canvas from study 048. It
+has no GPUI dependency. It owns the viewport, placement, culling, hit tests,
+the pending link and the keyboard cursor. A `CanvasDocument` owns the graph,
+validation and undo; `GraphDocument` edits a plugin `GraphDef` with its layout
+saved beside it. Its tests check culling and hits against brute force on 4,096
+cards and keep a single edit under one 60 Hz frame in release.
+In GPUI, `graph_canvas.rs` paints its culled `Frame` and passes keys and the
+pointer through; a plugin panel's `graph` item (`plugins/graphs.rs`) puts one
+over a resource field and writes the graph into the resource form once edits
+settle, so serializing a 4,096-card graph never lands in the edit's frame.
+
+The material panel edits its shader graph on this canvas. The old material
+board, with its list view and click-to-link, was removed once the canvas
+could do everything it did, plus zoom, drag links and undo.
+`scene_tools/graph/document.rs` is the `CanvasDocument` over `ShaderGraph`:
+card ids stay stable while removal reindexes nodes, positions stay out of the
+saved graph, and edits reuse the same connect and remove checks the board
+used, so the saved graph and WESL are what the board wrote. Graphs stay
+capped at 128 nodes. `scene_tools/graph/canvas.rs` mounts it in the panel.
+The side panel's colour values, Use as output, Remove node and the node list
+all run as canvas edits, and each change is copied back into the draft, so
+Apply writes exactly what the document holds. Moving cards does not dirty the
+draft. The colour fields are rebuilt only when they no longer show the
+selected node, so typing keeps focus and undo still shows the old value.
+Added cards read the output and the base colour and are relinked on the
+canvas. The world generation board (`node_canvas.rs` on its branch) should
+become a read-only adapter onto this canvas once both merge.
+
 ### Multiplayer blocks
 
 The browser lists **Multiplayer** under Events, after Input. This is

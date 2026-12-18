@@ -14,8 +14,8 @@
 use bevy::prelude::*;
 use blockloom_core::sense::UiSense;
 use blockloom_core::ui::{
-    TextCaret, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind, UiLayout,
-    UiPaint, UiProp, UiStyles, UiTheme, UiWidget,
+    TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind,
+    UiLayout, UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiWidget,
 };
 use blockloom_core::value::Evaluated;
 use std::collections::HashMap;
@@ -129,6 +129,8 @@ pub struct UiNode {
     pub fx: UiFx,
     /// The rotation still has to reach the entity's transform.
     pub fx_dirty: bool,
+    /// The spoken name and role its author gave it for screen readers.
+    pub access: UiAccess,
 }
 
 impl UiNode {
@@ -174,14 +176,65 @@ pub struct UiManager {
     /// Document animations running, with how long each has played.
     playing: Vec<(String, f32)>,
     pub binding_writes: Vec<(UiBinding, Evaluated)>,
+    /// Bumped whenever which widgets are bound to what may have changed, so
+    /// the binding system rebuilds its index only then.
+    pub bindings_revision: u64,
+    /// Sources whose bound widgets were written by something else (a script,
+    /// a hide, a person's input): the binding puts its value back, as it did
+    /// when every binding was read every tick.
+    pub rebind: Vec<UiSource>,
+    /// Too many of those to list: put every bound value back.
+    pub rebind_all: bool,
     pub document: UiDocument,
     pub canvas_scale: f32,
     pub canvas_origin: Vec2,
+    /// How much bigger the person wants text, 1 to 2. Zero means 1.
+    text_scale: f32,
 }
 
 impl UiManager {
+    /// How much bigger the person wants text.
+    pub fn text_scale(&self) -> f32 {
+        if self.text_scale > 0. {
+            self.text_scale
+        } else {
+            1.
+        }
+    }
+    /// Sets how much bigger text is drawn, clamped to 1 to 2, and redraws
+    /// every element when it changed.
+    pub fn set_text_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() {
+            scale.clamp(1., 2.)
+        } else {
+            1.
+        };
+        if scale == self.text_scale() {
+            return;
+        }
+        self.text_scale = scale;
+        for node in self.nodes.values_mut() {
+            node.dirty = true;
+        }
+    }
     pub fn ids(&self) -> &[String] {
         &self.order
+    }
+    /// Asks the binding system to put `id`'s bound values back.
+    fn rebind_node(&mut self, id: &str) {
+        if self.rebind_all {
+            return;
+        }
+        if let Some(node) = self.nodes.get(id) {
+            self.rebind
+                .extend(node.bindings.iter().map(|b| b.source.clone()));
+        }
+        // The binding system doesn't run while the designer is open, so a
+        // long list folds into one "everything" rather than growing.
+        if self.rebind.len() > 1024 {
+            self.rebind.clear();
+            self.rebind_all = true;
+        }
     }
     pub fn get_mut(&mut self, id: &str) -> Option<&mut UiNode> {
         self.nodes.get_mut(id)
@@ -223,6 +276,10 @@ impl UiManager {
             }
             node.variant = pick;
             node.dirty = true;
+            if !self.rebind_all {
+                self.rebind
+                    .extend(node.bindings.iter().map(|b| b.source.clone()));
+            }
         }
     }
 
@@ -325,6 +382,7 @@ impl UiManager {
                 focused: widget.style.focused.over(&base.focused),
             };
             n.bindings = widget.bindings;
+            self.bindings_revision += 1;
             n.items = widget.items;
             n.tooltip = widget.tooltip;
             n.world_actor = widget.world_actor;
@@ -333,6 +391,7 @@ impl UiManager {
             n.transition = widget.transition.max(0.);
             n.fx = widget.fx;
             n.fx_dirty = true;
+            n.access = widget.access;
         }
     }
     pub fn bubble(&self, id: &str) -> Vec<String> {
@@ -369,6 +428,10 @@ impl UiManager {
         paint.text_color = node.style.text_color.clone().or(paint.text_color);
         paint.text_size = node.style.text_size.or(paint.text_size);
         paint.radius = node.style.corner_radius.or(paint.radius);
+        let scale = self.text_scale();
+        if scale != 1. {
+            paint.text_size = Some(paint.text_size.unwrap_or(text_size()) * scale);
+        }
         paint
     }
 
@@ -489,6 +552,7 @@ impl UiManager {
                 if node.spec == spec && node.visible {
                     return false;
                 }
+                self.bindings_revision += 1;
                 node.modal = spec.modal;
                 node.visible = true;
                 node.range = spec.range;
@@ -497,6 +561,7 @@ impl UiManager {
                 false
             }
             _ => {
+                self.bindings_revision += 1;
                 if let Some(old) = self.nodes.remove(&id) {
                     self.dropped.push(old.entity);
                 } else {
@@ -542,6 +607,7 @@ impl UiManager {
                         variant: None,
                         fx: UiFx::default(),
                         fx_dirty: true,
+                        access: UiAccess::default(),
                     },
                 );
                 if let Some(style) = self.deferred_styles.remove(&id)
@@ -574,6 +640,7 @@ impl UiManager {
                     node.visible = false;
                     node.dirty = true;
                 }
+                self.rebind_node(&id);
             }
             self.focus = None;
             return;
@@ -583,6 +650,7 @@ impl UiManager {
                 node.visible = false;
                 node.dirty = true;
             }
+            self.rebind_node(&id);
             if self.focus.as_deref() == Some(id.as_str()) {
                 self.focus = None;
             }
@@ -591,6 +659,7 @@ impl UiManager {
 
     /// Forgets an element entirely, children and all.
     pub fn delete(&mut self, id: &str) {
+        self.bindings_revision += 1;
         for id in self.subtree(id) {
             if let Some(node) = self.nodes.remove(&id) {
                 self.dropped.push(node.entity);
@@ -617,6 +686,9 @@ impl UiManager {
         self.theme = UiTheme::default();
         self.navigation = None;
         self.binding_writes.clear();
+        self.rebind.clear();
+        self.rebind_all = false;
+        self.bindings_revision += 1;
     }
 
     /// An element and everything flowing inside it, parents first.
@@ -745,6 +817,12 @@ impl UiManager {
         {
             self.focus_on(None);
         }
+        if matches!(
+            prop,
+            UiProp::Text | UiProp::Visible | UiProp::Value | UiProp::SelectedIndex
+        ) {
+            self.rebind_node(id);
+        }
         let Some(node) = self.nodes.get_mut(id) else {
             return false;
         };
@@ -777,6 +855,7 @@ impl UiManager {
             UiProp::Bind => {
                 if let Ok(bindings) = serde_json::from_str(&value.as_text()) {
                     node.bindings = bindings;
+                    self.bindings_revision += 1;
                 }
             }
             UiProp::Items => {
@@ -897,6 +976,8 @@ impl UiManager {
         if next == node.value {
             return None;
         }
+        self.rebind
+            .extend(node.bindings.iter().map(|b| b.source.clone()));
         for binding in &node.bindings {
             if binding.two_way
                 && matches!(

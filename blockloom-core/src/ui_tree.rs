@@ -1,12 +1,13 @@
 //! Interface documents as a tree (UI v2). A node says how it sits in its
 //! parent (`LayoutItem`) apart from how it lays out its children (its
 //! widget's container), and each widget kind carries only its own fields.
-//! The runtime still draws a flat `UiDocument`: `UiScreen::lower` writes one,
-//! and `UiScreen::from_document` reads an old one without moving anything.
+//! This is the only saved form. The runtime and the designer still work on a
+//! flat `UiDocument`: `UiScreen::lower` makes one, and `UiScreen::from_edit`
+//! takes an edited one back into the tree.
 
 use crate::ui::{
-    UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport, UiFx,
-    UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiVariant, UiWidget,
+    UiAccess, UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport,
+    UiFx, UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiVariant, UiWidget,
 };
 use crate::value::Evaluated;
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,9 @@ pub struct UiNode {
     /// The tab page it shows on, under a Tabs parent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<usize>,
+    /// What a screen reader hears of it, over its kind and words.
+    #[serde(skip_serializing_if = "UiAccess::is_default")]
+    pub access: UiAccess,
     /// On an instance's root: the component it came from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instance_of: String,
@@ -155,6 +159,7 @@ impl Default for UiNode {
             actions: Vec::new(),
             variants: Vec::new(),
             page: None,
+            access: UiAccess::default(),
             instance_of: String::new(),
             instance: None,
             legacy: None,
@@ -680,10 +685,23 @@ pub struct Legacy {
     pub absolute: bool,
 }
 
-// ─── Reading an old document ──────────────────────────────────────────────
+/// Reads a scene's own interface. A flat document from before UI v2 is
+/// refused rather than read as an empty screen.
+pub fn screen_only<'de, D: serde::Deserializer<'de>>(d: D) -> Result<UiScreen, D::Error> {
+    use serde::de::Error;
+    let value = serde_json::Value::deserialize(d)?;
+    if value.get("widgets").is_some() {
+        return Err(D::Error::custom(
+            "the scene's interface is in the flat format from before UI v2, which no longer loads",
+        ));
+    }
+    serde_json::from_value(value).map_err(D::Error::custom)
+}
+
+// ─── Reading an edited flat document ──────────────────────────────────────
 
 impl UiScreen {
-    /// The tree an old document describes. Every widget lands under its
+    /// The tree a flat document describes. Every widget lands under its
     /// parent in document order; one whose parent is missing becomes a root.
     pub fn from_document(doc: &UiDocument) -> Self {
         Self {
@@ -1174,6 +1192,7 @@ fn node_of(widget: &UiWidget, free: bool) -> UiNode {
         actions: widget.actions.clone(),
         variants: widget.variants.clone(),
         page: widget.tab_index,
+        access: widget.access.clone(),
         instance_of: widget.instance_of.clone(),
         instance: None,
         legacy: (legacy != Legacy::default()).then_some(legacy),
@@ -1293,6 +1312,7 @@ fn widget_of(node: &UiNode, parent: Option<&UiNode>) -> Result<UiWidget, String>
         transition: node.transition,
         fx: node.fx,
         instance_of: node.instance_of.clone(),
+        access: node.access.clone(),
     })
 }
 

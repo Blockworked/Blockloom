@@ -1620,6 +1620,10 @@ pub fn act_for(ctx: &mut Ctx, what: u32, a: &str, b: &str, c: &str, numbers: &[f
         abi::ACT_UI_THEME => Effect::SetUiTheme {
             theme: UiTheme::from_index(n0 as usize),
         },
+        abi::ACT_UI_SCREEN => Effect::SetScreenOpen {
+            screen: a.trim().to_string(),
+            open: n0 != 0.0,
+        },
         abi::ACT_SAVE_VARIABLE => Effect::SaveVariable {
             actor,
             name: a.trim().to_string(),
@@ -3016,6 +3020,36 @@ mod tests {
                 Effect::SetUnderwaterMuffle {
                     bus: SoundBus::Music,
                     enabled: true
+                },
+            ]
+        );
+
+        // A screen opens and closes the way `open screen` and `close screen`
+        // do, by the name the script gave.
+        let mut asked = Asked::default();
+        let mut ctx = Ctx {
+            actor: "a1",
+            asked: &mut asked,
+        };
+        act_for(&mut ctx, abi::ACT_UI_SCREEN, " pause ", "", "", &[1.0]);
+        act_for(
+            &mut ctx,
+            abi::ACT_UI_SCREEN,
+            "ui/hud.screen",
+            "",
+            "",
+            &[0.0],
+        );
+        assert_eq!(
+            asked.effects,
+            vec![
+                Effect::SetScreenOpen {
+                    screen: "pause".to_string(),
+                    open: true
+                },
+                Effect::SetScreenOpen {
+                    screen: "ui/hud.screen".to_string(),
+                    open: false
                 },
             ]
         );

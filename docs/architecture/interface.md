@@ -79,8 +79,8 @@ close. In the Game view the editor holds it on the world's behalf (see Game
 view above). The one safety net is that showing a modal while the pointer is locked
 logs a warning, since a locked hidden cursor can't press anything.
 
-UI v2 (`blockloom-core/src/ui_tree.rs`) is the tree the saved interface
-moves to: a `UiScreen` of `UiNode`s, each with a `Widget` carrying only its
+UI v2 (`blockloom-core/src/ui_tree.rs`) is the only saved interface form:
+a `UiScreen` of `UiNode`s, each with a `Widget` carrying only its
 kind's fields, a `LayoutItem` (flowing in its parent, or `Anchored` by
 anchors, pivot and position) apart from the container its widget is, and
 `Spacing` overrides over the kind's own (`kind_spacing`, which mirrors the
@@ -148,17 +148,46 @@ name a screen by its file name without the extension
 (`UiManager::open_screen`; `Composed::screens` lists each screen's roots).
 Per J6 the immediate-mode `show` blocks are retired: they still load and
 run, but the palette lists Screens instead of Showing and their vocabulary
-entries say so. Not yet: a script ABI verb for screens, an `is screen open?`
-reporter, and setting a screen's inputs while it runs.
+entries say so. `is screen {screen} open?` is the declared reporter verb
+`screen_open` (`verbs.rs`, `read_screen_open` over `sensors.screens`).
+Scripts reach the same three through `ACT_UI_SCREEN` (163, `acts.ui-screen`,
+`a` = the screen, `n0` = 1 to open) and `READ_VERB` `screen_open`: the
+prelude's `Actor::screen(name)` gives a `Screen` with `open`, `close`,
+`toggle` and `is_open`, the guest crate's `screens` module and the C
+header's `bl_set_screen_open`/`bl_screen_open` the same. Not yet: setting a
+screen's inputs while it runs.
+
+Scripts name widgets through typed handles, not wire strings: the prelude's
+`Actor::widget(id)` gives a `Widget` whose writes take a `UiProp` (the
+prelude's copy of core's, pinned by `prelude_ui_props_match_core`), with
+`say`, `bind(&[Binding])`, `items(&[&str])`, `select`, `scroll_to`, `hide`,
+`delete`, `focus` and the reads. `Binding::variable(prop, name)`
+(`.of(actor)` for an actor's own) and `Binding::field(prop, actor,
+component, field)`, with `prefix`, `suffix`, `scale`, `decimals`, `invert`
+and `two_way`, write the `Bind` JSON the host parses as `Vec<UiBinding>`;
+`typed_bindings_parse_as_the_hosts_bindings` parses the text the prelude's
+own test pins, so the two can't drift.
+
+A scene's own interface (`World.interface`, and the `Interface` scene
+component's `screen`) is a `UiScreen` too, saved in the scene file the way
+a `.blockui` holds one. The flat form from before UI v2 no longer loads:
+`ui_tree::screen_only` refuses a scene whose interface has `widgets`, and
+`load-interface-asset` refuses such a file. `UiDocument` lives on only as
+what `lower` produces for the runtime and the designer, and as the shape
+`UiEdit`s apply to; `ui_layers::scene_interface` lowers the scene's screen
+when it composes the run's interface.
 
 The designer edits either the scene's interface or one of the screens the
 scene or game lists (the toolbar's Editing picker, `UiDesigner.target`).
-For a screen, `begin_interface_edit screen=<path>` starts from the file
-lowered (`screen-document` shows the same thing), and commit writes
-`UiScreen::from_edit` back: the edited flat document read as a tree, with
+Both start from the screen lowered (`screen-document` shows the same thing
+for a file; the GPUI designer and the web studio lower
+`world.interface` themselves), and commit writes `UiScreen::from_edit`
+back: the edited flat document read as a tree, with
 each expanded instance folded back into a reference when lowering the fold
 gives the same widgets, and the screen's inputs kept. A file edit is not a
-document change, so it has no undo step yet.
+document change, so it has no undo step yet; the scene's own screen is,
+and undoes like any scene edit. `set-interface` still takes a flat document
+and stores the tree it reads as.
 
 ## Interface editor
 
@@ -204,3 +233,170 @@ shadow, image and text colours. Not faded yet: slider tracks and fills.
 document animation at a time in the design session through
 `UiManager::sample_animation`; the editor's timeline Preview/scrub uses it and
 pauses editing while it is on. Nothing is saved.
+
+## Shared interface core
+
+`blockloom-ui` is study 091's core: the player's layout without Bevy. It
+mirrors `ui::layout_node` and `overlay::draw_ui` (`widget.rs`), Bevy's style
+conversion, rounding and transform composition (`style.rs`, `layout.rs`) and
+`bevy_text`'s measure (`text.rs`, FiraMono registered under the same alias), so
+a widget lands on the same rect with the same line count.
+`ui_parity::the_core_lays_every_fixture_out_where_the_player_does` lays eleven
+screens (gate HUD, modal, inventory, scroll menu, German and Japanese
+settings, rich text, a 200-row list, every kind) at three window sizes, scale
+1 and 2 and text 100% and 200% through both and wants 98% within 1 px with
+every line count equal; it was 100% when added. `tests/scale.rs` and
+`tests/bind.rs` hold the timing gates (`--release -- --ignored`). Neither
+Parley build carries ICU4X's Chinese/Japanese segmentation model (each logs
+that it is missing), so neither breaks Japanese by dictionary. Taffy's rounding is switched off and `Interface::placed`
+does it with Taffy's own formula, so a one-label relayout doesn't walk the
+whole tree. The player places its widgets from the core (below); `bevy_ui`
+still draws them.
+
+`tree.rs` is the screen as it runs: `Screen` holds each widget's live state
+(the pure half of `UiManager`: `show`, `set`, `hide`, `delete`, visibility up
+the parent chain, paint states, variants, two-way binding writes) and
+`Screen::settle` does what `ui_systems::collections` does (tab pages, a
+scrollbar's span, pooled `::row:` widgets). `Screen::lay_out` settles,
+lays out, then settles again with the laid-out heights until nothing moves.
+`paint.rs` is the theme palette as sRGB arrays. The drift test now runs the
+core from the document alone, and
+`ui_parity::the_core_screen_model_holds_what_the_player_holds` wants every
+widget, paint, value and visibility equal to the player's after its systems
+run. `tests/gates.rs` holds the Phase 5 gate screens against the core. `input.rs`
+is the input rules: `Screen::hit` (the `UiManager::hit` walk), `pointer`
+(hover, press, release, drag, slider drags, the tooltip), `navigate` (the
+D-pad's spatial score from `ui_systems::navigation`), `activate` and
+`focus_order`, each answering a `Fired` list the engine turns into events.
+`ui_parity::the_core_hits_what_the_player_hits` probes a 48x36 grid on every
+fixture with the player's own boxes.
+`frame.rs` is the draw list: `Screen::draw` walks the laid-out parts back to
+front and answers `Rect` (fill, radius, border, shadow), `Image`, `Text`
+(Parley's glyph runs as positioned segments with a look per rich-text run) and
+`Clip`/`Unclip` around a list's rows, all in physical pixels. It follows
+`overlay::draw_ui`: a bar's track and fill come from its normal style, a
+radial bar is the same 64 turned dots, a toggle's lamp follows its border
+color, and everything fades by `opacity_of`.
+`ui_parity::the_core_draws_the_fills_the_player_paints` wants every visible
+box the player fills to carry the same color in the core's list.
+`a11y.rs` is what a screen reader sees: `Screen::access` answers an AccessKit
+`TreeUpdate` with one node per shown widget (spacers fold away) under a window
+node, each with its role, label, value or range, toggled or expanded state,
+tooltip as its description, physical bounds and the actions it takes, the
+topmost modal marked modal, and focus on the typing or D-pad focus.
+`Screen::act` turns an AccessKit request back into the same `Fired` list:
+click activates, focus moves the D-pad focus, increment and decrement step a
+slider (a twentieth of its range with no step), set value types or slides.
+Node ids are FNV-1a of the widget's name, so they survive a relayout.
+`describe` is one widget's node without bounds or children, so the Bevy
+player and the core say the same thing. A widget's `access` (`UiAccess`, the
+designer's Screen reader section) is what its author wants heard over what
+its kind says: a spoken name of one line up to 200 characters, and a role
+(heading, button, link, image, text, group, status, alert, or decoration,
+which hides it and what it holds).
+
+The Bevy player hands each widget entity an `AccessibilityNode` from
+`describe` (`ui_access::describe_widgets`, `PostUpdate` after
+`AccessibilityUiSystems`, only once a screen reader has asked), with bounds
+and a transform placed as `bevy_ui` places its own, and points `InputFocus`
+at the typing or D-pad focus; `bevy_winit` sends the tree to the system's
+screen reader. A widget's own parts that Bevy describes (an image's picture)
+are hidden. `ui_access::act_on_requests` does the same as `Screen::act` for
+the requests that come back.
+`anim.rs` is motion. `Screen::play_animation`, `step_animations` and
+`sample_animation` run the document's keyed animations through `set`, as
+`UiManager` does. A widget's `transition` is a pass over the draw list:
+`Motion::apply` eases its own fill from what it showed last frame with the
+player's smoothstep, grows it in about its centre when it comes back into
+view and keeps its last draws to shrink it away when it leaves. `DrawList`
+carries a `Span` per widget for this. Unlike the player, a transition doesn't
+tween a size change: the core lays the new size out at once.
+
+The GPUI designer's stage (`blockloom-gpui/src/interface/stage.rs`) is the
+first painter on the core. Each frame it takes the document with the
+timeline's samples and any drag's draft move or resize applied, drops the
+widgets the hierarchy hides (and what is inside them), lays it out with
+`Screen::lay_out` at the reference size times the zoom times the window's
+scale, and paints `Screen::draw`'s list in one GPUI canvas
+(`stage/drawn.rs`): quads with drop shadows, turned boxes as paths, words
+shaped with the core's own Fira Mono at each segment's baseline (turned words
+as an SVG sprite) and clips as content masks. Images are a tinted stand-in
+until the stage loads them. Picking, the resize grips, the cursor and the
+arrange panel's extents all read the same placed boxes, so a widget is
+grabbed where it is drawn. Web Studio compiles the same module. The runtime
+design session still serves the "World behind" composite.
+
+The Bevy player's bindings (`ui_systems::bindings`) run on the core's
+`Bindings` table instead of reading every binding every tick. The table is
+rebuilt only when `UiManager::bindings_revision` moves (a widget shown,
+deleted or rebound, a load). A tick then reads just the sources marked since
+the last one: the names `Variables::take_touched` lists as written (any
+actor's slot of that name; a load, roll-back or actor copy marks everything),
+the actors whose `CustomComponents` Bevy's change detection saw change, a
+person's two-way writes, and `UiManager::rebind`: widgets a script, a hide or
+a person's input wrote over, so the bound value is put back the next tick as
+polling did. With the designer open that list folds into `rebind_all` past
+1,024 entries.
+
+The Bevy player places every widget node from the core
+(`ui_core::place_from_core`, in `PostUpdate` before `UiSystems::Prepare`).
+It reads the core's widgets off `UiManager` (`ui_core::widgets`), lays them
+out with the camera's viewport, `UiScale` folded into the scale factor and
+the device insets, and only when one of those changed. Each node is then made
+absolute at `Interface::locals`: the unrounded box in its parent's padding
+box. Taffy rounds from the same unrounded numbers, so Bevy lands on the
+core's box, and `ui_parity::the_player_placed_by_the_core_lands_where_the_core_says`
+wants every fixture widget within 1 px with equal line counts (100% when
+added). The anchor's self-shift and the rotation stay in each node's
+`UiTransform`, as before. A widget with a running `UiTween` keeps the size its
+tween writes, since the core doesn't tween sizes. Scroll offsets are still
+`bevy_ui`'s `ScrollPosition` on the list, applied over the placed rows, so
+the widgets it hands the core scroll by 0. In the core, a list's `scroll`
+moves its children up in `Interface::placed`.
+
+Text size follows the person: `Screen::set_text_scale` and
+`UiManager::set_text_scale` multiply every widget's text size by 1 to 2. Loom
+takes it from the browser's own font size over 16px; the desktop player reads
+`BLOCKLOOM_TEXT_SCALE` until players have a settings screen.
+
+`play.rs` is the core's player for a target with no `UiManager` of its own.
+`Player` loads a scene's screens (`ui_layers::scene_interface_from`), follows
+the engine's interface effects (`apply` answers whether it took one), takes
+the pointer, D-pad and confirm, the screen reader's requests (`act`) and the
+bound values (`bind`), and `frame` answers a new draw list only when
+something moved. What a screen does comes back as `Act`s: fire an event,
+write a variable, or an error for the log. `paint_json` is that list for a
+page (`{scale, items}`, each item a kind letter, the centre-based transform
+`[a, b, c, d, e, f]`, the size and CSS colors) and `access_json` the AccessKit
+tree with every node id as a string, since a 64-bit hash doesn't fit a
+JavaScript number; `action_json` reads a request back the same way.
+
+The browser player (`blockloom-gpui/web/src/preview.rs`) runs a `Player`
+beside the VM. Packed screens and stylesheets are Library files named by
+`ui_layers::packed_id` (a hash of `ui:` and the file name), because a Loom
+game names them by file name only: Loom refuses folder paths in what it
+publishes. `setUiViewport`, `uiPointer` and `uiAct` take the page's view,
+pointer and mirror requests before a step, a press the interface takes
+doesn't reach `click`, and `interface()` hands over the paint with its
+`access` tree when it changed. The Loom export (`loom_export/interface.rs`)
+packs each scene's screens and stylesheets that way and renames their paths
+to file names; two files with one name are refused. Loom's page
+(`apps/loom/public/interface-paint.js` in blockworked.com) paints the list on
+a canvas over the game and keeps an invisible copy of the access tree in the
+page, positioned at each node's bounds, for screen readers. Images are still
+a tinted stand-in there, and component bindings read nothing on the web yet.
+
+`edit.rs` is typing and the wheel. `Screen::edit` applies `TextEdit`s (insert,
+delete either way, caret steps with or without selecting, home, end, select
+all, an input method's preedit and commit, release) to the focused input with
+the player's caret rules, and fires a change when its text moved. Control
+characters are never typed. `Screen::wheel` scrolls the list under a point
+by that many pixels, stopping at its ends, and fires a `scroll` event. A
+page sends them as `uiWheel(x, y, dy)` and `uiEdit(json)` (`play::edit_json`:
+an array of `["insert", text]`, `["backspace"]`, `["step", delta, shift]` and
+the rest, 256 at most), and the paint carries `typing`, the focused input's
+box in CSS pixels or null. Loom puts a hidden text field over that box, so
+keys, pasting and input methods (and a phone's keyboard, as it is focused
+inside the tap) go to the core. The page mirror for screen readers is built
+only after the person turns it on with the first button a screen reader
+reaches, and stays on for them; `setUiTextScale` takes their text size.

@@ -48,6 +48,9 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.import", "Import a project…", "File", "upload"),
     action("editor.export", "Export this project…", "File", "download"),
     action("close_project", "All projects", "File", "folder-open"),
+    action("editor.shareEdit", "Share for editing…", "File", "radio"),
+    action("editor.joinEdit", "Join a shared project…", "File", "link"),
+    action("stop_edit", "Stop editing together", "File", "unplug"),
     action("undo", "Undo", "Edit", "undo-2"),
     action("redo", "Redo", "Edit", "redo-2"),
     action("editor.showCode", "Code", "View", "blocks"),
@@ -110,6 +113,9 @@ fn enabled(id: &str, state: &Value, game: bool) -> bool {
         "stop_project" | "editor.pause" => running,
         "step_project" => running && state["paused"] == true,
         "close_runtime" => game || state["runtime_open"] == true,
+        "editor.shareEdit" => state["coedit"].is_null() || state["coedit"]["invite"].is_string(),
+        "editor.joinEdit" => state["coedit"].is_null(),
+        "stop_edit" => !state["coedit"].is_null(),
         _ => true,
     }
 }
@@ -149,15 +155,32 @@ impl Editor {
                 cx,
             ),
             "run_tests" => self.run_tests(window, cx),
+            "editor.shareEdit" => self.share_edit(window, cx),
+            "editor.joinEdit" => self.open_dialog(crate::dialogs::Action::JoinEdit, window, cx),
             "run_project" => self.play(window, cx),
             "close_runtime" => self.close_runtime(window, cx),
             "save_project" | "close_project" | "undo" | "redo" | "step_project"
-            | "stop_project" => self.request(id, json!({}), cx),
+            | "stop_project" | "stop_edit" => self.request(id, json!({}), cx),
             _ => {
                 if let Some(query) = ACTIONS.iter().find(|a| a.id == id && a.group == INSPECT) {
                     self.show_output(window, cx);
                     self.request(id, json!({"_diagnostic":query.title}), cx);
                 }
+            }
+        }
+    }
+
+    /// Shares the project, or shows the invite again once shared.
+    pub(super) fn share_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.state["coedit"]["invite"].as_str() {
+            Some(invite) => {
+                let invite = crate::dialogs::Action::Invite(invite.to_owned());
+                self.open_dialog(invite, window, cx);
+            }
+            None => {
+                // The invite dialog opens when the shared state arrives.
+                self.pending_invite = true;
+                self.request("share_edit", json!({}), cx);
             }
         }
     }

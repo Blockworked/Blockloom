@@ -153,7 +153,7 @@ pub struct UiStyles {
     pub focused: UiPaint,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
 pub enum UiSource {
     Variable {
         #[serde(default)]
@@ -362,6 +362,84 @@ impl UiFx {
     }
 }
 
+/// What a screen reader is told a widget is, over what its kind says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+pub enum UiRole {
+    Heading,
+    Button,
+    Link,
+    Image,
+    Text,
+    Group,
+    /// Words that change and are read out when they do, like a score.
+    Status,
+    /// Words read out at once when they change, like a warning.
+    Alert,
+    /// Kept from screen readers: an ornament that says nothing.
+    Decoration,
+}
+
+impl UiRole {
+    pub const ALL: &[UiRole] = &[
+        UiRole::Heading,
+        UiRole::Button,
+        UiRole::Link,
+        UiRole::Image,
+        UiRole::Text,
+        UiRole::Group,
+        UiRole::Status,
+        UiRole::Alert,
+        UiRole::Decoration,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            UiRole::Heading => "Heading",
+            UiRole::Button => "Button",
+            UiRole::Link => "Link",
+            UiRole::Image => "Image",
+            UiRole::Text => "Text",
+            UiRole::Group => "Group",
+            UiRole::Status => "Status",
+            UiRole::Alert => "Alert",
+            UiRole::Decoration => "Decoration",
+        }
+    }
+}
+
+/// What a screen reader hears of a widget, where its kind and words aren't
+/// enough: an icon button's name, a heading, an ornament to skip.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct UiAccess {
+    /// What it is called aloud, over its own words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<UiRole>,
+}
+
+impl UiAccess {
+    pub const LONGEST_LABEL: usize = 200;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.label.chars().count() > Self::LONGEST_LABEL {
+            return Err(format!(
+                "Spoken names are at most {} characters",
+                Self::LONGEST_LABEL
+            ));
+        }
+        if self.label.chars().any(char::is_control) {
+            return Err("Spoken names are one line of text".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct UiWidget {
@@ -388,6 +466,9 @@ pub struct UiWidget {
     /// On the root of a prefab instance: the prefab it came from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instance_of: String,
+    /// What a screen reader hears of it, over its kind and words.
+    #[serde(skip_serializing_if = "UiAccess::is_default")]
+    pub access: UiAccess,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Schema)]
 pub enum UiScale {

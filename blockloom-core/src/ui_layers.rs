@@ -59,11 +59,37 @@ pub fn is_screen(path: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(EXTENSION))
 }
 
+/// The Library id a Loom export packs an interface file under. A game
+/// carries no folder paths, so the export names each screen and stylesheet
+/// by its file name alone (blocks open a screen by that name anyway), and
+/// the browser player finds a file by the id of its name, whatever folder a
+/// screen's own stylesheet list still gives.
+pub fn packed_id(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let hash = format!("ui:{name}")
+        .bytes()
+        .fold(0x6c62272e07bb014262b821756295c58d_u128, |h, b| {
+            (h ^ u128::from(b)).wrapping_mul(0x1000000000000000000013b)
+        });
+    format!("asset-{hash:032x}")
+}
+
+/// A project file's text by its project path, from a folder.
+fn folder(dir: &Path) -> impl Fn(&str) -> Result<String, String> + '_ {
+    move |relative: &str| {
+        let full = crate::assets::resolve(dir, relative)
+            .ok_or_else(|| format!("\"{relative}\" isn't a path in this project"))?;
+        crate::vfs::read_to_string(&full).map_err(|e| format!("{relative}: {e}"))
+    }
+}
+
 pub fn read(dir: &Path, relative: &str) -> Result<UiScreen, String> {
-    let full = crate::assets::resolve(dir, relative)
-        .ok_or_else(|| format!("\"{relative}\" isn't a path in this project"))?;
-    let text = crate::vfs::read_to_string(&full).map_err(|e| format!("{relative}: {e}"))?;
-    let screen: UiScreen = serde_json::from_str(&text).map_err(|e| format!("{relative}: {e}"))?;
+    parse(relative, &folder(dir)(relative)?)
+}
+
+/// A screen file's text as a screen, refusing one saved by a newer Blockloom.
+pub fn parse(relative: &str, text: &str) -> Result<UiScreen, String> {
+    let screen: UiScreen = serde_json::from_str(text).map_err(|e| format!("{relative}: {e}"))?;
     if screen.version > UI_TREE_VERSION {
         return Err(format!(
             "{relative} was saved by a newer Blockloom (screen format {})",
@@ -112,11 +138,33 @@ pub fn layers<'a>(world: &'a World, settings: &'a GameSettings) -> Vec<&'a UiLay
 /// The document the runtime draws for a scene. Without a folder only the
 /// scene's own interface is drawn.
 pub fn scene_interface(dir: Option<&Path>, world: &World, settings: &GameSettings) -> Composed {
-    let Some(dir) = dir else {
-        return Composed {
-            document: world.interface.clone(),
-            ..Composed::default()
-        };
+    match dir {
+        Some(dir) => scene_interface_from(Some(&folder(dir)), world, settings),
+        None => scene_interface_from(None, world, settings),
+    }
+}
+
+/// Answers a project path's text, or why it can't.
+pub type ReadFile<'a> = &'a dyn Fn(&str) -> Result<String, String>;
+
+/// [`scene_interface`] over any store of files: `read` answers a project
+/// path's text. The browser player reads the files its game was packed with.
+pub fn scene_interface_from(
+    read: Option<ReadFile>,
+    world: &World,
+    settings: &GameSettings,
+) -> Composed {
+    let mut out = Composed::default();
+    let own = match world.interface.lower() {
+        Ok(document) => document,
+        Err(message) => {
+            out.errors.push(format!("the scene's interface: {message}"));
+            UiDocument::default()
+        }
+    };
+    let Some(read) = read else {
+        out.document = own;
+        return out;
     };
     // The game's theme goes under each document's own stylesheets.
     let themed = |doc: &UiDocument| -> UiDocument {
@@ -126,25 +174,25 @@ pub fn scene_interface(dir: Option<&Path>, world: &World, settings: &GameSetting
         }
         doc
     };
-    let mut out = Composed::default();
-    out.document = match themed(&world.interface).with_stylesheets(dir) {
+    out.document = match themed(&own).with_stylesheets_from(read) {
         Ok(document) => document,
         Err(message) => {
             out.errors.push(message);
-            world.interface.clone()
+            own.clone()
         }
     };
     let screens: Vec<(&UiLayer, Result<UiDocument, String>)> = layers(world, settings)
         .into_iter()
         .map(|layer| {
-            let document = read(dir, &layer.screen)
+            let document = read(&layer.screen)
+                .and_then(|text| parse(&layer.screen, &text))
                 .and_then(|screen| screen.lower_with(&layer.inputs))
-                .and_then(|doc| themed(&doc).with_stylesheets(dir))
+                .and_then(|doc| themed(&doc).with_stylesheets_from(read))
                 .map_err(|e| format!("{}: {e}", layer.screen));
             (layer, document)
         })
         .collect();
-    let mut first = world.interface.widgets.is_empty();
+    let mut first = own.widgets.is_empty();
     for (layer, document) in screens {
         let merged = document.and_then(|doc| {
             merge(&mut out.document, doc, first).map_err(|e| format!("{}: {e}", layer.screen))
@@ -303,7 +351,7 @@ mod tests {
         write(dir.path(), "assets/ui/hud.blockui", &menu("hud")).unwrap();
         write(dir.path(), "assets/ui/pause.blockui", &menu("pause")).unwrap();
         let mut world = World::default();
-        world.interface = menu("own").lower().unwrap();
+        world.interface = menu("own");
         world.screens = vec![
             UiLayer::new("assets/ui/hud.blockui"),
             UiLayer::new("assets/ui/missing.blockui"),
@@ -369,7 +417,7 @@ mod tests {
         write(dir.path(), "assets/ui/hud.blockui", &hud).unwrap();
 
         let mut world = World::default();
-        world.interface = menu("own").lower().unwrap();
+        world.interface = menu("own");
         let settings = GameSettings {
             style: "assets/ui/game.blockstyle".into(),
             ..GameSettings::default()

@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 /// Bumped whenever anything in this file changes shape. The host refuses a
 /// library that reports a different one rather than calling into it.
-pub const ABI_VERSION: u32 = 53;
+pub const ABI_VERSION: u32 = 54;
 
 /// A borrowed string, as the boundary passes one. Not NUL-terminated: the
 /// length is the length.
@@ -709,6 +709,10 @@ pub const ACT_MUFFLE_UNDERWATER: u32 = 161;
 /// a JSON array. One verb for every declared block, so new ones need no
 /// new constant.
 pub const ACT_VERB: u32 = 162;
+/// `a` = a screen the scene or game lists, by its file name without the
+/// extension or its path; `n0` = 1 to open it, 0 to close it. `open screen`
+/// and `close screen`.
+pub const ACT_UI_SCREEN: u32 = 163;
 
 /// The three calls a script makes back into the runtime, handed to it on
 /// every entry point along with an opaque context. Three instead of one per

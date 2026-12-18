@@ -936,6 +936,59 @@ mod tests {
         assert!(!of(None).contains("x86_64"));
     }
 
+    /// What the prelude's `Widget::bind` sends is what the host's bindings
+    /// read: the text the guard test pins parses into the bindings it means.
+    #[test]
+    fn typed_bindings_parse_as_the_hosts_bindings() {
+        use crate::ui::UiProp;
+        use crate::ui::{UiBinding, UiSource};
+        let tests = include_str!("guard_tests.rs");
+        let head = "pub const BOUND: &str = r#\"";
+        let start = tests.find(head).unwrap() + head.len();
+        let end = start + tests[start..].find("\"#;").unwrap();
+        let bound: Vec<UiBinding> = serde_json::from_str(&tests[start..end]).unwrap();
+        assert_eq!(bound.len(), 3);
+        assert_eq!(bound[0].property, UiProp::Text);
+        assert_eq!(
+            bound[0].source,
+            UiSource::Variable {
+                actor: String::new(),
+                name: "score \"best\"".into()
+            }
+        );
+        assert_eq!(bound[0].converter.prefix, "Score: ");
+        assert_eq!(bound[0].converter.decimals, Some(0));
+        assert_eq!(
+            bound[1].source,
+            UiSource::Component {
+                actor: "music".into(),
+                component: "Audio".into(),
+                field: "volume".into()
+            }
+        );
+        assert_eq!(bound[1].converter.scale, Some(100.0));
+        assert!(bound[1].two_way && !bound[0].two_way);
+        assert!(bound[2].converter.invert);
+        assert_eq!(bound[2].property, UiProp::Visible);
+    }
+
+    /// The prelude's `UiProp` spells every property the way core does, and
+    /// names no other.
+    #[test]
+    fn prelude_ui_props_match_core() {
+        let prelude = include_str!("prelude.rs");
+        for prop in crate::ui::UiProp::ALL {
+            let name = prop.name();
+            let line = format!("UiProp::{name} => \"{name}\",");
+            assert!(prelude.contains(&line), "prelude UiProp lacks {name}");
+        }
+        let mine = prelude
+            .lines()
+            .filter(|l| l.trim_start().starts_with("UiProp::") && l.contains(" => \""))
+            .count();
+        assert_eq!(mine, crate::ui::UiProp::ALL.len(), "prelude UiProp drifted");
+    }
+
     #[test]
     fn script_default_names_match_core() {
         // The prelude and the guest crate spell the defaults literally (both

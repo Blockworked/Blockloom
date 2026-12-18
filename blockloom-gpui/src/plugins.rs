@@ -2,6 +2,7 @@
 mod board;
 mod create;
 mod dock;
+mod graphs;
 mod model;
 mod panels;
 pub(crate) mod picker;

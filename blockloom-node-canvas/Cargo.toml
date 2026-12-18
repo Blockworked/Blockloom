@@ -1,0 +1,11 @@
+[package]
+name = "blockloom-node-canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A typed node canvas: placement, viewport, culling, hit tests, pointer and keyboard editing. No GPUI, no plugin formats."
+
+[dependencies]
+blockloom-plugin-api = { path = "../blockloom-plugin-api" }
+serde.workspace = true
+serde_json.workspace = true

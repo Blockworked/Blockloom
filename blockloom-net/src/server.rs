@@ -65,6 +65,17 @@ impl Server {
         identity: &Identity,
         opts: ServerOptions,
     ) -> Result<Self, NetError> {
+        Self::bind_for(addr, identity, opts, ALPN)
+    }
+
+    /// The same transport for another application protocol (the editor's
+    /// co-editing link); clients offering any other one are refused.
+    pub fn bind_for(
+        addr: SocketAddr,
+        identity: &Identity,
+        opts: ServerOptions,
+        alpn: &[u8],
+    ) -> Result<Self, NetError> {
         let link = Link::bind(addr, opts.impairment)?;
         let local = link.local_addr()?;
 
@@ -74,7 +85,7 @@ impl Server {
         tls.check_private_key()?;
         let mut config =
             quiche::Config::with_boring_ssl_ctx_builder(quiche::PROTOCOL_VERSION, tls)?;
-        apply_transport(&mut config, opts.idle_timeout, ALPN);
+        apply_transport(&mut config, opts.idle_timeout, alpn);
 
         let mut key_bytes = [0u8; 32];
         SystemRandom::new()

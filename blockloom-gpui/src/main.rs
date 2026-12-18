@@ -21,6 +21,7 @@ use workspace::{Panels, Tab, Workspace};
 mod edits;
 use blockloom_gpui::{frame, loom_auth, loom_publish};
 mod game;
+mod graph_canvas;
 mod library;
 mod mcp_ui;
 #[cfg(target_os = "linux")]
@@ -84,6 +85,8 @@ struct Editor {
     problems: Option<Entity<problems::Problems>>,
     problems_refresh: Option<Task<()>>,
     problems_query: u64,
+    /// Share for editing was asked for: show the invite when it arrives.
+    pending_invite: bool,
     dirty: updates::Dirty,
     editor_3d: bool,
     plugins: palette::Plugins,
@@ -149,6 +152,15 @@ impl Editor {
                                     || old["volume_trace"] != next["volume_trace"];
                             }
                             this.dirty.apply(&mut this.state, message);
+                        }
+                        if this.pending_invite {
+                            if let Some(invite) = this.state["coedit"]["invite"].as_str() {
+                                this.pending_invite = false;
+                                let invite = dialogs::Action::Invite(invite.to_owned());
+                                this.open_dialog(invite, window, cx);
+                            } else if reply.error.is_some() {
+                                this.pending_invite = false;
+                            }
                         }
                         // Wait for the backend's default project directory before opening the form.
                         if create && !this.state.is_null() {
@@ -312,6 +324,7 @@ impl Editor {
             problems: None,
             problems_refresh: None,
             problems_query: 0,
+            pending_invite: false,
             dirty: Default::default(),
             editor_3d: false,
             plugins: Default::default(),

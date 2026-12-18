@@ -57,6 +57,11 @@ impl Actor {
         self.verb("stop_looking", &[]);
     }
 
+    /// Sets how hard my model's tail wags, from 0 (it hangs and only trails my turns) to 1, easing into it. My Animation component's IK names the tail.
+    pub fn wag_tail(&self, amount: f64) {
+        self.verb("wag_tail", &[PluginArg::from(amount)]);
+    }
+
     /// Ends the running playmode test as passed. Outside a test run it does nothing.
     pub fn pass_test(&self) {
         self.verb("pass_test", &[]);

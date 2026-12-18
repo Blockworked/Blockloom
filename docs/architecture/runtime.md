@@ -365,8 +365,12 @@ needs the sink). Looping is done in that decoder; Bevy's `repeat_infinite`
 would replay processed samples. Per frame each voice's cutoff is the
 combination of underwater, zone and occlusion muffle, and its reverb is the
 listener's blend for its bus. A WAV impulse response (project or zone) swaps the comb tail for per-channel partitioned FFT convolution (`RawIr`, `Convolver`). `probe_occlusion` (outside the big `Update`
-chain, which is at the tuple limit) rays positional voices to the listener
-through `QueryAccess` against static scenery only.
+chain, which is at the tuple limit) asks the shared audibility query
+(`blockloom-core/src/audibility.rs`) for each positional voice through
+`QueryAccess`, against static scenery only. A blocked line looks for an
+opening along the wall it hit (at most `RAY_BUDGET` rays); a route that bends
+round an edge sets the voice's gain and muffle and eases its sink toward the
+opening's direction, at the emitter's distance, so it pans from the doorway.
 
 ## Cinematics
 

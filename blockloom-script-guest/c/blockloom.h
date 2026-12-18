@@ -11,7 +11,7 @@
 typedef unsigned int u32;
 typedef int i32;
 
-#define BL_ABI_VERSION 53u
+#define BL_ABI_VERSION 54u
 #define BL_OK 0u
 #define BL_TOO_LONG 2u
 
@@ -270,6 +270,7 @@ typedef int i32;
 #define BL_ACT_SET_REVERB 160u
 #define BL_ACT_MUFFLE_UNDERWATER 161u
 #define BL_ACT_VERB 162u
+#define BL_ACT_UI_SCREEN 163u
 #define BL_ACT_SET_TRAIL_ENABLED 142u
 #define BL_ACT_GLIDE 143u
 #define BL_ACT_FRACTURE 144u
@@ -399,6 +400,33 @@ static double bl_camera_2d(const char *what) {
     double out = 0;
     bl_read_number(BL_READ_CAMERA_2D, what, "", 0, &out);
     return out;
+}
+
+/* `open screen` and `close screen`: a screen the scene or game lists, by its
+ * file name without the extension or its path. */
+static void bl_set_screen_open(const char *screen, int open) {
+    double n[1] = {open ? 1.0 : 0.0};
+    bl_act(BL_ACT_UI_SCREEN, screen, "", "", n, 1);
+}
+
+/* `is screen open?`: 1 when it is, 0 when it isn't or isn't listed. A name
+ * longer than 120 bytes, or with a control character, reads as not open. */
+static int bl_screen_open(const char *screen) {
+    char args[256];
+    u32 at = 0, i = 0;
+    args[at++] = '[';
+    args[at++] = '"';
+    for (; screen[i] && i < 120; i++) {
+        if ((unsigned char)screen[i] < 0x20) return 0;
+        if (screen[i] == '"' || screen[i] == '\\') args[at++] = '\\';
+        args[at++] = screen[i];
+    }
+    if (screen[i]) return 0;
+    args[at++] = '"';
+    args[at++] = ']';
+    args[at] = 0;
+    double out = 0;
+    return bl_read_number(BL_READ_VERB, "screen_open", args, 0, &out) && out != 0;
 }
 
 #endif

@@ -1,8 +1,5 @@
 //! Screen-space grips use the same post-layout transform as the painted widget.
-use super::{
-    Designer, UiEdit, UiLength, UiWidget,
-    rotation::{self, Pose},
-};
+use super::{Designer, UiEdit, UiLength, UiWidget, rotation};
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
@@ -12,6 +9,20 @@ pub(super) fn anchor(widget: &UiWidget) -> [f32; 2] {
     } else {
         widget.element.anchor.fractions()
     }
+}
+
+/// The size the grips work in: authored pixels where layout keeps them,
+/// otherwise the size the widget was given, in reference units.
+pub(super) fn authored_size(w: &UiWidget, rendered: [f32; 2]) -> [f32; 2] {
+    let dimensions = w
+        .layout
+        .as_ref()
+        .map_or([UiLength::Auto; 2], |l| [l.width, l.height]);
+    std::array::from_fn(|i| match dimensions[i] {
+        UiLength::Px(n) if n > 0. => n,
+        UiLength::Auto if w.element.size[i] > 0. => w.element.size[i],
+        _ => rendered[i].max(1.),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -110,49 +121,30 @@ impl Selection {
 #[derive(Default, Clone)]
 pub(super) struct Overlay(Rc<Cell<Option<Selection>>>);
 impl Overlay {
-    pub fn measure(
-        self,
+    /// Places the grips on the selected widget: its centre in the window,
+    /// its authored size, its whole turn about that centre, and its own turn.
+    pub fn place(
+        &self,
         index: usize,
-        w: &UiWidget,
-        pose: Option<Pose>,
-        scale: f32,
-        draft: Option<[f32; 2]>,
-    ) -> impl IntoElement + use<> {
-        let rotation = w.fx.rotation;
-        let dimensions = w
-            .layout
-            .as_ref()
-            .map_or([UiLength::Auto; 2], |l| [l.width, l.height]);
-        let fallback = w.element.size;
-        canvas(
-            move |bounds, _, _| {
-                // The measurement child fills the inside of the selected box's
-                // two-pixel border. Keep authored units where layout permits.
-                let rendered = [bounds.size.width, bounds.size.height];
-                let size = draft.unwrap_or_else(|| {
-                    std::array::from_fn(|i| match dimensions[i] {
-                        UiLength::Px(n) if n > 0. => n,
-                        UiLength::Auto if fallback[i] > 0. => fallback[i],
-                        _ => ((f32::from(rendered[i]) + 4.) / scale).max(1.),
-                    })
-                });
-                self.0.set(Some(Selection {
-                    index,
-                    center: bounds.center(),
-                    grip: Grip {
-                        direction: [0.; 2],
-                        size,
-                        pose: pose.as_ref().map(Pose::matrix).unwrap_or_default(),
-                        rotation,
-                    },
-                }));
+        center: Point<Pixels>,
+        size: [f32; 2],
+        pose: TransformationMatrix,
+        rotation: f32,
+    ) {
+        self.0.set(Some(Selection {
+            index,
+            center,
+            grip: Grip {
+                direction: [0.; 2],
+                size,
+                pose,
+                rotation,
             },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+        }));
+    }
+
+    pub fn clear(&self) {
+        self.0.set(None);
     }
 
     pub fn layer(

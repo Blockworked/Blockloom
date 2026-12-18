@@ -1426,8 +1426,10 @@ pub struct World {
     #[serde(rename = "quality", default, skip_serializing)]
     #[schema(skip)]
     pub legacy_quality: Option<crate::quality::Settings>,
-    #[serde(default)]
-    pub interface: crate::ui::UiDocument,
+    /// The scene's own screen, in the tree form `.blockui` files use.
+    #[serde(default, deserialize_with = "crate::ui_tree::screen_only")]
+    #[schema(opaque)]
+    pub interface: crate::ui_tree::UiScreen,
     /// Authored `.blockui` screens drawn over this scene, after its own
     /// interface.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1565,7 +1567,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             legacy_quality: None,
-            interface: crate::ui::UiDocument::default(),
+            interface: crate::ui_tree::UiScreen::default(),
             screens: Vec::new(),
             mode: Mode::TwoD,
             background: default_background(),

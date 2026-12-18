@@ -43,6 +43,8 @@ pub enum UiPropertyEdit {
     Fx(UiFx),
     #[serde(rename = "world_actor")]
     WorldActor(String),
+    #[serde(rename = "access")]
+    Access(UiAccess),
 }
 
 /// How the inspector should draw a property path.
@@ -80,6 +82,7 @@ impl UiPropertyEdit {
             UiPropertyEdit::Transition(_) => "transition",
             UiPropertyEdit::Fx(_) => "fx",
             UiPropertyEdit::WorldActor(_) => "world_actor",
+            UiPropertyEdit::Access(_) => "access",
         }
     }
 }
@@ -210,6 +213,14 @@ pub fn property_metadata() -> Vec<UiPropertyInfo> {
             vec!["List", "ListView", "Select", "Tabs"],
         ),
         info("tooltip", "Tooltip", "Interaction", "text", vec![], vec![]),
+        info(
+            "access",
+            "Screen reader",
+            "Interaction",
+            "access",
+            UiRole::ALL.iter().map(|r| r.name().to_string()).collect(),
+            vec![],
+        ),
         info(
             "world_actor",
             "World actor",
@@ -744,6 +755,10 @@ impl UiDocument {
                 }
                 UiPropertyEdit::Items(value) => w.items = value.clone(),
                 UiPropertyEdit::Tooltip(value) => w.tooltip = value.clone(),
+                UiPropertyEdit::Access(value) => {
+                    value.validate()?;
+                    w.access = value.clone();
+                }
                 UiPropertyEdit::WorldActor(value) => w.world_actor = value.trim().to_string(),
                 UiPropertyEdit::ScrollTarget(value) => {
                     if !value.is_empty() && !ids.contains(value.as_str()) {

@@ -5,9 +5,11 @@ choose parents in the hierarchy, and edit their styles. Resolution presets
 preview placement at landscape and portrait sizes. Play runs the actual Bevy
 layout and input systems. Designer edits participate in undo and project saves.
 
-An interface is saved in `world.interface`. Save an interface asset to
-`assets/ui/menu.json` to reuse it in another scene or project. Loading an asset
-replaces the current interface in one undoable edit. Prefabs stored in the
+An interface is saved in `world.interface`, as a screen tree like the ones
+`.blockui` files hold. Save an interface asset to `assets/ui/menu.json` to
+reuse it in another scene or project. Loading an asset replaces the current
+interface in one undoable edit. Scenes and assets saved in the flat format
+from before UI v2 no longer open. Prefabs stored in the
 interface can be inserted with fresh widget IDs.
 
 ## Layout and widgets

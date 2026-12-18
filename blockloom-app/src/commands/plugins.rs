@@ -555,7 +555,25 @@ fn panels_json(active: &ActivePlugins) -> Vec<Value> {
                     }
                 }
             }
-            json!({ "plugin": plugin, "pluginName": name, "panel": panel, "commands": commands })
+            // A graph item's catalogue: the nodes its owner computes.
+            let nodes = match active.get(plugin) {
+                Some(loaded)
+                    if panel
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, PanelItem::Graph { .. })) =>
+                {
+                    json!(loaded.package.contributions.nodes)
+                }
+                _ => json!([]),
+            };
+            json!({
+                "plugin": plugin,
+                "pluginName": name,
+                "panel": panel,
+                "commands": commands,
+                "nodes": nodes,
+            })
         })
         .collect()
 }

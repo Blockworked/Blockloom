@@ -3149,13 +3149,36 @@ impl Actor {
         );
     }
 
-    /// Writes one numeric property of an element - `"width"`, `"value"`,
-    /// `"visible"` and the rest, spelled as [`UiProp`]'s wire names.
-    pub fn set_ui(&self, id: &str, property: &str, value: f64) {
+    /// One element by its id, to write and read through.
+    pub fn widget<'a>(&'a self, id: &'a str) -> Widget<'a> {
+        Widget { actor: self, id }
+    }
+
+    /// One of the screens the scene or game lists, by its file name without
+    /// the extension or its path.
+    pub fn screen<'a>(&'a self, name: &'a str) -> Screen<'a> {
+        Screen { actor: self, name }
+    }
+
+    /// `open screen` or `close screen`.
+    pub fn set_screen_open(&self, screen: &str, open: bool) {
+        self.act(
+            ACT_UI_SCREEN,
+            Str::borrow(screen),
+            Str::EMPTY,
+            Str::EMPTY,
+            if open { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        );
+    }
+
+    /// Writes one numeric property of an element.
+    pub fn set_ui(&self, id: &str, property: UiProp, value: f64) {
         self.act(
             ACT_UI_SET,
             Str::borrow(id),
-            Str::borrow(property),
+            Str::borrow(property.name()),
             Str::EMPTY,
             value,
             0.0,
@@ -3163,12 +3186,12 @@ impl Actor {
         );
     }
 
-    /// The same, writing text - `"Text"`, `"Background"`, `"TextColor"`.
-    pub fn set_ui_text(&self, id: &str, property: &str, value: &str) {
+    /// The same, writing text: a caption, a colour, a tooltip.
+    pub fn set_ui_text(&self, id: &str, property: UiProp, value: &str) {
         self.act(
             ACT_UI_SET_TEXT,
             Str::borrow(id),
-            Str::borrow(property),
+            Str::borrow(property.name()),
             Str::borrow(value),
             0.0,
             0.0,
@@ -3218,22 +3241,6 @@ impl Actor {
 
     /// A slider's number, or a toggle as `1.0`/`0.0`. Zero for an id nothing
     /// answers to.
-    pub fn bind_ui(&self, id: &str, bindings_json: &str) {
-        self.set_ui_text(id, "Bind", bindings_json);
-    }
-    pub fn set_ui_items(&self, id: &str, items_json: &str) {
-        self.set_ui_text(id, "Items", items_json);
-    }
-    pub fn scroll_ui_to(&self, id: &str, offset: f64) {
-        self.set_ui(id, "Scroll", offset);
-    }
-    pub fn ui_selected_index(&self, id: &str) -> f64 {
-        self.ui_value(id)
-    }
-    pub fn set_widget_theme(&self, id: &str, theme: &str) {
-        self.set_ui_text(id, "Theme", theme);
-    }
-
     pub fn ui_value(&self, id: &str) -> f64 {
         self.number(READ_UI_VALUE, Str::borrow(id), Str::EMPTY, 0.0)
             .unwrap_or(0.0)
@@ -4159,6 +4166,418 @@ impl<'a> Ui<'a> {
     }
 }
 
+/// One property of an interface element, as `set [prop] of (id) to` lists
+/// them. The names are the wire ones, shared with `blockloom_core::ui::UiProp`;
+/// a core test refuses drift between the two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiProp {
+    Text,
+    TextColor,
+    TextSize,
+    Background,
+    Width,
+    Height,
+    Visible,
+    CornerRadius,
+    Padding,
+    Modal,
+    Min,
+    Max,
+    Value,
+    Step,
+    Allow,
+    MaxLength,
+    Layout,
+    Style,
+    Bind,
+    Items,
+    Scroll,
+    SelectedIndex,
+    Theme,
+    Enabled,
+    Tooltip,
+    WorldActor,
+    Transition,
+    Opacity,
+    OffsetX,
+    OffsetY,
+    Rotation,
+}
+
+impl UiProp {
+    /// The wire name the host reads.
+    pub fn name(self) -> &'static str {
+        match self {
+            UiProp::Text => "Text",
+            UiProp::TextColor => "TextColor",
+            UiProp::TextSize => "TextSize",
+            UiProp::Background => "Background",
+            UiProp::Width => "Width",
+            UiProp::Height => "Height",
+            UiProp::Visible => "Visible",
+            UiProp::CornerRadius => "CornerRadius",
+            UiProp::Padding => "Padding",
+            UiProp::Modal => "Modal",
+            UiProp::Min => "Min",
+            UiProp::Max => "Max",
+            UiProp::Value => "Value",
+            UiProp::Step => "Step",
+            UiProp::Allow => "Allow",
+            UiProp::MaxLength => "MaxLength",
+            UiProp::Layout => "Layout",
+            UiProp::Style => "Style",
+            UiProp::Bind => "Bind",
+            UiProp::Items => "Items",
+            UiProp::Scroll => "Scroll",
+            UiProp::SelectedIndex => "SelectedIndex",
+            UiProp::Theme => "Theme",
+            UiProp::Enabled => "Enabled",
+            UiProp::Tooltip => "Tooltip",
+            UiProp::WorldActor => "WorldActor",
+            UiProp::Transition => "Transition",
+            UiProp::Opacity => "Opacity",
+            UiProp::OffsetX => "OffsetX",
+            UiProp::OffsetY => "OffsetY",
+            UiProp::Rotation => "Rotation",
+        }
+    }
+}
+
+/// Where a bound property reads from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BindSource<'a> {
+    Variable { actor: &'a str, name: &'a str },
+    Field {
+        actor: &'a str,
+        component: &'a str,
+        field: &'a str,
+    },
+}
+
+/// Keeps one property of a widget equal to a variable or a component field
+/// for as long as the widget lives, the way a binding drawn in the designer
+/// does. Hand a list of them to [`Widget::bind`].
+///
+/// ```ignore
+/// me.widget("score").bind(&[Binding::variable(UiProp::Text, "score").prefix("Score: ")]);
+/// me.widget("volume").bind(&[Binding::field(UiProp::Value, "music", "Audio", "volume").two_way()]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Binding<'a> {
+    property: UiProp,
+    source: BindSource<'a>,
+    prefix: &'a str,
+    suffix: &'a str,
+    scale: Option<f64>,
+    decimals: Option<u8>,
+    invert: bool,
+    two_way: bool,
+}
+
+impl<'a> Binding<'a> {
+    fn new(property: UiProp, source: BindSource<'a>) -> Self {
+        Self {
+            property,
+            source,
+            prefix: "",
+            suffix: "",
+            scale: None,
+            decimals: None,
+            invert: false,
+            two_way: false,
+        }
+    }
+
+    /// A variable: a global one, or the actor's own after [`of`](Self::of).
+    pub fn variable(property: UiProp, name: &'a str) -> Self {
+        Self::new(property, BindSource::Variable { actor: "", name })
+    }
+
+    /// One field of a component on an actor, by name or id.
+    pub fn field(property: UiProp, actor: &'a str, component: &'a str, field: &'a str) -> Self {
+        Self::new(
+            property,
+            BindSource::Field {
+                actor,
+                component,
+                field,
+            },
+        )
+    }
+
+    /// Reads the variable from this actor instead of the globals.
+    pub fn of(mut self, actor: &'a str) -> Self {
+        if let BindSource::Variable { name, .. } = self.source {
+            self.source = BindSource::Variable { actor, name };
+        }
+        self
+    }
+
+    /// Words before the value.
+    pub fn prefix(mut self, prefix: &'a str) -> Self {
+        self.prefix = prefix;
+        self
+    }
+
+    /// Words after the value.
+    pub fn suffix(mut self, suffix: &'a str) -> Self {
+        self.suffix = suffix;
+        self
+    }
+
+    /// Multiplies a number on the way in, and divides on the way back.
+    pub fn scale(mut self, scale: f64) -> Self {
+        self.scale = Some(scale);
+        self
+    }
+
+    /// Rounds a number to this many places when it shows as text.
+    pub fn decimals(mut self, decimals: u8) -> Self {
+        self.decimals = Some(decimals);
+        self
+    }
+
+    /// Flips a switch: on shows as off.
+    pub fn invert(mut self) -> Self {
+        self.invert = true;
+        self
+    }
+
+    /// Writes what a person types or slides back to the source.
+    pub fn two_way(mut self) -> Self {
+        self.two_way = true;
+        self
+    }
+
+    fn push_json(&self, out: &mut String) {
+        out.push_str("{\"property\":");
+        push_json_string(out, self.property.name());
+        out.push_str(",\"source\":");
+        match self.source {
+            BindSource::Variable { actor, name } => {
+                out.push_str("{\"Variable\":{\"actor\":");
+                push_json_string(out, actor);
+                out.push_str(",\"name\":");
+                push_json_string(out, name);
+                out.push_str("}}");
+            }
+            BindSource::Field {
+                actor,
+                component,
+                field,
+            } => {
+                out.push_str("{\"Component\":{\"actor\":");
+                push_json_string(out, actor);
+                out.push_str(",\"component\":");
+                push_json_string(out, component);
+                out.push_str(",\"field\":");
+                push_json_string(out, field);
+                out.push_str("}}");
+            }
+        }
+        out.push_str(",\"converter\":{\"prefix\":");
+        push_json_string(out, self.prefix);
+        out.push_str(",\"suffix\":");
+        push_json_string(out, self.suffix);
+        if let Some(scale) = self.scale.filter(|s| s.is_finite()) {
+            out.push_str(&format!(",\"scale\":{scale:?}"));
+        }
+        if let Some(decimals) = self.decimals {
+            out.push_str(&format!(",\"decimals\":{decimals}"));
+        }
+        out.push_str(if self.invert {
+            ",\"invert\":true}"
+        } else {
+            ",\"invert\":false}"
+        });
+        out.push_str(if self.two_way {
+            ",\"two_way\":true}"
+        } else {
+            ",\"two_way\":false}"
+        });
+    }
+}
+
+/// The bindings as the host reads them: a JSON array.
+fn bindings_json(bindings: &[Binding]) -> String {
+    let mut out = String::from("[");
+    for (i, binding) in bindings.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        binding.push_json(&mut out);
+    }
+    out.push(']');
+    out
+}
+
+/// A list's or a select's rows, as a JSON array of strings.
+fn items_json(items: &[&str]) -> String {
+    let mut out = String::from("[");
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_string(&mut out, item);
+    }
+    out.push(']');
+    out
+}
+
+/// A string as JSON spells it, quotes included.
+fn push_json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+}
+
+/// One interface element, by its id, from [`Actor::widget`]. Writes land at
+/// the end of the frame, as a block's do; reads answer from this frame.
+#[derive(Clone, Copy)]
+pub struct Widget<'a> {
+    actor: &'a Actor,
+    id: &'a str,
+}
+
+impl<'a> Widget<'a> {
+    /// The id it answers to.
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    /// Writes a numeric property.
+    pub fn set(&self, property: UiProp, value: f64) {
+        self.actor.set_ui(self.id, property, value);
+    }
+
+    /// Writes a property as text: a caption, a colour, a tooltip.
+    pub fn set_text(&self, property: UiProp, value: &str) {
+        self.actor.set_ui_text(self.id, property, value);
+    }
+
+    /// The words it shows.
+    pub fn say(&self, text: &str) {
+        self.set_text(UiProp::Text, text);
+    }
+
+    /// Keeps properties equal to variables or component fields, replacing
+    /// whatever it was bound to before. An empty list unbinds it.
+    pub fn bind(&self, bindings: &[Binding]) {
+        self.set_text(UiProp::Bind, &bindings_json(bindings));
+    }
+
+    /// A list's or a select's rows, which also selects the first.
+    pub fn items(&self, items: &[&str]) {
+        self.set_text(UiProp::Items, &items_json(items));
+    }
+
+    /// Picks a row of a list or a select, counted from 0.
+    pub fn select(&self, index: usize) {
+        self.set(UiProp::SelectedIndex, index as f64);
+    }
+
+    /// Scrolls a scrolling box this far down, in pixels.
+    pub fn scroll_to(&self, offset: f64) {
+        self.set(UiProp::Scroll, offset);
+    }
+
+    /// Takes it off the screen, children and all, without forgetting it.
+    pub fn hide(&self) {
+        self.actor.hide_ui(self.id);
+    }
+
+    /// Forgets it entirely, children and all.
+    pub fn delete(&self) {
+        self.actor.delete_ui(self.id);
+    }
+
+    /// Hands it the keyboard.
+    pub fn focus(&self) {
+        self.actor.focus_ui(self.id);
+    }
+
+    /// A slider's number, a toggle as `1.0`/`0.0`, or a list's selected row.
+    pub fn value(&self) -> f64 {
+        self.actor.ui_value(self.id)
+    }
+
+    /// What a person typed into an input.
+    pub fn typed(&self) -> String {
+        self.actor.ui_text(self.id)
+    }
+
+    /// The words it is showing.
+    pub fn caption(&self) -> String {
+        self.actor.ui_caption(self.id)
+    }
+
+    /// Whether it is on the screen right now.
+    pub fn shown(&self) -> bool {
+        self.actor.ui_shown(self.id)
+    }
+
+    /// Whether anything by this id has been made.
+    pub fn exists(&self) -> bool {
+        self.actor.ui_exists(self.id)
+    }
+
+    /// Whether it holds the keyboard.
+    pub fn focused(&self) -> bool {
+        self.actor.ui_focus() == self.id
+    }
+}
+
+/// One of the screens the scene or game lists, from [`Actor::screen`]: its
+/// file name without the extension, or its path.
+#[derive(Clone, Copy)]
+pub struct Screen<'a> {
+    actor: &'a Actor,
+    name: &'a str,
+}
+
+impl<'a> Screen<'a> {
+    /// The name it was asked for by.
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// Shows every widget of the screen, as `open screen` does.
+    pub fn open(&self) {
+        self.actor.set_screen_open(self.name, true);
+    }
+
+    /// Hides them all again, as `close screen` does.
+    pub fn close(&self) {
+        self.actor.set_screen_open(self.name, false);
+    }
+
+    /// Opens it when closed and closes it when open.
+    pub fn toggle(&self) {
+        self.actor
+            .set_screen_open(self.name, !self.is_open().unwrap_or(false));
+    }
+
+    /// Whether it is open; `None` for a screen nothing lists.
+    pub fn is_open(&self) -> Option<bool> {
+        self.actor.screen_open(self.name)
+    }
+
+    /// One of its widgets.
+    pub fn widget(&self, id: &'a str) -> Widget<'a> {
+        self.actor.widget(id)
+    }
+}
+
 /// The strings of a JSON array of strings. A script gets `std` alone, so this
 /// is the little of JSON the host hands back.
 fn parse_names(json: &str) -> Vec<String> {
@@ -4505,21 +4924,7 @@ fn plugin_args_json(args: &[PluginArg]) -> String {
             }
             PluginArg::Number(n) => out.push_str(&format!("{n:?}")),
             PluginArg::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            PluginArg::Text(text) => {
-                out.push('"');
-                for ch in text.chars() {
-                    match ch {
-                        '"' => out.push_str("\\\""),
-                        '\\' => out.push_str("\\\\"),
-                        '\n' => out.push_str("\\n"),
-                        '\r' => out.push_str("\\r"),
-                        '\t' => out.push_str("\\t"),
-                        ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-                        ch => out.push(ch),
-                    }
-                }
-                out.push('"');
-            }
+            PluginArg::Text(text) => push_json_string(&mut out, text),
         }
     }
     out.push(']');

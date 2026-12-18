@@ -177,6 +177,7 @@ fn property_metadata_covers_every_editable_path_and_batches_are_atomic() {
         UiPropertyEdit::Transition(0.),
         UiPropertyEdit::Fx(UiFx::default()),
         UiPropertyEdit::WorldActor(String::new()),
+        UiPropertyEdit::Access(UiAccess::default()),
     ];
     let metadata = property_metadata();
     assert_eq!(metadata.len(), samples.len());

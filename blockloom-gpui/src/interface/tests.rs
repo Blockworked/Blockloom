@@ -179,7 +179,12 @@ fn scene_interface_round_trips_through_transactions_undo_and_disk() {
     let state = || {
         serde_json::from_str::<Value>(&backend.frontend_state().unwrap()).unwrap()["full"].clone()
     };
-    let document = || UiDocument::deserialize(&state()["project"]["world"]["interface"]).unwrap();
+    let document = || {
+        blockloom_core::ui_tree::UiScreen::deserialize(&state()["project"]["world"]["interface"])
+            .unwrap()
+            .lower()
+            .unwrap()
+    };
     backend
         .dispatch(
             "create_project",

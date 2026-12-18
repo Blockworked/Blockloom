@@ -187,7 +187,9 @@ Three rules cover most of the table:
 | Block | Script |
 | --- | --- |
 | `show a panel/label/button/... (id)` | `me.show(&Ui::panel("menu", "Title").sized(300.0, 200.0))` (also `Ui::label/button/image/input/slider/toggle`, `.modal()`) |
-| `set (width) of (menu) to`, `text of (menu)` | `me.set_ui("menu", "Width", 300.0)`, `me.set_ui_text("menu", "Text", "hi")` |
+| `set (width) of (menu) to`, `text of (menu)` | `me.widget("menu").set(UiProp::Width, 300.0)`, `me.widget("menu").say("hi")` (or `me.set_ui("menu", UiProp::Width, 300.0)`) |
+| a widget's bindings, items, selection, scroll | `me.widget("score").bind(&[Binding::variable(UiProp::Text, "score").prefix("Score: ")])`, `Binding::field(UiProp::Value, "music", "Audio", "volume").two_way()`, `.items(&["Easy", "Hard"])`, `.select(1)`, `.scroll_to(40.0)` |
+| `open screen (pause)`, `close screen (pause)`, `is screen (pause) open?` | `me.screen("pause").open()`, `.close()`, `.toggle()`, `.is_open()` |
 | `value/text/caption of (id)`, `is shown?`, `exists?`, `focused` | `me.ui_value(id)`, `me.ui_text(id)`, `me.ui_caption(id)`, `me.ui_shown(id)`, `me.ui_exists(id)`, `me.ui_focus()` |
 | `hide (menu)`, `hide all ui`, `delete (menu)` | `me.hide_ui("menu")`, `me.hide_all_ui()`, `me.delete_ui("menu")` |
 | `focus (name)`, `clear focus` | `me.focus_ui("name")`, `me.clear_ui_focus()` |

@@ -1455,6 +1455,11 @@ pub const ACTS: &[WitOp] = &[
         wit: "acts.verb",
     },
     WitOp {
+        abi: abi::ACT_UI_SCREEN,
+        name: "ACT_UI_SCREEN",
+        wit: "acts.ui-screen",
+    },
+    WitOp {
         abi: abi::ACT_SET_TRAIL_ENABLED,
         name: "ACT_SET_TRAIL_ENABLED",
         wit: "acts.set-trail-enabled",

@@ -6,6 +6,8 @@
 //! it against the last committed copy, so every edit becomes one change
 //! however it was made.
 
+use blockloom_collab::Step;
+use blockloom_collab::lan::CoEdit;
 use blockloom_core::change::{self, Change};
 use blockloom_core::project::Project;
 use blockstitch_core::editor::EditSession;
@@ -149,6 +151,9 @@ pub(crate) struct Tracker {
     /// What the world hasn't been sent: `None` means it needs the whole
     /// document.
     runtime: Option<Change>,
+    /// Editing with others: commits go to them, and undo is this person's
+    /// own steps in the shared document instead of `history`.
+    pub(crate) coedit: Option<CoEdit>,
 }
 
 impl Tracker {
@@ -236,6 +241,7 @@ impl Tracker {
     }
 
     pub(crate) fn commit(&mut self, project: &Project) -> Option<Change> {
+        let step = self.pending_step();
         let mark = self.mark.take();
         let Some(shadow) = &mut self.shadow else {
             self.shadow = Some(project.clone());
@@ -251,7 +257,11 @@ impl Tracker {
         self.unsaved.add(&change);
         self.unpublished.add(&change);
         self.owe_runtime(&change);
-        if let Some(session) = mark {
+        if let Some(coedit) = &mut self.coedit {
+            // A failed send closes the link; the next poll reports it.
+            let _ = coedit.local_step(project, step);
+            self.history.session = mark.flatten();
+        } else if let Some(session) = mark {
             self.history.record(change.clone(), session);
         } else if self.history.session.is_some() {
             // An unrecorded change ends any run of keystrokes.
@@ -264,6 +274,15 @@ impl Tracker {
     /// there was one.
     pub(crate) fn step(&mut self, project: &mut Project, back: bool) -> bool {
         self.commit(project);
+        if let Some(coedit) = &mut self.coedit {
+            let Ok(Some(change)) = coedit.step(back) else {
+                return false;
+            };
+            change.apply(project, true);
+            self.mark = None;
+            self.follow(project);
+            return true;
+        }
         let (from, to) = if back {
             (&mut self.history.undo, &mut self.history.redo)
         } else {
@@ -294,6 +313,30 @@ impl Tracker {
             self.unsaved.add(&applied);
             self.unpublished.add(&applied);
             self.owe_runtime(&applied);
+        }
+    }
+
+    /// How the next commit joins this person's undo history.
+    fn pending_step(&self) -> Step {
+        match &self.mark {
+            None => Step::Quiet,
+            Some(session) if session.is_some() && self.history.session == *session => Step::Join,
+            Some(_) => Step::New,
+        }
+    }
+
+    /// Applies a teammate's change: theirs, so never undoable here.
+    pub(crate) fn remote(&mut self, project: &mut Project, change: &Change) {
+        self.commit(project);
+        change.apply(project, true);
+        self.follow(project);
+    }
+
+    pub(crate) fn can_step(&self, back: bool) -> bool {
+        match &self.coedit {
+            Some(coedit) => coedit.can_step(back),
+            None if back => self.history.can_undo(),
+            None => self.history.can_redo(),
         }
     }
 

@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
+pub(crate) mod coedit;
 pub(crate) mod environments;
 pub(crate) mod materials;
 pub(crate) mod physics;
@@ -6993,12 +6994,12 @@ pub(crate) fn interface_overrides(
 /// lowered to the flat document it draws.
 fn designed(s: &AppState, screen: Option<&str>) -> Result<blockloom_core::ui::UiDocument, String> {
     match screen.filter(|p| !p.is_empty()) {
-        None => Ok(s
+        None => s
             .project()
             .ok_or("No project is open: open or create one on the Dashboard")?
             .world
             .interface
-            .clone()),
+            .lower(),
         Some(path) => blockloom_core::ui_layers::read(
             s.project_dir()
                 .ok_or("No project is open: open or create one on the Dashboard")?,
@@ -7034,7 +7035,7 @@ fn check_interface_edit(s: &AppState, token: &str) -> Result<(), String> {
         .as_ref()
         .ok_or("No project is open: open or create one on the Dashboard")?;
     let current = match &draft.screen {
-        None => open.project.world.interface.clone(),
+        None => open.project.world.interface.lower()?,
         Some((path, _)) => designed(s, Some(path))?,
     };
     if s.running
@@ -7079,7 +7080,7 @@ pub(crate) fn begin_interface_edit(
         }
     };
     let original = match &screen {
-        None => open.project.world.interface.clone(),
+        None => open.project.world.interface.lower()?,
         Some((_, file)) => file.lower()?,
     };
     let token = uuid::Uuid::new_v4().to_string();
@@ -7148,7 +7149,11 @@ pub(crate) fn commit_interface_edit(
         return Ok(());
     }
     push_undo(&mut s);
-    s.project_mut().unwrap().world.interface = draft.document;
+    let world = &mut s.project_mut().unwrap().world;
+    // The transaction check proved the scene still lowers to the draft's
+    // original, so the edit maps back onto its tree.
+    world.interface =
+        blockloom_core::ui_tree::UiScreen::from_edit(&world.interface, &draft.document);
     auto_save(&mut s);
     // The design session already shows this document, and Play loads the whole
     // project, so an open session needs no world reload.
@@ -7181,12 +7186,26 @@ pub(crate) fn set_interface(
 ) -> Result<(), String> {
     document.migrate();
     document.validate()?;
+    set_screen(
+        state,
+        app,
+        blockloom_core::ui_tree::UiScreen::from_document(&document),
+    )
+}
+
+/// Replaces the scene's own screen as one undoable edit.
+fn set_screen(
+    state: &SharedState,
+    app: &AppHandle,
+    screen: blockloom_core::ui_tree::UiScreen,
+) -> Result<(), String> {
+    screen.lower()?;
     let mut s = lock(state)?;
     if s.project().is_none() {
         return Err("No project is open: open or create one on the Dashboard".into());
     }
     push_undo(&mut s);
-    s.project_mut().unwrap().world.interface = document;
+    s.project_mut().unwrap().world.interface = screen;
     auto_save(&mut s);
     sync_runtime(&mut s);
     emit(app, &mut s);
@@ -7208,14 +7227,19 @@ pub(crate) fn load_interface_asset(
     app: &AppHandle,
     path: String,
 ) -> Result<(), String> {
-    let document = {
+    let screen = {
         let s = lock(state)?;
         let full =
             assets::resolve(&project_dir(&s)?, &path).ok_or("Invalid interface asset path")?;
         let text = std::fs::read_to_string(full).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| format!("Invalid interface: {e}"))?
+        // Saved interfaces are screens, like the scene's own; the flat form
+        // from before UI v2 no longer loads.
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("Invalid interface: {e}"))?;
+        blockloom_core::ui_tree::screen_only(value)
+            .map_err(|e| format!("Invalid interface: {e}"))?
     };
-    set_interface(state, app, document)
+    set_screen(state, app, screen)
 }
 
 // ─── Tilemaps ──────────────────────────────────────────────────────────────

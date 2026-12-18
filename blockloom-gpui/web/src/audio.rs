@@ -1,17 +1,24 @@
 //! Keep audio state in the VM's clock. Only voice parameters cross to Web Audio.
 use blockloom_core::{
+    audibility::{Route, hear_in_world},
     project::Project,
     sense::Sensors,
     sound::{
         MAX_VOICES_PER_SOUND, SoundBus, SoundMixer, distance_gain, gain_to_user,
         max_audible_distance,
     },
+    soundscape::Occlusion,
     vm::Effect,
 };
 use std::collections::HashMap;
 
 const VOICES: usize = 32;
 const SAMPLE_RATE: f64 = 22050.;
+/// Ask about every sixth tick: about ten times a second at 60 fps.
+const LISTEN_EVERY: u32 = 6;
+/// Voices asked about per round. Twelve rays each keeps a round well inside
+/// the per-tick query budget the blocks also draw on.
+const ASKS_PER_ROUND: usize = 16;
 
 struct Voice {
     serial: u32,
@@ -22,6 +29,47 @@ struct Voice {
     looping: bool,
     bus: SoundBus,
     at: Option<String>,
+    /// The last answer from the shared audibility query, if asked yet.
+    heard: Option<Heard>,
+}
+
+/// What walls and openings do to one voice, on top of straight falloff.
+#[derive(Clone, Copy)]
+struct Heard {
+    factor: f32,
+    /// Where a bent route arrives from, unit length from the ear.
+    bend: Option<[f32; 3]>,
+}
+
+/// Positional voices to ask about this round, answered where the physics
+/// queries are installed (inside the simulation's service scope).
+pub(crate) struct Asks {
+    occlusion: Occlusion,
+    asks: Vec<(u32, [f32; 3], [f32; 3])>,
+    answers: Vec<(u32, Heard)>,
+}
+
+impl Asks {
+    pub fn answer(&mut self) {
+        let occlusion = self.occlusion;
+        self.answers = self
+            .asks
+            .iter()
+            .map(|&(serial, source, ear)| {
+                let heard = hear_in_world(source, ear, true, &occlusion);
+                let straight = rapier3d::math::Vector::from(source)
+                    .distance(rapier3d::math::Vector::from(ear));
+                let bend = (heard.route == Route::Bent).then_some(heard.direction);
+                (
+                    serial,
+                    Heard {
+                        factor: heard.path_factor(straight, true),
+                        bend,
+                    },
+                )
+            })
+            .collect();
+    }
 }
 
 pub(crate) struct Mixer {
@@ -30,6 +78,7 @@ pub(crate) struct Mixer {
     voices: Vec<Voice>,
     serial: u32,
     sent: bool,
+    frame: u32,
 }
 
 impl Mixer {
@@ -72,6 +121,7 @@ impl Mixer {
             voices: Vec::new(),
             serial: 0,
             sent: false,
+            frame: 0,
         }
     }
 
@@ -98,6 +148,7 @@ impl Mixer {
             looping: false,
             bus: SoundBus::Sfx,
             at: None,
+            heard: None,
         });
     }
 
@@ -151,6 +202,7 @@ impl Mixer {
                     looping: *loop_,
                     bus: *bus,
                     at: at.clone(),
+                    heard: None,
                 });
             }
             Stopped => self.voices.clear(),
@@ -169,6 +221,52 @@ impl Mixer {
             }
             SetBusVolume { bus, volume } => self.bus.set_gain(*bus, *volume),
             _ => {}
+        }
+    }
+
+    /// Which positional voices to ask about this tick, if any. New voices are
+    /// asked about at once so they never start clear through a wall. Only 3D
+    /// asks: the web listener for 2D sits at the origin, not the camera.
+    pub fn asks(&mut self, project: &Project) -> Option<Asks> {
+        let occlusion = project.world.soundscape.occlusion;
+        if !project.world.mode.is_3d() || !occlusion.enabled {
+            for voice in &mut self.voices {
+                voice.heard = None;
+            }
+            return None;
+        }
+        self.frame = self.frame.wrapping_add(1);
+        let round = self.frame.is_multiple_of(LISTEN_EVERY);
+        let ear = project.world.camera.position;
+        let asks: Vec<_> = self
+            .voices
+            .iter_mut()
+            .filter_map(|voice| {
+                let Some(actor) = voice
+                    .at
+                    .as_ref()
+                    .and_then(|at| project.actors.iter().find(|a| a.id == *at))
+                else {
+                    voice.heard = None;
+                    return None;
+                };
+                (round || voice.heard.is_none())
+                    .then(|| (voice.serial, actor.placement().position, ear))
+            })
+            .take(ASKS_PER_ROUND)
+            .collect();
+        (!asks.is_empty()).then_some(Asks {
+            occlusion,
+            asks,
+            answers: Vec::new(),
+        })
+    }
+
+    pub fn heard(&mut self, asks: Asks) {
+        for (serial, heard) in asks.answers {
+            if let Some(voice) = self.voices.iter_mut().find(|v| v.serial == serial) {
+                voice.heard = Some(heard);
+            }
         }
     }
 
@@ -205,7 +303,15 @@ impl Mixer {
                     if !three {
                         delta.z = 0.;
                     }
-                    gain *= distance_gain(delta.length(), three);
+                    let distance = delta.length();
+                    gain *= distance_gain(distance, three);
+                    if let Some(heard) = v.heard {
+                        gain *= heard.factor;
+                        // A bent route pans from the opening, at the same distance.
+                        if let Some(bend) = heard.bend {
+                            delta = Vector::from(bend) * distance;
+                        }
+                    }
                     pan = (delta.dot(right) / max_audible_distance(three)).clamp(-1., 1.);
                 }
                 (v.serial, &v.name, gain, v.pitch, v.looping, pan)

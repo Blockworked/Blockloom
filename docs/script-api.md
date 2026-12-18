@@ -193,6 +193,23 @@ Physics and effects: `set_body`, `set_gravity`, `set_density`, `set_mass`,
 `camera_position`/`camera_direction` read the world camera. On an
 `ActorRef`, `set_body`, `set_density` and `set_mass` act for that actor.
 
+## Screens and widgets (ABI 54)
+
+`me.screen("pause")` is one of the screens the scene or game lists, by its
+file name without the extension or its path: `open`, `close`, `toggle` and
+`is_open` (`None` for a screen nothing lists) do what `open screen`,
+`close screen` and `is screen open?` do. `me.widget("score")` is one widget
+by id. Its writes take a `UiProp` rather than a wire string, and
+`bind(&[Binding])` keeps properties equal to a variable
+(`Binding::variable(UiProp::Text, "score")`, `.of(actor)` for an actor's own)
+or a component field (`Binding::field(UiProp::Value, "music", "Audio",
+"volume")`), with `prefix`, `suffix`, `scale`, `decimals`, `invert` and
+`two_way`. `items(&["Easy", "Hard"])`, `select`, `scroll_to`, `hide`,
+`delete`, `focus`, `value`, `typed`, `caption`, `shown`, `exists` and
+`focused` cover the rest. Other guests reach screens through
+`ACT_UI_SCREEN` and the `screen_open` verb (`screens::open`/`close`/
+`is_open` in the guest crate, `bl_set_screen_open`/`bl_screen_open` in C).
+
 ## Driving another actor
 
 ```rust
@@ -282,7 +299,7 @@ fn ui(me: &Actor, _dt: f32) {
     // Once per rendered frame even while paused: menus. Paused or not, this
     // is where a settings screen lives, the way UI strands do for blocks.
     if me.action_pressed("confirm") {
-        me.hide_ui("menu");
+        me.screen("pause").close();
     }
 }
 

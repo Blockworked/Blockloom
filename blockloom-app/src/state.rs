@@ -199,15 +199,13 @@ impl AppState {
     }
 
     pub(crate) fn can_undo(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|o| o.tracker.history.can_undo())
+        self.open.as_ref().is_some_and(|o| o.tracker.can_step(true))
     }
 
     pub(crate) fn can_redo(&self) -> bool {
         self.open
             .as_ref()
-            .is_some_and(|o| o.tracker.history.can_redo())
+            .is_some_and(|o| o.tracker.can_step(false))
     }
 
     /// Adds a line, or counts it on the last one when it says the same thing
@@ -385,6 +383,8 @@ pub(crate) struct StateDto {
     pub(crate) paused: bool,
     pub(crate) status: Option<blockloom_protocol::Status>,
     pub(crate) lan_session: Option<blockloom_protocol::LanSessionStatus>,
+    /// Editing this project with others, when shared or joined.
+    pub(crate) coedit: Option<blockloom_collab::lan::CoEditStatus>,
     pub(crate) log: Vec<LogLine>,
     pub(crate) log_total: u64,
     /// False when no runtime binary sits next to this one, which is the one
@@ -548,6 +548,11 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         pointer_locked: s.pointer_locked && s.running && s.runtime.is_some(),
         ray_tracing: s.runtime.as_ref().and(s.ray_tracing.clone()),
         lan_session: s.runtime.as_ref().and(s.lan_session.clone()),
+        coedit: s
+            .open
+            .as_ref()
+            .and_then(|open| open.tracker.coedit.as_ref())
+            .map(|c| c.status()),
         sync: sync_dto(s),
         picked_tile: s.picked_tile.clone(),
         plugins: crate::commands::plugins::summary(s),

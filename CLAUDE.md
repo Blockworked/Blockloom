@@ -192,6 +192,9 @@ and installs only the bridge beside the editor.
 - **`blockloom-gpui`** (package `blockloom`) owns the editor and drives
   `blockloom-app` on a command thread. Game uses a child runtime, with direct
   GPU sharing on supported Linux systems and a compatibility stream elsewhere.
+  The Interface designer's stage (`src/interface/stage.rs`, painted by
+  `stage/drawn.rs`) lays the screen out with `blockloom-ui` and paints its
+  draw list, so the designer and web Studio show what the player shows.
 - **`blockloom-gpui/hub`** (package `blockloom-hub`) runs the standalone Hub
   over `blockloom-hub-state`.
 - **`blockloom-qt`** is the optional Qt Quick editor. It uses cxx-qt and owns `blockloom-app` directly - there
@@ -219,11 +222,24 @@ and installs only the bridge beside the editor.
   mesh/`bevy_rapier3d` halves. The same binary is what a built game ships:
   with a pack beside it, it loads that instead of waiting for an editor, and
   `src/player.rs` is the whole of the difference (see Building a game in `docs/architecture/shipping.md`).
+- **`blockloom-ui`** - the interface core with no renderer: it lays a game's
+  screens out with the same Taffy and Parley the player uses, so the
+  designer, the player and Loom can share one layout. `src/tree.rs` is the
+  running screen model (the pure half of `UiManager`), `src/paint.rs` the
+  theme palette, `src/input.rs` the hit test, pointer, D-pad and
+  activation rules, `src/frame.rs` the draw list every target paints from,
+  `src/a11y.rs` the AccessKit tree and its actions,
+  `src/edit.rs` typing into the focused input and the wheel,
+  `src/anim.rs` keyed animations and transitions,
+  `src/bind.rs` the dirty-driven binding table the player's `ui_systems::bindings` runs on,
+  `src/play.rs` the core's own player for the browser and Loom (paint and
+  access tree as JSON for a page). The player places its widget nodes at the core's layout (`blockloom-runtime/src/ui_core.rs`) and tells screen readers what the core says of them (`blockloom-runtime/src/ui_access.rs`). `blockloom-runtime/src/ui_parity.rs` holds it to
+  the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  40, the script `ABI_VERSION` 53 and `LOGIC_ABI_VERSION` 43; a version named
+  40, the script `ABI_VERSION` 54 and `LOGIC_ABI_VERSION` 43; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -253,7 +269,9 @@ and installs only the bridge beside the editor.
   event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds),
   `controller.rs` (Rapier's `KinematicCharacterController` against Unity's skin
   width, step offset, slopes, overlap recovery and platform carry) and
-  `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). Findings to
+  `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). `audibility.rs`
+  runs the shared audibility query (`blockloom-core/src/audibility.rs`) on
+  Rapier rays. Findings to
   keep in mind before touching physics: queries are stale until
   `detect_collisions` runs, and syncing a never-stepped velocity-based kinematic
   body freezes it until `wake_up`; Rapier's `offset` is Unity's skin width but its

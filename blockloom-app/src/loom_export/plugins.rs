@@ -154,7 +154,7 @@ impl Images {
             .count()
             >= 32
         {
-            return Err("Use up to 32 plugin and script files".into());
+            return Err("Use up to 32 plugin, script and screen files".into());
         }
         let bytes = match bytes {
             Some(bytes) => bytes,

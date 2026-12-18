@@ -11,3 +11,7 @@ description = "Headless Rapier probes behind docs/physics-and-character-controll
 [dependencies]
 rapier2d = "0.36.1"
 rapier3d = "0.36.1"
+
+[dev-dependencies]
+# The shared audibility query, run here against real Rapier rays.
+blockloom-core = { path = "../blockloom-core" }

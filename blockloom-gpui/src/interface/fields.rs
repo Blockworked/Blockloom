@@ -1,6 +1,6 @@
 //! Keep text controls alive across repaints and unrelated backend patches.
 use super::{Designer, UiAnchor, UiEdit, UiKind, UiTheme, UiWidget, title};
-use blockloom_core::ui::{UiAction, UiDo, UiEventKind, UiPropertyEdit, UiScale};
+use blockloom_core::ui::{UiAccess, UiAction, UiDo, UiEventKind, UiPropertyEdit, UiRole, UiScale};
 use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
@@ -24,6 +24,7 @@ pub(super) enum Property {
     TextSize,
     Radius,
     Tooltip,
+    SpokenName,
     Items,
     Minimum,
     Maximum,
@@ -71,6 +72,7 @@ impl Property {
             TextSize => "Text size",
             Radius => "Radius",
             Tooltip => "Tooltip",
+            SpokenName => "Spoken name",
         }
     }
     fn text(self, w: &UiWidget) -> String {
@@ -93,6 +95,7 @@ impl Property {
                 })
                 .unwrap_or_default(),
             Tooltip => w.tooltip.clone(),
+            SpokenName => w.access.label.clone(),
             X => e.offset[0].to_string(),
             Y => e.offset[1].to_string(),
             Width => e.size[0].to_string(),
@@ -161,6 +164,14 @@ impl Property {
                 UiPropertyEdit::Actions(actions)
             }
             Tooltip => UiPropertyEdit::Tooltip(text.into()),
+            SpokenName => {
+                let access = UiAccess {
+                    label: trimmed.into(),
+                    role: w.access.role,
+                };
+                access.validate()?;
+                UiPropertyEdit::Access(access)
+            }
             X | Y => {
                 let mut offset = w.element.offset;
                 offset[usize::from(self == Y)] = number()?;
@@ -449,6 +460,10 @@ impl Designer {
                     })),
             );
         }
+        panel = panel
+            .child(title("Screen reader").mt_2())
+            .child(self.field(SpokenName, window, cx))
+            .child(self.roles(cx));
         if free {
             panel = panel.child(title("Layout").mt_2());
             for prop in [X, Y, Width, Height] {
@@ -530,5 +545,57 @@ impl Designer {
             panel = panel.child(self.field(OnChange, window, cx));
         }
         panel
+    }
+}
+
+impl Designer {
+    /// What a screen reader calls the selected widget: worked out from its
+    /// kind, or one of the roles an author can pick.
+    fn roles(&self, cx: &mut Context<Self>) -> Div {
+        let Some(w) = self.selected() else {
+            return div();
+        };
+        let current = w.access.role;
+        let hover = self.kit.c("hover");
+        let mut row = div().flex().flex_none().flex_wrap().gap_1();
+        let choices = std::iter::once(None).chain(UiRole::ALL.iter().copied().map(Some));
+        for (i, role) in choices.enumerate() {
+            let name = role.map_or("From its kind", UiRole::name);
+            row = row.child(
+                div()
+                    .id(("ui-role", i))
+                    .h(px(24.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .bg(self.kit.c("panelRaised"))
+                    .hover(move |s| s.bg(hover))
+                    .when(role == current, |s| s.bg(self.kit.c("selection")))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(w) = this.selected() else {
+                            return;
+                        };
+                        let edit = UiEdit::SetProperty {
+                            id: w.element.id.clone(),
+                            property: UiPropertyEdit::Access(UiAccess {
+                                label: w.access.label.clone(),
+                                role,
+                            }),
+                        };
+                        this.submit(edit, cx);
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap_2()
+            .text_color(self.kit.c("textDim"))
+            .child(div().w(px(60.)).flex_none().child("Role"))
+            .child(row)
     }
 }
