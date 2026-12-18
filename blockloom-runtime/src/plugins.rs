@@ -518,6 +518,12 @@ fn save_dir_for(project_id: &str) -> std::path::PathBuf {
     }
 }
 
+/// Whether a run would open world modules: a loadout, in a build that
+/// hosts plugins.
+pub fn hosts_world(engine: &Engine) -> bool {
+    cfg!(feature = "plugins") && !engine.plugins.loadout.plugins.is_empty()
+}
+
 /// The run begins: open the modules and tell each its records.
 pub fn begin(engine: &mut Engine) {
     #[cfg(feature = "plugins")]
@@ -1619,6 +1625,110 @@ mod tests {
         );
         let mut engine = app.world_mut().non_send_mut::<Engine>();
         end(&mut engine);
+    }
+
+    /// A voxel world whose `set_voxel` statement and a reporter that wrongly
+    /// sets a cell both run its `set` op.
+    #[cfg(feature = "plugins")]
+    fn voxel_with_set_blocks() -> Engine {
+        use blockloom_plugin_api::record::PluginRecord;
+        use blockloom_plugin_host::{module::CodeModule, native::NativeModule, world::Preloaded};
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.project.plugin_resources.push(PluginRecord::new(
+            "com.blockworked.voxel",
+            "world",
+            1,
+            json!({"preset":"flat", "size":[32,16,32]}),
+        ));
+        let module = unsafe {
+            NativeModule::from_entry(
+                blockloom_voxel::blockloom_plugin_entry_v1,
+                Default::default(),
+                blockloom_plugin_host::native::default_services("0.0.1".into()),
+            )
+        }
+        .unwrap();
+        let slots = json!([
+            {"name":"x","type":"int"}, {"name":"y","type":"int"},
+            {"name":"z","type":"int"}, {"name":"material","type":"text"}
+        ]);
+        let blocks = vec![
+            serde_json::from_value(json!({"type_id":"set_voxel","op":"set","slots":slots}))
+                .unwrap(),
+            serde_json::from_value(json!({
+                "type_id":"set_and_tell","op":"set","slots":slots,"returns":{"type":"int"}
+            }))
+            .unwrap(),
+        ];
+        let world = WorldPlugins::with_modules(vec![Preloaded {
+            id: "com.blockworked.voxel".into(),
+            module: CodeModule::Native(module),
+            hooks: vec![],
+            blocks,
+        }])
+        .unwrap();
+        install(&mut engine, world);
+        engine.plugins.meshes.clear();
+        engine
+    }
+
+    /// A script's `plugin_call` runs the block's op in the world, as the
+    /// same block in the VM does, and what it changed is drawn again.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_script_plugin_call_edits_the_world_and_redraws_it() {
+        let mut engine = voxel_with_set_blocks();
+        let get = |engine: &Engine| {
+            query_for_test(
+                engine,
+                "com.blockworked.voxel",
+                "get",
+                &json!({"x":4,"y":2,"z":4}),
+            )
+        };
+        let before = get(&engine);
+        let mut asked = crate::script::Asked::default();
+        asked.effects.push(blockloom_core::vm::Effect::PluginCall {
+            actor: "a".into(),
+            plugin: "com.blockworked.voxel".into(),
+            block: "set_voxel".into(),
+            args: vec![json!(4), json!(2), json!(4), json!("air")],
+        });
+        let mut out = Vec::new();
+        crate::world::apply_script_asks(&mut engine, asked, &mut out);
+        assert_ne!(get(&engine), before, "the cell never changed");
+        assert!(
+            engine
+                .plugins
+                .meshes
+                .iter()
+                .any(|op| matches!(op, MeshOp::Put { .. })),
+            "the edited tile was never redrawn"
+        );
+    }
+
+    /// A reporter that acts is an error, but its tiles still reach the world:
+    /// the module has already cleared them as drawn.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_reporter_that_acts_keeps_its_effects() {
+        let engine = voxel_with_set_blocks();
+        let world = engine.plugins.world.clone().unwrap();
+        let mut world = world.borrow_mut();
+        let args = [json!(4), json!(2), json!(4), json!("air")];
+        let _ = world.read("com.blockworked.voxel", "set_and_tell", &args, "a");
+        let pending = world.drain();
+        assert!(
+            pending.iter().any(|o| matches!(o, Outcome::Effect { .. })),
+            "{pending:?}"
+        );
+        assert!(
+            pending.iter().any(
+                |o| matches!(o, Outcome::Error { message, .. } if message.contains("not act"))
+            ),
+            "{pending:?}"
+        );
     }
 
     /// The scene view hosts a preview plugin while nothing plays, keeps it

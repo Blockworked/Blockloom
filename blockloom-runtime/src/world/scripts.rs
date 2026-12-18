@@ -153,8 +153,8 @@ pub fn step_scripts(
 }
 
 /// Applies what scripts or systems asked for this step: broadcasts fire,
-/// clones and new actors get made, says and errors reach the editor and a
-/// scene switch is asked for. What's left for the world to apply joins `out`.
+/// clones and new actors get made, says and errors reach the editor, and
+/// plugin calls, scene and save slot switches run. What's left for the world to apply joins `out`.
 pub(crate) fn apply_script_asks(
     engine: &mut Engine,
     mut asked: crate::script::Asked,
@@ -165,26 +165,8 @@ pub(crate) fn apply_script_asks(
     }
     script_lifetimes(engine, &mut asked);
     for effect in &asked.effects {
-        // Says and errors go to the editor the same way the VM's do.
-        match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
-            }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
-            Effect::SwitchScene {
-                actor,
-                scene,
-                transition,
-            } => request_scene_switch(engine, actor, scene, transition, out),
-            _ => {}
-        }
+        // The same effects the VM applies, applied the same way.
+        super::vm::apply_engine_effect(engine, effect, out);
     }
     out.append(&mut asked.effects);
 }
@@ -270,34 +252,19 @@ pub fn step_scripts_frame_ui(
     script_lifetimes(&mut engine, &mut asked);
     for effect in &asked.effects {
         match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
-            }
-            Effect::Error { actor, message } => {
-                bridge::send(&RuntimeMessage::Error {
-                    actor: actor.clone(),
-                    message: message.clone(),
-                });
-            }
             Effect::SwitchScene {
-                actor,
-                scene,
-                transition,
-            } => {
-                if engine.authority {
-                    request_scene_switch(&mut engine, actor, scene, transition, &mut effects.0);
-                } else {
-                    // The UI script callbacks of a paused client run here, not
-                    // on the headless server: hand the request to the server
-                    // with the next input.
-                    engine
-                        .client_scene_switches
-                        .push((scene.trim().to_string(), transition.trim().to_string()));
-                }
+                scene, transition, ..
+            } if !engine.authority => {
+                // The UI script callbacks of a paused client run here, not
+                // on the headless server: hand the request to the server
+                // with the next input.
+                engine
+                    .client_scene_switches
+                    .push((scene.trim().to_string(), transition.trim().to_string()));
+            }
+            Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
+            _ if engine.authority => {
+                super::vm::apply_engine_effect(&mut engine, effect, &mut effects.0)
             }
             _ => {}
         }

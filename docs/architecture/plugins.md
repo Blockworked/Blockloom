@@ -136,7 +136,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   answer's `value` as the schema's `returns` type; a mismatch is an error.
   `WorldPlugins::read` remembers answers per module until the module is called
   for anything else or a frame starts (`forget_reads`, from the Input and
-  Presentation stages), and a read may log but not act. A hat is
+  Presentation stages). A read should only answer: one that acts is
+  reported as an error, but its effects (redrawn tiles above all) still reach
+  the world, since the module has already done them, and its answer is not
+  remembered. `WorldPlugins::query` treats effects the same way. A hat is
   `InstructionKind::WhenPlugin { plugin, block, event, args }`, compiled to
   `Trigger::Plugin` and started by `Event::Plugin { plugin, event, args, actor
   }`, which a module raises with an `event` effect (`{name, actor?, args}`).
@@ -151,7 +154,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   against the VM line for line. A script
   reaches the same three through the script ABI:
   `Actor::plugin_call(plugin, block, &[PluginArg])` is `ACT_PLUGIN_CALL`
-  (`c` = slots as JSON), `plugin_number`/`plugin_text` are `READ_PLUGIN`/
+  (`c` = slots as JSON), run like the VM's `Effect::PluginCall` (scripts,
+  systems and the VM all apply engine effects through
+  `world::vm::apply_engine_effect`), `plugin_number`/`plugin_text` are `READ_PLUGIN`/
   `TEXT_PLUGIN` (`a` = plugin, `b` = block, U+001F, slots as JSON; answered by
   the thread's plugin reader, failures go to the run log), and `Event::Plugin`
   is `EVENT_PLUGIN` (subject the event, detail plugin then slot texts joined

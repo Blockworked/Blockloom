@@ -20,7 +20,8 @@
 //! module's op returns `{"value": ...}`. Reads are memoized until anything
 //! else calls into the module or the world starts a new frame
 //! ([`WorldPlugins::forget_reads`]), so a loop asking the same question every
-//! step costs one call. A read is a question, so it may log but not act.
+//! step costs one call. A read is a question: one that acts is an error, though
+//! what it did still reaches the world.
 
 use crate::diagnostics::Diagnostics;
 use crate::generation::{GraphCache, GraphRun};
@@ -856,14 +857,19 @@ impl WorldPlugins {
             return Ok(known.clone());
         }
         let (outcomes, answer, missing) = self.call_answer(plugin, &spec.op, &input, false, false);
+        // A reporter that acts is a mistake worth saying, but what it did has
+        // happened in the module: its effects (redrawn tiles above all) still
+        // reach the world, and the answer is not remembered.
+        let mut acted = false;
         for outcome in outcomes {
-            match outcome {
-                Outcome::Effect { .. } => self.error(
+            if matches!(outcome, Outcome::Effect { .. }) && !acted {
+                acted = true;
+                self.error(
                     plugin,
                     format!("{}: a reporter can only answer, not act", spec.op),
-                ),
-                other => self.pending.push(other),
+                );
             }
+            self.pending.push(outcome);
         }
         if missing {
             return Err(format!(
@@ -877,27 +883,27 @@ impl WorldPlugins {
         let Some(value) = answer.get("value") else {
             return Err(format!("{plugin}/{block}: the answer has no value"));
         };
-        if let Some(hosted) = self.modules.get_mut(plugin) {
+        if !acted && let Some(hosted) = self.modules.get_mut(plugin) {
             hosted.reads.insert(key, value.clone());
         }
         Ok(value.clone())
     }
 
     /// Asks a module op directly and answers what it said, for the editor's
-    /// own questions (a tool's cast). Nothing it does is applied: this is a
-    /// read, so effects in the answer are an error.
+    /// own questions (a tool's cast). A query should only answer, so effects
+    /// in it are an error, but they still reach the world like a reporter's.
     pub fn query(&mut self, plugin: &str, op: &str, input: &Value) -> Result<Value, String> {
         if !self.modules.contains_key(plugin) {
             return Err(format!("{plugin} is not hosted here"));
         }
         let (outcomes, answer, missing) = self.call_answer(plugin, op, input, false, false);
+        let mut acted = false;
         for outcome in outcomes {
-            match outcome {
-                Outcome::Effect { .. } => {
-                    self.error(plugin, format!("{op}: a query can only answer, not act"))
-                }
-                other => self.pending.push(other),
+            if matches!(outcome, Outcome::Effect { .. }) && !acted {
+                acted = true;
+                self.error(plugin, format!("{op}: a query can only answer, not act"));
             }
+            self.pending.push(outcome);
         }
         if missing {
             return Err(format!("{plugin}: the module has no op {op}"));

@@ -140,46 +140,48 @@ pub fn step_vm(
         engine.fire(Event::Message(message));
     }
     for effect in &produced {
-        match effect {
-            Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
-            Effect::PluginCall {
-                actor,
-                plugin,
-                block,
-                args,
-            } => {
-                // A block whose command is a module op runs here, in the
-                // plugin's world module; the editor runs the rest.
-                if !crate::plugins::run_block(&mut engine, actor, plugin, block, args) {
-                    bridge::send(&RuntimeMessage::PluginCall {
-                        actor: actor.clone(),
-                        plugin: plugin.clone(),
-                        block: block.clone(),
-                        args: args.clone(),
-                    });
-                }
-            }
-            Effect::SwitchScene {
-                actor,
-                scene,
-                transition,
-            } => request_scene_switch(&mut engine, actor, scene, transition, &mut effects.0),
-            Effect::SwitchSaveSlot { actor, slot } => {
-                apply_save_slot_switch(&mut engine, actor, slot);
-            }
-            Effect::DeleteSaveSlot { actor, slot } => {
-                apply_save_slot_delete(&mut engine, actor, slot);
-            }
-            Effect::SetLanguage { language, .. } => {
-                apply_set_language(&mut engine, language);
-            }
-            _ => {}
-        }
+        apply_engine_effect(&mut engine, effect, &mut effects.0);
     }
     effects.0.extend(produced);
 
     // An idle VM is still a live play session. It must keep accepting key,
     // click, collision, and broadcast events until Stop or `stop all` ends it.
+}
+
+/// Applies the effects the engine itself answers, whoever asked: the block
+/// VM, scripts and Rust systems all come through here, so a plugin call or a
+/// save slot switch from a script does what the same block does. Says and
+/// errors go to the editor console. Everything else is left for the world.
+pub(crate) fn apply_engine_effect(engine: &mut Engine, effect: &Effect, errors: &mut Vec<Effect>) {
+    match effect {
+        Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
+        Effect::PluginCall {
+            actor,
+            plugin,
+            block,
+            args,
+        } => {
+            // A block whose command is a module op runs here, in the
+            // plugin's world module; the editor runs the rest.
+            if !crate::plugins::run_block(engine, actor, plugin, block, args) {
+                bridge::send(&RuntimeMessage::PluginCall {
+                    actor: actor.clone(),
+                    plugin: plugin.clone(),
+                    block: block.clone(),
+                    args: args.clone(),
+                });
+            }
+        }
+        Effect::SwitchScene {
+            actor,
+            scene,
+            transition,
+        } => request_scene_switch(engine, actor, scene, transition, errors),
+        Effect::SwitchSaveSlot { actor, slot } => apply_save_slot_switch(engine, actor, slot),
+        Effect::DeleteSaveSlot { actor, slot } => apply_save_slot_delete(engine, actor, slot),
+        Effect::SetLanguage { language, .. } => apply_set_language(engine, language),
+        _ => {}
+    }
 }
 
 /// Starts one scene switch: validates the target, ends the outgoing scene and
