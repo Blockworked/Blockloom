@@ -351,8 +351,9 @@ fn the_open_actor_is_the_size_the_study_names() {
 // Recorded on the control build (blockstitch with plain strands). A change
 // here means the workload or the documents it produces changed. Re-recorded
 // when a scene's interface became a UI v2 tree (study 091), which changes
-// every project's JSON.
-const EXPECTED: u64 = 0xba14_0cc6_8f4f_ad9f;
+// every project's JSON, and again when the 2D bounce light and the stepped
+// cloud dials added saved settings to every project.
+const EXPECTED: u64 = 0xef88_4ed8_1ba7_418d;
 
 #[test]
 fn workload_projects_match_the_control_byte_for_byte() {
