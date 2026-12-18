@@ -159,6 +159,13 @@ fn opened(now: u64, timestamp: u64) -> String {
     }
 }
 
+fn importable(path: &Path) -> bool {
+    path.is_dir()
+        || path.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("blockloom") || ext.eq_ignore_ascii_case("zip")
+        })
+}
+
 fn short_path(path: &str) -> String {
     let parts: Vec<_> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
     if parts.len() > 3 {
@@ -285,7 +292,7 @@ impl Editor {
         let name = blockloom_core::project::folder_name(
             self.state["project"]["name"].as_str().unwrap_or("Project"),
         );
-        let picker = cx.prompt_for_new_path(folder, Some(&format!("{name}.blockloom")));
+        let picker = cx.prompt_for_new_path(folder, Some(&format!("{name}.zip")));
         cx.spawn(async move |editor, cx| {
             let result = picker
                 .await
@@ -297,14 +304,14 @@ impl Editor {
                 }
                 match result {
                     Ok(Some(path))
-                        if path
-                            .extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("blockloom")) =>
+                        if path.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("blockloom")
+                        }) =>
                     {
                         this.request("export_project", json!({"path":path}), cx);
                     }
                     Ok(Some(_)) => {
-                        this.error = Some("Choose a file name ending in .blockloom.".into())
+                        this.error = Some("Choose a file name ending in .zip or .blockloom.".into())
                     }
                     Ok(None) => return,
                     Err(e) => this.error = Some(format!("Couldn't choose an export file: {e}")),
@@ -317,16 +324,19 @@ impl Editor {
 
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         let project = self.state["project_path"].clone();
-        let files = matches!(pick, Pick::Import);
+        let (files, directories) = match pick {
+            Pick::Import => (true, true),
+            Pick::Open | Pick::Locate(_) | Pick::Parent(_) => (false, true),
+        };
         let prompt = match pick {
             Pick::Open => "Open project",
-            Pick::Import => "Import a .blockloom file",
+            Pick::Import => "Import a game",
             Pick::Locate(_) => "Locate the project folder",
             Pick::Parent(_) => "Where to keep the project",
         };
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files,
-            directories: !files,
+            directories,
             multiple: false,
             prompt: Some(prompt.into()),
         });
@@ -355,16 +365,15 @@ impl Editor {
                 match pick {
                     Pick::Open => this.open_folder(&path, cx),
                     Pick::Import => {
-                        if path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("blockloom"))
-                        {
+                        if importable(&path) {
                             this.library.opening = Some(path.clone());
                             this.request("import_project", json!({"path": path}), cx);
                             cx.notify();
                         } else {
-                            this.error =
-                                Some("Can't import this file: choose a .blockloom project".into());
+                            this.error = Some(
+                                "Can't import this file: choose a project folder, .zip archive, or .blockloom export."
+                                    .into(),
+                            );
                             cx.notify();
                         }
                     }
@@ -748,7 +757,7 @@ impl Editor {
                     .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Open, cx))),
             )
             .child(
-                self.library_button("Import a file", false)
+                self.library_button("Import a game", false)
                     .child(icon(kit, "upload"))
                     .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Import, cx))),
             )
@@ -788,8 +797,22 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection::*, matches, opened, project_selection, short_path, status};
+    use super::{Selection::*, importable, matches, opened, project_selection, short_path, status};
     use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn import_accepts_folders_zip_and_blockloom_exports() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Pond");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(importable(&folder));
+        assert!(importable(Path::new("Pond.zip")));
+        assert!(importable(Path::new("Pond.ZIP")));
+        assert!(importable(Path::new("Pond.blockloom")));
+        assert!(!importable(Path::new("Pond.txt")));
+        assert!(!importable(&root.path().join("missing")));
+    }
 
     #[test]
     fn search_checks_the_full_path_and_name_even_when_the_row_is_shortened() {

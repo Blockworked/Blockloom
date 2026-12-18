@@ -425,7 +425,7 @@ mod tests {
     use blockloom_app::{AppHandle, Backend};
     use blockloom_core::{hub, project};
     use serde_json::{Value, json};
-    use std::{env, fs, process::Command};
+    use std::{env, fs, path::Path, process::Command};
 
     #[test]
     fn dimension_changes_keep_only_compatible_templates() {
@@ -518,6 +518,8 @@ mod tests {
         assert_eq!(state()["project"]["world"]["mode"], "ThreeD");
         let export = root.join("Export.blockloom");
         run("export_project", json!({"path":export}));
+        let zip = root.join("Export.zip");
+        run("export_project", json!({"path":zip}));
         run("close_project", json!({}));
         let moved = root.join("Moved");
         fs::rename(&dir, &moved).unwrap();
@@ -564,6 +566,21 @@ mod tests {
         assert!(project::is_project_dir(&moved));
         run("import_project", json!({"path":export}));
         assert_eq!(state()["project"]["name"], "Sky/Game");
+        let imported = state()["project_path"].as_str().unwrap().to_owned();
+        assert!(project::is_project_dir(Path::new(&imported)));
+        run("close_project", json!({}));
+        run("import_project", json!({"path":zip}));
+        assert_eq!(state()["project"]["name"], "Sky/Game");
+        let unzipped = state()["project_path"].as_str().unwrap().to_owned();
+        assert_ne!(unzipped, imported);
+        assert!(Path::new(&unzipped).join(sample::FIGURE).is_file());
+        assert!(!Path::new(&unzipped).join(".blockloom/runtime").exists());
+        run("close_project", json!({}));
+        run("import_project", json!({"path":moved}));
+        assert_eq!(state()["project"]["name"], "Sky/Game");
+        let copied = state()["project_path"].as_str().unwrap().to_owned();
+        assert!(Path::new(&copied).join(sample::FIGURE).is_file());
+        assert!(project::is_project_dir(&moved));
         run("close_project", json!({}));
         backend.shutdown();
     }

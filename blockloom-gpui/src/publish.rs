@@ -855,7 +855,7 @@ impl Render for Form {
                     if let Some(dest) = &self.copy_saved {
                         let file = dest.file_name().unwrap_or_default().to_string_lossy();
                         body = body.child(format!(
-                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a project…"
+                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a game…"
                         ));
                     }
                 }

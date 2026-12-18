@@ -871,3 +871,203 @@ fn data_gc_removes_blobs_nothing_names_and_keeps_the_rest() {
     assert!(!data.join("blobs").join(&orphan).exists());
     assert!(data.join("blobs").join(&kept).is_file());
 }
+
+#[test]
+fn plugin_catalog_lists_default_registry_items_and_installed_state() {
+    let root = data_root().join("catalog");
+    let registry = root.join("catalog-registry");
+    let published = blockloom_plugin_host::registry::DirRegistry::open(&registry)
+        .publish(&PathBuf::from(example()))
+        .unwrap();
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(PathBuf::from(example()).join("plugin.json")).unwrap(),
+    )
+    .unwrap();
+    let archive_len = std::fs::metadata(registry.join(&published.archive))
+        .unwrap()
+        .len();
+    let archive_sha256 = published.archive_sha256.clone();
+    let content_hash = published.content_hash.clone();
+    let catalog = json!({
+        "items": [{
+            "kind": "plugin",
+            "slug": "com.example.health",
+            "version": "1.2.0",
+            "sha256": archive_sha256,
+            "byte_length": archive_len,
+            "published_at": "2026-01-02T03:04:05Z",
+            "publisher": { "name": "Blockworked", "id": "blockworked" },
+            "metadata": {
+                "name": "Health",
+                "description": "Catalog health example",
+                "license": "MIT",
+                "tier": "declarative",
+                "capabilities": [],
+                "categories": ["gameplay"],
+                "homepage": "https://blockworked.com",
+                "repository": "https://github.com/Blockworked/Blockloom",
+                "manifest": manifest,
+                "content_hash": content_hash,
+                "archive_sha256": archive_sha256.clone()
+            }
+        }],
+        "next_page": null
+    })
+    .to_string();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/api/catalog/v1/plugins",
+        listener.local_addr().unwrap().port()
+    );
+    let prefix = "/api/catalog/v1/plugins".to_string();
+    let server_registry = registry.clone();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).unwrap_or(0) == 0 {
+                continue;
+            }
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                    break;
+                }
+            }
+            let target = request.split_whitespace().nth(1).unwrap_or("/");
+            let path = target.split('?').next().unwrap_or(target);
+            let (status, kind, body) = if path == prefix.as_str() {
+                ("200 OK", "application/json", catalog.as_bytes().to_vec())
+            } else if let Some(relative) = path.strip_prefix(&format!("{prefix}/")) {
+                match std::fs::read(server_registry.join(relative)) {
+                    Ok(body) => ("200 OK", "application/octet-stream", body),
+                    Err(_) => ("404 Not Found", "text/plain", Vec::new()),
+                }
+            } else {
+                ("404 Not Found", "text/plain", Vec::new())
+            };
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    unsafe {
+        std::env::set_var("BLOCKLOOM_PLUGIN_CATALOG", &base);
+    }
+
+    let backend = Backend::start(AppHandle::new(|_| {}));
+    let call = |cmd: &str, args: Value| backend.dispatch(cmd, args);
+    let invoke = |cmd: &str, args: Value| call(cmd, args).unwrap();
+
+    // Browsing works on the Dashboard, with no project open.
+    let listed = invoke("plugin_catalog", json!({"q": "health"}));
+    assert_eq!(listed["source"], base);
+    assert_eq!(listed["offline"], false);
+    let item = &listed["items"][0];
+    assert_eq!(item["id"], "com.example.health");
+    assert_eq!(item["name"], "Health");
+    assert_eq!(item["version"], "1.2.0");
+    assert_eq!(item["description"], "Catalog health example");
+    assert_eq!(item["license"], "MIT");
+    assert_eq!(item["tier"], "declarative");
+    assert_eq!(item["categories"], json!(["gameplay"]));
+    assert_eq!(item["homepage"], "https://blockworked.com");
+    assert_eq!(
+        item["repository"],
+        "https://github.com/Blockworked/Blockloom"
+    );
+    assert_eq!(
+        item["publisher"],
+        json!({"name": "Blockworked", "id": "blockworked"})
+    );
+    assert_eq!(item["publishedAt"], "2026-01-02T03:04:05Z");
+    assert!(item["byteLength"].as_u64().unwrap() > 0);
+    assert!(!item["sha256"].as_str().unwrap().is_empty());
+    assert!(!item["contentHash"].as_str().unwrap().is_empty());
+    assert_eq!(item["installed"], Value::Null);
+    assert_eq!(item["updateAvailable"], false);
+    assert_eq!(item["compatible"], true);
+    assert_eq!(item["support"]["kind"], "native");
+    let registries = listed["registries"].as_array().unwrap();
+    assert!(registries.iter().any(|name| name == "blockworked"));
+    assert!(
+        registries
+            .windows(2)
+            .all(|pair| pair[0].as_str() <= pair[1].as_str())
+    );
+
+    let offline = call("plugin_catalog", json!({"offline": true})).unwrap_err();
+    assert!(offline.contains(&base), "{offline}");
+    assert!(offline.to_lowercase().contains("offline"), "{offline}");
+
+    // The default blockworked registry resolves registry:blockworked installs.
+    invoke(
+        "create_project",
+        json!({"name": "Catalog", "mode": "TwoD", "location": root.join("projects")}),
+    );
+    invoke(
+        "plugin_install",
+        json!({"id": "com.example.health", "source": "registry:blockworked"}),
+    );
+    let after = invoke("plugin_catalog", json!({}));
+    let item = &after["items"][0];
+    assert_eq!(item["installed"], "1.0.0");
+    assert_eq!(item["updateAvailable"], true);
+    assert_eq!(item["compatible"], true);
+}
+
+#[test]
+fn importing_a_project_installs_its_locked_or_declared_plugins() {
+    let root = data_root().join("import-plugins");
+    let source_parent = root.join("source");
+    let source = blockloom_core::project::create_project(
+        &blockloom_core::project::Project::starter(
+            "Plugged Import",
+            blockloom_core::scene::Mode::TwoD,
+        ),
+        &source_parent,
+    )
+    .unwrap();
+    let package = source.join("vendor/health");
+    std::fs::create_dir_all(package.join("schemas")).unwrap();
+    let example = PathBuf::from(example());
+    std::fs::copy(example.join("plugin.json"), package.join("plugin.json")).unwrap();
+    std::fs::copy(
+        example.join("schemas/health.json"),
+        package.join("schemas/health.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("plugins.json"),
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "plugins": {
+                "com.example.health": { "version": "^1", "source": "path:vendor/health" }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let backend = Backend::start(AppHandle::new(|_| {}));
+    let invoke = |cmd: &str, args: Value| backend.dispatch(cmd, args).unwrap();
+    invoke("import_project", json!({"path": source.to_string_lossy()}));
+    let state = invoke("get_state", json!({}));
+    assert_eq!(state["project"]["name"], "Plugged Import");
+    let installed = invoke("plugin_list", json!({}));
+    assert!(
+        installed["installed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == "com.example.health"),
+        "{installed}"
+    );
+    assert!(source.join("project.blockloom").is_file());
+    backend.shutdown();
+}

@@ -28,6 +28,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 enum Action {
@@ -40,12 +41,11 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Browse,
     Installed,
     Data,
     Panels,
-    Add,
-    New,
-    Diagnostics,
+    Developer,
 }
 
 struct Review {
@@ -64,14 +64,24 @@ pub(crate) struct Plugins {
     draft: create::Draft,
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
+    search: Entity<StitchControl>,
     page: Page,
     dialog: Option<EntityId>,
     pending: HashMap<u64, Request>,
     listing: Value,
+    catalog: model::Catalog,
+    catalog_query: String,
+    catalog_error: String,
+    selected: Option<String>,
     check: Value,
     commands: Value,
     diagnostics: Vec<String>,
     review: Option<Review>,
+    runtime_error: String,
+    runtime_job: Option<u64>,
+    runtime_step: String,
+    runtime_detail: String,
+    runtime_poll: Option<Task<()>>,
     error: String,
     message: String,
 }
@@ -112,6 +122,7 @@ impl Plugins {
             "Plugin ID for an archive, Git or registry source",
             width - 8.,
         );
+        let search = input("Search the plugin catalog", width - 110.);
         let draft = create::Draft {
             name: input("Plugin name", width - 8.),
             id: input("Plugin ID, e.g. com.example.health", width - 8.),
@@ -121,7 +132,7 @@ impl Plugins {
         for field in [&source, &id] {
             cx.subscribe(field, |this, _, event: &ControlEvent, cx| {
                 if matches!(event, ControlEvent::Accepted)
-                    && this.page == Page::Add
+                    && this.page == Page::Developer
                     && this.review.is_none()
                 {
                     this.add(cx);
@@ -129,6 +140,15 @@ impl Plugins {
             })
             .detach();
         }
+        cx.subscribe(&search, |this, _, event: &ControlEvent, cx| {
+            if matches!(event, ControlEvent::Accepted)
+                && this.page == Page::Browse
+                && this.review.is_none()
+            {
+                this.fetch_catalog(cx);
+            }
+        })
+        .detach();
         Self {
             picker: cx.new(|_| picker::Picker::new(kit.clone(), &editor.state)),
             assets: None,
@@ -140,14 +160,24 @@ impl Plugins {
             draft,
             source,
             id,
-            page: Page::Installed,
+            search,
+            page: Page::Browse,
             dialog: None,
             pending: HashMap::new(),
             listing: Value::Null,
+            catalog: model::Catalog::default(),
+            catalog_query: String::new(),
+            catalog_error: String::new(),
+            selected: None,
             check: Value::Null,
             commands: Value::Null,
             diagnostics: vec![],
             review: None,
+            runtime_error: String::new(),
+            runtime_job: None,
+            runtime_step: String::new(),
+            runtime_detail: String::new(),
+            runtime_poll: None,
             error: String::new(),
             message: String::new(),
         }
@@ -165,8 +195,50 @@ impl Plugins {
                         confirm: Some(_),
                         ..
                     }
+                    | Request::Trust(_)
+                    | Request::BuildRuntime
             )
         })
+    }
+
+    fn action_pending(&self) -> bool {
+        self.runtime_job.is_some()
+            || self.pending.values().any(|request| {
+                !matches!(
+                    request,
+                    Request::List
+                        | Request::Check
+                        | Request::Commands
+                        | Request::Diagnostics
+                        | Request::Catalog(_)
+                )
+            })
+    }
+
+    fn building_runtime(&self) -> bool {
+        self.runtime_job.is_some()
+            || self
+                .pending
+                .values()
+                .any(|request| matches!(request, Request::BuildRuntime | Request::RuntimeStatus(_)))
+    }
+
+    fn schedule_runtime_poll(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.runtime_poll.is_some() {
+            return;
+        }
+        self.runtime_poll = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.runtime_poll = None;
+                if this.runtime_job == Some(id) {
+                    this.send(Request::RuntimeStatus(id), cx);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn send(&mut self, request: Request, cx: &mut Context<Self>) {
@@ -175,23 +247,44 @@ impl Plugins {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.pending.is_empty() {
-            return;
-        }
+        let query = self
+            .search
+            .read(cx)
+            .text()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        self.catalog_query = query.clone();
         self.error.clear();
+        self.catalog_error.clear();
         for request in [
             Request::List,
             Request::Check,
             Request::Commands,
             Request::Diagnostics,
+            Request::Catalog(query),
         ] {
             self.send(request, cx);
         }
         cx.notify();
     }
 
+    fn fetch_catalog(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .search
+            .read(cx)
+            .text()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        self.catalog_query = query.clone();
+        self.catalog_error.clear();
+        self.send(Request::Catalog(query), cx);
+        cx.notify();
+    }
+
     fn start(&mut self, request: Request, cx: &mut Context<Self>) {
-        if !self.pending.is_empty() || self.review.is_some() {
+        if self.action_pending() || self.review.is_some() {
             return;
         }
         self.message.clear();
@@ -207,8 +300,36 @@ impl Plugins {
         cx.notify();
     }
 
+    fn catalog_install(&mut self, id: &str, cx: &mut Context<Self>) {
+        match model::catalog_install(id) {
+            Ok(change) => self.start(Request::Preview(change), cx),
+            Err(error) => {
+                self.error = error;
+                cx.notify();
+            }
+        }
+    }
+
+    fn catalog_update(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.start(Request::Preview(Change::Update(Some(id.into()))), cx);
+    }
+
+    fn trust(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.start(Request::Trust(id.into()), cx);
+    }
+
+    fn build_runtime(&mut self, cx: &mut Context<Self>) {
+        if self.action_pending() || self.review.is_some() {
+            return;
+        }
+        self.runtime_error.clear();
+        self.runtime_step = "Starting build…".into();
+        self.runtime_detail.clear();
+        self.start(Request::BuildRuntime, cx);
+    }
+
     fn add(&mut self, cx: &mut Context<Self>) {
-        if !self.pending.is_empty() || self.review.is_some() {
+        if self.action_pending() || self.review.is_some() {
             return;
         }
         let source = self.source.read(cx).text().unwrap_or_default();
@@ -223,7 +344,7 @@ impl Plugins {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if self.pending.is_empty()
+        if !self.action_pending()
             && let Some(review) = self.review.take()
         {
             self.send(Request::confirm(review.change), cx);
@@ -244,78 +365,133 @@ impl Plugins {
             Request::Panel(call) if call.is_edit() => Some(call.name()),
             _ => None,
         };
-        let outcome = result.and_then(|value| {
-            match request {
-                Request::List => {
-                    self.listing = value;
-                    if matches!(self.page, Page::Data | Page::Panels) {
-                        cx.emit(Action::ShowData);
+        match request {
+            Request::BuildRuntime | Request::RuntimeStatus(_) => {
+                let expected = match &request {
+                    Request::RuntimeStatus(id) => Some(*id),
+                    _ => None,
+                };
+                match result.and_then(|value| model::runtime_progress(&value, expected)) {
+                    Ok(model::RuntimeProgress::Running { id, step, detail }) => {
+                        self.runtime_job = Some(id);
+                        self.runtime_step = step;
+                        self.runtime_detail = detail;
+                        self.schedule_runtime_poll(id, cx);
+                    }
+                    Ok(model::RuntimeProgress::Complete(message)) => {
+                        self.runtime_job = None;
+                        self.runtime_step.clear();
+                        self.runtime_detail.clear();
+                        self.runtime_error.clear();
+                        self.message = message;
+                        self.refresh(cx);
+                    }
+                    Ok(model::RuntimeProgress::Failed(error)) | Err(error) => {
+                        self.runtime_job = None;
+                        self.runtime_step.clear();
+                        self.runtime_detail.clear();
+                        model::keep_runtime_error(&mut self.runtime_error, error);
                     }
                 }
-                Request::Create(plugin) => self.created(plugin, &value, cx)?,
-                Request::Panel(call) => {
-                    match panels::picture(&value)? {
-                        Some(picture) => {
-                            self.panels.pictures.insert(call.name(), picture);
+            }
+            Request::Catalog(query) => {
+                if query == self.catalog_query {
+                    match result {
+                        Ok(value) => {
+                            self.catalog = model::Catalog::parse(&value);
+                            self.catalog_error.clear();
+                            if let Some(id) = self.selected.as_deref()
+                                && self.catalog.find(id).is_none()
+                            {
+                                self.selected = None;
+                            }
                         }
-                        None => {
-                            self.panels.pictures.remove(&call.name());
+                        Err(error) => self.catalog_error = model::catalog_error(&error),
+                    }
+                }
+            }
+            request => {
+                let outcome = result.and_then(|value| {
+                    match request {
+                        Request::List => {
+                            self.listing = value;
+                            if matches!(self.page, Page::Data | Page::Panels) {
+                                cx.emit(Action::ShowData);
+                            }
+                        }
+                        Request::Create(plugin) => self.created(plugin, &value, cx)?,
+                        Request::Panel(call) => {
+                            match panels::picture(&value)? {
+                                Some(picture) => {
+                                    self.panels.pictures.insert(call.name(), picture);
+                                }
+                                None => {
+                                    self.panels.pictures.remove(&call.name());
+                                }
+                            }
+                            self.board_answer(&call, &value, cx)?;
+                            self.message = format!("Completed {}.", call.name());
+                            cx.emit(Action::ShowData);
+                        }
+                        Request::Record(change) => {
+                            self.message = change.message();
+                            cx.emit(Action::ShowData);
+                        }
+                        Request::Check => self.check = value,
+                        Request::Commands => self.commands = value["commands"].clone(),
+                        Request::Diagnostics => self.diagnostics = model::diagnostics(&value),
+                        Request::Trust(id) => {
+                            self.message = format!("Trusted {id}.");
+                            self.refresh(cx);
+                        }
+                        Request::Inspect { path, confirm } => {
+                            self.send(model::inspected(&self.folder, path, value, confirm)?, cx)
+                        }
+                        Request::Preview(change) => {
+                            if value["dryRun"] != true || !value["changes"].is_array() {
+                                return Err(
+                                    "Could not read the package preview. Refresh and try again."
+                                        .into(),
+                                );
+                            }
+                            self.review = Some(Review {
+                                change,
+                                result: value,
+                            });
+                        }
+                        Request::WriteText { board, path, .. } => self.board_saved(&board, &path),
+                        Request::Apply(_) => {
+                            self.message = model::changes(&value).join("\n");
+                            self.page = Page::Installed;
+                            self.refresh(cx);
+                        }
+                        Request::Catalog(_) | Request::BuildRuntime | Request::RuntimeStatus(_) => {
                         }
                     }
-                    self.board_answer(&call, &value, cx)?;
-                    self.message = format!("Completed {}.", call.name());
-                    cx.emit(Action::ShowData);
-                }
-                Request::Record(change) => {
-                    self.message = change.message();
-                    cx.emit(Action::ShowData);
-                }
-                Request::Check => self.check = value,
-                Request::Commands => self.commands = value["commands"].clone(),
-                Request::Diagnostics => self.diagnostics = model::diagnostics(&value),
-                Request::Inspect { path, confirm } => {
-                    self.send(model::inspected(&self.folder, path, value, confirm)?, cx)
-                }
-                Request::Preview(change) => {
-                    if value["dryRun"] != true || !value["changes"].is_array() {
-                        return Err(
-                            "Could not read the package preview. Refresh and try again.".into()
-                        );
+                    Ok(())
+                });
+                if let Err(error) = outcome {
+                    if let Some(key) = edit {
+                        self.board_failed(&key);
                     }
-                    self.review = Some(Review {
-                        change,
-                        result: value,
-                    });
-                }
-                Request::WriteText { board, path, .. } => self.board_saved(&board, &path),
-                Request::Apply(_) => {
-                    self.message = model::changes(&value).join("\n");
-                    self.page = Page::Installed;
-                    self.refresh(cx);
+                    if !self.error.is_empty() {
+                        self.error.push('\n');
+                    }
+                    self.error.push_str(&error);
                 }
             }
-            Ok(())
-        });
-        if let Err(error) = outcome {
-            if let Some(key) = edit {
-                self.board_failed(&key);
-            }
-            if !self.error.is_empty() {
-                self.error.push('\n');
-            }
-            self.error.push_str(&error);
         }
         cx.notify();
     }
 
-    fn browse(&mut self, cx: &mut Context<Self>) {
+    fn browse(&mut self, parent: bool, cx: &mut Context<Self>) {
         let page = self.page;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some(
-                if page == Page::New {
+                if parent {
                     "Choose a parent folder"
                 } else {
                     "Choose a plugin package folder"
@@ -329,14 +505,14 @@ impl Plugins {
                 .map_err(|e| e.to_string())
                 .and_then(|v| v.map_err(|e| e.to_string()));
             let _ = form.update(cx, |this, cx| {
-                if this.page != page || this.review.is_some() || !this.pending.is_empty() {
+                if this.page != page || this.review.is_some() || this.action_pending() {
                     return;
                 }
                 match result {
                     Ok(Some(mut paths)) => {
                         if let Some(path) = paths.pop() {
                             if let Some(path) = path.to_str() {
-                                if page == Page::New {
+                                if parent {
                                     this.draft
                                         .parent
                                         .update(cx, |field, cx| field.set_text(path, cx));

@@ -2882,6 +2882,7 @@ dependencies = [
  "tonic-prost",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "uuid",
 ]
 

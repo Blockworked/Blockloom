@@ -4490,6 +4490,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "plugin-catalog",
+        cmd: "plugin_catalog",
+        aliases: &[],
+        summary: "Browse the Blockworked Community plugin catalog. Each item shows the installed version in the open project, whether an update is available and whether this editor and machine can run it.",
+        args: &[
+            ArgSpec {
+                name: "q",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "offline",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "plugin-check",
         cmd: "plugin_check",
         aliases: &[],
@@ -4690,6 +4708,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "Build the open project's own runtime with its plugins' engine crates linked in; Play then starts it as a child process. An engine plugin not installed from a path: folder must be trusted in the editor first.",
         args: &[],
+    },
+    CommandSpec {
+        name: "start-build-project-runtime",
+        cmd: "start_build_project_runtime",
+        aliases: &[],
+        summary: "Start building the open project's runtime in the background and return its job status. Poll project-runtime-build-status; only one build runs at a time.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "project-runtime-build-status",
+        cmd: "project_runtime_build_status",
+        aliases: &[],
+        summary: "Status of a project runtime build job, with step, compiler detail and the first error.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "number",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "cancel-build-project-runtime",
+        cmd: "cancel_build_project_runtime",
+        aliases: &[],
+        summary: "Cancel a running project runtime build job.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "number",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "plugin-gc",

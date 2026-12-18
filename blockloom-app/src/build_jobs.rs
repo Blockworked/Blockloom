@@ -214,6 +214,7 @@ mod tests {
 
     fn backend() -> Backend {
         Backend {
+            runtime_builds: Default::default(),
             state: Arc::new(Mutex::new(AppState {
                 library: vec![],
                 session_id: "build-test".into(),

@@ -533,6 +533,16 @@ pub(crate) fn open_project(
     // editor left off.
     project.active_scene = project.boot_scene_id();
     let disk_revision = sync::read_revision(&dir);
+    let plugin_notice = {
+        let session = lock(state)?.session_id.clone();
+        if sync::live_owner(&dir, &session).is_none() {
+            crate::commands::plugins::auto_sync(&dir).unwrap_or_else(|error| {
+                Some(format!("Some plugins still need installing: {error}"))
+            })
+        } else {
+            None
+        }
+    };
     let mut s = lock(state)?;
     let session = s.session_id.clone();
     close_open_project(&mut s, !discard)?;
@@ -567,6 +577,9 @@ pub(crate) fn open_project(
         owns_lock,
         attached,
     ));
+    if let Some(message) = plugin_notice {
+        s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
+    }
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
@@ -926,28 +939,51 @@ pub(crate) fn export_file_name(state: &SharedState) -> Result<String, String> {
 }
 
 pub(crate) fn export_project(state: &SharedState, path: String) -> Result<(), String> {
-    let s = lock(state)?;
+    let destination = std::path::Path::new(&path);
+    let zip = destination
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let mut s = lock(state)?;
+    if s.project().is_none() {
+        return Err("No project is open: open or create one on the Dashboard".into());
+    }
+    if zip {
+        let dir = s
+            .project_dir()
+            .ok_or("No project is open: open or create one on the Dashboard")?
+            .to_path_buf();
+        save_open(&mut s)?;
+        return project::export_project_zip(&dir, destination);
+    }
     let project = s
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
-    project::export_project(project, std::path::Path::new(&path))
+    project::export_project(project, destination)
 }
 
-/// Reads an exported `.blockloom` file into a folder of its own under the
-/// default location, and opens it.
+/// Imports a project folder, `.zip` archive or `.blockloom` export into a
+/// folder of its own under the default location, and opens it.
 pub(crate) fn import_project(
     state: &SharedState,
     app: &AppHandle,
     path: String,
     discard: bool,
 ) -> Result<(), String> {
-    let mut project = project::read_project(std::path::Path::new(&path))?;
-    // A fresh id, so importing the same file twice gives two projects rather
-    // than two folders claiming to be one.
-    project.id = uuid::Uuid::new_v4().simple().to_string();
-    let mut s = lock(state)?;
-    close_open_project(&mut s, !discard)?;
-    let dir = project::create_project(&project, &project::default_projects_dir())?;
+    let source = std::path::Path::new(&path);
+    let (project, dir) = project::import_project_to(source, &project::default_projects_dir())?;
+    let plugin_notice = crate::commands::plugins::auto_sync(&dir)
+        .unwrap_or_else(|error| Some(format!("Some plugins still need installing: {error}")));
+    let mut s = match lock(state) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = project::delete_project_dir(&dir);
+            return Err(e);
+        }
+    };
+    if let Err(e) = close_open_project(&mut s, !discard) {
+        let _ = project::delete_project_dir(&dir);
+        return Err(e);
+    }
     blockloom_core::hub::bind_new_project(&dir);
     let session = s.session_id.clone();
     library::remember(&dir);
@@ -955,6 +991,9 @@ pub(crate) fn import_project(
     let owns_lock = sync::write_lock(&dir, &owner_lock(&session)).is_ok();
     s.interface_edit = None;
     s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
+    if let Some(message) = plugin_notice {
+        s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
+    }
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
@@ -7578,21 +7617,22 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
     match built(&open.dir, &crates) {
         Built::Current => Ok(Some(crate::project_runtime::binary(&open.dir))),
         Built::Missing => Err(
-            "This project's engine plugins need its own runtime: build it in the Plugin Manager (build-project-runtime)"
+            "This project's engine plugins need their own runtime: open Plugins and choose Build runtime."
                 .to_string(),
         ),
         Built::Stale => Err(
-            "An engine plugin changed since this project's runtime was built: rebuild it in the Plugin Manager (build-project-runtime)"
+            "An engine plugin or the engine changed since this project's runtime was built: open Plugins and choose Rebuild runtime."
                 .to_string(),
         ),
     }
 }
 
-/// Builds the open project's runtime with its engine plugins linked in.
-pub fn build_project_runtime(
+/// Checks the open project can build its runtime, then starts one job.
+pub(crate) fn start_project_runtime_build(
     state: &SharedState,
     app: &AppHandle,
-) -> Result<serde_json::Value, String> {
+    builds: &crate::runtime_builds::RuntimeBuilds,
+) -> Result<crate::runtime_builds::RuntimeBuildStatus, String> {
     let (dir, crates) = {
         let s = lock(state)?;
         let open = s
@@ -7606,8 +7646,7 @@ pub fn build_project_runtime(
     };
     if crates.is_empty() {
         return Err(
-            "No active plugin carries an engine crate: install or enable one in the plugin manager"
-                .to_string(),
+            "No active plugin carries an engine crate: install an engine plugin first".to_string(),
         );
     }
     let ledger = blockloom_plugin_host::trust::TrustLedger::read(
@@ -7624,15 +7663,70 @@ pub fn build_project_runtime(
             untrusted.join(", ")
         ));
     }
-    // Outside the lock: a link takes a while.
-    let binary = crate::project_runtime::build(&dir, &crates)?;
+    crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    let job_state = state.clone();
+    let job_app = app.clone();
+    builds.start(&dir, crates, move |project, crates, prepared| {
+        publish_project_runtime(&job_state, &job_app, project, crates, prepared)
+    })
+}
+
+/// Publishes a compiled runtime only if the same project, plugins and engine
+/// are still current, so an old build never marks another state ready.
+pub(crate) fn publish_project_runtime(
+    state: &SharedState,
+    app: &AppHandle,
+    project: &Path,
+    crates: &[crate::project_runtime::EngineCrate],
+    prepared: &crate::project_runtime::PreparedRuntime,
+) -> Result<std::path::PathBuf, String> {
     let mut s = lock(state)?;
+    let Some(open) = s.open.as_ref() else {
+        return Err(
+            "The project closed while its runtime was building: open it and build the runtime again."
+                .to_string(),
+        );
+    };
+    if open.dir != project {
+        return Err(
+            "Another project opened while the runtime was building: build its runtime from that project."
+                .to_string(),
+        );
+    }
+    if crate::project_runtime::engine_crates(&open.plugins)? != crates {
+        return Err(
+            "The project's engine plugins changed while the runtime was building: build the runtime again."
+                .to_string(),
+        );
+    }
+    let current_engine = crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    if current_engine.identity != prepared.identity {
+        return Err(
+            "The engine changed while the runtime was building: build the runtime again."
+                .to_string(),
+        );
+    }
+    let binary = crate::project_runtime::publish(project, crates, prepared)?;
     // The next world starts on the new binary.
     s.runtime = None;
     emit(app, &mut s);
+    Ok(binary)
+}
+
+/// Builds the open project's runtime with its engine plugins linked in.
+pub fn build_project_runtime(
+    state: &SharedState,
+    app: &AppHandle,
+    builds: &crate::runtime_builds::RuntimeBuilds,
+) -> Result<serde_json::Value, String> {
+    let started = start_project_runtime_build(state, app, builds)?;
+    let finished = builds.wait(started.id)?;
+    let binary = finished
+        .binary
+        .ok_or("The runtime build did not produce a binary: check the engine kit and try again.")?;
     Ok(serde_json::json!({
-        "binary": binary.to_string_lossy(),
-        "plugins": crates.iter().map(|c| c.plugin.clone()).collect::<Vec<_>>(),
+        "binary": binary,
+        "plugins": started.plugins,
     }))
 }
 
@@ -7805,6 +7899,67 @@ mod branch_call_tests {
         };
         assert_eq!(branches[0][0]["type"], "Move");
         assert_eq!(graph.strands.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod runtime_publish_tests {
+    use super::*;
+    use crate::project_runtime::{EngineCrate, PreparedRuntime, engine_status};
+
+    #[test]
+    fn a_stale_runtime_build_cannot_publish_or_mark_another_project_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::start(AppHandle::new(|_| {}));
+        backend
+            .dispatch(
+                "create_project",
+                serde_json::json!({"name":"One","mode":"TwoD","location":root.path().join("a")}),
+            )
+            .unwrap();
+        let dir = backend
+            .state
+            .lock()
+            .unwrap()
+            .project_dir()
+            .unwrap()
+            .to_path_buf();
+        let built = root.path().join("compiled-runtime");
+        std::fs::write(&built, b"fake runtime").unwrap();
+        let identity = engine_status().unwrap().identity;
+        let prepared = PreparedRuntime {
+            binary: built.clone(),
+            identity: identity.clone(),
+        };
+        let fake = vec![EngineCrate {
+            plugin: "com.example.fake".into(),
+            dir: PathBuf::new(),
+            lib: "fake".into(),
+            hash: "h".into(),
+            local: true,
+        }];
+        let error = publish_project_runtime(&backend.state, &backend.app, &dir, &fake, &prepared)
+            .unwrap_err();
+        assert!(error.contains("plugins changed"), "{error}");
+        assert!(!crate::project_runtime::binary(&dir).exists());
+
+        let elsewhere = root.path().join("elsewhere");
+        let error =
+            publish_project_runtime(&backend.state, &backend.app, &elsewhere, &[], &prepared)
+                .unwrap_err();
+        assert!(error.contains("Another project opened"), "{error}");
+
+        let stale = PreparedRuntime {
+            binary: built,
+            identity: "source:old".into(),
+        };
+        let error =
+            publish_project_runtime(&backend.state, &backend.app, &dir, &[], &stale).unwrap_err();
+        assert!(error.contains("engine changed"), "{error}");
+
+        let binary =
+            publish_project_runtime(&backend.state, &backend.app, &dir, &[], &prepared).unwrap();
+        assert!(binary.exists());
     }
 }
 

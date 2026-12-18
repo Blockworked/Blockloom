@@ -13,6 +13,7 @@ pub mod loom_export;
 pub mod mcp;
 mod project_runtime;
 mod runtime;
+mod runtime_builds;
 mod scaffold;
 pub mod screen;
 pub mod shell;
@@ -96,6 +97,7 @@ pub struct Backend {
     pub(crate) state: SharedState,
     pub(crate) app: AppHandle,
     pub(crate) builds: build_jobs::BuildJobs,
+    pub(crate) runtime_builds: runtime_builds::RuntimeBuilds,
 }
 
 impl Backend {
@@ -152,6 +154,7 @@ impl Backend {
             state: Arc::new(Mutex::new(state)),
             app,
             builds: Default::default(),
+            runtime_builds: Default::default(),
         }
     }
 
@@ -196,6 +199,7 @@ impl Backend {
     /// live to the next opener until its heartbeat runs out.
     pub fn shutdown(&self) {
         self.builds.shutdown();
+        self.runtime_builds.shutdown();
         if let Ok(mut s) = self.state.lock() {
             if let Some(open) = &s.open
                 && open.owns_lock

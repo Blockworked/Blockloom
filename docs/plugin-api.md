@@ -378,3 +378,10 @@ plugin commands are shell and MCP tools as `plugin-id/name`.
 archive and an index entry into a registry folder; serve that folder over
 HTTPS and add it with `plugin-registry`. Installs check each archive's hash
 against the index.
+
+For the Blockworked Community catalog, upload the sealed `.zip` on the
+Community site (`/submit/plugin`); reviewed releases appear in the Plugins
+dialog's Browse page and resolve through the default `blockworked` registry
+at `https://community.blockworked.com/api/catalog/v1/plugins`. The Community
+server checks the manifest and files, stores the archive by hash and serves
+the same `index.json` registry view.

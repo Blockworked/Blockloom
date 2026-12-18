@@ -45,7 +45,7 @@ pub(super) const ACTIONS: &[Action] = &[
     ),
     action("editor.publish", "Publish to Loom…", "File", "upload"),
     action("editor.appSettings", "App settings…", "Edit", "settings"),
-    action("editor.import", "Import a project…", "File", "upload"),
+    action("editor.import", "Import a game…", "File", "upload"),
     action("editor.export", "Export this project…", "File", "download"),
     action("close_project", "All projects", "File", "folder-open"),
     action("editor.shareEdit", "Share for editing…", "File", "radio"),

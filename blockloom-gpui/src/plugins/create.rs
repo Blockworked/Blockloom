@@ -127,7 +127,7 @@ impl NewPlugin {
 
 impl Plugins {
     pub(super) fn create(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::New || !self.pending.is_empty() || self.review.is_some() {
+        if self.page != Page::Developer || self.action_pending() || self.review.is_some() {
             return;
         }
         let draft = &self.draft;
@@ -158,7 +158,7 @@ impl Plugins {
         for field in [&self.id, &self.draft.name, &self.draft.id] {
             field.update(cx, |field, cx| field.set_text("", cx));
         }
-        self.page = Page::Add;
+        self.page = Page::Developer;
         Ok(())
     }
 
@@ -190,7 +190,7 @@ impl Plugins {
             .child(self.draft.parent.clone())
             .child(
                 frame::button(&self.kit, "Browse…", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.browse(true, cx))),
             );
         body.child(heading("Template"))
             .child(choices)

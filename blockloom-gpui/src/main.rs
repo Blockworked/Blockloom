@@ -623,34 +623,50 @@ impl Editor {
 
 const ERROR_HEIGHT: f64 = 40.;
 
+fn plugin_blocker(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("project runtime")
+        || lower.contains("project's runtime")
+        || lower.contains("plugin manager")
+        || (lower.contains("engine plugin")
+            && (lower.contains("runtime") || lower.contains("plugins")))
+        || (lower.contains("trust ") && lower.contains("engine crate"))
+}
+
 impl Editor {
     fn error_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let error = self.error.as_ref()?;
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .h(px(ERROR_HEIGHT as f32))
+            .items_center()
+            .px_3()
+            .gap_2()
+            .bg(self.kit.c("dangerBackground"))
+            .child(
+                div()
+                    .id("error-message")
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(36.))
+                    .list_scroll_y(window, cx)
+                    .child(error.clone()),
+            );
+        if plugin_blocker(error) {
+            row = row.child(
+                self.button("Open Plugins")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx))),
+            );
+        }
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .h(px(ERROR_HEIGHT as f32))
-                .items_center()
-                .px_3()
-                .gap_2()
-                .bg(self.kit.c("dangerBackground"))
-                .child(
-                    div()
-                        .id("error-message")
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(px(36.))
-                        .list_scroll_y(window, cx)
-                        .child(error.clone()),
-                )
-                .child(
-                    self.button("Dismiss")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.error = None;
-                            cx.notify();
-                        })),
-                ),
+            row.child(
+                self.button("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+            ),
         )
     }
 }
@@ -857,6 +873,23 @@ impl Render for Editor {
             .children(self.modal.as_ref().map(|m| m.view.clone()))
         };
         frame::frame(page.into_any_element(), &self.kit, window)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plugin_blocker;
+
+    #[test]
+    fn runtime_blockers_offer_the_plugin_panel() {
+        for message in [
+            "This project's engine plugins need their own runtime: open Plugins and choose Build runtime.",
+            "An engine plugin changed since this project's runtime was built: rebuild it.",
+            "Trust com.example.ticker in the Plugin Manager before its engine crate is compiled",
+        ] {
+            assert!(plugin_blocker(message), "{message}");
+        }
+        assert!(!plugin_blocker("The project file is malformed."));
     }
 }
 

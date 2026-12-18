@@ -68,6 +68,15 @@ impl Backend {
         match cmd {
             "build_job_status" => return to_json(self.builds.status(arg(&args, "id")?)?),
             "cancel_build_job" => return to_json(self.builds.cancel(arg(&args, "id")?)?),
+            "project_runtime_build_status" => {
+                return to_json(self.runtime_builds.status(arg(&args, "id")?)?);
+            }
+            "cancel_build_project_runtime" => {
+                return self
+                    .runtime_builds
+                    .cancel(arg(&args, "id")?)
+                    .map(|_| Value::Null);
+            }
             _ => {}
         }
         let state = &self.state;
@@ -859,6 +868,11 @@ impl Backend {
             )?),
             // ── Plugins ────────────────────────────────────────────────────
             "plugin_list" => to_json(commands::plugins::plugin_list(state)?),
+            "plugin_catalog" => to_json(commands::plugins::plugin_catalog(
+                state,
+                arg(&args, "q")?,
+                arg(&args, "offline").unwrap_or_default(),
+            )?),
             "plugin_check" => to_json(commands::plugins::plugin_check(state)?),
             "plugin_diagnostics" => to_json(commands::plugins::plugin_diagnostics(state)?),
             "plugin_commands" => to_json(commands::plugins::plugin_commands(state)?),
@@ -912,7 +926,14 @@ impl Backend {
                 arg(&args, "dryRun").unwrap_or_default(),
             )?),
             "plugin_gc" => to_json(commands::plugins::plugin_gc(state)?),
-            "build_project_runtime" => commands::build_project_runtime(state, app),
+            "build_project_runtime" => {
+                commands::build_project_runtime(state, app, &self.runtime_builds)
+            }
+            "start_build_project_runtime" => to_json(commands::start_project_runtime_build(
+                state,
+                app,
+                &self.runtime_builds,
+            )?),
             "engine_kit" => {
                 let source = match arg::<Option<String>>(&args, "source")? {
                     Some(source) => std::path::PathBuf::from(source),

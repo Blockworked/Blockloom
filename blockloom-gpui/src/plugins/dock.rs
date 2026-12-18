@@ -102,10 +102,12 @@ impl Editor {
         self.show_dialog(view, Content::Plugins(body.clone()), window, cx);
         body.update(cx, |panel, cx| {
             panel.dialog = Some(id);
+            panel.runtime_error.clear();
             let content_width = width - 44.;
             panel.dialog_width = content_width;
             panel.resize_forms(panel.form_width(content_width), cx);
             for (field, inset) in [
+                (&panel.search, 110.),
                 (&panel.id, 8.),
                 (&panel.source, 110.),
                 (&panel.draft.name, 8.),
@@ -276,6 +278,7 @@ impl Plugins {
     fn retheme(&mut self, editor: &Editor, window: &mut Window, cx: &mut Context<Self>) {
         let mut fresh = Self::new(editor, dialog_width(window) - 44., window, cx);
         for (old, new) in [
+            (&self.search, &fresh.search),
             (&self.source, &fresh.source),
             (&self.id, &fresh.id),
             (&self.draft.name, &fresh.draft.name),

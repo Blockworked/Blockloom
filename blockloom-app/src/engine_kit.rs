@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 pub const KIT_FILE: &str = "kit.json";
 /// Stands for the kit's root in recorded flags.
@@ -178,6 +179,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     };
     let mut plugins = Vec::new();
     for engine_crate in crates {
+        blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
         let manifest = Manifest::read(&engine_crate.dir)?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
         let mut command = Command::new(&rustc);
@@ -219,6 +221,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             deps.join(format!("lib{}-{tag}.rlib", engine_crate.lib)),
         ));
     }
+    blockloom_core::build_control::step("Linking the project runtime")?;
     let main = build.join("main.rs");
     blockloom_core::files::write_atomic(&main, project_runtime::main_source(crates).as_bytes())
         .map_err(|e| e.to_string())?;
@@ -247,8 +250,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
-    let output = command
-        .output()
+    let output = blockloom_core::build_control::output(command)
         .map_err(|e| format!("Couldn't run rustc: {e}"))?;
     if output.status.success() {
         return Ok(());
@@ -257,6 +259,24 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
         "Compiling {what} failed:\n{}",
         tail(&String::from_utf8_lossy(&output.stderr))
     ))
+}
+
+/// Checks the kit's compiler here against the one that built it, cached so
+/// status snapshots do not spawn rustc on every edit.
+pub fn check_rustc(root: &Path, kit: &Kit) -> Result<(), String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Result<(), String>>>> = OnceLock::new();
+    let key = format!("{}|{}|{}", root.display(), kit.rustc, kit.engine_build);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(result) = map.get(&key)
+    {
+        return result.clone();
+    }
+    let result = rustc_for(root, kit).map(|_| ());
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, result.clone());
+    }
+    result
 }
 
 fn tail(log: &str) -> String {

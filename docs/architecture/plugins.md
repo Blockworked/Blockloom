@@ -30,7 +30,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   migration (`plugin-migrate`) is all records or none and snapshots first.
 - **Commands** live in `blockloom-app/src/commands/plugins.rs`: install, remove,
   update, pin, sync, rollback, registry, gc, seal, publish, migrate, check,
-  list, plus `add_plugin_component`, `set_plugin_component`,
+  list, catalog, plus `add_plugin_component`, `set_plugin_component`,
   `set_plugin_resource`, `plugin_inspect` (verify a folder and say what it is)
   and `plugin_call`. Package changes are transactions on
   `plugins.json` and `plugins.lock` only. A command a plugin declares is run as
@@ -38,6 +38,25 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `plugin_call`) and through the MCP `plugin-call` tool. A command's action is
   `add_component`, `set_field`, `set_resource`, `set_resource_field` or
   `module`. `StateDto.plugins` is the snapshot slot.
+- **Catalog and plugins panel**: every project can reach the Blockworked
+  Community plugin catalog as the `blockworked` registry
+  (`https://community.blockworked.com/api/catalog/v1/plugins`,
+  `BLOCKLOOM_PLUGIN_CATALOG` overrides it). The Community Worker lists
+  approved plugin releases, serves verified archives and a standard
+  `index.json` registry view, so catalog installs use the same resolver,
+  hashes, lock and cache as every other registry. `plugin_catalog` returns
+  searchable entries with compatibility and installed/update state. The GPUI
+  Plugins dialog opens on Browse, with Installed, Panels, Project data and
+  Developer pages; raw folder/archive/git/registry sources and diagnostics
+  live under Developer. Opening or importing a project runs `auto_sync` to
+  fetch locked plugins into the cache without changing their pinned versions
+  or hashes.
+- **Project import and export**: the Dashboard's Import a game accepts a
+  `.blockloom` export, a project folder, or a `.zip` of a project folder. Folder
+  and zip imports copy assets, scenes and plugin files into a new project
+  folder (fresh project id, transient runtime/lock state excluded) and sync
+  declared or locked plugins. Export writes either the legacy single
+  `.blockloom` document or a `.zip` of the project folder.
 - **Builds**: a pack that carries plugins is `PACK_VERSION` 2 (without them it
   is still written as 1), each plugin's `plugin.json` and shipped files go to
   `game/plugins/<id>/`, and Android builds refuse plugins that have code. A web
@@ -783,12 +802,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Cargo into the engine's own target directory, so only the plugin and the
   link are new; the binary lands in `.blockloom/runtime/bin/`. While the
   project has one, the editor starts that binary as a child instead of the
-  embedded world (on Linux drawing into the Game view, see Game view), and refuses Play until it is built and whenever a package
-  changed since (`bin/plugins.json` stamps each plugin's content hash). A
-  package not installed from a `path:` folder must be in the `TrustLedger`
-  at its hash before it builds (`project_runtime::needs_trust`, granted by
-  the Plugin Manager's Engine plugins section, which also builds; the
-  snapshot's `plugins.engine`). A desktop build for this machine ships the
+  embedded world (on Linux drawing into the Game view, see Game view), and refuses Play until it is built and whenever a package or the editor/engine changed since (`bin/plugins.json` stamps each plugin's content hash plus the engine source or kit identity). A package not installed from a `path:` folder must be in the `TrustLedger` at its hash before it builds (`project_runtime::needs_trust`, granted explicitly by the Plugins panel's Engine plugins section; the snapshot's `plugins.engine` also carries the selected kit kind, version, rustc or the missing/incompatible reason). One runtime build job runs at a time (`start_build_project_runtime`, `project_runtime_build_status`, `cancel_build_project_runtime`; `build_project_runtime` waits on it), reports the current step and compiler detail, keeps its first error, and only publishes if the same project, plugin set and engine identity are still current. A desktop build for this machine ships the
   built project runtime as its player (`BuildRequest::engine_player`; an
   adapter package ships only its manifest and schemas, its crate being linked
   in). A web or Android build compiles the same generated crate's `lib.rs`
