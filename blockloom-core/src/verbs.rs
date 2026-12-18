@@ -314,6 +314,20 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "wag_tail",
+        label: "wag my tail at {amount}",
+        category: "looks",
+        section: "Animation",
+        purpose: "Sets how hard my model's tail wags, from 0 (it hangs and only trails my turns) to 1, easing into it. My Animation component's IK names the tail.",
+        icon: "waves",
+        args: &[VerbArg {
+            name: "amount",
+            ty: ArgType::Number,
+            default: "1",
+        }],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "pass_test",
         label: "pass test",
         category: "events",

@@ -975,6 +975,19 @@ fn convert_actor(
             return Err("Select an animation present in the model".into());
         }
         if let Some(spec) = parts.iter().find_map(|part| part.get("animation")) {
+            // Loom plays a model's clips; motion with no clip would be lost.
+            let ik = &spec["ik"];
+            if ["tail", "left_wing", "right_wing"]
+                .iter()
+                .any(|k| ik[k].as_array().is_some_and(|bones| !bones.is_empty()))
+                || ["gait", "flight"].iter().any(|k| !ik[k].is_null())
+                || ik["lean"].as_f64().is_some_and(|lean| lean > 0.0)
+            {
+                return Err(
+                    "Loom can't play a tail, walk, flight or lean with no clip yet: remove them from the animation's IK"
+                        .into(),
+                );
+            }
             if let Some(rag) = spec.get("ragdoll") {
                 let names = mesh["skeleton"]["names"]
                     .as_array()

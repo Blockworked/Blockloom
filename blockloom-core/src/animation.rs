@@ -1072,6 +1072,158 @@ pub struct ModelIk {
     /// where it touched down until it lifts, riding whatever it stands on.
     #[serde(default)]
     pub plant: crate::foot_plant::PlantMode,
+    /// A tail's bones, root first. They sway with no clip, trail the body's
+    /// turns and lift when it falls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<String>,
+    /// How far the tail's tip swings to each side at a full wag, in degrees.
+    #[serde(default = "default_tail_sway")]
+    pub tail_sway: f32,
+    /// How hard the tail wags, 0 to 1, until a block sets it.
+    #[serde(default = "default_tail_wag")]
+    pub tail_wag: f32,
+    /// A walk with no clip: the feet step at the body's own speed and turn,
+    /// on the same plants and leg IK a clip gets. Four feet walk and trot
+    /// as left front, right front, left hind, right hind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gait: Option<GaitSpec>,
+    /// The left wing's bones, root first: a shoulder, then the bone that
+    /// trails it. They flap with no clip while `flight` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_wing: Vec<String>,
+    /// The right wing's bones, root first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_wing: Vec<String>,
+    /// Flight with no clip: the wings flap while the body is off the
+    /// ground and fold back when it lands, and the hips bank into turns and
+    /// pitch to climb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<FlightSpec>,
+    /// The most the hips tip when the body is shoved or speeds up, in
+    /// degrees; they rock back upright while the feet step under. 0 holds
+    /// them still.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lean: f32,
+}
+
+/// How a clipless creature flies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FlightSpec {
+    /// How far the wings swing up and down at full effort, in degrees.
+    #[serde(default = "default_flight_flap")]
+    pub flap: f32,
+    /// Flaps per second at full effort.
+    #[serde(default = "default_flight_frequency")]
+    pub frequency: f32,
+    /// How close below the body the ground must be for it to count as
+    /// perched, in metres, when no motor says whether it's grounded.
+    #[serde(default = "default_flight_perch")]
+    pub perch: f32,
+}
+
+impl Default for FlightSpec {
+    fn default() -> Self {
+        FlightSpec {
+            flap: default_flight_flap(),
+            frequency: default_flight_frequency(),
+            perch: default_flight_perch(),
+        }
+    }
+}
+
+fn default_flight_flap() -> f32 {
+    50.0
+}
+
+fn default_flight_frequency() -> f32 {
+    3.0
+}
+
+fn default_flight_perch() -> f32 {
+    0.3
+}
+
+impl FlightSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                default
+            }
+        };
+        self.flap = clean(self.flap, default_flight_flap(), 90.0);
+        self.frequency = clean(self.frequency, default_flight_frequency(), 30.0);
+        self.perch = clean(self.perch, default_flight_perch(), 10.0);
+    }
+}
+
+/// How a clipless walk steps, in metres and metres per second.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct GaitSpec {
+    /// The longest step a foot takes, back to front.
+    #[serde(default = "default_gait_stride")]
+    pub stride: f32,
+    /// How high a foot lifts mid-step.
+    #[serde(default = "default_gait_lift")]
+    pub lift: f32,
+    /// The speed a full stride is reached at.
+    #[serde(default = "default_gait_walk")]
+    pub walk_speed: f32,
+    /// The speed legs move in diagonal pairs from.
+    #[serde(default = "default_gait_trot")]
+    pub trot_speed: f32,
+}
+
+fn default_gait_stride() -> f32 {
+    0.35
+}
+
+fn default_gait_lift() -> f32 {
+    0.08
+}
+
+fn default_gait_walk() -> f32 {
+    0.8
+}
+
+fn default_gait_trot() -> f32 {
+    1.6
+}
+
+impl Default for GaitSpec {
+    fn default() -> Self {
+        GaitSpec {
+            stride: default_gait_stride(),
+            lift: default_gait_lift(),
+            walk_speed: default_gait_walk(),
+            trot_speed: default_gait_trot(),
+        }
+    }
+}
+
+impl GaitSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, min: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(min, max)
+            } else {
+                default
+            }
+        };
+        self.stride = clean(self.stride, default_gait_stride(), 0.01, 5.0);
+        self.lift = clean(self.lift, default_gait_lift(), 0.0, 2.0);
+        self.walk_speed = clean(self.walk_speed, default_gait_walk(), 0.01, 50.0);
+        self.trot_speed = clean(self.trot_speed, default_gait_trot(), self.walk_speed, 100.0);
+    }
+}
+
+fn default_tail_sway() -> f32 {
+    35.0
+}
+
+fn default_tail_wag() -> f32 {
+    0.5
 }
 
 fn default_foot_reach() -> f32 {
@@ -1090,6 +1242,12 @@ impl ModelIk {
         });
         self.hips = self.hips.trim().to_string();
         self.head = self.head.trim().to_string();
+        for bones in [&mut self.tail, &mut self.left_wing, &mut self.right_wing] {
+            bones.retain_mut(|bone| {
+                *bone = bone.trim().to_string();
+                !bone.is_empty()
+            });
+        }
         let clean = |v: f32, default: f32, max: f32| {
             if v.is_finite() {
                 v.clamp(0.0, max)
@@ -1100,6 +1258,15 @@ impl ModelIk {
         self.foot_reach = clean(self.foot_reach, default_foot_reach(), 5.0);
         self.foot_height = clean(self.foot_height, 0.0, 1.0);
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
+        self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
+        self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
+        self.lean = clean(self.lean, 0.0, 60.0);
+        if let Some(gait) = &mut self.gait {
+            gait.normalize();
+        }
+        if let Some(flight) = &mut self.flight {
+            flight.normalize();
+        }
     }
 }
 

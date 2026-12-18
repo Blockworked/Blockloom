@@ -8,6 +8,10 @@
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::animation::ModelIk;
+use blockloom_core::creature_motion::{
+    self as creature, Flight, FlightInput, FlightSettings, Gait, GaitInput, GaitSettings, Lean,
+    LeanSettings, Leg, Tail, TailInput, TailSettings,
+};
 use blockloom_core::foot_plant::{
     self as plant, FootInput, FootPlanter, GroundHit, PlantMode, PlantSettings, Support,
 };
@@ -27,7 +31,7 @@ pub enum LookTarget {
     Point(Vec3),
 }
 
-/// `look_at`, `look_at_point` and `stop_looking`, on the tick.
+/// `look_at`, `look_at_point`, `stop_looking` and `wag_tail`, on the tick.
 pub fn apply_look_verbs(
     mut commands: Commands,
     effects: Res<PendingEffects>,
@@ -38,7 +42,7 @@ pub fn apply_look_verbs(
     }
     let number =
         |args: &[Value], at: usize| args.get(at).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-    for verb in ["look_at", "look_at_point", "stop_looking"] {
+    for verb in ["look_at", "look_at_point", "stop_looking", "wag_tail"] {
         for (actor, args) in calls(&effects, verb) {
             let Some(&entity) = engine.entities.get(actor) else {
                 continue;
@@ -55,6 +59,14 @@ pub fn apply_look_verbs(
                         number(args, 1),
                         number(args, 2),
                     )));
+                }
+                "wag_tail" => {
+                    let amount = number(args, 0);
+                    target.insert(TailWag(if amount.is_finite() {
+                        amount.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }));
                 }
                 _ => {
                     target.remove::<LookTarget>();
@@ -77,9 +89,31 @@ pub struct IkBones {
     look_weight: f32,
     /// Where each foot is held, when `spec.plant` isn't Follow.
     planter: FootPlanter,
-    /// The fixed clock when the planter last ticked.
+    /// The fixed clock when the planter, gait and tail last ticked.
     ticked_at: Option<std::time::Duration>,
+    /// The tail's bones, root first, and how they sway.
+    tail: Vec<Entity>,
+    tail_motion: Tail,
+    /// The legs' walk with no clip, made from the rest pose once `gait` is set.
+    gait: Option<Gait>,
+    /// Each wing's bones, root first, left then right, and how they flap.
+    wings: [Vec<Entity>; 2],
+    flight: Flight,
+    /// How the hips sway when the body is shoved or speeds up.
+    lean: Lean,
+    /// The body's facing, position, rise speed and level velocity at the
+    /// last tick.
+    motion: Option<(Quat, Vec3, f32, Option<Vec3>)>,
+    /// Each bone's local transform before the fixes, and the one they left.
+    /// A bone still where the fixes left it had no clip this frame, so it
+    /// goes back to its base instead of turning further.
+    rest: Vec<(Entity, Option<(Transform, Transform)>)>,
 }
+
+/// How hard a model's tail wags, set by `wag tail`; without it the Animation
+/// component's `tail_wag`.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct TailWag(pub f32);
 
 /// How long a fix takes to ease in or out, in seconds.
 const EASE: f32 = 0.15;
@@ -255,7 +289,7 @@ fn find_bones(
             legs.push([thigh, shin, foot]);
         }
     }
-    IkBones {
+    let mut bones = IkBones {
         spec: spec.clone(),
         leg_weights: vec![0.0; legs.len()],
         legs,
@@ -264,7 +298,83 @@ fn find_bones(
         look_weight: 0.0,
         planter: FootPlanter::new(spec.feet.len()),
         ticked_at: None,
-    }
+        tail_motion: Tail::new(spec.tail.len()),
+        tail: spec.tail.iter().filter_map(|bone| named(bone)).collect(),
+        gait: None,
+        wings: [
+            spec.left_wing
+                .iter()
+                .filter_map(|bone| named(bone))
+                .collect(),
+            spec.right_wing
+                .iter()
+                .filter_map(|bone| named(bone))
+                .collect(),
+        ],
+        flight: Flight::new(),
+        lean: Lean::default(),
+        motion: None,
+        rest: Vec::new(),
+    };
+    bones.tail_motion = Tail::new(bones.tail.len());
+    let mut rest: Vec<Entity> = bones.legs.iter().flatten().copied().collect();
+    rest.extend(bones.hips);
+    rest.extend(bones.head);
+    rest.extend(bones.tail.iter().copied());
+    rest.extend(bones.wings.iter().flatten().copied());
+    rest.sort();
+    rest.dedup();
+    bones.rest = rest.into_iter().map(|bone| (bone, None)).collect();
+    bones
+}
+
+/// How the body moved over the ticks just run, in its own frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moved {
+    /// Along its forward (-Z), metres per second.
+    speed: f32,
+    /// About its up axis, radians per second.
+    turn_rate: f32,
+    /// Along its up axis, metres per second squared.
+    vertical_accel: f32,
+    /// Along its up axis, metres per second.
+    climb: f32,
+    /// Toward its right (+X), metres per second.
+    side: f32,
+    /// Its level acceleration in its own frame (+X right, -Z forward),
+    /// metres per second squared.
+    accel: Vec3,
+}
+
+fn to_creature(v: Vec3) -> creature::Vec3 {
+    creature::Vec3::from_array(v.to_array())
+}
+
+fn from_creature(v: creature::Vec3) -> Vec3 {
+    Vec3::from_array(v.to_array())
+}
+
+/// How many fixed ticks have passed since `last`, and the tick's length;
+/// one tick of `dt` with no fixed clock. A clock that went back is a new
+/// run, so it counts one tick and says so.
+fn fixed_ticks(
+    fixed: Option<&Time<Fixed>>,
+    last: &mut Option<std::time::Duration>,
+    dt: f32,
+) -> (u32, f32, bool) {
+    let Some(fixed) = fixed else {
+        return (1, dt, false);
+    };
+    let now = fixed.elapsed();
+    let step = fixed.timestep();
+    let ticks = match last.replace(now) {
+        Some(last) => match now.checked_sub(last) {
+            Some(gone) => (gone.as_secs_f64() / step.as_secs_f64().max(1e-9)).round() as u32,
+            None => return (1, step.as_secs_f32(), true),
+        },
+        None => 1,
+    };
+    (ticks, step.as_secs_f32(), false)
 }
 
 /// Lays the IK over every IK'd model's animated pose.
@@ -280,6 +390,7 @@ pub fn solve_ik(
             &ActorId,
             &ModelChild,
             Option<&LookTarget>,
+            Option<&TailWag>,
             Has<crate::ragdoll::GettingUp>,
         ),
         Without<crate::ragdoll::Ragdoll>,
@@ -297,7 +408,7 @@ pub fn solve_ik(
         *weight = (*weight + if on { step } else { -step }).clamp(0.0, 1.0);
     };
     let rapier = context.single().ok();
-    for (entity, id, child, look, rising) in &actors {
+    for (entity, id, child, look, wag, rising) in &actors {
         let Some(ik) = engine
             .actor(&id.0)
             .and_then(|a| a.components.animation())
@@ -318,31 +429,134 @@ pub fn solve_ik(
         if bones.spec != *ik {
             *bones = find_bones(&id.0, child.0, ik, &children, &names, &parents);
         }
+        let bones = &mut *bones;
+        // Bones nothing animated since last frame go back to their pose
+        // before the fixes, so a clipless model doesn't wind further each
+        // frame and a clip still gets the fixes laid over it.
+        for (bone, kept) in &mut bones.rest {
+            let Ok(mut local) = transforms.get_mut(*bone) else {
+                continue;
+            };
+            match *kept {
+                Some((base, left))
+                    if local.translation.abs_diff_eq(left.translation, 1e-6)
+                        && local.rotation.abs_diff_eq(left.rotation, 1e-6) =>
+                {
+                    *local = base;
+                }
+                _ => *kept = Some((*local, *local)),
+            }
+        }
         let body = global(entity, &transforms, &parents);
         let up = body.rotation * Vec3::Y;
+
+        // The planter, the gait and the tail advance once per simulation
+        // tick, so how often the frame is drawn changes nothing.
+        let (ticks, step, restarted) = fixed_ticks(fixed.as_deref(), &mut bones.ticked_at, dt);
+        if restarted || rising {
+            // A new run, or getting up from a ragdoll: nothing carries over.
+            bones.planter.reset();
+            bones.tail_motion.reset();
+            bones.flight.reset();
+            bones.lean.reset();
+            if let Some(gait) = &mut bones.gait {
+                gait.reset();
+            }
+            bones.motion = None;
+        }
+        let gone = (ticks.min(CATCH_UP) as f32 * step).max(1e-4);
+        let motor_grounded = motor::has_reading(&id.0, "grounded")
+            .then(|| motor::read_number(&id.0, "grounded") > 0.5);
+        let grounded = motor_grounded.unwrap_or(true);
+        let moved = (ticks > 0).then(|| {
+            let height = body.translation.dot(up);
+            let (moved, rise, level) = match bones.motion {
+                Some((facing, at, last_rise, last_level)) => {
+                    let rise = (height - at.dot(up)) / gone;
+                    let (axis, angle) = (facing.inverse() * body.rotation).to_axis_angle();
+                    let about_up = if angle.is_finite() {
+                        axis.y * angle
+                    } else {
+                        0.0
+                    };
+                    let forward = body.rotation * Vec3::NEG_Z;
+                    let right = body.rotation * Vec3::X;
+                    let velocity = (body.translation - at) / gone;
+                    let level = velocity - up * velocity.dot(up);
+                    let accel = last_level.map_or(Vec3::ZERO, |last| {
+                        body.rotation.inverse() * ((level - last) / gone)
+                    });
+                    let moved = Moved {
+                        speed: velocity.dot(forward),
+                        turn_rate: about_up / gone,
+                        vertical_accel: (rise - last_rise) / gone,
+                        climb: rise,
+                        side: velocity.dot(right),
+                        accel: Vec3::new(accel.x, 0.0, accel.z),
+                    };
+                    (moved, rise, Some(level))
+                }
+                None => (Moved::default(), 0.0, None),
+            };
+            bones.motion = Some((body.rotation, body.translation, rise, level));
+            moved
+        });
+
+        // A clipless walk: where each foot would be if a clip put it there,
+        // in the body's frame, and how far it lifts above its rest.
+        let walk: Option<Vec<(Vec3, f32, bool)>> = bones.spec.gait.map(|spec| {
+            let settings = GaitSettings {
+                stride: spec.stride,
+                lift: spec.lift,
+                walk_speed: spec.walk_speed,
+                trot_speed: spec.trot_speed,
+                ..Default::default()
+            };
+            let gait = bones.gait.get_or_insert_with(|| {
+                let rests: Vec<creature::Vec3> = bones
+                    .legs
+                    .iter()
+                    .map(|leg| {
+                        let ankle = global(leg[2], &transforms, &parents).translation;
+                        to_creature(body.rotation.inverse() * (ankle - body.translation))
+                    })
+                    .collect();
+                Gait::new(legs_for(&rests))
+            });
+            if let Some(moved) = moved {
+                let input = GaitInput {
+                    speed: moved.speed,
+                    turn_rate: moved.turn_rate,
+                    side: moved.side,
+                };
+                for _ in 0..ticks.min(CATCH_UP) {
+                    gait.tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
+                }
+            }
+            gait.pose(&settings)
+                .iter()
+                .zip(gait.legs())
+                .map(|(step, leg)| {
+                    let at = body.translation + body.rotation * from_creature(step.foot);
+                    (at, step.foot.y - leg.rest.y, step.in_stance)
+                })
+                .collect()
+        });
 
         // Feet: the ground under each, then the hips down to the lower one.
         let mut ankles = Vec::with_capacity(bones.legs.len());
         let mut hits = Vec::with_capacity(bones.legs.len());
-        for leg in &bones.legs {
-            let ankle = global(leg[2], &transforms, &parents).translation;
+        for (i, leg) in bones.legs.iter().enumerate() {
+            let walked = walk.as_ref().and_then(|walk| walk.get(i));
+            let ankle = walked.map_or_else(
+                || global(leg[2], &transforms, &parents).translation,
+                |(at, _, _)| *at,
+            );
             let reach = bones.spec.foot_reach;
             let hit = rapier.as_ref().and_then(|rapier| {
-                let own = |collider: Entity| {
-                    let mut at = collider;
-                    loop {
-                        if at == entity {
-                            return true;
-                        }
-                        match parents.get(at) {
-                            Ok(parent) => at = parent.parent(),
-                            Err(_) => return false,
-                        }
-                    }
-                };
                 let predicate =
                     |collider: Entity, _: &bevy_rapier3d::rapier::geometry::Collider| {
-                        !own(collider)
+                        !owned_by(collider, entity, &parents)
                     };
                 let filter = rp::QueryFilter::default()
                     .exclude_sensors()
@@ -354,17 +568,28 @@ pub fn solve_ik(
                         .map(|(collider, toi)| (collider, origin - up * toi))
                 })
             });
+            // A walked foot sits on the ground under it, lifted by its step.
+            let ankle = match (walked, hit) {
+                (Some((_, lift, _)), Some((_, point))) => {
+                    point + up * (bones.spec.foot_height + lift)
+                }
+                _ => ankle,
+            };
             ankles.push(ankle);
             hits.push(hit);
         }
-        let targets: Vec<Vec3> = if rising && bones.spec.plant != PlantMode::Follow {
-            // Getting up from a ragdoll: nothing held from before it fell,
-            // and nothing planted until the animation has the body again.
-            bones.planter.reset();
-            bones.ticked_at = None;
+        // A walk needs to know when its feet are down, so Follow holds them
+        // only then.
+        let mode = match (bones.spec.plant, &walk) {
+            (PlantMode::Follow, Some(_)) => PlantMode::PhaseGated,
+            (mode, _) => mode,
+        };
+        let targets: Vec<Vec3> = if rising && mode != PlantMode::Follow {
+            // Getting up from a ragdoll: nothing planted until the
+            // animation has the body again.
             bones.leg_weights.fill(0.0);
             ankles.clone()
-        } else if bones.spec.plant == PlantMode::Follow {
+        } else if mode == PlantMode::Follow {
             let mut targets = Vec::with_capacity(ankles.len());
             for (i, (ankle, hit)) in ankles.iter().zip(&hits).enumerate() {
                 let ground = hit.map(|(_, point)| point + up * bones.spec.foot_height);
@@ -374,7 +599,7 @@ pub fn solve_ik(
             targets
         } else {
             let settings = PlantSettings {
-                mode: bones.spec.plant,
+                mode,
                 foot_height: bones.spec.foot_height,
                 ease: EASE,
                 ..Default::default()
@@ -389,12 +614,17 @@ pub fn solve_ik(
             let inputs: Vec<FootInput> = ankles
                 .iter()
                 .zip(&hits)
-                .map(|(ankle, hit)| FootInput {
+                .enumerate()
+                .map(|(i, (ankle, hit))| FootInput {
                     animated: to_plant(*ankle),
-                    // A foot is down while its animated sole is at the ground.
-                    in_stance: hit.is_some_and(|(_, point)| {
-                        (*ankle - point).dot(up) <= bones.spec.foot_height + STANCE_LIFT
-                    }),
+                    // A walked foot is down when its step says; an animated
+                    // one while its sole is at the ground.
+                    in_stance: match walk.as_ref().and_then(|walk| walk.get(i)) {
+                        Some((_, _, down)) => *down && hit.is_some(),
+                        None => hit.is_some_and(|(_, point)| {
+                            (*ankle - point).dot(up) <= bones.spec.foot_height + STANCE_LIFT
+                        }),
+                    },
                     ground: hit.and_then(|(collider, point)| {
                         Some(GroundHit {
                             point: to_plant(point),
@@ -407,33 +637,9 @@ pub fn solve_ik(
                     }),
                 })
                 .collect();
-            let grounded = !motor::has_reading(&id.0, "grounded")
-                || motor::read_number(&id.0, "grounded") > 0.5;
             let supports = |support: u64| Entity::try_from_bits(support).and_then(frame);
-            // Contacts advance once per simulation tick, so how often the
-            // frame is drawn changes nothing; between ticks a held foot
-            // still follows its support as it is now.
-            let (ticks, step) = match fixed.as_deref() {
-                Some(fixed) => {
-                    let now = fixed.elapsed();
-                    let step = fixed.timestep();
-                    let ticks = match bones.ticked_at.replace(now) {
-                        Some(last) => match now.checked_sub(last) {
-                            Some(gone) => {
-                                (gone.as_secs_f64() / step.as_secs_f64().max(1e-9)).round() as u32
-                            }
-                            None => {
-                                // The clock went back: a new run.
-                                bones.planter.reset();
-                                1
-                            }
-                        },
-                        None => 1,
-                    };
-                    (ticks, step.as_secs_f32())
-                }
-                None => (1, dt),
-            };
+            // Between ticks a held foot still follows its support as it is
+            // now.
             let out = if ticks == 0 {
                 bones.planter.pose(&inputs, &supports)
             } else {
@@ -470,6 +676,26 @@ pub fn solve_ik(
                 .fold(0.0f32, f32::min);
             if drop < 0.0 {
                 shift(hips, up * drop, &mut transforms, &parents);
+            }
+            // A shove or a burst of speed tips the hips, and the legs below
+            // still reach their planted feet.
+            if bones.spec.lean > 0.0 {
+                let settings = LeanSettings {
+                    max: bones.spec.lean.to_radians(),
+                    ..Default::default()
+                };
+                if let Some(moved) = moved {
+                    for _ in 0..ticks.min(CATCH_UP) {
+                        bones.lean.tick(
+                            &settings,
+                            gone / ticks.min(CATCH_UP) as f32,
+                            to_creature(moved.accel),
+                        );
+                    }
+                }
+                let tilt = from_quat(bones.lean.pose(&settings).rotation());
+                let delta = body.rotation * tilt * body.rotation.inverse();
+                turn(hips, delta, &mut transforms, &parents);
             }
         }
         for (leg, target) in bones.legs.iter().zip(&targets) {
@@ -508,7 +734,169 @@ pub fn solve_ik(
                 &parents,
             );
         }
+
+        // The tail, swaying on the tick from the body's own turns and falls.
+        if bones.tail.len() >= 2 {
+            if let Some(moved) = moved {
+                let input = TailInput {
+                    turn_rate: moved.turn_rate,
+                    vertical_accel: moved.vertical_accel,
+                    wag: wag.map_or(bones.spec.tail_wag, |w| w.0),
+                };
+                let settings = TailSettings {
+                    sway: bones.spec.tail_sway.to_radians(),
+                    ..Default::default()
+                };
+                for _ in 0..ticks.min(CATCH_UP) {
+                    bones
+                        .tail_motion
+                        .tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
+                }
+            }
+            // The tail's rest direction in the body's frame, root to tip.
+            let root = global(bones.tail[0], &transforms, &parents).translation;
+            let tip = global(*bones.tail.last().unwrap(), &transforms, &parents).translation;
+            let back = body.rotation.inverse() * (tip - root);
+            if let Some(back) = back.try_normalize() {
+                for (bone, bend) in bones.tail.iter().zip(bones.tail_motion.pose()) {
+                    let local = from_quat(bend.rotation(creature::Vec3::Y, to_creature(back)));
+                    let world = body.rotation * local * body.rotation.inverse();
+                    turn(*bone, world, &mut transforms, &parents);
+                }
+            }
+        }
+
+        // Wings, flapping on the tick while the body is off the ground, and
+        // the hips leaning into its turns and climbs.
+        if let Some(spec) = bones.spec.flight {
+            let airborne = match motor_grounded {
+                Some(grounded) => !grounded,
+                // With no motor to say, it perches when ground is close under it.
+                None => !rapier.as_ref().is_some_and(|rapier| {
+                    let predicate =
+                        |collider: Entity, _: &bevy_rapier3d::rapier::geometry::Collider| {
+                            !owned_by(collider, entity, &parents)
+                        };
+                    let filter = rp::QueryFilter::default()
+                        .exclude_sensors()
+                        .predicate(&predicate);
+                    rapier.with_query_pipeline(filter, |pipeline| {
+                        pipeline
+                            .cast_ray(body.translation, -up, spec.perch, true)
+                            .is_some()
+                    })
+                }),
+            };
+            let settings = FlightSettings {
+                flap: spec.flap.to_radians(),
+                frequency: spec.frequency,
+                ..Default::default()
+            };
+            if let Some(moved) = moved {
+                let input = FlightInput {
+                    speed: moved.speed,
+                    turn_rate: moved.turn_rate,
+                    climb: moved.climb,
+                    // Climbing takes full effort; a level flight flaps easy and
+                    // a dive glides.
+                    effort: (0.5 + moved.climb * 0.5).clamp(0.0, 1.0),
+                    airborne,
+                };
+                for _ in 0..ticks.min(CATCH_UP) {
+                    bones
+                        .flight
+                        .tick(&settings, gone / ticks.min(CATCH_UP) as f32, &input);
+                }
+            }
+            let pose = bones.flight.pose(&settings);
+            let (body_up, forward) = (creature::Vec3::Y, creature::Vec3::NEG_Z);
+            let to_world =
+                |local: creature::Quat| body.rotation * from_quat(local) * body.rotation.inverse();
+            for wing in &bones.wings {
+                let Some(&shoulder) = wing.first() else {
+                    continue;
+                };
+                // The way the wing points at rest in the body's frame: along
+                // its bones, or straight out to its side.
+                let root = global(shoulder, &transforms, &parents).translation;
+                let end = global(*wing.last().unwrap(), &transforms, &parents).translation;
+                let along = body.rotation.inverse() * (end - root);
+                let side = body.rotation.inverse() * (root - body.translation);
+                let out = along
+                    .try_normalize()
+                    .or_else(|| Vec3::new(side.x, 0.0, 0.0).try_normalize());
+                let Some(out) = out else {
+                    continue;
+                };
+                let out = to_creature(out);
+                turn(
+                    shoulder,
+                    to_world(pose.shoulder.rotation(body_up, forward, out)),
+                    &mut transforms,
+                    &parents,
+                );
+                if let Some(&tip) = wing.get(1) {
+                    turn(
+                        tip,
+                        to_world(pose.tip.rotation(body_up, forward, out)),
+                        &mut transforms,
+                        &parents,
+                    );
+                }
+            }
+            if let Some(hips) = bones.hips {
+                turn(
+                    hips,
+                    to_world(pose.lean(body_up, forward)),
+                    &mut transforms,
+                    &parents,
+                );
+            }
+        }
+
+        for (bone, kept) in &mut bones.rest {
+            if let (Some((_, left)), Ok(local)) = (kept.as_mut(), transforms.get(*bone)) {
+                *left = *local;
+            }
+        }
     }
+}
+
+/// Whether `collider` is `entity` or anything under it.
+fn owned_by(collider: Entity, entity: Entity, parents: &Query<&ChildOf>) -> bool {
+    let mut at = collider;
+    loop {
+        if at == entity {
+            return true;
+        }
+        match parents.get(at) {
+            Ok(parent) => at = parent.parent(),
+            Err(_) => return false,
+        }
+    }
+}
+
+fn from_quat(q: creature::Quat) -> Quat {
+    Quat::from_array(q.to_array())
+}
+
+/// The legs of a clipless walk, from each foot's rest in the body's frame:
+/// four feet walk and trot as a quadruped (left front, right front, left
+/// hind, right hind), any other number step evenly in turn.
+fn legs_for(rests: &[creature::Vec3]) -> Vec<Leg> {
+    if let Ok(four) = <[creature::Vec3; 4]>::try_from(rests) {
+        return Leg::quadruped(four);
+    }
+    let n = rests.len().max(1) as f32;
+    rests
+        .iter()
+        .enumerate()
+        .map(|(i, rest)| Leg {
+            rest: *rest,
+            walk: i as f32 / n,
+            trot: i as f32 / n,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -625,6 +1013,479 @@ mod tests {
         );
         let facing = app.world().get::<Transform>(head).unwrap().rotation * Vec3::NEG_Z;
         assert!(facing.x > 0.0, "toward +X: {facing}");
+    }
+
+    #[test]
+    fn a_clipless_tail_sways_without_winding_up_and_stills_at_no_wag() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Pet",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{"ik":{"tail":["Tail1","Tail2","Tail3","Tail4"],"tail_sway":40,"tail_wag":1}}"#,
+        )
+        .unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), bevy::time::TimePlugin));
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+        // A tail of four 0.15 m segments pointing back (+Z), no clip at all.
+        let bones: Vec<Entity> = (0..4)
+            .map(|i| {
+                let at = if i == 0 {
+                    Vec3::new(0.0, 0.5, 0.3)
+                } else {
+                    Vec3::new(0.0, 0.0, 0.15)
+                };
+                app.world_mut()
+                    .spawn((
+                        Name::new(format!("Tail{}", i + 1)),
+                        Transform::from_translation(at),
+                    ))
+                    .id()
+            })
+            .collect();
+        for pair in bones.windows(2) {
+            app.world_mut().entity_mut(pair[0]).add_child(pair[1]);
+        }
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(bones[0]);
+        let pet = app
+            .world_mut()
+            .spawn((ActorId(id.clone()), ModelChild(scene), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(pet).add_child(scene);
+        engine.entities.insert(id, pet);
+        app.insert_engine(engine);
+        app.add_systems(Update, solve_ik);
+        let tip_x = |app: &mut App| {
+            let mut x = 0.0;
+            let mut turn = Quat::IDENTITY;
+            for bone in &bones {
+                let local = app.world().get::<Transform>(*bone).unwrap();
+                x += (turn * local.translation).x;
+                turn *= local.rotation;
+            }
+            x + (turn * Vec3::new(0.0, 0.0, 0.15)).x
+        };
+        let (mut low, mut high) = (0.0f32, 0.0f32);
+        for frame in 0..600 {
+            app.update();
+            if frame >= 300 {
+                let x = tip_x(&mut app);
+                low = low.min(x);
+                high = high.max(x);
+            }
+        }
+        // It swings both ways about the middle instead of winding round.
+        assert!(low < -0.05 && high > 0.05, "tip swings {low}..{high}");
+        assert!((low + high).abs() < 0.05, "centred: {low}..{high}");
+        app.world_mut().entity_mut(pet).insert(TailWag(0.0));
+        for _ in 0..300 {
+            app.update();
+        }
+        assert!(tip_x(&mut app).abs() < 1e-3, "still: {}", tip_x(&mut app));
+    }
+
+    /// A body 0.4 m up with four legs and no clip, on wide ground, its IK
+    /// set by `ik`: the app, the pet, its body bone and its feet.
+    fn clipless_quadruped(ik: &str) -> (App, Entity, Entity, Vec<Entity>) {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Pet",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(ik).unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Mesh>();
+        app.add_plugins(rp::RapierPhysicsPlugin::<()>::default());
+        let dt = 1.0 / 60.0;
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f32(dt),
+        ));
+        app.world_mut().spawn((
+            rp::Collider::cuboid(20.0, 0.5, 20.0),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+        ));
+        // A body 0.4 m up with four legs whose ankles stand 3 cm off the
+        // ground, knees bent forward, and no clip at all.
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        let body = app
+            .world_mut()
+            .spawn((Name::new("Body"), Transform::from_xyz(0.0, 0.4, 0.0)))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(body);
+        let mut feet = Vec::new();
+        for (name, x, z) in [
+            ("LF", -0.12, -0.25),
+            ("RF", 0.12, -0.25),
+            ("LH", -0.12, 0.25),
+            ("RH", 0.12, 0.25),
+        ] {
+            let thigh = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Thigh{name}")),
+                    Transform::from_xyz(x, 0.0, z),
+                ))
+                .id();
+            let shin = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Shin{name}")),
+                    Transform::from_xyz(0.0, -0.18, -0.04),
+                ))
+                .id();
+            let foot = app
+                .world_mut()
+                .spawn((
+                    Name::new(format!("Foot{name}")),
+                    Transform::from_xyz(0.0, -0.19, 0.04),
+                ))
+                .id();
+            app.world_mut().entity_mut(body).add_child(thigh);
+            app.world_mut().entity_mut(thigh).add_child(shin);
+            app.world_mut().entity_mut(shin).add_child(foot);
+            feet.push(foot);
+        }
+        let pet = app
+            .world_mut()
+            .spawn((ActorId(id.clone()), ModelChild(scene), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(pet).add_child(scene);
+        engine.entities.insert(id, pet);
+        app.insert_engine(engine);
+        // The engine keeps listening for edits for as long as the test runs.
+        std::mem::forget(_sender);
+        (app, pet, body, feet)
+    }
+
+    #[test]
+    fn a_clipless_four_legged_pet_steps_along_with_its_body() {
+        let (mut app, pet, _, feet) = clipless_quadruped(
+            r#"{"ik":{"feet":["FootLF","FootRF","FootLH","FootRH"],"foot_height":0.03,
+                "foot_reach":0.3,"plant":"Locked","gait":{"stride":0.3,"lift":0.06}}}"#,
+        );
+        // The body walks forward (-Z) at 0.6 m/s, the way its motor would.
+        let walk = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
+            transforms.get_mut(pet).unwrap().translation.z -= 0.6 * time.delta_secs();
+        };
+        app.add_systems(Update, (walk, solve_ik).chain());
+        let mut lifted = 0usize;
+        for frame in 0..300 {
+            app.update();
+            if frame < 60 {
+                continue;
+            }
+            let pet_at = app
+                .world()
+                .get::<GlobalTransform>(pet)
+                .unwrap()
+                .translation();
+            for foot in &feet {
+                let at = app
+                    .world()
+                    .get::<GlobalTransform>(*foot)
+                    .unwrap()
+                    .translation();
+                // Never into the ground, and never left behind the body.
+                assert!(at.y >= 0.03 - 0.01, "frame {frame}: foot at {at}");
+                assert!(
+                    (at.z - pet_at.z).abs() < 0.25 + 0.3,
+                    "frame {frame}: foot at {at}, body at {pet_at}"
+                );
+                if at.y > 0.03 + 0.02 {
+                    lifted += 1;
+                }
+            }
+        }
+        // Feet lift as they step: a share of the time, not never or always.
+        let share = lifted as f32 / (240.0 * 4.0);
+        assert!(share > 0.1 && share < 0.6, "feet up {share} of the time");
+    }
+
+    #[test]
+    fn a_shoved_pet_steps_sideways_and_rocks_back_upright() {
+        let (mut app, pet, body, feet) = clipless_quadruped(
+            r#"{"ik":{"feet":["FootLF","FootRF","FootLH","FootRH"],"hips":"Body",
+                "foot_height":0.03,"foot_reach":0.3,"plant":"Locked","lean":15,
+                "gait":{"stride":0.3,"lift":0.06}}}"#,
+        );
+        // Standing for a second, then shoved right at 0.8 m/s for 0.4 s.
+        let mut frame = 0u32;
+        let shove = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
+            if (60..84).contains(&frame) {
+                transforms.get_mut(pet).unwrap().translation.x += 0.8 * time.delta_secs();
+            }
+            frame += 1;
+        };
+        app.add_systems(Update, (shove, solve_ik).chain());
+        let rests: Vec<Vec3> = {
+            for _ in 0..30 {
+                app.update();
+            }
+            feet.iter()
+                .map(|foot| {
+                    app.world()
+                        .get::<GlobalTransform>(*foot)
+                        .unwrap()
+                        .translation()
+                })
+                .collect()
+        };
+        let (mut peak, mut lifted) = (0.0f32, false);
+        for frame in 30..330 {
+            app.update();
+            let up = app.world().get::<GlobalTransform>(body).unwrap().rotation() * Vec3::Y;
+            if frame < 60 {
+                assert!(
+                    up.x.abs() < 1e-3,
+                    "frame {frame}: tipped {up} before the shove"
+                );
+            }
+            peak = peak.max(up.x);
+            for foot in &feet {
+                let at = app
+                    .world()
+                    .get::<GlobalTransform>(*foot)
+                    .unwrap()
+                    .translation();
+                assert!(at.y >= 0.03 - 0.01, "frame {frame}: foot at {at}");
+                lifted |= (60..150).contains(&frame) && at.y > 0.03 + 0.02;
+            }
+        }
+        // The body tipped the way it was shoved, no further than 15 degrees.
+        assert!(
+            peak > 3f32.to_radians().sin() && peak <= 15f32.to_radians().sin() + 1e-3,
+            "peak tip {peak}"
+        );
+        assert!(lifted, "no foot stepped");
+        // Upright again, standing square under where it was pushed to.
+        let up = app.world().get::<GlobalTransform>(body).unwrap().rotation() * Vec3::Y;
+        assert!(up.x.abs() < 0.01, "still tipped {up}");
+        let moved = app
+            .world()
+            .get::<GlobalTransform>(pet)
+            .unwrap()
+            .translation()
+            .x;
+        assert!((moved - 0.32).abs() < 0.02, "pushed {moved} m");
+        for (foot, rest) in feet.iter().zip(&rests) {
+            let at = app
+                .world()
+                .get::<GlobalTransform>(*foot)
+                .unwrap()
+                .translation();
+            let under = *rest + Vec3::X * moved;
+            assert!(
+                (at - under).length() < 0.05,
+                "foot at {at}, should stand at {under}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clipless_flying_pet_flaps_banks_and_folds_when_it_perches() {
+        use crate::engine::InsertEngine;
+        use blockloom_core::animation::AnimationSpec;
+        use blockloom_core::components::ActorComponent;
+        use blockloom_core::project::Actor;
+        use blockloom_core::scene::{Mode, Visual};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut actor = Actor::new(
+            "Bird",
+            Visual::Cuboid {
+                color: "#FFFFFF".to_string(),
+                size: [1.0, 1.0, 1.0],
+            },
+        );
+        let spec: AnimationSpec = serde_json::from_str(
+            r#"{"ik":{"hips":"Body","left_wing":["ShoulderL","TipL"],
+                "right_wing":["ShoulderR","TipR"],"flight":{"perch":0.3}}}"#,
+        )
+        .unwrap();
+        actor
+            .components
+            .insert(ActorComponent::Animation { animation: spec });
+        let id = actor.id.clone();
+        engine
+            .attached
+            .insert(id.clone(), ["Animation".to_string()].into_iter().collect());
+        engine.project.actors.push(actor);
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            bevy::time::TimePlugin,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ));
+        app.init_asset::<Mesh>();
+        app.add_plugins(rp::RapierPhysicsPlugin::<()>::default());
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1.0 / 60.0),
+        ));
+        // Ground with its top at y = 0, for the perch at the end.
+        app.world_mut().spawn((
+            rp::Collider::cuboid(50.0, 0.5, 50.0),
+            Transform::from_xyz(0.0, -0.5, 0.0),
+        ));
+        // A body with two wings of two 0.1 m bones each and a marker at
+        // each wingtip, no clip at all.
+        let scene = app
+            .world_mut()
+            .spawn((ModelRig::empty(), Transform::default()))
+            .id();
+        let body = app
+            .world_mut()
+            .spawn((Name::new("Body"), Transform::default()))
+            .id();
+        app.world_mut().entity_mut(scene).add_child(body);
+        let mut ends = Vec::new();
+        for (side, x) in [("L", -1.0f32), ("R", 1.0)] {
+            let mut parent = body;
+            for (name, at) in [("Shoulder", 0.05), ("Tip", 0.1), ("End", 0.1)] {
+                let bone = app
+                    .world_mut()
+                    .spawn((
+                        Name::new(format!("{name}{side}")),
+                        Transform::from_xyz(x * at, 0.0, 0.0),
+                    ))
+                    .id();
+                app.world_mut().entity_mut(parent).add_child(bone);
+                parent = bone;
+            }
+            ends.push(parent);
+        }
+        let bird = app
+            .world_mut()
+            .spawn((
+                ActorId(id.clone()),
+                ModelChild(scene),
+                Transform::from_xyz(0.0, 5.0, 0.0),
+            ))
+            .id();
+        app.world_mut().entity_mut(bird).add_child(scene);
+        engine.entities.insert(id, bird);
+        app.insert_engine(engine);
+        // It flies forward at 4 m/s, turning left at 1 rad/s.
+        let flying = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let keep_flying = flying.clone();
+        let fly = move |time: Res<Time>, mut transforms: Query<&mut Transform>| {
+            if !keep_flying.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let dt = time.delta_secs();
+            let mut at = transforms.get_mut(bird).unwrap();
+            let forward = at.rotation * Vec3::NEG_Z;
+            at.translation += forward * 4.0 * dt;
+            at.rotate_y(dt);
+        };
+        app.add_systems(Update, (fly, solve_ik).chain());
+        let in_body = |app: &mut App, entity: Entity| {
+            let body = app.world().get::<GlobalTransform>(body).unwrap().affine();
+            let at = app
+                .world()
+                .get::<GlobalTransform>(entity)
+                .unwrap()
+                .translation();
+            body.inverse().transform_point3(at)
+        };
+        let bank = |app: &mut App| {
+            let rotation = app.world().get::<GlobalTransform>(body).unwrap().rotation();
+            (rotation * Vec3::NEG_X).y
+        };
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        let mut banks = Vec::new();
+        for frame in 0..600 {
+            app.update();
+            if frame < 120 {
+                continue;
+            }
+            let (left, right) = (in_body(&mut app, ends[0]), in_body(&mut app, ends[1]));
+            // Both wings flap alike, and the bones keep their length.
+            assert!(
+                (left.y - right.y).abs() < 1e-3,
+                "frame {frame}: {left} {right}"
+            );
+            assert!((left.length() - 0.25).abs() < 0.03, "frame {frame}: {left}");
+            low = low.min(left.y);
+            high = high.max(left.y);
+            if frame % 60 == 0 {
+                banks.push(bank(&mut app));
+            }
+        }
+        assert!(low < -0.05 && high > 0.1, "tips flap {low}..{high}");
+        // The body banks into the left turn and holds it, never winding on.
+        let lean = (4.0f32 / 9.81).atan().sin();
+        for b in &banks {
+            assert!((b + lean).abs() < 0.08, "left side at {b}, want {}", -lean);
+        }
+        // Down on the ground it folds its wings back and holds still.
+        flying.store(false, std::sync::atomic::Ordering::Relaxed);
+        app.world_mut()
+            .get_mut::<Transform>(bird)
+            .unwrap()
+            .translation
+            .y = 0.1;
+        for _ in 0..120 {
+            app.update();
+        }
+        let folded = in_body(&mut app, ends[0]);
+        assert!(folded.z > 0.1, "tip swept back: {folded}");
+        assert!(bank(&mut app).abs() < 0.02, "level: {}", bank(&mut app));
+        for _ in 0..30 {
+            app.update();
+        }
+        assert!(in_body(&mut app, ends[0]).distance(folded) < 1e-3);
     }
 
     #[test]
