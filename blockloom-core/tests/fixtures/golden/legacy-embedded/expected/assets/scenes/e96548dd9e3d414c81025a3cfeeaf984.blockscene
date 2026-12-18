@@ -604,7 +604,10 @@
         "unlit_above": 100,
         "ramp": [],
         "sunrise": 6.0,
-        "sunset": 18.0
+        "sunset": 18.0,
+        "bounce": 0.0,
+        "bounce_color": "#B4B4B4",
+        "bounce_cell": 8.0
       }
     },
     {

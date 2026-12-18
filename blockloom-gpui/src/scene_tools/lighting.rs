@@ -52,6 +52,15 @@ pub(super) fn pages(source: &Value, three: bool) -> Vec<Page> {
                 ],
             )
             .hint(ambient_hint),
+            Page::new(
+                "Bounce",
+                vec![
+                    field("Bounce strength", "/bounce", Number(0., 8.)),
+                    field("Wall color", "/bounce_color", Color),
+                    field("Cell size", "/bounce_cell", Number(2., 256.)),
+                ],
+            )
+            .hint("Lights bounce once off walls and shadow casting shapes, so a lamp lights the room around a corner. 0 turns it off. Shapes bounce their own color, tiles and images the wall color. A smaller cell is sharper and slower."),
         ];
         for start in (0..MAX_RAMP_KEYS).step_by(4) {
             let mut fields = vec![];

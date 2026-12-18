@@ -31,6 +31,7 @@ pub mod api;
 mod atmosphere;
 mod batching;
 mod beams;
+mod bounce_gpu;
 mod bridge;
 mod camera2d;
 mod capture;

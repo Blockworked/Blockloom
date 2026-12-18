@@ -3,25 +3,34 @@
 //! under it by ambient plus every light; `sync_lighting` gathers the frame's
 //! lights, builds their shadow maps from solid tiles and shape actors, writes
 //! them into the layer's material and publishes the same numbers for
-//! `light level at` and `is night?`.
+//! `light level at` and `is night?`. With bounce on, the walls near the
+//! camera also bounce the lights once (`blockloom_core::radiance2d`), drawn
+//! from a small texture the layer samples.
 
+use crate::bounce_gpu::{GpuBounce, Pass};
 use crate::director::DirectorClock;
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
 use crate::tiles::Level;
 use crate::world::WorldCamera;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, RenderPipelineDescriptor,
-    ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, Extent3d,
+    RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension,
+    TextureFormat,
 };
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::shader::ShaderRef;
 use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dKey, Material2dPlugin};
+use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
 use blockloom_core::components::ActorComponent;
 use blockloom_core::light2d::{
     Light2dSense, LightSample, MAX_LIGHTS, MAX_SHADOW_LIGHTS, Occluder, SHADOW_SAMPLES,
     distance_map,
 };
+use blockloom_core::radiance2d::{IndirectField, Lattice, Surface};
 use blockloom_core::scene::{Mode, Visual};
 use blockloom_core::sense;
 use blockloom_core::vm::Effect;
@@ -34,6 +43,7 @@ pub fn register(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/light2d.wesl");
     app.add_plugins(Material2dPlugin::<LightMapMaterial>::default())
         .init_resource::<ShadowCache>()
+        .init_resource::<BounceCache>()
         .init_resource::<Look2d>()
         .add_message::<crate::module::WorldRebuilt>()
         .add_systems(
@@ -131,6 +141,9 @@ pub struct LightGpu {
 #[derive(Clone, Debug, PartialEq, ShaderType)]
 pub struct LightMapUniform {
     ambient: Vec4,
+    /// The bounce texture's lower left corner and world size; no size is no
+    /// bounce.
+    bounce: Vec4,
     lights: [LightGpu; MAX_LIGHTS],
     shadows: [Vec4; MAX_SHADOW_LIGHTS * SHADOW_VEC4S],
 }
@@ -139,6 +152,7 @@ impl Default for LightMapUniform {
     fn default() -> Self {
         Self {
             ambient: Vec4::ONE,
+            bounce: Vec4::ZERO,
             lights: [LightGpu::default(); MAX_LIGHTS],
             shadows: [Vec4::ZERO; MAX_SHADOW_LIGHTS * SHADOW_VEC4S],
         }
@@ -155,6 +169,14 @@ impl LightMapUniform {
                 sense.ambient[2],
                 sense.lights.len().min(MAX_LIGHTS) as f32,
             ),
+            bounce: sense.indirect.as_ref().map_or(Vec4::ZERO, |field| {
+                Vec4::new(
+                    field.origin[0],
+                    field.origin[1],
+                    field.cell * field.width as f32,
+                    field.cell * field.height as f32,
+                )
+            }),
             ..Self::default()
         };
         let mut slot = 0usize;
@@ -208,6 +230,10 @@ impl LightMapUniform {
 pub struct LightMapMaterial {
     #[uniform(0)]
     pub map: LightMapUniform,
+    /// The bounced light, linear RGB per bounce cell.
+    #[texture(1)]
+    #[sampler(2)]
+    pub bounce: Handle<Image>,
 }
 
 impl Material2d for LightMapMaterial {
@@ -266,6 +292,143 @@ pub struct LightLayer;
 #[derive(Resource, Default)]
 pub struct ShadowCache {
     maps: HashMap<String, (u64, Vec<f32>)>,
+}
+
+/// The bounce on screen, what it was computed from, and the pass running
+/// for newer inputs. A still scene costs nothing; a moving one shows the last
+/// finished pass while the next runs off the frame.
+#[derive(Resource, Default)]
+pub struct BounceCache {
+    print: u64,
+    field: Option<IndirectField>,
+    running: Option<(u64, Running)>,
+    /// The card's pipelines: unset until a pass first asks, and `Some(None)`
+    /// where there is no compute or a pass on the card failed, which leaves
+    /// the bounce to the processor.
+    gpu: Option<Option<GpuBounce>>,
+}
+
+/// A bounce pass under way.
+enum Running {
+    Processor(Task<IndirectField>),
+    Card(Pass),
+}
+
+impl BounceCache {
+    /// Drops the field and any pass, and keeps the pipelines.
+    fn clear(&mut self) {
+        let gpu = self.gpu.take();
+        *self = Self {
+            gpu,
+            ..Self::default()
+        };
+    }
+
+    /// The card's pipelines, built the first time they're asked for.
+    fn card(&mut self, device: Option<&RenderDevice>) -> Option<&GpuBounce> {
+        let device = device?;
+        self.gpu
+            .get_or_insert_with(|| {
+                let gpu = GpuBounce::new(device.wgpu_device());
+                debug!(
+                    "2D bounce runs on the {}",
+                    if gpu.is_some() {
+                        "graphics card"
+                    } else {
+                        "processor"
+                    }
+                );
+                gpu
+            })
+            .as_ref()
+    }
+}
+
+/// The bounce field as a texture: half floats, filtered, clamped at the edge.
+fn bounce_image(field: Option<&IndirectField>) -> Image {
+    let (width, height, data) = match field {
+        Some(f) if f.width > 0 && f.height > 0 => (f.width as u32, f.height as u32, f.rgba16()),
+        _ => (1, 1, vec![0; 8]),
+    };
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    image
+}
+
+/// A fingerprint of everything a bounce pass reads.
+fn bounce_print(
+    lattice: &Lattice,
+    lights: &[LightSample],
+    maps: &[Option<Vec<f32>>],
+    surfaces: &[Surface],
+    strength: f32,
+) -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut eat = |v: f32| hash = mix(hash, v.to_bits());
+    for v in [
+        lattice.origin[0],
+        lattice.origin[1],
+        lattice.cell,
+        lattice.width as f32,
+        lattice.height as f32,
+        strength,
+    ] {
+        eat(v);
+    }
+    for (light, map) in lights.iter().zip(maps) {
+        for v in light
+            .position
+            .iter()
+            .chain(&light.direction)
+            .chain(&light.color)
+        {
+            eat(*v);
+        }
+        for v in [
+            light.range,
+            light.falloff,
+            light.cos_inner,
+            light.cos_outer,
+            light.softness,
+        ] {
+            eat(v);
+        }
+        for v in map.iter().flatten() {
+            eat(*v);
+        }
+    }
+    for surface in surfaces {
+        for v in surface.albedo {
+            eat(v);
+        }
+        match surface.occluder {
+            Occluder::Circle { center, radius } => {
+                for v in [1.0, center[0], center[1], radius] {
+                    eat(v);
+                }
+            }
+            Occluder::Box {
+                center,
+                half,
+                angle,
+            } => {
+                for v in [2.0, center[0], center[1], half[0], half[1], angle] {
+                    eat(v);
+                }
+            }
+        }
+    }
+    hash
 }
 
 /// The frame's light state, for tests and the profiler.
@@ -334,12 +497,14 @@ fn spin(transform: &Transform) -> f32 {
 }
 
 /// Everything that blocks light right now: solid tiles and the shapes of
-/// actors that opted in.
-fn occluders(
+/// actors that opted in, each with the color it bounces (`wall` for tiles
+/// and images, a shape's own color otherwise).
+fn surfaces(
     engine: &Engine,
     level: &Level,
     placed: &Query<(&ActorId, &Transform, &Visibility)>,
-) -> Vec<Occluder> {
+    wall: [f32; 3],
+) -> Vec<Surface> {
     let mut out = Vec::new();
     for (id, transform, visibility) in placed {
         if *visibility == Visibility::Hidden {
@@ -352,10 +517,13 @@ fn occluders(
                 let center = transform
                     .transform_point(Vec3::new(rect.center[0], rect.center[1], 0.0))
                     .truncate();
-                out.push(Occluder::Box {
-                    center: center.to_array(),
-                    half: [rect.half[0] * scale.x, rect.half[1] * scale.y],
-                    angle,
+                out.push(Surface {
+                    occluder: Occluder::Box {
+                        center: center.to_array(),
+                        half: [rect.half[0] * scale.x, rect.half[1] * scale.y],
+                        angle,
+                    },
+                    albedo: wall,
                 });
             }
             continue;
@@ -372,17 +540,33 @@ fn occluders(
         }
         let scale = transform.scale.truncate().abs();
         let center = transform.translation.truncate().to_array();
+        let tint = |color: &str| {
+            let c = blockloom_core::material::hex_to_linear(color);
+            [c[0], c[1], c[2]]
+        };
         match actor.visual() {
-            Some(Visual::Rect { size, .. }) | Some(Visual::Image { size, .. }) => {
-                out.push(Occluder::Box {
+            Some(Visual::Rect { size, color }) => out.push(Surface {
+                occluder: Occluder::Box {
                     center,
                     half: [size[0] * scale.x * 0.5, size[1] * scale.y * 0.5],
                     angle: spin(transform),
-                });
-            }
-            Some(Visual::Circle { radius, .. }) => out.push(Occluder::Circle {
-                center,
-                radius: radius * scale.x.max(scale.y),
+                },
+                albedo: tint(color),
+            }),
+            Some(Visual::Image { size, .. }) => out.push(Surface {
+                occluder: Occluder::Box {
+                    center,
+                    half: [size[0] * scale.x * 0.5, size[1] * scale.y * 0.5],
+                    angle: spin(transform),
+                },
+                albedo: wall,
+            }),
+            Some(Visual::Circle { radius, color }) => out.push(Surface {
+                occluder: Occluder::Circle {
+                    center,
+                    radius: radius * scale.x.max(scale.y),
+                },
+                albedo: tint(color),
             }),
             _ => {}
         }
@@ -424,9 +608,14 @@ pub fn sync_lighting(
     clock: Option<Res<DirectorClock>>,
     fixed: Res<Time<Fixed>>,
     placed: Query<(&ActorId, &Transform, &Visibility)>,
-    cameras: Query<&Transform, (With<WorldCamera>, Without<ActorId>)>,
-    mut cache: ResMut<ShadowCache>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<(&Transform, Option<&Projection>), (With<WorldCamera>, Without<ActorId>)>,
+    (mut cache, mut bounce_cache): (ResMut<ShadowCache>, ResMut<BounceCache>),
+    (mut images, mut meshes, device, queue): (
+        ResMut<Assets<Image>>,
+        ResMut<Assets<Mesh>>,
+        Option<Res<RenderDevice>>,
+        Option<Res<RenderQueue>>,
+    ),
     mut materials: ResMut<Assets<LightMapMaterial>>,
     mut layer: Local<Option<(Entity, Handle<LightMapMaterial>)>>,
     mut last: Local<Option<LightMapUniform>>,
@@ -442,6 +631,7 @@ pub fn sync_lighting(
             *last = None;
         }
         cache.maps.clear();
+        bounce_cache.clear();
         sense::publish_light2d(Light2dSense::default());
         return;
     }
@@ -455,17 +645,29 @@ pub fn sync_lighting(
     } else {
         0.0
     };
-    let camera = cameras
-        .iter()
-        .next()
-        .map_or(Vec2::ZERO, |t| t.translation.truncate());
+    let (camera, view_half) =
+        cameras
+            .iter()
+            .next()
+            .map_or((Vec2::ZERO, Vec2::new(640.0, 360.0)), |(t, projection)| {
+                let half = match projection {
+                    Some(Projection::Orthographic(o)) => o.area.half_size(),
+                    _ => Vec2::new(640.0, 360.0),
+                };
+                (t.translation.truncate(), half)
+            });
     let none = crate::lights::LightsRun::default();
     let run = run.as_deref().unwrap_or(&none);
     let lights = gather(&engine, run, &placed, camera, time);
-    let blockers = match level.as_deref() {
-        Some(level) => occluders(&engine, level, &placed),
+    let wall = {
+        let c = blockloom_core::material::hex_to_linear(&settings.bounce_color);
+        [c[0], c[1], c[2]]
+    };
+    let walls = match level.as_deref() {
+        Some(level) => surfaces(&engine, level, &placed, wall),
         None => Vec::new(),
     };
+    let blockers: Vec<Occluder> = walls.iter().map(|w| w.occluder).collect();
     let mut maps: Vec<Option<Vec<f32>>> = Vec::with_capacity(lights.len());
     let mut shadowed = 0usize;
     let mut keep: Vec<String> = Vec::new();
@@ -506,19 +708,110 @@ pub fn sync_lighting(
         let base = blockloom_core::material::hex_to_linear(&settings.ambient_color);
         ambient = [base[0] * k, base[1] * k, base[2] * k];
     }
-    let light_sense = Light2dSense {
+    let mut light_sense = Light2dSense {
         enabled: true,
         ambient,
         night: settings.is_night(hour),
         lights,
         maps,
+        indirect: None,
     };
+    // Bounce: walls a little past the view's edge still bounce into it.
+    let mut bounce_changed = false;
+    if settings.bounce > 0.0 && !walls.is_empty() && !light_sense.lights.is_empty() {
+        let reach = view_half * 1.25 + Vec2::splat(64.0);
+        let device = device.as_deref();
+        // The card affords finer cells over the same view.
+        let max_cells = if bounce_cache.card(device).is_some() && queue.is_some() {
+            crate::bounce_gpu::MAX_CELLS
+        } else {
+            blockloom_core::radiance2d::MAX_CELLS
+        };
+        let lattice = Lattice::around_within(
+            camera.to_array(),
+            reach.to_array(),
+            settings.bounce_cell,
+            max_cells,
+        );
+        let print = bounce_print(
+            &lattice,
+            &light_sense.lights,
+            &light_sense.maps,
+            &walls,
+            settings.bounce,
+        );
+        if let Some((done, running)) = bounce_cache.running.as_mut() {
+            let landed = match running {
+                Running::Processor(task) => bevy::tasks::futures::check_ready(task).map(Some),
+                Running::Card(pass) => device.and_then(|d| pass.poll(d.wgpu_device())),
+            };
+            if let Some(result) = landed {
+                let done = *done;
+                bounce_cache.running = None;
+                match result {
+                    Some(field) => {
+                        bounce_cache.print = done;
+                        bounce_cache.field = Some(field);
+                        bounce_changed = true;
+                    }
+                    // The card couldn't hand it back: the processor from now on.
+                    None => bounce_cache.gpu = Some(None),
+                }
+            }
+        }
+        let stale = bounce_cache.field.is_none() || bounce_cache.print != print;
+        if stale && bounce_cache.running.is_none() {
+            let strength = settings.bounce;
+            let first = bounce_cache.field.is_none();
+            let direct = |p: [f32; 2]| light_sense.direct_at(p);
+            let card = match (bounce_cache.card(device), device, queue.as_deref()) {
+                (Some(gpu), Some(device), Some(queue)) => {
+                    let cells = blockloom_core::radiance2d::pack(lattice, &walls, &direct);
+                    Some(gpu.start(device.wgpu_device(), queue, lattice, &cells, strength))
+                }
+                _ => None,
+            };
+            match card {
+                // The first pass is waited for, so the scene opens lit.
+                Some(pass) if first => match pass.wait(device.unwrap().wgpu_device()) {
+                    Some(field) => {
+                        bounce_cache.field = Some(field);
+                        bounce_cache.print = print;
+                        bounce_changed = true;
+                    }
+                    None => bounce_cache.gpu = Some(None),
+                },
+                Some(pass) => bounce_cache.running = Some((print, Running::Card(pass))),
+                None if first => {
+                    bounce_cache.field = Some(blockloom_core::radiance2d::indirect(
+                        lattice, &walls, &direct, strength,
+                    ));
+                    bounce_cache.print = print;
+                    bounce_changed = true;
+                }
+                None => {
+                    let lit = light_sense.clone();
+                    let walls = walls.clone();
+                    let task = AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
+                        let direct = |p: [f32; 2]| lit.direct_at(p);
+                        blockloom_core::radiance2d::indirect(lattice, &walls, &direct, strength)
+                    });
+                    bounce_cache.running = Some((print, Running::Processor(task)));
+                }
+            }
+        }
+        light_sense.indirect = bounce_cache.field.clone();
+    } else if bounce_cache.field.is_some() {
+        bounce_cache.clear();
+        bounce_changed = true;
+    }
     *frame = LightFrame {
         lights: light_sense.lights.len(),
         shadowed,
         occluders: blockers.len(),
     };
     let uniform = LightMapUniform::of(&light_sense);
+    let field = light_sense.indirect.clone();
     sense::publish_light2d(light_sense);
 
     let depth = settings.unlit_above as f32 + 0.5;
@@ -529,6 +822,12 @@ pub fn sync_lighting(
             {
                 material.map = uniform.clone();
             }
+            if bounce_changed
+                && let Some(material) = materials.get(handle)
+                && let Some(mut image) = images.get_mut(&material.bounce)
+            {
+                *image = bounce_image(field.as_ref());
+            }
             commands
                 .entity(*entity)
                 .insert(Transform::from_xyz(0.0, 0.0, depth));
@@ -536,6 +835,7 @@ pub fn sync_lighting(
         None => {
             let handle = materials.add(LightMapMaterial {
                 map: uniform.clone(),
+                bounce: images.add(bounce_image(field.as_ref())),
             });
             let entity = commands
                 .spawn((
@@ -584,6 +884,7 @@ mod tests {
             night: false,
             lights: vec![light],
             maps: vec![map],
+            indirect: None,
         }
     }
 
@@ -658,6 +959,43 @@ mod tests {
 
     /// The shader's source, with Bevy's imports stubbed so naga can check
     /// everything else.
+    #[test]
+    fn the_uniform_places_the_bounce_texture_in_the_world() {
+        let mut sense = lamp_sense(false);
+        assert_eq!(LightMapUniform::of(&sense).bounce, Vec4::ZERO);
+        sense.indirect = Some(IndirectField {
+            origin: [-64.0, -32.0],
+            cell: 8.0,
+            width: 16,
+            height: 8,
+            data: vec![[0.5; 3]; 128],
+        });
+        let uniform = LightMapUniform::of(&sense);
+        assert_eq!(uniform.bounce, Vec4::new(-64.0, -32.0, 128.0, 64.0));
+        // A still scene reuses the pass: the same inputs give the same print.
+        let lattice = Lattice::around([0.0, 0.0], [200.0, 100.0], 8.0);
+        let walls = [Surface {
+            occluder: Occluder::Circle {
+                center: [50.0, 20.0],
+                radius: 5.0,
+            },
+            albedo: [0.7; 3],
+        }];
+        let a = bounce_print(&lattice, &sense.lights, &sense.maps, &walls, 1.0);
+        assert_eq!(
+            a,
+            bounce_print(&lattice, &sense.lights, &sense.maps, &walls, 1.0)
+        );
+        assert_ne!(
+            a,
+            bounce_print(&lattice, &sense.lights, &sense.maps, &walls, 2.0)
+        );
+        let image = bounce_image(sense.indirect.as_ref());
+        assert_eq!(image.texture_descriptor.size.width, 16);
+        assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(bounce_image(None).texture_descriptor.size.width, 1);
+    }
+
     #[test]
     fn the_light_shader_compiles() {
         let stub = "struct View { world_from_clip: mat4x4<f32> }\n\
