@@ -73,6 +73,7 @@ pub fn unique_ids(project: &mut blockloom_core::project::Project) -> usize {
             };
             let mut strand_ids = std::collections::HashSet::new();
             for strand in &mut actor.graph.strands {
+                let strand = std::sync::Arc::make_mut(strand);
                 fresh(&mut strand.id, &mut strand_ids);
                 for top in &mut strand.instructions {
                     top.walk_mut(&mut |ins| fresh(&mut ins.id, &mut seen));

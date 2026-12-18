@@ -70,7 +70,9 @@ fn pair() -> (Editor, Editor) {
 fn an_edit_reaches_the_other_editor() {
     let (mut a, mut b) = pair();
     let g = &mut first_actor(&mut a.project).graph;
-    g.strands[0].instructions.push(mov("added".into(), 4.0));
+    std::sync::Arc::make_mut(&mut g.strands[0])
+        .instructions
+        .push(mov("added".into(), 4.0));
     let bytes = a.send().expect("an update");
     b.receive(&bytes);
     assert_eq!(shared(&a.project), shared(&b.project));
@@ -164,7 +166,7 @@ fn undo_leaves_a_teammates_edit() {
     let from_a = a.send().unwrap();
     b.receive(&from_a);
     let theirs = mov("theirs".into(), 2.0);
-    first_actor(&mut b.project).graph.strands[0]
+    std::sync::Arc::make_mut(&mut first_actor(&mut b.project).graph.strands[0])
         .instructions
         .push(theirs);
     let from_b = b.send().unwrap();
@@ -226,7 +228,9 @@ fn keystrokes_join_one_step() {
 fn host_keeps_what_the_document_reads() {
     let mut p = kitchen();
     let dup = first_actor(&mut p).graph.strands[0].instructions[0].clone();
-    first_actor(&mut p).graph.strands[0].instructions.push(dup);
+    std::sync::Arc::make_mut(&mut first_actor(&mut p).graph.strands[0])
+        .instructions
+        .push(dup);
     let session = Session::host(&p, 1);
     let (read, report) = blockloom_collab::Replica::new(&p, 2).project(&p);
     assert!(report.is_clean(), "{report:?}");

@@ -7,6 +7,7 @@ use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
 use blockloom_core::project::{Project, read_project_dir};
 use blockloom_core::value::Value;
 use std::path::Path;
+use std::sync::Arc;
 
 pub fn kitchen() -> Project {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -60,7 +61,7 @@ pub fn edit(p: &mut Project, rng: &mut Rng, n: usize) {
         0..35 => {
             let mut moves = Vec::new();
             for s in &mut g.strands {
-                for top in &mut s.instructions {
+                for top in &mut Arc::make_mut(s).instructions {
                     top.walk_mut(&mut |i| {
                         if matches!(i.kind, InstructionKind::Move { .. }) {
                             moves.push(i as *mut Instruction);
@@ -69,12 +70,12 @@ pub fn edit(p: &mut Project, rng: &mut Rng, n: usize) {
                 }
             }
             if moves.is_empty() {
-                g.strands.push(Strand {
+                g.strands.push(Arc::new(Strand {
                     id: format!("s{n}"),
                     x: 0,
                     y: 0,
-                    instructions: vec![mov(format!("b{n}"), 1.0)],
-                });
+                    instructions: vec![mov(format!("b{n}"), 1.0)].into(),
+                }));
             } else {
                 let pick = moves[rng.below(moves.len())];
                 // Safe: the pointers came from this graph and nothing else touches it here.
@@ -88,15 +89,17 @@ pub fn edit(p: &mut Project, rng: &mut Rng, n: usize) {
         35..55 => {
             if g.strands.is_empty() || rng.below(4) == 0 {
                 let x = rng.below(2000) as i32;
-                g.strands.push(Strand {
+                g.strands.push(Arc::new(Strand {
                     id: format!("s{n}"),
                     x,
                     y: 0,
-                    instructions: Vec::new(),
-                });
+                    instructions: Default::default(),
+                }));
             }
             let at = rng.below(g.strands.len());
-            g.strands[at].instructions.push(mov(format!("b{n}"), 1.0));
+            Arc::make_mut(&mut g.strands[at])
+                .instructions
+                .push(mov(format!("b{n}"), 1.0));
         }
         55..70 => {
             let from: Vec<usize> = (0..g.strands.len())
@@ -111,14 +114,14 @@ pub fn edit(p: &mut Project, rng: &mut Rng, n: usize) {
                     .filter(|(_, i)| !i.is_header())
                     .map(|(k, _)| k)
                     .collect();
-                let block = g.strands[a]
+                let block = Arc::make_mut(&mut g.strands[a])
                     .instructions
                     .remove(choices[rng.below(choices.len())]);
                 let mut b = rng.below(g.strands.len());
                 if b == a {
                     b = (b + 1) % g.strands.len();
                 }
-                g.strands[b].instructions.push(block);
+                Arc::make_mut(&mut g.strands[b]).instructions.push(block);
             }
         }
         70..80 => {
@@ -134,7 +137,7 @@ pub fn edit(p: &mut Project, rng: &mut Rng, n: usize) {
                     .filter(|(_, i)| !i.is_header())
                     .map(|(k, _)| k)
                     .collect();
-                g.strands[a]
+                Arc::make_mut(&mut g.strands[a])
                     .instructions
                     .remove(choices[rng.below(choices.len())]);
             }

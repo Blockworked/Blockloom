@@ -18,6 +18,7 @@ use crate::keyed::{
     Fields, get_json, get_str, keys_with, longest_increasing, read_order, set_json, set_str,
     write_order,
 };
+use blockstitch_core::Body;
 use blockstitch_core::graph::{BlockGraph, BlockKind, Comment, FloatingValue, Instruction, Strand};
 use loro::{
     Frontiers, LoroDoc, LoroMap, LoroTree, LoroValue, TreeID, TreeParentId, ValueOrContainer,
@@ -25,6 +26,7 @@ use loro::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Names to stable keys, as tokens blocks store in place of a name.
 #[derive(Default, Clone)]
@@ -267,7 +269,7 @@ pub(crate) fn read_graph<K: BlockKind>(
     let comments = read_items::<Comment>(doc, scope, "comment", report);
     let block_defs = read_items(doc, scope, "blockdef", report);
     BlockGraph {
-        strands,
+        strands: strands.into_iter().map(Arc::new).collect(),
         floating_values,
         comments,
         variables,
@@ -493,7 +495,7 @@ fn live_nodes_contains(tree: &LoroTree, id: TreeID) -> bool {
     false
 }
 
-fn write_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, strands: &[Strand<K>], names: &Names) {
+fn write_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, strands: &[Arc<Strand<K>>], names: &Names) {
     let tree = tree(doc, scope);
     let mut index = Index::build(doc, scope, &tree);
     let mut kept = HashSet::new();
@@ -535,7 +537,7 @@ fn write_list<K: BlockKind>(
     tree: &LoroTree,
     index: &mut Index,
     parent: TreeID,
-    list: &[Instruction<K>],
+    list: &Body<K>,
     names: &Names,
     kept: &mut HashSet<String>,
 ) {
@@ -676,7 +678,7 @@ fn read_tree<K: BlockKind>(doc: &LoroDoc, scope: &str, report: &mut Report) -> V
             id: meta.str("id").unwrap_or_default().to_string(),
             x: meta.json("x").unwrap_or(0),
             y: meta.json("y").unwrap_or(0),
-            instructions,
+            instructions: instructions.into(),
         });
     }
     strands

@@ -93,12 +93,12 @@ fn snapshot_load_time() {
             let instructions = (0..8)
                 .map(|b| mov(format!("a{a}s{s}b{b}"), b as f64))
                 .collect();
-            actor.graph.strands.push(Strand {
+            actor.graph.strands.push(std::sync::Arc::new(Strand {
                 id: format!("a{a}s{s}"),
                 x: s * 200,
                 y: 0,
                 instructions,
-            });
+            }));
         }
         big.active_scene_mut().actors.push(actor);
     }
@@ -119,7 +119,7 @@ fn snapshot_load_time() {
     let mut best = f64::MAX;
     for n in 0..5 {
         let actor = edited.active_scene_mut().actors.last_mut().unwrap();
-        actor.graph.strands[0]
+        std::sync::Arc::make_mut(&mut actor.graph.strands[0])
             .instructions
             .push(mov(format!("probe{n}"), 1.0));
         let t = Instant::now();

@@ -113,7 +113,7 @@ fn a_guest_joins_with_nothing_and_edits_both_ways() {
     let actor = host.project.scenes[0].actors[0].graph.strands[0]
         .instructions
         .len();
-    host.project.scenes[0].actors[0].graph.strands[0]
+    std::sync::Arc::make_mut(&mut host.project.scenes[0].actors[0].graph.strands[0])
         .instructions
         .push(mov("from_host".into(), 1.0));
     host.link.local_edit(&host.project);

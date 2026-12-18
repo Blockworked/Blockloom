@@ -9,8 +9,10 @@ use blockloom_core::components::ActorComponent;
 use blockloom_core::project::{Actor, Project, read_project_dir};
 use blockloom_core::scene::Visual;
 use blockloom_core::value::Value;
+use blockstitch_core::Body;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 fn ins(id: &str, kind: InstructionKind) -> Instruction {
     Instruction {
@@ -37,13 +39,13 @@ fn mov(id: &str, steps: f64) -> Instruction {
     )
 }
 
-fn strand(id: &str, x: i32, instructions: Vec<Instruction>) -> Strand {
-    Strand {
+fn strand(id: &str, x: i32, instructions: Vec<Instruction>) -> Arc<Strand> {
+    Arc::new(Strand {
         id: id.to_string(),
         x,
         y: 0,
-        instructions,
-    }
+        instructions: instructions.into(),
+    })
 }
 
 /// The golden 2D kitchen project plus a player with a few strands and an
@@ -88,7 +90,7 @@ fn base() -> Project {
                         condition: Value::Var {
                             name: "speed".into(),
                         },
-                        body: vec![say("say1", "hi")],
+                        body: vec![say("say1", "hi")].into(),
                     },
                 ),
             ],
@@ -114,7 +116,7 @@ fn base() -> Project {
                 "r4",
                 InstructionKind::Repeat {
                     count: Value::number(3.0),
-                    body: vec![mov("m4", 7.0)],
+                    body: vec![mov("m4", 7.0)].into(),
                 },
             )],
         ),
@@ -124,7 +126,7 @@ fn base() -> Project {
             vec![ins(
                 "f5",
                 InstructionKind::Forever {
-                    body: vec![say("in5", "five")],
+                    body: vec![say("in5", "five")].into(),
                 },
             )],
         ),
@@ -134,7 +136,7 @@ fn base() -> Project {
             vec![ins(
                 "f6",
                 InstructionKind::Forever {
-                    body: vec![say("in6", "six")],
+                    body: vec![say("in6", "six")].into(),
                 },
             )],
         ),
@@ -157,11 +159,15 @@ fn player(p: &mut Project) -> &mut ActorGraph {
 }
 
 fn strand_of<'a>(g: &'a mut ActorGraph, id: &str) -> &'a mut Strand {
-    g.strands.iter_mut().find(|s| s.id == id).unwrap()
+    g.strands
+        .iter_mut()
+        .find(|s| s.id == id)
+        .map(Arc::make_mut)
+        .unwrap()
 }
 
 /// Takes the instruction `id` out of wherever it is.
-fn take(list: &mut Vec<Instruction>, id: &str) -> Option<Instruction> {
+fn take(list: &mut Body<InstructionKind>, id: &str) -> Option<Instruction> {
     if let Some(i) = list.iter().position(|x| x.id == id) {
         return Some(list.remove(i));
     }
@@ -177,7 +183,7 @@ fn take(list: &mut Vec<Instruction>, id: &str) -> Option<Instruction> {
     None
 }
 
-fn find<'a>(list: &'a mut [Instruction], id: &str) -> Option<&'a mut Instruction> {
+fn find<'a>(list: &'a mut Body<InstructionKind>, id: &str) -> Option<&'a mut Instruction> {
     let mut found: Option<&'a mut Instruction> = None;
     for ins in list.iter_mut() {
         ins.walk_mut(&mut |i| {
@@ -196,14 +202,14 @@ fn find<'a>(list: &'a mut [Instruction], id: &str) -> Option<&'a mut Instruction
 fn find_in<'a>(g: &'a mut ActorGraph, id: &str) -> Option<&'a mut Instruction> {
     g.strands
         .iter_mut()
-        .find_map(|s| find(&mut s.instructions, id))
+        .find_map(|s| find(&mut Arc::make_mut(s).instructions, id))
 }
 
 fn take_from(g: &mut ActorGraph, id: &str) -> Instruction {
     let found = g
         .strands
         .iter_mut()
-        .find_map(|s| take(&mut s.instructions, id))
+        .find_map(|s| take(&mut Arc::make_mut(s).instructions, id))
         .expect("instruction");
     g.strands.retain(|s| !s.instructions.is_empty());
     found
