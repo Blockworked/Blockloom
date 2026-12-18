@@ -10,6 +10,7 @@
 //! functions here are the reference the shader copies.
 
 use crate::material::hex_to_linear;
+use crate::radiance2d::IndirectField;
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -360,6 +361,16 @@ pub struct Lighting2d {
     /// Hours the day starts and ends, for `is night?`.
     pub sunrise: f32,
     pub sunset: f32,
+    /// Light bounced once off walls (radiance cascades), as a multiplier: 0
+    /// is off, 1 is physically even. Costs a pass whenever a light or wall
+    /// moves.
+    pub bounce: f32,
+    /// The color solid tiles and image walls bounce. A shape actor that casts
+    /// shadows bounces its own color.
+    pub bounce_color: String,
+    /// World units a bounce cell covers: smaller is sharper and slower. Grows
+    /// on its own when the view is wide.
+    pub bounce_cell: f32,
 }
 
 impl Default for Lighting2d {
@@ -372,6 +383,9 @@ impl Default for Lighting2d {
             ramp: Vec::new(),
             sunrise: 6.0,
             sunset: 18.0,
+            bounce: 0.0,
+            bounce_color: "#B4B4B4".to_string(),
+            bounce_cell: 8.0,
         }
     }
 }
@@ -391,6 +405,8 @@ impl Lighting2d {
         self.unlit_above = self.unlit_above.clamp(-10_000, 10_000);
         self.sunrise = finite(self.sunrise, d.sunrise).rem_euclid(24.0);
         self.sunset = finite(self.sunset, d.sunset).rem_euclid(24.0);
+        self.bounce = finite(self.bounce, d.bounce).clamp(0.0, 8.0);
+        self.bounce_cell = finite(self.bounce_cell, d.bounce_cell).clamp(2.0, 256.0);
         self.ramp.truncate(MAX_RAMP_KEYS);
         for key in &mut self.ramp {
             key.hour = finite(key.hour, 0.0).rem_euclid(24.0);
@@ -458,12 +474,29 @@ pub struct Light2dSense {
     pub lights: Vec<LightSample>,
     /// One distance map per light that casts shadows, `None` for the rest.
     pub maps: Vec<Option<Vec<f32>>>,
+    /// Light bounced off walls near the camera, when bounce is on.
+    pub indirect: Option<IndirectField>,
 }
 
 impl Light2dSense {
-    /// The light on the ground at `point`: ambient plus every light.
+    /// The light on the ground at `point`: ambient, every light and the
+    /// bounce.
     pub fn color_at(&self, point: [f32; 2]) -> [f32; 3] {
-        let mut sum = self.ambient;
+        let mut sum = self.direct_at(point);
+        for (s, a) in sum.iter_mut().zip(self.ambient) {
+            *s += a;
+        }
+        if let Some(field) = &self.indirect {
+            for (s, a) in sum.iter_mut().zip(field.sample(point)) {
+                *s += a;
+            }
+        }
+        sum
+    }
+
+    /// What the lights alone put down at `point`, shadows included.
+    pub fn direct_at(&self, point: [f32; 2]) -> [f32; 3] {
+        let mut sum = [0.0; 3];
         for (light, map) in self.lights.iter().zip(&self.maps) {
             let add = light.at(map.as_deref(), point);
             for (s, a) in sum.iter_mut().zip(add) {
@@ -690,6 +723,7 @@ mod tests {
             night: false,
             lights: vec![lamp([0.0, 0.0])],
             maps: vec![None],
+            indirect: None,
         };
         let at_lamp = sense.level_at([0.0, 0.0]);
         let far = sense.level_at([500.0, 0.0]);

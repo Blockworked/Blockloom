@@ -276,10 +276,18 @@ pub fn apply_ui_effects(
             }
             Effect::SetUiProp { id, prop, value } => {
                 if !manager.set(id, *prop, value) {
-                    bridge::send(&RuntimeMessage::Error {
-                        actor: String::new(),
-                        message: format!("there's no interface element called \"{id}\""),
-                    });
+                    // A script may style an element before showing it (the HUD
+                    // stylesheet does); keep the write for the node's creation.
+                    if *prop == blockloom_core::ui::UiProp::Style
+                        && matches!(value, blockloom_core::value::Evaluated::Text(_))
+                    {
+                        manager.defer_style(id, &value.as_text());
+                    } else {
+                        bridge::send(&RuntimeMessage::Error {
+                            actor: String::new(),
+                            message: format!("there's no interface element called \"{id}\""),
+                        });
+                    }
                 }
             }
             // An id nothing answers to takes the keyboard back rather than

@@ -30,7 +30,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   migration (`plugin-migrate`) is all records or none and snapshots first.
 - **Commands** live in `blockloom-app/src/commands/plugins.rs`: install, remove,
   update, pin, sync, rollback, registry, gc, seal, publish, migrate, check,
-  list, plus `add_plugin_component`, `set_plugin_component`,
+  list, catalog, plus `add_plugin_component`, `set_plugin_component`,
   `set_plugin_resource`, `plugin_inspect` (verify a folder and say what it is)
   and `plugin_call`. Package changes are transactions on
   `plugins.json` and `plugins.lock` only. A command a plugin declares is run as
@@ -38,6 +38,25 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `plugin_call`) and through the MCP `plugin-call` tool. A command's action is
   `add_component`, `set_field`, `set_resource`, `set_resource_field` or
   `module`. `StateDto.plugins` is the snapshot slot.
+- **Catalog and plugins panel**: every project can reach the Blockworked
+  Community plugin catalog as the `blockworked` registry
+  (`https://community.blockworked.com/api/catalog/v1/plugins`,
+  `BLOCKLOOM_PLUGIN_CATALOG` overrides it). The Community Worker lists
+  approved plugin releases, serves verified archives and a standard
+  `index.json` registry view, so catalog installs use the same resolver,
+  hashes, lock and cache as every other registry. `plugin_catalog` returns
+  searchable entries with compatibility and installed/update state. The GPUI
+  Plugins dialog opens on Browse, with Installed, Panels, Project data and
+  Developer pages; raw folder/archive/git/registry sources and diagnostics
+  live under Developer. Opening or importing a project runs `auto_sync` to
+  fetch locked plugins into the cache without changing their pinned versions
+  or hashes.
+- **Project import and export**: the Dashboard's Import a game accepts a
+  `.blockloom` export, a project folder, or a `.zip` of a project folder. Folder
+  and zip imports copy assets, scenes and plugin files into a new project
+  folder (fresh project id, transient runtime/lock state excluded) and sync
+  declared or locked plugins. Export writes either the legacy single
+  `.blockloom` document or a `.zip` of the project folder.
 - **Builds**: a pack that carries plugins is `PACK_VERSION` 2 (without them it
   is still written as 1), each plugin's `plugin.json` and shipped files go to
   `game/plugins/<id>/`, and Android builds refuse plugins that have code. A web
@@ -84,8 +103,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   block no installed plugin provides or whose slot count changed. A Build is
   refused for a statement whose command runs in the editor, since a built game
   has none (module-op blocks ship, see Builds). `plugin-run-block` runs one from the shell and MCP, and the snapshot's
-  `plugins.blocks` lists every available block. The palette draws the
-  statement ones (`Blocks.qml`'s plugin section, grouped by category): the
+  `plugins.blocks` lists every available block. The native GPUI editor
+  (`blockloom-gpui/src/palette/plugins.rs`) builds event hats, statements and
+  reporters from those schemas. The canvas hides reporter selectors and
+  presents arguments in label order. Commands restore the selectors and
+  translate nested edit and drag paths back to schema order. The Qt palette
+  draws the statement ones (`Blocks.qml`'s plugin section, grouped by category): the
   one `PluginBlock` row's `head` is a function of the instruction that splits
   the schema's `label` into label pieces and value pieces (`key: "args"`,
   `index: i`, field `PluginArg:i`), cached so the canvas keeps its controls.
@@ -132,7 +155,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   answer's `value` as the schema's `returns` type; a mismatch is an error.
   `WorldPlugins::read` remembers answers per module until the module is called
   for anything else or a frame starts (`forget_reads`, from the Input and
-  Presentation stages), and a read may log but not act. A hat is
+  Presentation stages). A read should only answer: one that acts is
+  reported as an error, but its effects (redrawn tiles above all) still reach
+  the world, since the module has already done them, and its answer is not
+  remembered. `WorldPlugins::query` treats effects the same way. A hat is
   `InstructionKind::WhenPlugin { plugin, block, event, args }`, compiled to
   `Trigger::Plugin` and started by `Event::Plugin { plugin, event, args, actor
   }`, which a module raises with an `event` effect (`{name, actor?, args}`).
@@ -147,7 +173,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   against the VM line for line. A script
   reaches the same three through the script ABI:
   `Actor::plugin_call(plugin, block, &[PluginArg])` is `ACT_PLUGIN_CALL`
-  (`c` = slots as JSON), `plugin_number`/`plugin_text` are `READ_PLUGIN`/
+  (`c` = slots as JSON), run like the VM's `Effect::PluginCall` (scripts,
+  systems and the VM all apply engine effects through
+  `world::vm::apply_engine_effect`), `plugin_number`/`plugin_text` are `READ_PLUGIN`/
   `TEXT_PLUGIN` (`a` = plugin, `b` = block, U+001F, slots as JSON; answered by
   the thread's plugin reader, failures go to the run log), and `Event::Plugin`
   is `EVENT_PLUGIN` (subject the event, detail plugin then slot texts joined
@@ -211,10 +239,39 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   package's `panels` list a name, title and items - `text`, `resource` (a
   `PluginRecordForm` over one of its resources, written through
   `set_plugin_resource`) and `command` (a form over the command's arguments and
-  a button that runs `plugin_call`). `check_definition` refuses an unknown
-  resource or command. The snapshot's `plugins.panels` carries each panel with
-  its owner and the commands its buttons run; each panel is a dock tab
+  a button that runs `plugin_call`) and `graph` (a node canvas over an opaque
+  resource field holding a `GraphDef`, with the package's `nodes` as its
+  catalogue; GPUI only, `blockloom-gpui/src/plugins/graphs.rs` over
+  `blockloom-node-canvas`, saved like the resource form). `check_definition`
+  refuses an unknown resource or command, and a graph over a field that is
+  missing or not opaque, or in a package with no nodes. The snapshot's `plugins.panels` carries each panel with
+  its owner, the commands its buttons run and, for a panel with a graph, the
+  owner's nodes; each panel is a dock tab
   (bottom by default) like the built-in panels. QML test: `tests/qml/tst_PluginPanels.qml`.
+  In the GPUI editor (`blockloom-gpui/src/plugins/panels.rs`), a command whose
+  answer carries a `picture` (`width`, `height`, each 1 to 1024, and `rgb`, six
+  hex digits a pixel, rows top down) has it drawn under its Run button until
+  the next answer. A `module` command run from the editor has no running
+  world, so `plugin_call` also hands it the plugin's own resources as
+  `$project.resources`, shaped as `world.start` takes them; no argument name
+  can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
+  optional `label`, `family`, `fields` of `name`, `path` and `value`, and
+  `inputs` of `port` and `from` or `missing`, plus an optional `problem`) is
+  drawn as a node board (`blockloom-gpui/src/node_canvas.rs` places, culls and
+  hit-tests; `plugins/board.rs` draws): drag to pan, Ctrl or Cmd and scroll to
+  zoom, Zoom in, Zoom out and Fit buttons, and the selected card listed below
+  with Go buttons to the cards wired into it. A new answer keeps the view and
+  the selected card by id. An answer may add `edit` (`command`, `file`, and optionally `expose`): the
+  selected card's values become boxes, and Set values calls that command once
+  per changed box with `text` (the draft so far), `file`, `path` and `value`.
+  Its answers carry the new `text`, which the board keeps as an unsaved draft
+  with Undo, Discard draft and Save draft (`write_text_asset` over `file`),
+  and other items of the same plugin get the draft as their empty `text`
+  argument. With `expose`, each number on the selected card has an Expose
+  button that calls that command with `path` and a fresh `name`; an answer's
+  `parameters` (`name`, `path`, `value`, `unit`) are boxes above the card
+  that Set parameters sets the same way. The voxel plugin's World generation panel uses
+  these to draw a `.blockgen` preview and its graph.
 - **Plugin scene tools** (`ToolSchema`, `Contributions::tools`): a package's
   `tools` name a `cast` module op, a `reach`, a `command`, that command's `args`
   (`$hit.cell.0` reads the cast's answer, `$option.name` an option, anything
@@ -253,7 +310,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   picks the alpha mode, and `texture_layers` plus a `layers` index per vertex
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
   `UV_1`, the array is filled once every source image settles, at the
-  largest one's size, a missing one white; its shader has run on no GPU here).
+  largest one's size, a missing one white; filling it touches every
+  `ArrayMaterial` on that array so each is prepared again, since a material
+  made while the array was white would keep drawing flat vertex colors; the
+  shader has its own depth-only prepass entry for cutout holes and shadows;
+  `opaque_and_cutout_faces_show_the_filled_array` renders both on lavapipe).
   `plugins::apply` queues a `MeshOp` on `engine.plugins.meshes` (a 2D game
   reports that only 3D can show one) and `plugin_meshes::sync` (Update, 3D)
   carries them out: one entity per (plugin, name) with `Mesh3d`, a standard
@@ -261,7 +322,17 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   and a fixed trimesh collider when `collider` is set. A same-named mesh
   replaces the old entity. `mesh_visibility` changes drawing and retains the
   collider, including on replacement; `plugins::end` queues `Clear`. These are not
-  actors: no batching, LOD or occlusion, and nothing else reads them yet.
+  actors: no batching, LOD or occlusion. A `body` with `kinematic: true` makes
+  a moving mesh of any collider kind (a trimesh included) that only the
+  plugin moves, with `{"effect": "mesh_pose", name, position, rotation,
+  velocity, angular_velocity}` (`MeshPose::check`: finite, unit rotation); a
+  pose for a mesh that is not kinematic is ignored. Poses land in the fixed
+  step they were made in (`plugin_meshes::apply_poses`), before the motor, and
+  only poses for meshes not spawned yet wait for `sync`. Such a mesh carries a
+  `PluginBody` (`plugin:<plugin>/<name>`), which `queries.rs` reports as the
+  collider's body, so a character standing on it takes it as its support and
+  `motor.rs` carries it by the motion of the contact point, turning and all
+  (`carry_through`).
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace
@@ -303,7 +374,16 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   queries and sparse edits survive eviction. `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
   unsupported six-connected regions into editable convex bodies, retaining cells
-  when fragment budgets are exhausted. See the voxel milestone in
+  when fragment budgets are exhausted. `assembly.rs` (study 037) lifts a box of
+  blocks (fluids stay) into a moving assembly, a local grid with its block
+  entities and pending ticks, drawn as one kinematic trimesh
+  (`assembly/<id>`): `assemble`, `assembly_motion` (m/s and degrees/s about
+  up, integrated in `hook.tick` with its `dt`, each step a `mesh_pose`),
+  `assembly_place`, `assembly_set` (local cells, one just outside grows the
+  grid), `assembly_cast`, `assemblies`, and `dock`, which snaps to the
+  nearest quarter turn and writes every block back or none (it refuses when
+  any would land on a solid block or outside the world). Checkpoints keep
+  assemblies; at most 16 at once, 128 cells a side. See the voxel milestone in
   `docs/plugin-adr-0001.md` for settings, limits and validation. Render jobs stay
   in bounded 16-cell tiles; checkpoint v2 migrates v1 pages by cell coordinate.
   `lod.rs` caches derived samples at levels 1 through 4, bounded to 8192 records,
@@ -349,7 +429,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   changes (`services::AssetReads`). QML test: `tst_VoxelBlockTypes.qml`. With
   `lighting` on, `light.rs` flood-fills block light (a definition's `light`,
   else 15 for a glowing palette entry) and sky light 0 to 15 over each chunk
-  plus a 16-cell margin, so a face's shade is exact; a face takes the light of
+  plus a 16-cell margin, so a face's shade is exact. The field reads its whole
+  box at once (`Grid::gather`), so margin cells on unloaded pages are not
+  generated again cell by cell, and a streamed chunk with nothing solid
+  computes no field at all (`tests/lighting_cost.rs` times it). A face takes the light of
   the cell it faces, `daylight` dims only the sky, and an edit remeshes the
   neighbouring chunks and every chunk below them (a block tick that changes
   no light, such as growth or water levels, remeshes only its own chunk).
@@ -379,16 +462,34 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   edits schedule (`World::touch`), so generated water rests. A fluid has no
   collider, rays pass it (`Grid::set_passable`) and placing replaces it; see-
   through states of one type hide shared faces (`Registry::families`).
+  `water.rs` answers where a fluid ends, once for everything: a level stands
+  `(spread + 1 - level) / (spread + 2)` of its cell and fills it under the
+  same fluid. The mesher draws that top and only the side strips that show
+  (down to a lower neighbour's surface), a solid's face beside water is drawn,
+  `ray::water` stops at the surface or a submerged side before any solid, and
+  the `water_cast`, `water_at` and `submerged` ops (`water_distance`,
+  `water_depth`, `submerged_fraction`) answer a ray, a point's depth and how
+  much of a box is under. LOD tiles still draw fluids as full cubes.
   `entities.rs` keeps block entities (`entity: {kind, slots, stack}`): made on
   first use, dropped when their block changes with an `entity_broken` event
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
   checkpoint. `graphgen.rs` is the `graph` preset: a `worldgen_file`
   (`.blockgen`, after Hytale's Worldgen V2, `docs/voxel-worldgen.md`) of
-  biomes picked by `biome_map` ranges and blended over `transition`, each a
+  biomes picked by `biome_map` ranges (or, in version 2, the nearest
+  temperature by moisture rectangle) and blended over `transition`, each a
   terrain density tree (positive is solid; `exports` copied in by `import`),
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
+  `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
+  one signed 32-cell cube from bounded reads (`Graph::reach`), props on
+  every floor, and graph worlds fill from it, streamed or whole. The
+  grid's cells are signed: a world runs from `min_cell` for `size` cells,
+  below zero too, and LOD counts from that corner. `graphgen/caves.rs` carves version 2
+  cave routes: authored point lists cut at 64-cell region faces and bent
+  once per region, so every page carves its part alone.
+  `graphgen/preview.rs` holds the generator id, request tokens and box and
+  map sampling over cubic pages for a future editor preview.
   `plugins/voxel/samples/mini-survival` is the reference sample (a graph
   world, a survival block set, `setup.py` for a first-person project);
   `tests/sample.rs` plays it and holds its release budget. Saved edits are the `world` resource's
@@ -418,6 +519,62 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (ten blocks now), `shape X Y Z name` a saved edit line (`stair west`, `ramp north`). Writing a cube or air
   takes a shape away; cube-world rays treat a shaped cell as the whole cell,
   while smooth-world rays intersect its actual faces.
+  A solid cell can also be carved (`Shape::Carved`): its block keeps an
+  8x8x8 mask of subcells (`subcell.rs`) and up to 8 parts, each a block with
+  its own mask and an id the world never reuses (`grid::Contents`). `carve`
+  and `uncarve` cut subcells out or give them back, `embed` sets a block into
+  free room where that block's `embed` rule (`into` and `except`, block
+  types or tags, `*` for any, a deny winning) lets it sit in the host,
+  `remove_part` and `set_part` take one out or change its state (a lamp
+  switched on), and `contents` answers the masks and parts with the cell's
+  revision, which an edit passes back to be refused when the cell changed
+  since it was picked. A carved cell that ends with no parts and a shape's
+  exact mask goes back to that shape. Writing over the cell drops its parts,
+  each once, as a `part_dropped` event. The host and each part mesh from
+  their subcell faces, hiding faces against each other where the materials
+  hide each other. A neighbour's face against a carved cell's side is left
+  out when that side is closed by subcells that hide it, and drawn when a
+  hole or a see-through part leaves it showing. Checkpoints save the masks, parts and next part id, and
+  multiplayer section records carry them, so a guest's copy holds the same
+  parts under the same ids without dropping anything itself. Rays walk a
+  carved cell subcell by subcell (smooth-world rays intersect its subcell
+  faces), so they pass through holes, and `cast` answers the `subcell`, the
+  `part` there and the cell's `revision`; `break` aimed at a part takes out
+  just that part. A part's block light shines from its cell, so a lamp set
+  into a wall lights the room. Collision follows the drawn faces. Carved
+  cells are kept apart from the pages, so a streamed world can evict and
+  reload a page without losing them. `world.restore` and `load` carry the
+  grid's revision on past the one they replace, so a pick made before an
+  undo is refused rather than landing on the restored cell by chance.
+  A carved cell that breaks off in a fracture keeps its carving and parts
+  in the fragment, under the same ids, and nothing drops; editing it away
+  in the fragment drops each part once as a `fragment_part_dropped` event
+  (block, fragment id, world position, part id).
+  A carved cell's free room splits into pockets (pieces joined face to
+  face), and it can hold fluid (`grid::Pool`) counted in whole subcells:
+  `pour` fills the pocket around a subcell, refusing more than it holds or a
+  second fluid, and `drain` empties it. Each pocket's water rests in its
+  lowest subcells. Every edit that changes the room lays it out again with
+  no subcell lost: water an edit fills over moves to the room left in the
+  pocket it was in (lowest pocket first), pockets an edit joins pool their
+  water, and an edit that leaves water nowhere to go, or cuts the whole
+  block away from under it, is refused. `set`, `fill`, `sphere`, `break`
+  and `place` over a cell holding water are refused until it is drained;
+  anything else that writes over one reports a `water_spilled` event
+  (fluid, cell, subcells). Pocket water saves, syncs and breaks off with
+  the cell, draws from its subcell faces, and `water.rs`, `ray::water` and
+  `submerged` count it like any other water. With ticks on, it flows
+  between cells (`ticks/flow.rs`): pockets that meet through open subcells
+  across a cell face form one body (up to 256 cells), whose water rests in
+  its lowest subcells world-wide with none lost, whatever the tick budget.
+  A source or falling column beside a body, or water pouring onto an open
+  top, fills it to that water's surface. Water standing at an opening into
+  air or flowing water runs out a subcell per face subcell a tick, down to
+  the opening's lowest edge, and feeds a stream there that dries up once it
+  stops; a full body overflows at its lowest open brim. Water that leaves
+  for ordinary flow isn't counted, since flowing water carries no amount,
+  and flowing water from the side doesn't fill a body. A body holding two
+  fluids stays as it is. Water moving doesn't bump the pick revision.
   The `infinite` preset (0.3.x) streams edgeless terrain: editable `noise`
   layers shape the land, `biomes` lines carve temperature/humidity rectangles
   with their own surface and hills, and `features` lines spawn ponds, trees
@@ -474,6 +631,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Build call it first (`plugins::refresh_imports`, owner only), and the asset
   tray marks imported files and offers it. A package
   that is only importers and hooks is an editor tool and is not shipped.
+  An edited output takes priority over changed inputs in the status report.
+  Batch refresh skips it even when the source changed too.
   `plugins/examples/palette` imports GIMP `.gpl` palettes as a one-row
   `palette.png` (stored-deflate PNG, no compressor) plus `palette.json`, and
   its `cook` hook fails a build that has an unimported palette.
@@ -643,12 +802,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Cargo into the engine's own target directory, so only the plugin and the
   link are new; the binary lands in `.blockloom/runtime/bin/`. While the
   project has one, the editor starts that binary as a child instead of the
-  embedded world (on Linux drawing into the Game view, see Game view), and refuses Play until it is built and whenever a package
-  changed since (`bin/plugins.json` stamps each plugin's content hash). A
-  package not installed from a `path:` folder must be in the `TrustLedger`
-  at its hash before it builds (`project_runtime::needs_trust`, granted by
-  the Plugin Manager's Engine plugins section, which also builds; the
-  snapshot's `plugins.engine`). A desktop build for this machine ships the
+  embedded world (on Linux drawing into the Game view, see Game view), and refuses Play until it is built and whenever a package or the editor/engine changed since (`bin/plugins.json` stamps each plugin's content hash plus the engine source or kit identity). A package not installed from a `path:` folder must be in the `TrustLedger` at its hash before it builds (`project_runtime::needs_trust`, granted explicitly by the Plugins panel's Engine plugins section; the snapshot's `plugins.engine` also carries the selected kit kind, version, rustc or the missing/incompatible reason). One runtime build job runs at a time (`start_build_project_runtime`, `project_runtime_build_status`, `cancel_build_project_runtime`; `build_project_runtime` waits on it), reports the current step and compiler detail, keeps its first error, and only publishes if the same project, plugin set and engine identity are still current. A desktop build for this machine ships the
   built project runtime as its player (`BuildRequest::engine_player`; an
   adapter package ships only its manifest and schemas, its crate being linked
   in). A web or Android build compiles the same generated crate's `lib.rs`

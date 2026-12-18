@@ -6,6 +6,8 @@
 //! it against the last committed copy, so every edit becomes one change
 //! however it was made.
 
+use blockloom_collab::Step;
+use blockloom_collab::lan::CoEdit;
 use blockloom_core::change::{self, Change};
 use blockloom_core::project::Project;
 use blockstitch_core::editor::EditSession;
@@ -18,6 +20,19 @@ pub(crate) struct History {
     undo: Vec<Change>,
     redo: Vec<Change>,
     session: Option<EditSession>,
+    /// An open batch: every recorded change joins one step.
+    group: Option<Group>,
+}
+
+/// A batch of edits that undo as one step.
+#[derive(Default, Debug)]
+struct Group {
+    /// The batch's step is on top of the undo stack.
+    recorded: bool,
+    /// What a rollback puts back: the redo steps the batch cleared and the
+    /// oldest undo step it pushed past the limit.
+    redo: Vec<Change>,
+    evicted: Option<Change>,
 }
 
 impl History {
@@ -37,6 +52,21 @@ impl History {
     /// Records an undoable change; one in the session already in progress
     /// joins the step it started.
     fn record(&mut self, change: Change, session: Option<EditSession>) {
+        if let Some(group) = &mut self.group {
+            self.session = None;
+            if group.recorded {
+                let top = self.undo.pop().expect("a recorded batch has a step");
+                self.undo.push(top.then(change));
+            } else {
+                group.redo = std::mem::take(&mut self.redo);
+                if self.undo.len() >= crate::state::UNDO_STACK_LIMIT {
+                    group.evicted = Some(self.undo.remove(0));
+                }
+                self.undo.push(change);
+                group.recorded = true;
+            }
+            return;
+        }
         let joins = session.is_some() && self.session == session;
         self.redo.clear();
         match self.undo.pop() {
@@ -121,6 +151,9 @@ pub(crate) struct Tracker {
     /// What the world hasn't been sent: `None` means it needs the whole
     /// document.
     runtime: Option<Change>,
+    /// Editing with others: commits go to them, and undo is this person's
+    /// own steps in the shared document instead of `history`.
+    pub(crate) coedit: Option<CoEdit>,
 }
 
 impl Tracker {
@@ -166,6 +199,41 @@ impl Tracker {
         self.mark = Some(session);
     }
 
+    /// Opens a batch: undoable edits from here to [`end_group`](Self::end_group)
+    /// undo as one step. Commit what came before first, so it stays apart.
+    pub(crate) fn begin_group(&mut self) {
+        self.mark = None;
+        self.history.session = None;
+        self.history.group = Some(Group::default());
+    }
+
+    /// Closes the batch, keeping its edits. Answers whether it recorded a
+    /// step; `None` when the batch was broken by an undo, redo or reload.
+    pub(crate) fn end_group(&mut self) -> Option<bool> {
+        self.history.group.take().map(|group| group.recorded)
+    }
+
+    /// Closes the batch and takes its step back off `project`, leaving the
+    /// history as it was before the batch. Answers whether there was a step
+    /// to take back; `None` when the batch was broken and so can't be rolled
+    /// back as one.
+    pub(crate) fn rollback_group(&mut self, project: &mut Project) -> Option<bool> {
+        let group = self.history.group.take()?;
+        if !group.recorded {
+            return Some(false);
+        }
+        let change = self.history.undo.pop()?;
+        change.apply(project, false);
+        if let Some(oldest) = group.evicted {
+            self.history.undo.insert(0, oldest);
+        }
+        self.history.redo = group.redo;
+        self.history.session = None;
+        self.mark = None;
+        self.follow(project);
+        Some(true)
+    }
+
     /// Diffs `project` against the committed copy and files the result.
     /// The last committed copy of the project.
     pub(crate) fn shadow(&self) -> Option<&Project> {
@@ -173,6 +241,7 @@ impl Tracker {
     }
 
     pub(crate) fn commit(&mut self, project: &Project) -> Option<Change> {
+        let step = self.pending_step();
         let mark = self.mark.take();
         let Some(shadow) = &mut self.shadow else {
             self.shadow = Some(project.clone());
@@ -188,7 +257,11 @@ impl Tracker {
         self.unsaved.add(&change);
         self.unpublished.add(&change);
         self.owe_runtime(&change);
-        if let Some(session) = mark {
+        if let Some(coedit) = &mut self.coedit {
+            // A failed send closes the link; the next poll reports it.
+            let _ = coedit.local_step(project, step);
+            self.history.session = mark.flatten();
+        } else if let Some(session) = mark {
             self.history.record(change.clone(), session);
         } else if self.history.session.is_some() {
             // An unrecorded change ends any run of keystrokes.
@@ -201,6 +274,15 @@ impl Tracker {
     /// there was one.
     pub(crate) fn step(&mut self, project: &mut Project, back: bool) -> bool {
         self.commit(project);
+        if let Some(coedit) = &mut self.coedit {
+            let Ok(Some(change)) = coedit.step(back) else {
+                return false;
+            };
+            change.apply(project, true);
+            self.mark = None;
+            self.follow(project);
+            return true;
+        }
         let (from, to) = if back {
             (&mut self.history.undo, &mut self.history.redo)
         } else {
@@ -212,8 +294,16 @@ impl Tracker {
         change.apply(project, !back);
         to.push(change);
         self.history.session = None;
+        // A step mid-batch would fold later edits into an older step.
+        self.history.group = None;
         self.mark = None;
-        // Files and the frontend follow; history already moved.
+        self.follow(project);
+        true
+    }
+
+    /// Files, the frontend and the world catch up with a `project` that
+    /// history already moved.
+    fn follow(&mut self, project: &Project) {
         let shadow_change = self
             .shadow
             .as_ref()
@@ -224,7 +314,30 @@ impl Tracker {
             self.unpublished.add(&applied);
             self.owe_runtime(&applied);
         }
-        true
+    }
+
+    /// How the next commit joins this person's undo history.
+    fn pending_step(&self) -> Step {
+        match &self.mark {
+            None => Step::Quiet,
+            Some(session) if session.is_some() && self.history.session == *session => Step::Join,
+            Some(_) => Step::New,
+        }
+    }
+
+    /// Applies a teammate's change: theirs, so never undoable here.
+    pub(crate) fn remote(&mut self, project: &mut Project, change: &Change) {
+        self.commit(project);
+        change.apply(project, true);
+        self.follow(project);
+    }
+
+    pub(crate) fn can_step(&self, back: bool) -> bool {
+        match &self.coedit {
+            Some(coedit) => coedit.can_step(back),
+            None if back => self.history.can_undo(),
+            None => self.history.can_redo(),
+        }
     }
 
     /// Takes what the frontend is owed, leaving nothing owed.
@@ -291,5 +404,95 @@ mod tests {
         t.commit(&p);
         assert!(t.unsaved.index);
         assert_eq!(t.history.undo.len(), 0);
+    }
+
+    /// Three marked edits, as three commands in a batch would make them.
+    fn three_edits(t: &mut Tracker, p: &mut Project) {
+        for name in ["B", "C", "D"] {
+            t.checkpoint(p, None);
+            p.actors[0].name = name.into();
+            t.commit(p);
+        }
+    }
+
+    #[test]
+    fn a_batch_undoes_and_redoes_as_one_step() {
+        let mut p = project();
+        let mut t = Tracker::default();
+        t.reset(&p);
+        t.checkpoint(&p, None);
+        p.name = "Before".into();
+        t.commit(&p);
+        let before = p.clone();
+        t.begin_group();
+        three_edits(&mut t, &mut p);
+        let after = p.clone();
+        assert_eq!(t.end_group(), Some(true));
+        assert_eq!(
+            t.history.undo.len(),
+            2,
+            "the earlier edit stays its own step"
+        );
+        assert!(t.step(&mut p, true));
+        assert_eq!(p, before);
+        assert!(t.step(&mut p, false));
+        assert_eq!(p, after);
+        // Edits after the batch are separate steps again.
+        t.checkpoint(&p, None);
+        p.actors[0].name = "E".into();
+        t.commit(&p);
+        assert_eq!(t.history.undo.len(), 3);
+    }
+
+    #[test]
+    fn a_rolled_back_batch_leaves_no_trace() {
+        let mut p = project();
+        let mut t = Tracker::default();
+        t.reset(&p);
+        t.checkpoint(&p, None);
+        p.name = "Before".into();
+        t.commit(&p);
+        t.checkpoint(&p, None);
+        p.name = "Undone".into();
+        t.commit(&p);
+        t.step(&mut p, true);
+        let before = p.clone();
+        t.begin_group();
+        three_edits(&mut t, &mut p);
+        t.commit(&p);
+        assert!(!t.history.can_redo(), "a batch clears redo while it runs");
+        assert_eq!(t.rollback_group(&mut p), Some(true));
+        assert_eq!(p, before);
+        assert_eq!(t.shadow(), Some(&before), "the committed copy follows");
+        assert_eq!(t.history.undo.len(), 1);
+        assert!(
+            t.step(&mut p, false),
+            "the redo the batch cleared comes back"
+        );
+        assert_eq!(p.name, "Undone");
+        // An empty batch has nothing to take back.
+        let before = p.clone();
+        t.begin_group();
+        assert_eq!(t.rollback_group(&mut p), Some(false));
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn an_undo_mid_batch_breaks_it_instead_of_merging_steps() {
+        let mut p = project();
+        let mut t = Tracker::default();
+        t.reset(&p);
+        t.checkpoint(&p, None);
+        p.name = "Before".into();
+        t.commit(&p);
+        t.begin_group();
+        three_edits(&mut t, &mut p);
+        assert!(t.step(&mut p, true));
+        t.checkpoint(&p, None);
+        p.actors[0].name = "Z".into();
+        t.commit(&p);
+        assert_eq!(t.end_group(), None);
+        assert_eq!(t.rollback_group(&mut p), None);
+        assert_eq!(t.history.undo.len(), 2, "Z is a step of its own");
     }
 }

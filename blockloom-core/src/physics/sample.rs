@@ -115,6 +115,8 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
     let clips = human::clips();
     animation.add_model_clips(&clips);
     animation.add_locomotion(motor.walk_speed, motor.sprint_speed);
+    // Steps keep pace with the ground, and Idle keeps its own clock.
+    let _ = animation.measure_strides(human::GLB, &human::FEET);
     // A footstep at each foot's plant.
     for clip in &mut animation.clips {
         let frames: &[usize] = match clip.name.as_str() {
@@ -137,6 +139,16 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         foot_height: 0.05 * size,
         head: human::HEAD.to_string(),
         look_limit: 70.0,
+        // A foot stays where it touched down, so it doesn't skate.
+        plant: crate::foot_plant::PlantMode::Locked,
+        tail: Vec::new(),
+        tail_sway: 35.0,
+        tail_wag: 0.5,
+        gait: None,
+        left_wing: Vec::new(),
+        right_wing: Vec::new(),
+        flight: None,
+        lean: 0.0,
     });
     animation.ragdoll = Some(RagdollSpec {
         bones: human::RAGDOLL.iter().map(|b| b.to_string()).collect(),
@@ -159,7 +171,11 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
         args,
     };
     let strand = |x: i32, kinds: Vec<K>| {
-        Strand::with_instructions(x, 0, kinds.into_iter().map(Instruction::new).collect())
+        Strand::with_instructions(
+            x,
+            0,
+            kinds.into_iter().map(Instruction::new).collect::<Vec<_>>(),
+        )
     };
     actor.graph.strands = vec![
         strand(
@@ -196,7 +212,10 @@ fn third_person(name: &str, mode: Mode) -> Result<Project, String> {
                 verb("look_at", vec![Value::text("Boulder")]),
             ],
         ),
-    ];
+    ]
+    .into_iter()
+    .map(std::sync::Arc::new)
+    .collect();
 
     // A boulder that drops onto where the player starts.
     let boulder = scene.add_actor({

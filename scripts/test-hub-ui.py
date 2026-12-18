@@ -17,7 +17,7 @@ import hub
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("target/release") / (
-        "blockloom-hub.exe" if os.name == "nt" else "blockloom-hub"))
+        "blockloom-hub-qt.exe" if os.name == "nt" else "blockloom-hub-qt"))
     parser.add_argument("--screenshots", type=Path, default=Path("target/hub-ui-smoke"))
     args = parser.parse_args()
     screenshots = args.screenshots.resolve()

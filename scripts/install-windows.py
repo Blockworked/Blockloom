@@ -159,6 +159,9 @@ def install():
     worker = release / "blockloom-plugin-worker.exe"
     if worker.is_file():
         install_file(worker, root / "blockloom-plugin-worker.exe")
+    bridge = release / "blockloom-mcp.exe"
+    if bridge.is_file():
+        install_file(bridge, root / "blockloom-mcp.exe")
     players = release / "players"
     if players.is_dir():
         shutil.copytree(players, root / "players", dirs_exist_ok=True)
@@ -221,10 +224,25 @@ def uninstall_hub():
     print(f"Removed {root}")
 
 
+def install_mcp():
+    binary = release_dir() / "blockloom-mcp.exe"
+    if not binary.is_file():
+        sys.exit(f"install: {binary} is missing - run just mcp first")
+    root = install_root()
+    install_file(binary, root / binary.name)
+    print(f"Installed the Blockloom MCP bridge to {root}")
+
+
 def main(argv):
-    commands = {"install": install, "uninstall": uninstall, "hub-install": install_hub, "hub-uninstall": uninstall_hub}
+    commands = {
+        "install": install,
+        "uninstall": uninstall,
+        "hub-install": install_hub,
+        "hub-uninstall": uninstall_hub,
+        "mcp-install": install_mcp,
+    }
     if len(argv) != 1 or argv[0] not in commands:
-        print("usage: install-windows.py install|uninstall|hub-install|hub-uninstall", file=sys.stderr)
+        print("usage: install-windows.py install|uninstall|hub-install|hub-uninstall|mcp-install", file=sys.stderr)
         return 2
     if os.name != "nt":
         sys.exit("install-windows.py only runs on Windows")

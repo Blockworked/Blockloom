@@ -192,12 +192,45 @@ pub use blockstitch_core::graph::{
 /// One instruction on a canvas: a [`InstructionKind`] plus the stable id
 /// blockstitch tracks it by.
 pub type Instruction = blockstitch_core::graph::Instruction<InstructionKind>;
+/// A list of instructions: a strand or a nested body. Copies share what an edit leaves alone.
+pub type Body = blockstitch_core::graph::Body<InstructionKind>;
 /// One draggable stack of instructions.
 pub type Strand = blockstitch_core::graph::Strand<InstructionKind>;
 /// Everything on one actor's canvas - see [`crate::project::Actor`].
 pub type ActorGraph = BlockGraph<InstructionKind>;
 /// Copied blocks and the notes pinned to them, for the editor's copy buffer.
 pub type Fragment = blockstitch_core::graph::Fragment<InstructionKind>;
+
+/// Turns every call of `block_id` into the kind its new pieces need: a call
+/// with a body per branch, or a plain one. Bodies are matched up afterwards
+/// by `update_block`.
+pub fn match_call_kind(graph: &mut ActorGraph, block_id: &str, branched: bool) {
+    for strand in graph.strands_mut() {
+        for instruction in &mut strand.instructions {
+            instruction.walk_mut(&mut |ins| {
+                let kind = match &mut ins.kind {
+                    InstructionKind::CallBlock { block_id: id, args }
+                        if branched && id == block_id =>
+                    {
+                        InstructionKind::BranchCallBlock {
+                            block_id: std::mem::take(id),
+                            args: std::mem::take(args),
+                            branches: Vec::new(),
+                        }
+                    }
+                    InstructionKind::BranchCallBlock {
+                        block_id: id, args, ..
+                    } if !branched && id == block_id => InstructionKind::CallBlock {
+                        block_id: std::mem::take(id),
+                        args: std::mem::take(args),
+                    },
+                    _ => return,
+                };
+                ins.kind = kind;
+            });
+        }
+    }
+}
 
 /// Serialized internally-tagged, so an instruction is the flat
 /// `{"type": "Move", "steps": ...}` object the frontend already speaks (see
@@ -272,6 +305,11 @@ pub enum InstructionKind {
     WhenSceneStarts,
     /// Runs when the weather blend lands on the named preset (an empty name
     /// matches any weather arriving).
+    /// Runs when an actor with a Moisture component sprouts, named by id
+    /// or name. Empty is this actor.
+    WhenSprouts {
+        actor: String,
+    },
     WhenWeather {
         weather: String,
     },
@@ -612,6 +650,12 @@ pub enum InstructionKind {
     /// when it has some, every body's otherwise.
     SetWater {
         property: crate::water::WaterProperty,
+        value: Value,
+    },
+    /// An actor's moisture, 0 dry to 1 full, for the rest of the run. Empty
+    /// is this actor.
+    SetMoisture {
+        actor: Value,
         value: Value,
     },
     /// Paints one cell of a tilemap for the rest of the run, at a world
@@ -1206,23 +1250,23 @@ pub enum InstructionKind {
     },
     If {
         condition: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     IfElse {
         condition: Value,
-        then_body: Vec<Instruction>,
-        else_body: Vec<Instruction>,
+        then_body: Body,
+        else_body: Body,
     },
     Repeat {
         count: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     Forever {
-        body: Vec<Instruction>,
+        body: Body,
     },
     While {
         condition: Value,
-        body: Vec<Instruction>,
+        body: Body,
     },
     /// Stops the nearest enclosing loop. A no-op outside one.
     EscapeLoop,
@@ -1352,7 +1396,7 @@ pub enum InstructionKind {
     BranchCallBlock {
         block_id: String,
         args: Vec<Value>,
-        branches: Vec<Vec<Instruction>>,
+        branches: Vec<Body>,
     },
     /// Inside a custom block's body: runs the body its caller put in the
     /// branch called `name`. Nothing happens for a branch nobody filled.
@@ -1653,6 +1697,10 @@ impl BlockKind for InstructionKind {
                 f(weather, InputValueType::Any);
                 f(seconds, InputValueType::Any);
             }
+            K::SetMoisture { actor, value } => {
+                f(actor, InputValueType::Any);
+                f(value, InputValueType::Any);
+            }
             K::SwitchScene { scene, transition } => {
                 f(scene, InputValueType::Any);
                 f(transition, InputValueType::Any);
@@ -1897,6 +1945,7 @@ impl BlockKind for InstructionKind {
             | K::WhenMotor { .. }
             | K::WhenSceneStarts
             | K::WhenWeather { .. }
+            | K::WhenSprouts { .. }
             | K::WhenSceneEnds
             | K::WhenTestRuns { .. }
             | K::WhenPlayerJoins { .. }
@@ -1966,6 +2015,7 @@ impl BlockKind for InstructionKind {
                 | InstructionKind::WhenMotor { .. }
                 | InstructionKind::WhenSceneStarts
                 | InstructionKind::WhenWeather { .. }
+                | InstructionKind::WhenSprouts { .. }
                 | InstructionKind::WhenSceneEnds
                 | InstructionKind::WhenTestRuns { .. }
                 | InstructionKind::WhenPlayerJoins { .. }
@@ -1980,7 +2030,7 @@ impl BlockKind for InstructionKind {
         )
     }
 
-    fn body(&self, slot: u8) -> Option<&Vec<Instruction>> {
+    fn body(&self, slot: u8) -> Option<&Body> {
         use InstructionKind as K;
         match (self, slot) {
             (K::If { body, .. }, 0) => Some(body),
@@ -1994,7 +2044,7 @@ impl BlockKind for InstructionKind {
         }
     }
 
-    fn body_mut(&mut self, slot: u8) -> Option<&mut Vec<Instruction>> {
+    fn body_mut(&mut self, slot: u8) -> Option<&mut Body> {
         use InstructionKind as K;
         match (self, slot) {
             (K::If { body, .. }, 0) => Some(body),
@@ -2034,7 +2084,7 @@ impl BlockKind for InstructionKind {
         }
     }
 
-    fn call_branches_mut(&mut self, block_id: &str) -> Option<&mut Vec<Vec<Instruction>>> {
+    fn call_branches_mut(&mut self, block_id: &str) -> Option<&mut Vec<Body>> {
         match self {
             InstructionKind::BranchCallBlock {
                 block_id: id,

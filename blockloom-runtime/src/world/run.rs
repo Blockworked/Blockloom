@@ -53,6 +53,14 @@ pub fn pump_editor(
                     following.editor(message);
                     continue;
                 }
+                // A run with world plugins plays here (`server::switch_link`
+                // leaves the server first): start it next frame, once it has.
+                EditorMessage::Start
+                    if crate::plugins::hosts_world(&engine) && !following.remote() =>
+                {
+                    engine.restart = true;
+                    break;
+                }
                 // Sent when this world's own run begins (`begin_run`).
                 EditorMessage::Start => {}
                 EditorMessage::Load { .. }
@@ -119,6 +127,9 @@ pub fn pump_editor(
                 engine.speech.clear();
                 engine.pending_scene = None;
                 engine.veil.reset();
+                engine.client_scene_switches.clear();
+                engine.scene_switch_wait = 0.0;
+                engine.scene_switch_warned = false;
                 // The interface goes with the world it belonged to. Cleared
                 // here rather than in `rebuild_world`, which runs after the
                 // fixed step that builds this run's interface.
@@ -184,6 +195,9 @@ pub fn pump_editor(
                 engine.speech.clear();
                 engine.pending_scene = None;
                 engine.veil.reset();
+                engine.client_scene_switches.clear();
+                engine.scene_switch_wait = 0.0;
+                engine.scene_switch_warned = false;
                 load_interface(&mut engine, &mut manager);
                 engine.rebuild = true;
                 engine.paused = false;
@@ -236,6 +250,18 @@ pub fn pump_editor(
                 } else {
                     crate::preview::stop_preview(preview);
                     bridge::send(&RuntimeMessage::PreviewStopped);
+                }
+            }
+            EditorMessage::PreviewInput {
+                input:
+                    blockloom_protocol::PreviewInput::Resize {
+                        width,
+                        height,
+                        scale,
+                    },
+            } => {
+                if let Some(preview) = preview.as_mut() {
+                    preview.viewport = crate::preview::Viewport::new(width, height, scale);
                 }
             }
             EditorMessage::PreviewInput { input } => {
@@ -390,10 +416,15 @@ pub(crate) fn apply_stop_save(engine: &mut Engine, actor: &str, name: &str, clea
 pub fn end_run(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
     crate::plugins::end(engine);
     run_script_stops(engine);
+    engine.systems.clear();
+    engine.system_inbox.clear();
     engine.stop_program();
     engine.speech.clear();
     engine.pending_scene = None;
     engine.veil.reset();
+    engine.client_scene_switches.clear();
+    engine.scene_switch_wait = 0.0;
+    engine.scene_switch_warned = false;
     blockloom_core::sense::set_locale_table(None);
     manager.clear();
     engine.running = false;

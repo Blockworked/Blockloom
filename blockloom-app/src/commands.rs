@@ -13,7 +13,8 @@ use blockloom_core::android;
 use blockloom_core::assets;
 use blockloom_core::blocks::{
     ActorGraph, BlockPiece, BlockShape, DictEntry, Fragment, Instruction, InstructionKind,
-    ListItem, normalize_block_color, resolve_dict_reporters, resolve_list_reporters,
+    ListItem, match_call_kind, normalize_block_color, resolve_dict_reporters,
+    resolve_list_reporters,
 };
 use blockloom_core::build;
 use blockloom_core::codegen;
@@ -49,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
+pub(crate) mod coedit;
 pub(crate) mod environments;
 pub(crate) mod materials;
 pub(crate) mod physics;
@@ -531,6 +533,16 @@ pub(crate) fn open_project(
     // editor left off.
     project.active_scene = project.boot_scene_id();
     let disk_revision = sync::read_revision(&dir);
+    let plugin_notice = {
+        let session = lock(state)?.session_id.clone();
+        if sync::live_owner(&dir, &session).is_none() {
+            crate::commands::plugins::auto_sync(&dir).unwrap_or_else(|error| {
+                Some(format!("Some plugins still need installing: {error}"))
+            })
+        } else {
+            None
+        }
+    };
     let mut s = lock(state)?;
     let session = s.session_id.clone();
     close_open_project(&mut s, !discard)?;
@@ -565,6 +577,9 @@ pub(crate) fn open_project(
         owns_lock,
         attached,
     ));
+    if let Some(message) = plugin_notice {
+        s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
+    }
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
@@ -813,6 +828,60 @@ pub(crate) fn set_multiplayer(
     Ok(())
 }
 
+/// Replaces the project's Systems list whole. The order given is the order
+/// they run in, so a reorder is a set with the rows moved.
+pub(crate) fn set_systems(
+    state: &SharedState,
+    app: &AppHandle,
+    systems: Vec<blockloom_core::systems::GameSystem>,
+) -> Result<(), String> {
+    let mut s = lock(state)?;
+    let project = s.project().ok_or("Open a project first")?;
+    if project.systems == systems {
+        return Ok(());
+    }
+    let mut checked = project.clone();
+    checked.systems = systems.clone();
+    blockloom_core::systems::validate(&checked).map_err(|problems| problems.join("; "))?;
+    push_undo(&mut s);
+    s.project_mut().unwrap().systems = systems;
+    auto_save(&mut s);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(())
+}
+
+/// Adds a system at the end of the list with a new file made from the
+/// system starter, and answers the row it added.
+pub(crate) fn create_system(
+    state: &SharedState,
+    app: &AppHandle,
+    id: Option<String>,
+    scenes: Option<Vec<String>>,
+) -> Result<blockloom_core::systems::GameSystem, String> {
+    use blockloom_core::systems as list;
+    let mut s = lock(state)?;
+    let dir = s
+        .project_dir()
+        .map(Path::to_path_buf)
+        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let project = s.project().ok_or("Open a project first")?;
+    let id = list::unused_id(project, id.as_deref().unwrap_or_default());
+    let mut system = list::GameSystem::new(id.clone(), list::unused_path(&dir, &id));
+    system.scenes = scenes.unwrap_or_default();
+    let mut checked = project.clone();
+    checked.systems.push(system.clone());
+    list::validate(&checked).map_err(|problems| problems.join("; "))?;
+    list::create_file(&dir, &system.path, &id)?;
+    push_undo(&mut s);
+    s.project_mut().unwrap().systems.push(system.clone());
+    auto_save(&mut s);
+    sync_ide(&dir);
+    sync_runtime(&mut s);
+    emit(app, &mut s);
+    Ok(system)
+}
+
 pub(crate) fn set_project_icon(
     state: &SharedState,
     app: &AppHandle,
@@ -870,28 +939,51 @@ pub(crate) fn export_file_name(state: &SharedState) -> Result<String, String> {
 }
 
 pub(crate) fn export_project(state: &SharedState, path: String) -> Result<(), String> {
-    let s = lock(state)?;
+    let destination = std::path::Path::new(&path);
+    let zip = destination
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let mut s = lock(state)?;
+    if s.project().is_none() {
+        return Err("No project is open: open or create one on the Dashboard".into());
+    }
+    if zip {
+        let dir = s
+            .project_dir()
+            .ok_or("No project is open: open or create one on the Dashboard")?
+            .to_path_buf();
+        save_open(&mut s)?;
+        return project::export_project_zip(&dir, destination);
+    }
     let project = s
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
-    project::export_project(project, std::path::Path::new(&path))
+    project::export_project(project, destination)
 }
 
-/// Reads an exported `.blockloom` file into a folder of its own under the
-/// default location, and opens it.
+/// Imports a project folder, `.zip` archive or `.blockloom` export into a
+/// folder of its own under the default location, and opens it.
 pub(crate) fn import_project(
     state: &SharedState,
     app: &AppHandle,
     path: String,
     discard: bool,
 ) -> Result<(), String> {
-    let mut project = project::read_project(std::path::Path::new(&path))?;
-    // A fresh id, so importing the same file twice gives two projects rather
-    // than two folders claiming to be one.
-    project.id = uuid::Uuid::new_v4().simple().to_string();
-    let mut s = lock(state)?;
-    close_open_project(&mut s, !discard)?;
-    let dir = project::create_project(&project, &project::default_projects_dir())?;
+    let source = std::path::Path::new(&path);
+    let (project, dir) = project::import_project_to(source, &project::default_projects_dir())?;
+    let plugin_notice = crate::commands::plugins::auto_sync(&dir)
+        .unwrap_or_else(|error| Some(format!("Some plugins still need installing: {error}")));
+    let mut s = match lock(state) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = project::delete_project_dir(&dir);
+            return Err(e);
+        }
+    };
+    if let Err(e) = close_open_project(&mut s, !discard) {
+        let _ = project::delete_project_dir(&dir);
+        return Err(e);
+    }
     blockloom_core::hub::bind_new_project(&dir);
     let session = s.session_id.clone();
     library::remember(&dir);
@@ -899,6 +991,9 @@ pub(crate) fn import_project(
     let owns_lock = sync::write_lock(&dir, &owner_lock(&session)).is_ok();
     s.interface_edit = None;
     s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
+    if let Some(message) = plugin_notice {
+        s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
+    }
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
@@ -2266,7 +2361,7 @@ pub(crate) fn duplicate_actor(
         .ok_or("That actor isn't in this scene: pick one from the actor list")?;
     copy.id = uuid::Uuid::new_v4().simple().to_string();
     // Fresh ids for everything on the canvas, so the copy's blocks are its own.
-    for strand in &mut copy.graph.strands {
+    for strand in copy.graph.strands_mut() {
         strand.id = uuid::Uuid::new_v4().simple().to_string();
         for instruction in &mut strand.instructions {
             instruction.walk_mut(&mut |ins| {
@@ -2506,6 +2601,10 @@ pub(crate) fn animate_from_model(
         });
     let added = spec.add_model_clips(&info.clips)
         + usize::from(spec.add_locomotion(motor.walk_speed, motor.sprint_speed));
+    // With feet named for IK, steps keep pace with the ground.
+    if let Ok(glb) = std::fs::read(&file) {
+        spec.measure_ik_strides(&glb);
+    }
     push_undo(&mut s);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
@@ -2519,12 +2618,54 @@ pub(crate) fn animate_from_model(
     Ok(added)
 }
 
+/// A structure change needs its own undo step. Only a single distance
+/// field can vary within a tree while editing a number.
+fn component_edit_session(
+    project: Option<&Project>,
+    actor_id: &str,
+    name: &str,
+    component: &ActorComponent,
+) -> Option<EditSession> {
+    use blockloom_core::ai::BehaviorNode::{Selector, Sequence, TargetNear};
+
+    let mut comment_id = format!("actor-component:{actor_id}:{name}");
+    if let ActorComponent::Brain { brain } = component {
+        let mut old = &project?.actor(actor_id)?.components.brain()?.tree;
+        let mut new = &brain.tree;
+        if old != new {
+            loop {
+                match (old, new) {
+                    (TargetNear { .. }, TargetNear { .. }) => {
+                        comment_id.push_str("/distance");
+                        break;
+                    }
+                    (Selector { children: a }, Selector { children: b })
+                    | (Sequence { children: a }, Sequence { children: b })
+                        if a.len() == b.len() =>
+                    {
+                        let mut changed = a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b);
+                        let (index, pair) = changed.next()?;
+                        if changed.next().is_some() {
+                            return None;
+                        }
+                        comment_id.push_str(&format!("/{index}"));
+                        (old, new) = pair;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+    }
+    Some(EditSession::Comment { comment_id })
+}
+
 pub(crate) fn set_actor_component(
     state: &SharedState,
     app: &AppHandle,
     actor_id: String,
     name: String,
     mut component: ActorComponent,
+    separate_undo: bool,
 ) -> Result<(), String> {
     physics::refuse_generic(&component)?;
     check_player_camera(&component)?;
@@ -2545,12 +2686,13 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
-    push_undo_for(
-        &mut s,
-        Some(EditSession::Comment {
-            comment_id: format!("actor-component:{actor_id}:{name}"),
-        }),
-    );
+    // Inspector actions commit complete edits. Typing into a live field still coalesces.
+    let session = if separate_undo {
+        None
+    } else {
+        component_edit_session(s.project(), &actor_id, &name, &component)
+    };
+    push_undo_for(&mut s, session);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
     };
@@ -3371,6 +3513,11 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
         .into_iter()
         .partition(|(_, path)| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
     let mut failed = build_guest_scripts(s, &dir, guests, target.is_none());
+    // Systems run only in the sandbox, so their one wasm build serves every
+    // desktop. Android and the web refuse them at build time instead.
+    if !target.is_some_and(|t| android::is_android(t) || script::is_web(t)) {
+        failed += build_systems(s, &dir);
+    }
     if scripts.is_empty() {
         return failed;
     }
@@ -3427,6 +3574,47 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
             s.push_log(LogLine::script_error(
                 actor,
                 &path,
+                format!("{path} didn't compile for the script sandbox:\n{error}"),
+            ));
+        }
+    }
+    failed
+}
+
+/// Compiles every enabled game system, in every scene, to core wasm. Unlike
+/// an actor's script there is no native library to fall back on, so a
+/// missing wasm target is an error that names the fix.
+fn build_systems(s: &mut AppState, dir: &Path) -> usize {
+    let Some(project) = s.project().cloned() else {
+        return 0;
+    };
+    if let Err(problems) = blockloom_core::systems::validate(&project) {
+        let count = problems.len();
+        for problem in problems {
+            s.push_log(LogLine::error("Systems".to_string(), problem));
+        }
+        return count;
+    }
+    let paths = blockloom_core::systems::script_paths(&project);
+    if paths.is_empty() {
+        return 0;
+    }
+    if let Err(error) = script::target_installed(script::WEB_TARGET) {
+        s.push_log(LogLine::error(
+            "Systems".to_string(),
+            format!(
+                "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                script::WEB_TARGET
+            ),
+        ));
+        return paths.len();
+    }
+    let mut failed = 0;
+    for path in paths {
+        if let Err(error) = script::compile_for(dir, path, Some(script::WEB_TARGET)) {
+            failed += 1;
+            s.push_log(LogLine::error(
+                "Systems".to_string(),
                 format!("{path} didn't compile for the script sandbox:\n{error}"),
             ));
         }
@@ -3659,6 +3847,27 @@ pub(crate) fn run_build_game(
     }
     if failed {
         return Err("A script didn't compile, so the game wasn't built - see the log".to_string());
+    }
+    // Game systems ship their one sandbox build on every desktop. Other
+    // targets refuse them when the game is packed.
+    if !target.is_web() && !target.is_android() {
+        blockloom_core::systems::validate(&project).map_err(|problems| problems.join("\n"))?;
+        let systems = blockloom_core::systems::script_paths(&project);
+        if !systems.is_empty() {
+            blockloom_core::build_control::step("Compiling game systems")?;
+            script::target_installed(script::WEB_TARGET).map_err(|error| {
+                format!(
+                    "Game systems build to WebAssembly and this toolchain can't yet: run `rustup target add {}`. {error}",
+                    script::WEB_TARGET
+                )
+            })?;
+        }
+        for path in systems {
+            blockloom_core::build_control::check()?;
+            script::compile_for(&dir, path, Some(script::WEB_TARGET)).map_err(|error| {
+                format!("System script {path} didn't compile, so the game wasn't built:\n{error}")
+            })?;
+        }
     }
 
     if fast {
@@ -6637,37 +6846,6 @@ fn check_branches(pieces: &[BlockPiece]) -> Result<(), String> {
     Ok(())
 }
 
-/// Turns every call of `block_id` into the kind its new pieces need: a call
-/// with a body per branch, or a plain one. Bodies are matched up afterwards
-/// by `update_block`.
-fn match_call_kind(graph: &mut ActorGraph, block_id: &str, branched: bool) {
-    for strand in &mut graph.strands {
-        for instruction in &mut strand.instructions {
-            instruction.walk_mut(&mut |ins| {
-                let kind = match &mut ins.kind {
-                    InstructionKind::CallBlock { block_id: id, args }
-                        if branched && id == block_id =>
-                    {
-                        InstructionKind::BranchCallBlock {
-                            block_id: std::mem::take(id),
-                            args: std::mem::take(args),
-                            branches: Vec::new(),
-                        }
-                    }
-                    InstructionKind::BranchCallBlock {
-                        block_id: id, args, ..
-                    } if !branched && id == block_id => InstructionKind::CallBlock {
-                        block_id: std::mem::take(id),
-                        args: std::mem::take(args),
-                    },
-                    _ => return,
-                };
-                ins.kind = kind;
-            });
-        }
-    }
-}
-
 pub(crate) fn delete_block(
     state: &SharedState,
     app: &AppHandle,
@@ -6706,6 +6884,67 @@ fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), 
     }
     emit(app, &mut s);
     Ok(())
+}
+
+// ─── Batches ──────────────────────────────────────────────────────────────
+
+/// Starts a batch: every undoable edit until [`end_batch`] undoes as one
+/// step. Edits made before are filed first, as their own steps.
+pub(crate) fn begin_batch(state: &SharedState) -> Result<(), String> {
+    let mut s = lock(state)?;
+    if s.open.is_none() {
+        return Err("No project is open: open or create one on the Dashboard".into());
+    }
+    commit(&mut s);
+    if let Some(open) = &mut s.open {
+        open.tracker.begin_group();
+    }
+    Ok(())
+}
+
+/// How a batch ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchEnd {
+    /// Its edits are one undo step, or there were none.
+    Kept { recorded: bool },
+    /// Its edits were taken back.
+    RolledBack { recorded: bool },
+    /// An undo, redo or reload ran mid-batch, so it is no longer one step.
+    Broken,
+}
+
+/// Closes the batch [`begin_batch`] opened. `keep` false takes its edits
+/// back, leaving nothing to redo.
+pub(crate) fn end_batch(
+    state: &SharedState,
+    app: &AppHandle,
+    keep: bool,
+) -> Result<BatchEnd, String> {
+    let mut s = lock(state)?;
+    if s.open.is_none() {
+        return Ok(BatchEnd::Broken);
+    }
+    commit(&mut s);
+    let open = s.open.as_mut().expect("checked above");
+    let end = if keep {
+        match open.tracker.end_group() {
+            Some(recorded) => BatchEnd::Kept { recorded },
+            None => BatchEnd::Broken,
+        }
+    } else {
+        match open.tracker.rollback_group(&mut open.project) {
+            Some(recorded) => BatchEnd::RolledBack { recorded },
+            None => BatchEnd::Broken,
+        }
+    };
+    if end == (BatchEnd::RolledBack { recorded: true }) {
+        blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
+        s.invalid_field_buffers.clear();
+        auto_save(&mut s);
+        sync_runtime(&mut s);
+    }
+    emit(app, &mut s);
+    Ok(end)
 }
 
 /// The palette entry a value kind names, so the frontend can ask whether a
@@ -6794,12 +7033,12 @@ pub(crate) fn interface_overrides(
 /// lowered to the flat document it draws.
 fn designed(s: &AppState, screen: Option<&str>) -> Result<blockloom_core::ui::UiDocument, String> {
     match screen.filter(|p| !p.is_empty()) {
-        None => Ok(s
+        None => s
             .project()
             .ok_or("No project is open: open or create one on the Dashboard")?
             .world
             .interface
-            .clone()),
+            .lower(),
         Some(path) => blockloom_core::ui_layers::read(
             s.project_dir()
                 .ok_or("No project is open: open or create one on the Dashboard")?,
@@ -6835,7 +7074,7 @@ fn check_interface_edit(s: &AppState, token: &str) -> Result<(), String> {
         .as_ref()
         .ok_or("No project is open: open or create one on the Dashboard")?;
     let current = match &draft.screen {
-        None => open.project.world.interface.clone(),
+        None => open.project.world.interface.lower()?,
         Some((path, _)) => designed(s, Some(path))?,
     };
     if s.running
@@ -6880,7 +7119,7 @@ pub(crate) fn begin_interface_edit(
         }
     };
     let original = match &screen {
-        None => open.project.world.interface.clone(),
+        None => open.project.world.interface.lower()?,
         Some((_, file)) => file.lower()?,
     };
     let token = uuid::Uuid::new_v4().to_string();
@@ -6949,7 +7188,11 @@ pub(crate) fn commit_interface_edit(
         return Ok(());
     }
     push_undo(&mut s);
-    s.project_mut().unwrap().world.interface = draft.document;
+    let world = &mut s.project_mut().unwrap().world;
+    // The transaction check proved the scene still lowers to the draft's
+    // original, so the edit maps back onto its tree.
+    world.interface =
+        blockloom_core::ui_tree::UiScreen::from_edit(&world.interface, &draft.document);
     auto_save(&mut s);
     // The design session already shows this document, and Play loads the whole
     // project, so an open session needs no world reload.
@@ -6982,12 +7225,26 @@ pub(crate) fn set_interface(
 ) -> Result<(), String> {
     document.migrate();
     document.validate()?;
+    set_screen(
+        state,
+        app,
+        blockloom_core::ui_tree::UiScreen::from_document(&document),
+    )
+}
+
+/// Replaces the scene's own screen as one undoable edit.
+fn set_screen(
+    state: &SharedState,
+    app: &AppHandle,
+    screen: blockloom_core::ui_tree::UiScreen,
+) -> Result<(), String> {
+    screen.lower()?;
     let mut s = lock(state)?;
     if s.project().is_none() {
         return Err("No project is open: open or create one on the Dashboard".into());
     }
     push_undo(&mut s);
-    s.project_mut().unwrap().world.interface = document;
+    s.project_mut().unwrap().world.interface = screen;
     auto_save(&mut s);
     sync_runtime(&mut s);
     emit(app, &mut s);
@@ -7009,14 +7266,19 @@ pub(crate) fn load_interface_asset(
     app: &AppHandle,
     path: String,
 ) -> Result<(), String> {
-    let document = {
+    let screen = {
         let s = lock(state)?;
         let full =
             assets::resolve(&project_dir(&s)?, &path).ok_or("Invalid interface asset path")?;
         let text = std::fs::read_to_string(full).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| format!("Invalid interface: {e}"))?
+        // Saved interfaces are screens, like the scene's own; the flat form
+        // from before UI v2 no longer loads.
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("Invalid interface: {e}"))?;
+        blockloom_core::ui_tree::screen_only(value)
+            .map_err(|e| format!("Invalid interface: {e}"))?
     };
-    set_interface(state, app, document)
+    set_screen(state, app, screen)
 }
 
 // ─── Tilemaps ──────────────────────────────────────────────────────────────
@@ -7355,21 +7617,22 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
     match built(&open.dir, &crates) {
         Built::Current => Ok(Some(crate::project_runtime::binary(&open.dir))),
         Built::Missing => Err(
-            "This project's engine plugins need its own runtime: build it in the Plugin Manager (build-project-runtime)"
+            "This project's engine plugins need their own runtime: open Plugins and choose Build runtime."
                 .to_string(),
         ),
         Built::Stale => Err(
-            "An engine plugin changed since this project's runtime was built: rebuild it in the Plugin Manager (build-project-runtime)"
+            "An engine plugin or the engine changed since this project's runtime was built: open Plugins and choose Rebuild runtime."
                 .to_string(),
         ),
     }
 }
 
-/// Builds the open project's runtime with its engine plugins linked in.
-pub fn build_project_runtime(
+/// Checks the open project can build its runtime, then starts one job.
+pub(crate) fn start_project_runtime_build(
     state: &SharedState,
     app: &AppHandle,
-) -> Result<serde_json::Value, String> {
+    builds: &crate::runtime_builds::RuntimeBuilds,
+) -> Result<crate::runtime_builds::RuntimeBuildStatus, String> {
     let (dir, crates) = {
         let s = lock(state)?;
         let open = s
@@ -7383,8 +7646,7 @@ pub fn build_project_runtime(
     };
     if crates.is_empty() {
         return Err(
-            "No active plugin carries an engine crate: install or enable one in the plugin manager"
-                .to_string(),
+            "No active plugin carries an engine crate: install an engine plugin first".to_string(),
         );
     }
     let ledger = blockloom_plugin_host::trust::TrustLedger::read(
@@ -7401,16 +7663,124 @@ pub fn build_project_runtime(
             untrusted.join(", ")
         ));
     }
-    // Outside the lock: a link takes a while.
-    let binary = crate::project_runtime::build(&dir, &crates)?;
+    crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    let job_state = state.clone();
+    let job_app = app.clone();
+    builds.start(&dir, crates, move |project, crates, prepared| {
+        publish_project_runtime(&job_state, &job_app, project, crates, prepared)
+    })
+}
+
+/// Publishes a compiled runtime only if the same project, plugins and engine
+/// are still current, so an old build never marks another state ready.
+pub(crate) fn publish_project_runtime(
+    state: &SharedState,
+    app: &AppHandle,
+    project: &Path,
+    crates: &[crate::project_runtime::EngineCrate],
+    prepared: &crate::project_runtime::PreparedRuntime,
+) -> Result<std::path::PathBuf, String> {
     let mut s = lock(state)?;
+    let Some(open) = s.open.as_ref() else {
+        return Err(
+            "The project closed while its runtime was building: open it and build the runtime again."
+                .to_string(),
+        );
+    };
+    if open.dir != project {
+        return Err(
+            "Another project opened while the runtime was building: build its runtime from that project."
+                .to_string(),
+        );
+    }
+    if crate::project_runtime::engine_crates(&open.plugins)? != crates {
+        return Err(
+            "The project's engine plugins changed while the runtime was building: build the runtime again."
+                .to_string(),
+        );
+    }
+    let current_engine = crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    if current_engine.identity != prepared.identity {
+        return Err(
+            "The engine changed while the runtime was building: build the runtime again."
+                .to_string(),
+        );
+    }
+    let binary = crate::project_runtime::publish(project, crates, prepared)?;
     // The next world starts on the new binary.
     s.runtime = None;
     emit(app, &mut s);
+    Ok(binary)
+}
+
+/// Builds the open project's runtime with its engine plugins linked in.
+pub fn build_project_runtime(
+    state: &SharedState,
+    app: &AppHandle,
+    builds: &crate::runtime_builds::RuntimeBuilds,
+) -> Result<serde_json::Value, String> {
+    let started = start_project_runtime_build(state, app, builds)?;
+    let finished = builds.wait(started.id)?;
+    let binary = finished
+        .binary
+        .ok_or("The runtime build did not produce a binary: check the engine kit and try again.")?;
     Ok(serde_json::json!({
-        "binary": binary.to_string_lossy(),
-        "plugins": crates.iter().map(|c| c.plugin.clone()).collect::<Vec<_>>(),
+        "binary": binary,
+        "plugins": started.plugins,
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn brain_steps_undo_individually_and_distance_edits_coalesce() {
+    use crate::history::Tracker;
+    use blockloom_core::ai::{BehaviorNode::*, BrainSpec};
+
+    let mut project = Project::starter("Brain", Mode::TwoD);
+    let mut actor = Actor::new(
+        "A",
+        Visual::Circle {
+            color: "#fff".into(),
+            radius: 4.0,
+        },
+    );
+    let id = actor.id.clone();
+    let component = |tree| ActorComponent::Brain {
+        brain: BrainSpec {
+            tree,
+            ..Default::default()
+        },
+    };
+    actor.components.insert(component(Idle));
+    project.add_actor(actor);
+    let mut tracker = Tracker::default();
+    tracker.reset(&project);
+    let step = |distance| Sequence {
+        children: vec![TargetNear { distance }, FleeTarget],
+    };
+    let swapped = Sequence {
+        children: vec![FleeTarget, TargetNear { distance: 7.5 }],
+    };
+    for tree in [step(2.), step(7.), step(7.5), swapped.clone(), Idle] {
+        let edit = component(tree);
+        let session = component_edit_session(Some(&project), &id, "Brain", &edit);
+        tracker.checkpoint(&project, session);
+        project.actor_mut(&id).unwrap().components.insert(edit);
+        tracker.commit(&project);
+    }
+    for expected in [swapped, step(7.5), step(2.), Idle] {
+        assert!(tracker.step(&mut project, true));
+        assert_eq!(
+            project.actor(&id).unwrap().components.brain().unwrap().tree,
+            expected
+        );
+    }
+    assert!(!tracker.step(&mut project, true));
+    assert!(tracker.step(&mut project, false));
+    assert_eq!(
+        project.actor(&id).unwrap().components.brain().unwrap().tree,
+        step(2.)
+    );
 }
 
 #[cfg(test)]
@@ -7448,12 +7818,14 @@ mod branch_call_tests {
             block_id: "b".to_string(),
             args: Vec::new(),
         });
-        graph.strands.push(Strand::with_instructions(
+        graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
                 Instruction::new(InstructionKind::WhenStarted),
-                Instruction::new(InstructionKind::Forever { body: vec![call] }),
+                Instruction::new(InstructionKind::Forever {
+                    body: vec![call].into(),
+                }),
             ],
         ));
         let nested = |graph: &ActorGraph| match &graph.strands[0].instructions[1].kind {
@@ -7527,6 +7899,67 @@ mod branch_call_tests {
         };
         assert_eq!(branches[0][0]["type"], "Move");
         assert_eq!(graph.strands.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod runtime_publish_tests {
+    use super::*;
+    use crate::project_runtime::{EngineCrate, PreparedRuntime, engine_status};
+
+    #[test]
+    fn a_stale_runtime_build_cannot_publish_or_mark_another_project_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::start(AppHandle::new(|_| {}));
+        backend
+            .dispatch(
+                "create_project",
+                serde_json::json!({"name":"One","mode":"TwoD","location":root.path().join("a")}),
+            )
+            .unwrap();
+        let dir = backend
+            .state
+            .lock()
+            .unwrap()
+            .project_dir()
+            .unwrap()
+            .to_path_buf();
+        let built = root.path().join("compiled-runtime");
+        std::fs::write(&built, b"fake runtime").unwrap();
+        let identity = engine_status().unwrap().identity;
+        let prepared = PreparedRuntime {
+            binary: built.clone(),
+            identity: identity.clone(),
+        };
+        let fake = vec![EngineCrate {
+            plugin: "com.example.fake".into(),
+            dir: PathBuf::new(),
+            lib: "fake".into(),
+            hash: "h".into(),
+            local: true,
+        }];
+        let error = publish_project_runtime(&backend.state, &backend.app, &dir, &fake, &prepared)
+            .unwrap_err();
+        assert!(error.contains("plugins changed"), "{error}");
+        assert!(!crate::project_runtime::binary(&dir).exists());
+
+        let elsewhere = root.path().join("elsewhere");
+        let error =
+            publish_project_runtime(&backend.state, &backend.app, &elsewhere, &[], &prepared)
+                .unwrap_err();
+        assert!(error.contains("Another project opened"), "{error}");
+
+        let stale = PreparedRuntime {
+            binary: built,
+            identity: "source:old".into(),
+        };
+        let error =
+            publish_project_runtime(&backend.state, &backend.app, &dir, &[], &stale).unwrap_err();
+        assert!(error.contains("engine changed"), "{error}");
+
+        let binary =
+            publish_project_runtime(&backend.state, &backend.app, &dir, &[], &prepared).unwrap();
+        assert!(binary.exists());
     }
 }
 

@@ -9,6 +9,8 @@ pub fn step_vm(
     time: Res<Time>,
     real: Res<Time<Real>>,
     mut effects: ResMut<PendingEffects>,
+    mut manager: Option<ResMut<crate::ui::UiManager>>,
+    warmup: Option<Res<crate::streaming::Warmup>>,
     transforms: Query<&Transform, With<ActorId>>,
     queries: crate::queries::QueryAccess,
 ) {
@@ -17,6 +19,21 @@ pub fn step_vm(
     // keeps a pause menu's own buttons alive.
     if !engine.running {
         return;
+    }
+    let real_dt = real.delta_secs().max(0.0);
+    let elapsed = time.elapsed_secs_f64();
+    let now = engine.run_time(elapsed);
+    let wall = engine.wall_time(real.elapsed_secs_f64());
+    // Cover is a simulation wait on the wall clock, so a headless authority
+    // (the integrated server, or a playmode test) advances it without the
+    // presentation veil system. The display advances a client's own veil.
+    if engine.veil.phase == crate::transition::VeilPhase::Out {
+        engine.veil.advance_out(real_dt);
+    }
+    if engine.veil.phase == crate::transition::VeilPhase::In && warmup.is_none() {
+        // No presentation warmup in a headless authority: once the swap is
+        // made the reveal can finish here too.
+        engine.veil.advance_in(real_dt);
     }
     // A scene switch the blocks asked for earlier: count down so the
     // outgoing scene's `when scene ends` strands run first, then unload and
@@ -33,15 +50,53 @@ pub fn step_vm(
             .pending_scene
             .as_ref()
             .is_some_and(|(_, _, ticks)| *ticks == 0);
-        if due && engine.veil.ready_to_switch() {
-            let (scene, transition, _) = engine.pending_scene.take().expect("checked above");
-            perform_scene_switch(&mut engine, &transforms, &scene, &transition);
+        if due {
+            if engine.veil.ready_to_switch() {
+                let (scene, transition, _) = engine.pending_scene.take().expect("checked above");
+                engine.scene_switch_wait = 0.0;
+                engine.scene_switch_warned = false;
+                if let Err(message) = perform_scene_switch(
+                    &mut engine,
+                    &transforms,
+                    &scene,
+                    &transition,
+                    manager.as_deref_mut(),
+                    elapsed,
+                ) {
+                    bridge::send(&RuntimeMessage::Error {
+                        actor: String::new(),
+                        message: message.clone(),
+                    });
+                    effects.0.push(Effect::Error {
+                        actor: String::new(),
+                        message,
+                    });
+                }
+            } else {
+                engine.scene_switch_wait += real_dt;
+                if engine.scene_switch_wait > 2.0 && !engine.scene_switch_warned {
+                    engine.scene_switch_warned = true;
+                    let scene = engine
+                        .pending_scene
+                        .as_ref()
+                        .map(|(scene, _, _)| scene.clone())
+                        .unwrap_or_default();
+                    let message = format!(
+                        "scene switch to \"{scene}\" is waiting for the transition veil to cover"
+                    );
+                    bridge::send(&RuntimeMessage::Error {
+                        actor: String::new(),
+                        message: message.clone(),
+                    });
+                    effects.0.push(Effect::Error {
+                        actor: String::new(),
+                        message,
+                    });
+                }
+            }
         }
     }
     deliver_contacts(&mut engine);
-    let elapsed = time.elapsed_secs_f64();
-    let now = engine.run_time(elapsed);
-    let wall = engine.wall_time(real.elapsed_secs_f64());
     let scenes: Vec<_> = engine
         .project
         .scenes
@@ -84,81 +139,102 @@ pub fn step_vm(
     for message in messages {
         engine.fire(Event::Message(message));
     }
-    // The first `switch scene to` of the tick wins; the rest are dropped,
-    // the way a second `stop all` is meaningless after the first.
-    let mut switch_request: Option<(String, String, String)> = None;
     for effect in &produced {
-        match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
-            }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
-            Effect::PluginCall {
-                actor,
-                plugin,
-                block,
-                args,
-            } => {
-                // A block whose command is a module op runs here, in the
-                // plugin's world module; the editor runs the rest.
-                if !crate::plugins::run_block(&mut engine, actor, plugin, block, args) {
-                    bridge::send(&RuntimeMessage::PluginCall {
-                        actor: actor.clone(),
-                        plugin: plugin.clone(),
-                        block: block.clone(),
-                        args: args.clone(),
-                    });
-                }
-            }
-            Effect::SwitchScene {
-                actor,
-                scene,
-                transition,
-            } if switch_request.is_none() && engine.pending_scene.is_none() => {
-                switch_request = Some((actor.clone(), scene.clone(), transition.clone()));
-            }
-            Effect::SwitchSaveSlot { actor, slot } => {
-                apply_save_slot_switch(&mut engine, actor, slot);
-            }
-            Effect::DeleteSaveSlot { actor, slot } => {
-                apply_save_slot_delete(&mut engine, actor, slot);
-            }
-            Effect::SetLanguage { language, .. } => {
-                apply_set_language(&mut engine, language);
-            }
-            _ => {}
-        }
-    }
-    if let Some((actor, scene, transition)) = switch_request {
-        // Validate now so a typo reports on the tick it was asked, not two
-        // ticks later when the switch would land.
-        match resolve_scene(&engine, &scene) {
-            None => bridge::send(&RuntimeMessage::Error {
-                actor,
-                message: format!("there's no scene named \"{scene}\""),
-            }),
-            Some(target) if target == engine.project.active_scene => {}
-            Some(_) => {
-                engine.fire(Event::SceneEnded);
-                // Every switch covers first on the wall clock - including
-                // across dimensions, since the rebuild swaps the pipeline
-                // live under cover.
-                engine.veil.start(&transition);
-                engine.pending_scene = Some((scene, transition, 2));
-            }
-        }
+        apply_engine_effect(&mut engine, effect, &mut effects.0);
     }
     effects.0.extend(produced);
 
     // An idle VM is still a live play session. It must keep accepting key,
     // click, collision, and broadcast events until Stop or `stop all` ends it.
+}
+
+/// Applies the effects the engine itself answers, whoever asked: the block
+/// VM, scripts and Rust systems all come through here, so a plugin call or a
+/// save slot switch from a script does what the same block does. Says and
+/// errors go to the editor console. Everything else is left for the world.
+pub(crate) fn apply_engine_effect(engine: &mut Engine, effect: &Effect, errors: &mut Vec<Effect>) {
+    match effect {
+        Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
+        Effect::PluginCall {
+            actor,
+            plugin,
+            block,
+            args,
+        } => {
+            // A block whose command is a module op runs here, in the
+            // plugin's world module; the editor runs the rest.
+            if !crate::plugins::run_block(engine, actor, plugin, block, args) {
+                bridge::send(&RuntimeMessage::PluginCall {
+                    actor: actor.clone(),
+                    plugin: plugin.clone(),
+                    block: block.clone(),
+                    args: args.clone(),
+                });
+            }
+        }
+        Effect::SwitchScene {
+            actor,
+            scene,
+            transition,
+        } => request_scene_switch(engine, actor, scene, transition, errors),
+        Effect::SwitchSaveSlot { actor, slot } => apply_save_slot_switch(engine, actor, slot),
+        Effect::DeleteSaveSlot { actor, slot } => apply_save_slot_delete(engine, actor, slot),
+        Effect::SetLanguage { language, .. } => apply_set_language(engine, language),
+        _ => {}
+    }
+}
+
+/// Starts one scene switch: validates the target, ends the outgoing scene and
+/// starts the transition veil. Every switch path (the VM, scripts, paused UI
+/// strands) comes through here, so invalid and dropped requests report in the
+/// editor console instead of vanishing.
+pub(crate) fn request_scene_switch(
+    engine: &mut Engine,
+    actor: &str,
+    wanted: &str,
+    transition: &str,
+    errors: &mut Vec<Effect>,
+) {
+    let wanted = wanted.trim();
+    let Some(target) = resolve_scene(engine, wanted) else {
+        let message = format!("there's no scene named \"{wanted}\"");
+        report_switch_error(actor, message, errors);
+        return;
+    };
+    if let Some((pending, _, _)) = &engine.pending_scene {
+        // The same switch asked twice (a button action and a script answering
+        // one click, say) is already on its way; anything else is dropped.
+        if resolve_scene(engine, pending).as_deref() == Some(target.as_str()) {
+            return;
+        }
+        let message = format!(
+            "can't switch to scene \"{wanted}\": a switch to \"{pending}\" is already pending"
+        );
+        report_switch_error(actor, message, errors);
+        return;
+    }
+    if target == engine.project.active_scene {
+        return;
+    }
+    engine.fire(Event::SceneEnded);
+    let transition = transition.trim().to_string();
+    engine.veil.start(&transition);
+    engine.pending_scene = Some((wanted.to_string(), transition.clone(), 2));
+    engine.scene_serial = engine.scene_serial.wrapping_add(1);
+    engine.scene_transition = transition;
+    engine.scene_switch_wait = 0.0;
+    engine.scene_switch_warned = false;
+}
+
+fn report_switch_error(actor: &str, message: String, errors: &mut Vec<Effect>) {
+    bridge::send(&RuntimeMessage::Error {
+        actor: actor.to_string(),
+        message: message.clone(),
+    });
+    errors.push(Effect::Error {
+        actor: actor.to_string(),
+        message,
+    });
 }
 
 /// A scene name as the blocks spell it into the scene id it names, or `None`
@@ -177,23 +253,27 @@ pub(crate) fn resolve_scene(engine: &Engine, wanted: &str) -> Option<String> {
         .map(|scene| scene.id.clone())
 }
 
-/// Unloads the current scene and loads `wanted` (a scene name as the block
-/// spelled it): globals and save data carry over, actor locals start fresh
-/// except opt-in survivors, and the new scene rebuilds and warms up like a
-/// fresh Play before its `when scene starts` strands run. Works across
-/// dimensions too: the rebuild swaps the dim2/dim3 pipeline live under the
-/// veil's cover.
-/// Loads the active scene's interface and screens, with the game's, into the manager.
-pub(crate) fn load_interface(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
-    engine.interface_stale = false;
+/// Loads the active scene's interface and screens, with the game's, into the
+/// manager and updates `engine.interface` for widget actions. Passing no
+/// manager still composes the document and leaves the reload flagged for the
+/// next UI frame.
+pub(crate) fn load_scene_interface(
+    engine: &mut Engine,
+    manager: Option<&mut crate::ui::UiManager>,
+) {
     let composed = blockloom_core::ui_layers::scene_interface(
         engine.project_dir.as_deref(),
         &engine.project.active_scene().world,
         &engine.project.settings,
     );
-    manager.load(&composed.document);
-    manager.set_screens(composed.screens, &composed.closed);
-    engine.interface = composed.document;
+    engine.interface = composed.document.clone();
+    if let Some(manager) = manager {
+        engine.interface_stale = false;
+        manager.load(&composed.document);
+        manager.set_screens(composed.screens, &composed.closed);
+    } else {
+        engine.interface_stale = true;
+    }
     for message in composed.errors {
         bridge::send(&RuntimeMessage::Error {
             actor: String::new(),
@@ -202,21 +282,18 @@ pub(crate) fn load_interface(engine: &mut Engine, manager: &mut crate::ui::UiMan
     }
 }
 
-pub(crate) fn perform_scene_switch(
+/// Loads the active scene's interface and screens, with the game's, into the manager.
+pub(crate) fn load_interface(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
+    load_scene_interface(engine, Some(manager));
+}
+
+/// Moves the live state from the current scene to `target`: survivors, their
+/// converted placements, live actor maps and the active scene id.
+fn carry_scene_state(
     engine: &mut Engine,
     transforms: &Query<&Transform, With<ActorId>>,
-    wanted: &str,
-    transition: &str,
-) {
-    let _ = transition;
-    let Some(target) = resolve_scene(engine, wanted) else {
-        engine.veil.reset();
-        return;
-    };
-    if target == engine.project.active_scene {
-        engine.veil.reset();
-        return;
-    }
+    target: &str,
+) -> std::collections::HashSet<String> {
     // Opt-in survivors: authored or spawned actors carrying `Persist` stay
     // alive across the switch with live position, variables, lists, dicts
     // and attached components. Clones die even when their template survives.
@@ -240,7 +317,7 @@ pub(crate) fn perform_scene_switch(
                     let parent_survives = keep.contains(&parent);
                     let parent_in_new = engine
                         .project
-                        .scene(&target)
+                        .scene(target)
                         .is_some_and(|scene| scene.actor(&parent).is_some());
                     if !parent_survives && !parent_in_new {
                         carried.components.remove("Parent");
@@ -257,13 +334,13 @@ pub(crate) fn perform_scene_switch(
     }
     // Survivors carry live pixels or metres: put them in the new scene's.
     let from = engine.project.active_scene().world.mode;
-    let to = engine.project.scene(&target).map_or(from, |s| s.world.mode);
+    let to = engine.project.scene(target).map_or(from, |s| s.world.mode);
     for id in &keep {
         if let Some(actor) = engine.spawned.get_mut(id) {
             actor.convert_units(from, to);
         }
     }
-    engine.project.active_scene = target.clone();
+    engine.project.active_scene = target.to_string();
     // Run-made actors die with the scene they were made in, survivors
     // excepted; a clone's template lives in the new scene's document or in
     // the carried survivors, or not at all.
@@ -276,6 +353,33 @@ pub(crate) fn perform_scene_switch(
     engine.contacts.clear();
     engine.contact_ticks = 0;
     engine.driven.retain(|id| keep.contains(id));
+    keep
+}
+
+/// Unloads the current scene and loads `wanted` (a scene name as the block
+/// spelled it): globals and save data carry over, actor locals start fresh
+/// except opt-in survivors, and the new scene rebuilds and warms up like a
+/// fresh Play before its `when scene starts` strands run. Works across
+/// dimensions too: the rebuild swaps the dim2/dim3 pipeline live under the
+/// veil's cover.
+pub(crate) fn perform_scene_switch(
+    engine: &mut Engine,
+    transforms: &Query<&Transform, With<ActorId>>,
+    wanted: &str,
+    transition: &str,
+    manager: Option<&mut crate::ui::UiManager>,
+    now: f64,
+) -> Result<(), String> {
+    let _ = transition;
+    let Some(target) = resolve_scene(engine, wanted) else {
+        engine.veil.reset();
+        return Err(format!("there's no scene named \"{}\"", wanted.trim()));
+    };
+    if target == engine.project.active_scene {
+        engine.veil.reset();
+        return Ok(());
+    }
+    let keep = carry_scene_state(engine, transforms, &target);
     let project = engine.project.clone();
     if let Some(logic) = &mut engine.logic {
         // The generated program carries every scene, so it switches the way
@@ -289,11 +393,65 @@ pub(crate) fn perform_scene_switch(
         }
     }
     engine.vm.load_scene_keep(&project, &keep);
-    engine.interface_stale = true;
+    // The incoming scene's screens must be live before its scene-start
+    // strands run, or their open/close/set effects land on the old interface.
+    load_scene_interface(engine, manager);
     crate::plugins::scene_changed(engine);
     engine.rebuild = true;
+    // A new scene starts running: its when-scene-starts strands must not be
+    // skipped by a pause menu's frozen world.
+    crate::world::set_paused(engine, false, now);
+    engine.vm.set_paused(false);
+    if let Some(logic) = &mut engine.logic {
+        logic.set_paused(false);
+    }
     engine.fire(Event::SceneStarted);
     // The swap lands under cover; the reveal waits out the rebuild's warmup.
+    engine.veil.begin_reveal();
+    Ok(())
+}
+
+/// Applies a scene swap another world already made (the integrated server or
+/// a LAN host): same carried state and incoming interface, but the simulation
+/// belongs to the server, so no scene-started event is fired here.
+pub(crate) fn apply_remote_scene_switch(
+    engine: &mut Engine,
+    transforms: &Query<&Transform, With<ActorId>>,
+    target: &str,
+    manager: Option<&mut crate::ui::UiManager>,
+    now: f64,
+) {
+    let Some(target) = (if engine.project.scene(target).is_some() {
+        Some(target.to_string())
+    } else {
+        resolve_scene(engine, target)
+    }) else {
+        bridge::send(&RuntimeMessage::Error {
+            actor: String::new(),
+            message: format!("there's no scene named \"{}\"", target.trim()),
+        });
+        return;
+    };
+    if target == engine.project.active_scene {
+        engine.veil.begin_reveal();
+        return;
+    }
+    let keep = carry_scene_state(engine, transforms, &target);
+    let project = engine.project.clone();
+    if let Some(logic) = &mut engine.logic
+        && !logic.load_scene(&target)
+    {
+        engine.logic = None;
+    }
+    engine.vm.load_scene_keep(&project, &keep);
+    load_scene_interface(engine, manager);
+    crate::plugins::scene_changed(engine);
+    engine.rebuild = true;
+    crate::world::set_paused(engine, false, now);
+    engine.vm.set_paused(false);
+    if let Some(logic) = &mut engine.logic {
+        logic.set_paused(false);
+    }
     engine.veil.begin_reveal();
 }
 

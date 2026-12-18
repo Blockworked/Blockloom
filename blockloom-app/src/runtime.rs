@@ -95,13 +95,24 @@ impl RuntimeHandle {
             ));
         }
         let mut command = Command::new(&path);
+        if backend.app.offscreen_preview {
+            command.arg("--offscreen-preview");
+        }
         command
             .arg("--mode")
             .arg(if mode.is_3d() { "3d" } else { "2d" });
         // A project runtime draws into the Game view over a socket, when the
         // view can take it; otherwise it falls back to the preview stream.
         #[cfg(target_os = "linux")]
-        let in_view = embedded.is_some_and(|host| frames_socket(&mut command, host.as_ref()));
+        let in_view = (embedded.is_some() || backend.app.frame_sink.is_some())
+            && frames_socket(&mut command, |socket| match embedded {
+                Some(host) => host.serve_frames(socket),
+                None => backend
+                    .app
+                    .frame_sink
+                    .as_ref()
+                    .is_some_and(|accept| accept(socket)),
+            });
         #[cfg(not(target_os = "linux"))]
         let in_view = false;
         let mut child = command
@@ -190,13 +201,16 @@ impl RuntimeHandle {
 /// Makes a socket pair, hands the view one end and passes the child the
 /// other as `--frames-fd`.
 #[cfg(target_os = "linux")]
-fn frames_socket(command: &mut Command, host: &dyn EmbeddedRuntime) -> bool {
+fn frames_socket(
+    command: &mut Command,
+    accept: impl FnOnce(std::os::unix::net::UnixStream) -> bool,
+) -> bool {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let Ok((view, child)) = std::os::unix::net::UnixStream::pair() else {
         return false;
     };
-    if !host.serve_frames(view) {
+    if !accept(view) {
         return false;
     }
     let child: OwnedFd = child.into();

@@ -5,9 +5,11 @@ choose parents in the hierarchy, and edit their styles. Resolution presets
 preview placement at landscape and portrait sizes. Play runs the actual Bevy
 layout and input systems. Designer edits participate in undo and project saves.
 
-An interface is saved in `world.interface`. Save an interface asset to
-`assets/ui/menu.json` to reuse it in another scene or project. Loading an asset
-replaces the current interface in one undoable edit. Prefabs stored in the
+An interface is saved in `world.interface`, as a screen tree like the ones
+`.blockui` files hold. Save an interface asset to `assets/ui/menu.json` to
+reuse it in another scene or project. Loading an asset replaces the current
+interface in one undoable edit. Scenes and assets saved in the flat format
+from before UI v2 no longer open. Prefabs stored in the
 interface can be inserted with fresh widget IDs.
 
 ## Layout and widgets
@@ -118,4 +120,11 @@ IME editing.
 The same backend commands are available through the shell and generated MCP
 registry: `set-interface document={...}`, `save-interface-asset name=menu.json`
 and `load-interface-asset path=assets/ui/menu.json`. Invalid hierarchy cycles,
-missing parents and duplicate IDs are rejected before saving.
+missing parents and duplicate IDs are rejected before saving. The desktop
+editor's built-in creator MCP server exposes a curated tool set over the same
+backend: interface edits run through `run_commands` with the allowlisted
+commands (`begin-interface-edit`, `update-interface-edit`,
+`commit-interface-edit`, `cancel-interface-edit`, `set-interface`,
+`save-interface-asset`, `load-interface-asset`), while read tools inspect the
+project and actors. `create-screen`, `create-style`, `write-screen` and
+`add-screen-layer` are in the same authoring allowlist.

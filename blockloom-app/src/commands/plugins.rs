@@ -17,7 +17,7 @@ use blockloom_core::pack::{PLUGINS_DIR, PackedPlugin};
 use blockloom_core::project::{PluginBlockShape, Project};
 use blockloom_plugin_api::abi::LOG_WARN;
 use blockloom_plugin_api::id::{self, validate_plugin_id};
-use blockloom_plugin_api::manifest::TargetSupport;
+use blockloom_plugin_api::manifest::{PluginManifest, TargetSupport};
 use blockloom_plugin_api::record::PluginRecord;
 use blockloom_plugin_api::schema::{
     BlockKind, CommandAction, ComponentSchema, FieldType, PanelItem, fill_template,
@@ -27,15 +27,17 @@ use blockloom_plugin_host::active::{ActivePlugins, RecordIssue, RecordStatus, mi
 use blockloom_plugin_host::cache::{self, Cache};
 use blockloom_plugin_host::imports::{self, Imported};
 use blockloom_plugin_host::install::{self, Change, Environment, PlanChange};
-use blockloom_plugin_host::lock::ProjectPlugins;
+use blockloom_plugin_host::lock::{LockFile, ProjectPlugins};
 use blockloom_plugin_host::module::CodeModule;
 use blockloom_plugin_host::package;
-use blockloom_plugin_host::registry::DirRegistry;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+use blockloom_plugin_host::registry::HttpRegistry;
+use blockloom_plugin_host::registry::{DirRegistry, IndexEntry, Registry};
 use blockloom_plugin_host::source::Source;
 use blockloom_plugin_host::trust;
 use serde::Serialize;
-use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -51,17 +53,71 @@ fn host_triple() -> String {
     build::host().map_or_else(|| "unknown".to_string(), |t| t.triple.to_string())
 }
 
+/// The registry name the default Blockworked Community catalog answers to.
+pub(crate) const BLOCKWORKED_REGISTRY: &str = "blockworked";
+const CATALOG_ENV: &str = "BLOCKLOOM_PLUGIN_CATALOG";
+const DEFAULT_CATALOG: &str = "https://community.blockworked.com/api/catalog/v1/plugins";
+
+/// The Blockworked Community catalog base URL, overridable for canaries and tests.
+pub(crate) fn catalog_base() -> String {
+    std::env::var(CATALOG_ENV)
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_CATALOG.to_string())
+}
+
+fn plugins_offline() -> bool {
+    std::env::var("BLOCKLOOM_PLUGINS_OFFLINE").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// A registry whose failure is reported when a package actually needs it.
+struct UnavailableRegistry {
+    reason: String,
+}
+
+impl Registry for UnavailableRegistry {
+    fn versions(&self, _id: &str) -> Result<Vec<IndexEntry>, String> {
+        Err(self.reason.clone())
+    }
+
+    fn fetch(&self, _id: &str, _version: &Version, _staging: &Path) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+fn default_registry(base: &str) -> Result<Box<dyn Registry>, String> {
+    Ok(Box::new(HttpRegistry::open(base)?))
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+fn default_registry(_base: &str) -> Result<Box<dyn Registry>, String> {
+    Err("this build can't read an HTTP plugin catalog".to_string())
+}
+
 /// How installs reach the cache and registries on this machine.
 /// `BLOCKLOOM_PLUGINS_OFFLINE=1` forces cache-only installs.
 pub(crate) fn environment(offline: bool) -> Environment {
-    let offline = offline
-        || std::env::var("BLOCKLOOM_PLUGINS_OFFLINE").is_ok_and(|v| !v.is_empty() && v != "0");
+    let offline = offline || plugins_offline();
+    let mut registries: BTreeMap<String, Box<dyn Registry>> = BTreeMap::new();
+    if !offline {
+        let base = catalog_base();
+        let registry = default_registry(&base).unwrap_or_else(|reason| {
+            Box::new(UnavailableRegistry {
+                reason: format!(
+                    "couldn't open the plugin catalog registry: {reason}; set {CATALOG_ENV} to an https:// catalog URL"
+                ),
+            })
+        });
+        registries.insert(BLOCKWORKED_REGISTRY.to_string(), registry);
+    }
     Environment {
         cache: Cache::new(cache::default_root()),
         engine: engine_version(),
         target: host_triple(),
         offline,
-        registries: Default::default(),
+        registries,
     }
 }
 
@@ -374,8 +430,22 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
         crate::project_runtime::Built::Stale => "stale",
         crate::project_runtime::Built::Current => "current",
     };
+    let kit = match crate::project_runtime::engine_status() {
+        Ok(engine) => json!({
+            "status": "ready",
+            "kind": engine.kind,
+            "path": engine.path.to_string_lossy(),
+            "version": engine.version,
+            "rustc": engine.rustc,
+        }),
+        Err(issue) => json!({
+            "status": issue.kind,
+            "reason": issue.message,
+        }),
+    };
     json!({
         "runtime": built,
+        "kit": kit,
         "plugins": crates.iter().map(|c| json!({
             "plugin": c.plugin,
             "hash": c.hash,
@@ -555,7 +625,25 @@ fn panels_json(active: &ActivePlugins) -> Vec<Value> {
                     }
                 }
             }
-            json!({ "plugin": plugin, "pluginName": name, "panel": panel, "commands": commands })
+            // A graph item's catalogue: the nodes its owner computes.
+            let nodes = match active.get(plugin) {
+                Some(loaded)
+                    if panel
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, PanelItem::Graph { .. })) =>
+                {
+                    json!(loaded.package.contributions.nodes)
+                }
+                _ => json!([]),
+            };
+            json!({
+                "plugin": plugin,
+                "pluginName": name,
+                "panel": panel,
+                "commands": commands,
+                "nodes": nodes,
+            })
         })
         .collect()
 }
@@ -611,6 +699,295 @@ pub(crate) fn plugin_list(state: &SharedState) -> Result<Value, String> {
         "tree": install::tree(&plugins, &lock_file, None),
         "history": project.history_len(),
         "offline": environment(false).offline,
+    }))
+}
+
+// ─── Community catalog ──────────────────────────────────────────────────────
+
+/// Largest catalog response accepted from the server.
+const MAX_CATALOG_BYTES: u64 = 8 * 1024 * 1024;
+
+fn catalog_url(base: &str, q: Option<&str>) -> String {
+    let query = q.unwrap_or("").trim();
+    if query.is_empty() {
+        format!("{base}?page=1")
+    } else {
+        let mut encoded = String::new();
+        for byte in query.as_bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                encoded.push(*byte as char);
+            } else {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        format!("{base}?q={encoded}&page=1")
+    }
+}
+
+fn check_catalog_base(base: &str) -> Result<(), String> {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if let Err(error) = HttpRegistry::open(base) {
+        return Err(format!(
+            "Invalid plugin catalog URL: {error}. Set {CATALOG_ENV} to an https:// catalog URL (http:// only for this machine)"
+        ));
+    }
+    let _ = base;
+    Ok(())
+}
+
+fn fetch_catalog(base: &str, q: Option<&str>) -> Result<Value, String> {
+    let url = catalog_url(base, q);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    {
+        use std::time::Duration;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(20)))
+            .timeout_global(Some(Duration::from_secs(30)))
+            .user_agent("Blockloom")
+            .build()
+            .into();
+        let mut response = agent
+            .get(&url)
+            .header("Accept", "application/json")
+            .call()
+            .map_err(|error| {
+                format!(
+                    "Couldn't reach the plugin catalog at {base}: {error}. Check your connection, or install a local package with plugin-install source=path:<folder>"
+                )
+            })?;
+        let status = response.status().as_u16();
+        if !(200..300).contains(&status) {
+            let fix = if status == 404 {
+                format!("check {CATALOG_ENV} points at the catalog API")
+            } else {
+                format!("try again later, or check {CATALOG_ENV}")
+            };
+            return Err(format!(
+                "The plugin catalog at {base} answered HTTP {status}: {fix}"
+            ));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_CATALOG_BYTES)
+            .read_to_vec()
+            .map_err(|error| {
+                format!(
+                    "Couldn't read the plugin catalog at {base}: {error} (responses are capped at {MAX_CATALOG_BYTES} bytes)"
+                )
+            })?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| format!("The plugin catalog at {base} sent invalid JSON: {error}"))
+    }
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+    {
+        let _ = url;
+        Err(format!(
+            "This build can't browse the plugin catalog at {base}"
+        ))
+    }
+}
+
+fn meta_str(meta: Option<&Map<String, Value>>, key: &str) -> Option<String> {
+    meta.and_then(|m| m.get(key))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn meta_strings(meta: Option<&Map<String, Value>>, key: &str) -> Option<Vec<String>> {
+    meta.and_then(|m| m.get(key))
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+fn catalog_item(
+    item: &Value,
+    installed: &BTreeMap<String, Version>,
+    target: &str,
+    engine: &Version,
+) -> Value {
+    let meta = item.get("metadata").and_then(Value::as_object);
+    let manifest = match meta.and_then(|m| m.get("manifest")) {
+        None | Some(Value::Null) => {
+            Err("the catalog entry has no manifest: can't check compatibility".to_string())
+        }
+        Some(Value::String(text)) => PluginManifest::from_json(text)
+            .map_err(|error| format!("the catalog manifest is invalid: {error}")),
+        Some(value) => serde_json::from_value::<PluginManifest>(value.clone())
+            .map_err(|error| format!("the catalog manifest is invalid: {error}")),
+    };
+    let parsed = manifest.as_ref().ok();
+    let slug = item.get("slug").and_then(Value::as_str).unwrap_or("");
+    let id = if slug.is_empty() {
+        parsed.map_or_else(String::new, |m| m.id.clone())
+    } else {
+        slug.to_string()
+    };
+    let version = match item
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+    {
+        Some(version) => version.to_string(),
+        None => parsed.map_or_else(String::new, |m| m.version.to_string()),
+    };
+    let name = meta_str(meta, "name")
+        .or_else(|| parsed.map(|m| m.name.clone()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| id.clone());
+    let description = meta_str(meta, "description")
+        .unwrap_or_else(|| parsed.map_or_else(String::new, |m| m.description.clone()));
+    let license = meta_str(meta, "license")
+        .unwrap_or_else(|| parsed.map_or_else(String::new, |m| m.license.clone()));
+    let tier = meta_str(meta, "tier")
+        .unwrap_or_else(|| parsed.map_or_else(String::new, |m| name_of(&m.tier)));
+    let capabilities = meta_strings(meta, "capabilities").unwrap_or_else(|| {
+        parsed.map_or_else(Vec::new, |m| m.capabilities.iter().map(name_of).collect())
+    });
+    let categories = meta_strings(meta, "categories").unwrap_or_default();
+    let homepage = meta_str(meta, "homepage").filter(|value| !value.is_empty());
+    let repository = meta_str(meta, "repository").filter(|value| !value.is_empty());
+    let content_hash = meta_str(meta, "content_hash").unwrap_or_default();
+    let publisher = item.get("publisher");
+    let publisher_name = publisher
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let publisher_id = publisher
+        .and_then(|p| p.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let published_at = item
+        .get("published_at")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let byte_length = item.get("byte_length").and_then(Value::as_u64).unwrap_or(0);
+    let sha256 = item.get("sha256").and_then(Value::as_str).unwrap_or("");
+    let installed_version = installed.get(&id);
+    let update_available = match installed_version {
+        Some(installed_version) if !version.is_empty() => match version.parse::<Version>() {
+            Ok(catalog_version) => catalog_version > *installed_version,
+            Err(_) => version != installed_version.to_string(),
+        },
+        _ => false,
+    };
+    let (compatible, support) = match &manifest {
+        Err(reason) => (false, json!({ "kind": "unsupported", "reason": reason })),
+        Ok(manifest) => {
+            let support = manifest.support_for(target);
+            match &support {
+                TargetSupport::Unsupported { .. } => (false, json!(support)),
+                _ if !manifest.engine.matches(engine) => {
+                    let reason =
+                        format!("needs engine {}, this editor is {engine}", manifest.engine);
+                    (false, json!({ "kind": "unsupported", "reason": reason }))
+                }
+                _ => (true, json!(support)),
+            }
+        }
+    };
+    let mut out = json!({
+        "id": id,
+        "name": name,
+        "version": version,
+        "description": description,
+        "license": license,
+        "tier": tier,
+        "capabilities": capabilities,
+        "categories": categories,
+        "publisher": { "name": publisher_name, "id": publisher_id },
+        "publishedAt": published_at,
+        "byteLength": byte_length,
+        "sha256": sha256,
+        "contentHash": content_hash,
+        "installed": installed_version.map(Version::to_string),
+        "updateAvailable": update_available,
+        "compatible": compatible,
+        "support": support,
+    });
+    if let Some(homepage) = homepage {
+        out["homepage"] = json!(homepage);
+    }
+    if let Some(repository) = repository {
+        out["repository"] = json!(repository);
+    }
+    out
+}
+
+fn catalog_items(
+    payload: &Value,
+    installed: &BTreeMap<String, Version>,
+    target: &str,
+    engine: &Version,
+) -> Result<Vec<Value>, String> {
+    let items = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing items list".to_string())?;
+    Ok(items
+        .iter()
+        .filter(|item| item.is_object())
+        .filter(|item| {
+            item.get("kind")
+                .and_then(Value::as_str)
+                .is_none_or(|kind| kind == "plugin")
+        })
+        .map(|item| catalog_item(item, installed, target, engine))
+        .collect())
+}
+
+fn installed_versions(lock: &LockFile) -> BTreeMap<String, Version> {
+    lock.packages
+        .iter()
+        .map(|package| (package.id.clone(), package.version.clone()))
+        .collect()
+}
+
+/// `plugin_catalog`: browse the Blockworked Community catalog, marking what
+/// this project has installed and what this editor and machine can run.
+pub(crate) fn plugin_catalog(
+    state: &SharedState,
+    q: Option<String>,
+    offline: bool,
+) -> Result<Value, String> {
+    let offline = offline || plugins_offline();
+    let base = catalog_base();
+    if offline {
+        return Err(format!(
+            "The plugin catalog is offline: can't fetch {base}. Turn off offline mode (BLOCKLOOM_PLUGINS_OFFLINE=0) to browse the Blockworked catalog"
+        ));
+    }
+    check_catalog_base(&base)?;
+    let dir = {
+        let s = lock(state)?;
+        s.project_dir().map(Path::to_path_buf)
+    };
+    let installed = match &dir {
+        Some(dir) => installed_versions(&ProjectPlugins::new(dir).read_lock().unwrap_or_default()),
+        None => BTreeMap::new(),
+    };
+    let mut registries: BTreeSet<String> = environment(false).registries.keys().cloned().collect();
+    if let Some(dir) = &dir
+        && let Ok(plugins) = ProjectPlugins::new(dir).read_plugins()
+    {
+        registries.extend(plugins.registries.keys().cloned());
+    }
+    let payload = fetch_catalog(&base, q.as_deref())?;
+    let items = catalog_items(&payload, &installed, &host_triple(), &engine_version()).map_err(
+        |error| format!("The plugin catalog at {base} sent an unexpected response: {error}"),
+    )?;
+    Ok(json!({
+        "source": base,
+        "offline": false,
+        "items": items,
+        "registries": registries.into_iter().collect::<Vec<_>>(),
     }))
 }
 
@@ -975,6 +1352,60 @@ pub(crate) fn plugin_sync(
     offline: bool,
 ) -> Result<Value, String> {
     plugin_change(state, app, Change::Sync, dry_run, offline)
+}
+
+/// Installs a project's locked plugins into the shared cache without changing
+/// what the lock pins. A failure comes back as a message so the project still
+/// opens; `None` means there was nothing to do or report.
+pub(crate) fn auto_sync(dir: &Path) -> Result<Option<String>, String> {
+    let project = ProjectPlugins::new(dir);
+    if !project.exists() {
+        return Ok(None);
+    }
+    auto_sync_with(&environment(false), &project)
+}
+
+fn auto_sync_with(env: &Environment, project: &ProjectPlugins) -> Result<Option<String>, String> {
+    let plan = match install::plan(env, project, Change::Sync) {
+        Ok(plan) => plan,
+        Err(error) => return Ok(Some(format!("Some plugins still need installing: {error}"))),
+    };
+    let missing = plan
+        .lock
+        .packages
+        .iter()
+        .filter(|package| {
+            !package.dev
+                && env
+                    .cache
+                    .get(&package.id, &package.version, &package.hash)
+                    .is_none()
+        })
+        .count();
+    match install::apply(env, project, plan) {
+        Ok(changes) if !changes.is_empty() => Ok(Some(format!(
+            "Synced project plugins: {}",
+            describe_plan_changes(&changes)
+        ))),
+        Ok(_) if missing > 0 => Ok(Some(format!(
+            "Installed {missing} locked plugin{}.",
+            if missing == 1 { "" } else { "s" }
+        ))),
+        Ok(_) => Ok(None),
+        Err(error) => Ok(Some(format!("Some plugins still need installing: {error}"))),
+    }
+}
+
+fn describe_plan_changes(changes: &[PlanChange]) -> String {
+    changes
+        .iter()
+        .map(|change| match change {
+            PlanChange::Added { id, version } => format!("installed {id} {version}"),
+            PlanChange::Removed { id, version } => format!("removed {id} {version}"),
+            PlanChange::Changed { id, from, to } => format!("updated {id} {from} -> {to}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Restores the plugin files from before the last change.
@@ -1474,9 +1905,34 @@ pub(crate) fn plugin_call(
             Ok(json!({ "resource": name, "field": field }))
         }
         CommandAction::Module { op } => {
+            // A module has no running world in the editor, so it also sees
+            // the plugin's own resources, under a key no argument can take.
+            let mut args = args;
+            args["$project"] = own_resources(state, &plugin)?;
             with_module(state, app, &plugin, |module| module.call_json(&op, &args))
         }
     }
+}
+
+/// `plugin`'s project resources, shaped as `world.start` takes them.
+fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
+    let s = lock(state)?;
+    let project = s
+        .project()
+        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let resources: Vec<Value> = project
+        .plugin_resources
+        .iter()
+        .filter(|r| r.plugin == plugin)
+        .map(|r| {
+            json!({
+                "type_id": r.type_id,
+                "schema_version": r.schema_version,
+                "payload": r.payload,
+            })
+        })
+        .collect();
+    Ok(json!({ "resources": resources }))
 }
 
 /// Runs `f` against `plugin`'s module, loading it on first use, then puts
@@ -2032,8 +2488,7 @@ mod tests {
         let mut project = Project::starter("Blocks", Mode::TwoD);
         project.actors[0]
             .graph
-            .strands
-            .push(Strand::with_instructions(
+            .push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -2079,8 +2534,7 @@ mod tests {
         let mut project = Project::starter("Blocks", Mode::TwoD);
         project.actors[0]
             .graph
-            .strands
-            .push(Strand::with_instructions(
+            .push_strand(Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -2111,5 +2565,291 @@ mod tests {
         let error = preflight(&ActivePlugins::default(), &project).unwrap_err();
         assert!(error.contains("com.example.tally/changed"), "{error}");
         assert!(error.contains("com.example.tally/count"), "{error}");
+    }
+
+    fn test_env(cache_root: &Path, offline: bool) -> Environment {
+        Environment {
+            cache: Cache::new(cache_root),
+            engine: engine_version(),
+            target: host_triple(),
+            offline,
+            registries: BTreeMap::new(),
+        }
+    }
+
+    fn example_package() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../plugins/examples/com.example.health")
+    }
+
+    #[test]
+    fn catalog_url_encodes_the_query_and_asks_for_page_one() {
+        assert_eq!(
+            catalog_url("https://x/catalog", None),
+            "https://x/catalog?page=1"
+        );
+        assert_eq!(
+            catalog_url("https://x/catalog", Some("   ")),
+            "https://x/catalog?page=1"
+        );
+        assert_eq!(
+            catalog_url("https://x/catalog", Some("health pack/v2")),
+            "https://x/catalog?q=health%20pack%2Fv2&page=1"
+        );
+    }
+
+    #[test]
+    fn catalog_items_use_catalog_metadata_and_manifest_fallbacks() {
+        let manifest = json!({
+            "format": 1,
+            "id": "com.example.tally",
+            "name": "Tally",
+            "version": "1.2.0",
+            "description": "Manifest description",
+            "license": "MIT",
+            "engine": ">=0.0.1",
+            "tier": "declarative"
+        });
+        let payload = json!({
+            "items": [{
+                "kind": "plugin",
+                "slug": "com.example.tally",
+                "version": "1.2.0",
+                "sha256": "abc123",
+                "byte_length": 42,
+                "published_at": "2026-01-02T03:04:05Z",
+                "publisher": { "name": "Blockworked", "id": "user-1" },
+                "metadata": {
+                    "name": "Catalog Tally",
+                    "description": "Catalog description",
+                    "capabilities": ["network"],
+                    "categories": ["tools", "games"],
+                    "homepage": "https://example.com/tally",
+                    "repository": "https://example.com/tally.git",
+                    "content_hash": "hash-1",
+                    "manifest": manifest
+                }
+            }],
+            "next_page": null
+        });
+        let installed = BTreeMap::from([("com.example.tally".to_string(), Version::new(1, 0, 0))]);
+        let items = catalog_items(&payload, &installed, &host_triple(), &engine_version()).unwrap();
+        let item = &items[0];
+        assert_eq!(item["id"], "com.example.tally");
+        assert_eq!(item["name"], "Catalog Tally");
+        assert_eq!(item["version"], "1.2.0");
+        assert_eq!(item["description"], "Catalog description");
+        assert_eq!(item["license"], "MIT");
+        assert_eq!(item["tier"], "declarative");
+        assert_eq!(item["capabilities"], json!(["network"]));
+        assert_eq!(item["categories"], json!(["tools", "games"]));
+        assert_eq!(item["homepage"], "https://example.com/tally");
+        assert_eq!(item["repository"], "https://example.com/tally.git");
+        assert_eq!(
+            item["publisher"],
+            json!({"name": "Blockworked", "id": "user-1"})
+        );
+        assert_eq!(item["publishedAt"], "2026-01-02T03:04:05Z");
+        assert_eq!(item["byteLength"], 42);
+        assert_eq!(item["sha256"], "abc123");
+        assert_eq!(item["contentHash"], "hash-1");
+        assert_eq!(item["installed"], "1.0.0");
+        assert_eq!(item["updateAvailable"], true);
+        assert_eq!(item["compatible"], true);
+        assert_eq!(item["support"], json!({"kind": "native"}));
+
+        let same = BTreeMap::from([("com.example.tally".to_string(), Version::new(1, 2, 0))]);
+        let items = catalog_items(&payload, &same, &host_triple(), &engine_version()).unwrap();
+        assert_eq!(items[0]["updateAvailable"], false);
+        let newer = BTreeMap::from([("com.example.tally".to_string(), Version::new(1, 3, 0))]);
+        let items = catalog_items(&payload, &newer, &host_triple(), &engine_version()).unwrap();
+        assert_eq!(items[0]["updateAvailable"], false);
+    }
+
+    #[test]
+    fn catalog_items_mark_missing_or_incompatible_manifests_with_reasons() {
+        let future = json!({
+            "format": 1,
+            "id": "com.example.future",
+            "name": "Future",
+            "version": "1.0.0",
+            "engine": ">=99.0.0",
+            "tier": "declarative"
+        });
+        let payload = json!({
+            "items": [
+                {
+                    "kind": "plugin",
+                    "slug": "com.example.broken",
+                    "version": "1.0.0",
+                    "metadata": {}
+                },
+                {
+                    "kind": "plugin",
+                    "slug": "com.example.future",
+                    "version": "1.0.0",
+                    "metadata": { "manifest": future }
+                },
+                {
+                    "kind": "plugin",
+                    "slug": "com.example.fallback",
+                    "version": "0.1.0",
+                    "metadata": {
+                        "manifest": {
+                            "format": 1,
+                            "id": "com.example.fallback",
+                            "name": "Fallback",
+                            "version": "0.1.0",
+                            "description": "From the manifest",
+                            "license": "Apache-2.0",
+                            "engine": ">=0.0.1"
+                        }
+                    }
+                },
+                { "kind": "collection", "slug": "not-a-plugin" }
+            ]
+        });
+        let items = catalog_items(
+            &payload,
+            &BTreeMap::new(),
+            &host_triple(),
+            &engine_version(),
+        )
+        .unwrap();
+        assert_eq!(items.len(), 3);
+
+        let broken = &items[0];
+        assert_eq!(broken["name"], "com.example.broken");
+        assert_eq!(broken["installed"], Value::Null);
+        assert_eq!(broken["updateAvailable"], false);
+        assert_eq!(broken["compatible"], false);
+        assert_eq!(broken["support"]["kind"], "unsupported");
+        assert!(
+            broken["support"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("manifest")
+        );
+
+        let future = &items[1];
+        assert_eq!(future["compatible"], false);
+        assert_eq!(future["support"]["kind"], "unsupported");
+        assert!(
+            future["support"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("needs engine")
+        );
+
+        let fallback = &items[2];
+        assert_eq!(fallback["name"], "Fallback");
+        assert_eq!(fallback["description"], "From the manifest");
+        assert_eq!(fallback["license"], "Apache-2.0");
+        assert_eq!(fallback["tier"], "declarative");
+        assert_eq!(fallback["compatible"], true);
+    }
+
+    #[test]
+    fn default_blockworked_registry_is_available_unless_offline() {
+        if !plugins_offline() {
+            let env = environment(false);
+            assert_eq!(BLOCKWORKED_REGISTRY, "blockworked");
+            assert!(env.registries.contains_key(BLOCKWORKED_REGISTRY));
+        }
+        assert!(
+            !environment(true)
+                .registries
+                .contains_key(BLOCKWORKED_REGISTRY)
+        );
+    }
+
+    #[test]
+    fn auto_sync_installs_a_folder_registry_and_never_upgrades() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = dir.path().join("registry");
+        DirRegistry::open(&registry)
+            .publish(&example_package())
+            .unwrap();
+        let project_dir = dir.path().join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let plugins = json!({
+            "format": 1,
+            "plugins": {
+                "com.example.health": { "version": "^1", "source": "registry:main" }
+            },
+            "registries": { "main": registry.to_string_lossy() }
+        });
+        std::fs::write(
+            project_dir.join("plugins.json"),
+            serde_json::to_string_pretty(&plugins).unwrap(),
+        )
+        .unwrap();
+        let env = test_env(&dir.path().join("cache"), false);
+        let project = ProjectPlugins::new(&project_dir);
+        let first = auto_sync_with(&env, &project).unwrap();
+        let message = first.expect("installing locked plugins is reported");
+        assert!(message.contains("com.example.health 1.0.0"), "{message}");
+        let lock: LockFile = serde_json::from_str(
+            &std::fs::read_to_string(project_dir.join("plugins.lock")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            lock.get("com.example.health").unwrap().version,
+            Version::new(1, 0, 0)
+        );
+        assert_eq!(auto_sync_with(&env, &project).unwrap(), None);
+
+        let offline_project = dir.path().join("offline");
+        std::fs::create_dir_all(&offline_project).unwrap();
+        std::fs::copy(
+            project_dir.join("plugins.json"),
+            offline_project.join("plugins.json"),
+        )
+        .unwrap();
+        std::fs::copy(
+            project_dir.join("plugins.lock"),
+            offline_project.join("plugins.lock"),
+        )
+        .unwrap();
+        let offline = test_env(&dir.path().join("empty-cache"), true);
+        let message = auto_sync_with(&offline, &ProjectPlugins::new(&offline_project))
+            .unwrap()
+            .expect("an offline miss is reported, not swallowed");
+        assert!(
+            message.contains("Some plugins still need installing"),
+            "{message}"
+        );
+        assert!(message.contains("offline"), "{message}");
+    }
+
+    #[test]
+    fn auto_sync_is_quiet_without_plugins_and_reports_unresolvable_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(auto_sync(&empty).unwrap(), None);
+
+        let broken = dir.path().join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        let plugins = json!({
+            "format": 1,
+            "plugins": {
+                "com.example.missing": { "version": "^1", "source": "registry:nope" }
+            }
+        });
+        std::fs::write(
+            broken.join("plugins.json"),
+            serde_json::to_string_pretty(&plugins).unwrap(),
+        )
+        .unwrap();
+        let env = test_env(&dir.path().join("cache"), false);
+        let message = auto_sync_with(&env, &ProjectPlugins::new(&broken))
+            .unwrap()
+            .expect("a missing registry is reported");
+        assert!(
+            message.contains("Some plugins still need installing"),
+            "{message}"
+        );
+        assert!(message.contains("nope"), "{message}");
+        assert!(!broken.join("plugins.lock").exists());
     }
 }

@@ -398,6 +398,15 @@ fn sync_plugins(
                     .id();
                 guest.meshes.insert(key, entity);
             }
+            Effect::MeshPose(pose) => {
+                if let Some(entity) = guest.meshes.get(&(plugin, pose.name.clone())) {
+                    commands.entity(*entity).insert(Transform {
+                        translation: Vec3::from(pose.position),
+                        rotation: Quat::from_array(pose.rotation).normalize(),
+                        ..Default::default()
+                    });
+                }
+            }
             Effect::RemoveMesh { name } => {
                 if let Some(old) = guest.meshes.remove(&(plugin, name)) {
                     commands.entity(old).despawn();

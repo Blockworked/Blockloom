@@ -51,6 +51,50 @@ pub type ActorLists = HashMap<String, ListValues>;
 struct ListState {
     globals: ListValues,
     actors: ActorLists,
+    /// While a game system's call runs: each list as it was before its
+    /// first change, by owner (`None` for a shared one) and name.
+    undo: Option<Vec<(Option<String>, String, Vec<ListItem>)>>,
+}
+
+impl ListState {
+    fn remember(&mut self, owner: Option<&str>, name: &str) {
+        let before = match owner {
+            Some(actor) => self.actors.get(actor).and_then(|scope| scope.get(name)),
+            None => self.globals.get(name),
+        }
+        .cloned();
+        let (Some(undo), Some(before)) = (self.undo.as_mut(), before) else {
+            return;
+        };
+        if !undo
+            .iter()
+            .any(|(who, seen, _)| who.as_deref() == owner && seen == name)
+        {
+            undo.push((owner.map(str::to_string), name.to_string(), before));
+        }
+    }
+
+    fn begin_undo(&mut self) {
+        self.undo = Some(Vec::new());
+    }
+
+    fn finish_undo(&mut self, roll_back: bool) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        if !roll_back {
+            return;
+        }
+        for (owner, name, before) in undo.into_iter().rev() {
+            let scope = match owner {
+                Some(actor) => self.actors.get_mut(&actor),
+                None => Some(&mut self.globals),
+            };
+            if let Some(slot) = scope.and_then(|scope| scope.get_mut(&name)) {
+                *slot = before;
+            }
+        }
+    }
 }
 
 /// The live lists of one run, parallel to [`Variables`]. An actor reads its
@@ -138,17 +182,38 @@ impl Lists {
     /// unknown list answers empty.
     pub fn with_list_mut(&self, actor: &str, name: &str, f: impl FnOnce(&mut Vec<ListItem>)) {
         let mut state = self.0.borrow_mut();
-        if let Some(list) = state
+        let owns = state
             .actors
-            .get_mut(actor)
-            .and_then(|lists| lists.get_mut(name))
-        {
-            f(list);
+            .get(actor)
+            .is_some_and(|lists| lists.contains_key(name));
+        if state.undo.is_some() {
+            state.remember(owns.then_some(actor), name);
+        }
+        if owns {
+            if let Some(list) = state
+                .actors
+                .get_mut(actor)
+                .and_then(|lists| lists.get_mut(name))
+            {
+                f(list);
+            }
             return;
         }
         if let Some(list) = state.globals.get_mut(name) {
             f(list);
         }
+    }
+
+    /// Starts keeping each list's state before its first change, so
+    /// [`Self::finish_undo`] can put it back.
+    pub fn begin_undo(&self) {
+        self.0.borrow_mut().begin_undo();
+    }
+
+    /// Stops keeping; with `roll_back`, restores every list changed since
+    /// [`Self::begin_undo`].
+    pub fn finish_undo(&self, roll_back: bool) {
+        self.0.borrow_mut().finish_undo(roll_back);
     }
 
     /// Gives `to` its own copy of `from`'s lists, as they stand. A clone
@@ -176,6 +241,50 @@ pub type ActorDicts = HashMap<String, DictValues>;
 struct DictState {
     globals: DictValues,
     actors: ActorDicts,
+    /// While a game system's call runs: each dict as it was before its
+    /// first change, by owner (`None` for a shared one) and name.
+    undo: Option<Vec<(Option<String>, String, Vec<DictEntry>)>>,
+}
+
+impl DictState {
+    fn remember(&mut self, owner: Option<&str>, name: &str) {
+        let before = match owner {
+            Some(actor) => self.actors.get(actor).and_then(|scope| scope.get(name)),
+            None => self.globals.get(name),
+        }
+        .cloned();
+        let (Some(undo), Some(before)) = (self.undo.as_mut(), before) else {
+            return;
+        };
+        if !undo
+            .iter()
+            .any(|(who, seen, _)| who.as_deref() == owner && seen == name)
+        {
+            undo.push((owner.map(str::to_string), name.to_string(), before));
+        }
+    }
+
+    fn begin_undo(&mut self) {
+        self.undo = Some(Vec::new());
+    }
+
+    fn finish_undo(&mut self, roll_back: bool) {
+        let Some(undo) = self.undo.take() else {
+            return;
+        };
+        if !roll_back {
+            return;
+        }
+        for (owner, name, before) in undo.into_iter().rev() {
+            let scope = match owner {
+                Some(actor) => self.actors.get_mut(&actor),
+                None => Some(&mut self.globals),
+            };
+            if let Some(slot) = scope.and_then(|scope| scope.get_mut(&name)) {
+                *slot = before;
+            }
+        }
+    }
 }
 
 /// The live dicts of one run, parallel to [`Lists`]. An actor reads its own
@@ -259,17 +368,38 @@ impl Dicts {
     /// unknown dict answers empty.
     pub fn with_dict_mut(&self, actor: &str, name: &str, f: impl FnOnce(&mut Vec<DictEntry>)) {
         let mut state = self.0.borrow_mut();
-        if let Some(dict) = state
+        let owns = state
             .actors
-            .get_mut(actor)
-            .and_then(|dicts| dicts.get_mut(name))
-        {
-            f(dict);
+            .get(actor)
+            .is_some_and(|dicts| dicts.contains_key(name));
+        if state.undo.is_some() {
+            state.remember(owns.then_some(actor), name);
+        }
+        if owns {
+            if let Some(dict) = state
+                .actors
+                .get_mut(actor)
+                .and_then(|dicts| dicts.get_mut(name))
+            {
+                f(dict);
+            }
             return;
         }
         if let Some(dict) = state.globals.get_mut(name) {
             f(dict);
         }
+    }
+
+    /// Starts keeping each dict's state before its first change, so
+    /// [`Self::finish_undo`] can put it back.
+    pub fn begin_undo(&self) {
+        self.0.borrow_mut().begin_undo();
+    }
+
+    /// Stops keeping; with `roll_back`, restores every dict changed since
+    /// [`Self::begin_undo`].
+    pub fn finish_undo(&self, roll_back: bool) {
+        self.0.borrow_mut().finish_undo(roll_back);
     }
 
     /// Gives `to` its own copy of `from`'s dicts, as they stand. A clone
@@ -361,6 +491,11 @@ pub enum Event {
     /// The weather blend landed on the named preset.
     Weather {
         weather: String,
+    },
+    /// An actor with a Moisture component sprouted: its id and its name.
+    Sprouted {
+        actor: String,
+        name: String,
     },
     /// The playing cutscene passed the named signal marker.
     CutsceneSignal {
@@ -941,6 +1076,9 @@ impl Vm {
             }
             (Trigger::Weather { weather: want }, Event::Weather { weather }) => {
                 want.is_empty() || want.eq_ignore_ascii_case(weather)
+            }
+            (Trigger::Sprouted { actor: want }, Event::Sprouted { actor: grew, name }) => {
+                crate::material_flow::names_actor(want, actor, grew, name)
             }
             (Trigger::CutsceneSignal { signal: want }, Event::CutsceneSignal { signal }) => {
                 want.is_empty() || want.eq_ignore_ascii_case(signal)
@@ -1962,6 +2100,17 @@ impl Vm {
                 out.push(Effect::SetWater {
                     actor: actor.to_string(),
                     property: *property,
+                    value,
+                });
+            }
+            Action::SetMoisture {
+                actor: target,
+                value,
+            } => {
+                let target = self.eval(target, actor, params, temps, out).as_text();
+                let value = self.eval_f32(value, actor, params, temps, out);
+                out.push(Effect::SetMoisture {
+                    actor: crate::material_flow::target_id(actor, &target),
                     value,
                 });
             }

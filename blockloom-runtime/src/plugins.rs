@@ -90,6 +90,10 @@ pub enum MeshOp {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
     },
+    CullCells {
+        plugin: String,
+        set: blockloom_plugin_api::cull::CullCells,
+    },
     Put {
         plugin: String,
         mesh: MeshData,
@@ -102,6 +106,11 @@ pub enum MeshOp {
         plugin: String,
         name: String,
         visible: bool,
+    },
+    /// Moves a kinematic mesh; a mesh that is not kinematic stays put.
+    Pose {
+        plugin: String,
+        pose: blockloom_plugin_api::mesh::MeshPose,
     },
     /// Draws copies of a mesh the plugin already submitted.
     Instances {
@@ -194,6 +203,10 @@ enum Applied {
         plugin: String,
         name: String,
     },
+    MeshPose {
+        plugin: String,
+        pose: blockloom_plugin_api::mesh::MeshPose,
+    },
     MeshVisibility {
         plugin: String,
         name: String,
@@ -202,6 +215,10 @@ enum Applied {
     LodTiles {
         plugin: String,
         set: blockloom_plugin_api::lod::TileSet,
+    },
+    CullCells {
+        plugin: String,
+        set: blockloom_plugin_api::cull::CullCells,
     },
     NavDirty,
     Instances {
@@ -245,12 +262,14 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
+                Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshVisibility { name, visible } => Applied::MeshVisibility {
                     plugin,
                     name,
                     visible,
                 },
                 Effect::LodTiles(set) => Applied::LodTiles { plugin, set },
+                Effect::CullCells(set) => Applied::CullCells { plugin, set },
                 Effect::NavDirty { .. } => Applied::NavDirty,
                 Effect::Instances(set) => Applied::Instances { plugin, set },
                 Effect::RemoveInstances { name } => Applied::RemoveInstances { plugin, name },
@@ -294,6 +313,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::Mesh { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
+            | Applied::MeshPose { .. }
             | Applied::Instances { .. }
             | Applied::RemoveInstances { .. }
                 if !engine.project.active_scene().world.mode.is_3d() =>
@@ -318,6 +338,9 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::RemoveMesh { plugin, name } => {
                 engine.plugins.meshes.push(MeshOp::Remove { plugin, name })
             }
+            Applied::MeshPose { plugin, pose } => {
+                engine.plugins.meshes.push(MeshOp::Pose { plugin, pose })
+            }
             Applied::Instances { plugin, set } => engine
                 .plugins
                 .meshes
@@ -329,6 +352,10 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::LodTiles { plugin, set } => {
                 engine.plugins.meshes.push(MeshOp::LodTiles { plugin, set })
             }
+            Applied::CullCells { plugin, set } => engine
+                .plugins
+                .meshes
+                .push(MeshOp::CullCells { plugin, set }),
             Applied::NavDirty => engine.plugins.nav_dirty.set(true),
             Applied::Gpu { plugin, command } => engine.plugins.gpu.push((plugin, command)),
         }
@@ -489,6 +516,12 @@ fn save_dir_for(project_id: &str) -> std::path::PathBuf {
     {
         blockloom_core::save::path(project_id).with_extension("plugins")
     }
+}
+
+/// Whether a run would open world modules: a loadout, in a build that
+/// hosts plugins.
+pub fn hosts_world(engine: &Engine) -> bool {
+    cfg!(feature = "plugins") && !engine.plugins.loadout.plugins.is_empty()
 }
 
 /// The run begins: open the modules and tell each its records.
@@ -890,6 +923,45 @@ fn read(
         ),
         (_, Evaluated::Number(n)) => Ok(Evaluated::Text(Evaluated::Number(*n).as_text())),
         _ => Ok(value),
+    }
+}
+
+/// Where `actor` walks next on voxel ground toward `target`: the feet of
+/// its next standing cell. `None` when no voxel world is hosted or the actor
+/// stands off it.
+pub fn voxel_walk_step(engine: &Engine, actor: &str, from: Vec3, target: [f32; 3]) -> Option<Vec3> {
+    #[cfg(feature = "plugins")]
+    {
+        const VOXEL: &str = "com.blockworked.voxel";
+        if !engine.plugins.loadout.plugins.iter().any(|p| p.id == VOXEL) {
+            return None;
+        }
+        let world = engine.plugins.world.as_ref()?;
+        let height = engine
+            .actor(actor)
+            .and_then(|a| a.components.character_controller())
+            .map(|c| c.height);
+        let input = serde_json::json!({
+            "actor": actor,
+            "x": from.x, "y": from.y, "z": from.z,
+            "tx": target[0], "ty": target[1], "tz": target[2],
+            "height": height,
+        });
+        let answer = world
+            .try_borrow_mut()
+            .ok()?
+            .query(VOXEL, "walk_step", &input)
+            .ok()?;
+        if answer["route"].as_bool() != Some(true) {
+            return None;
+        }
+        let at = |k: &str| answer[k].as_f64().map(|v| v as f32);
+        Some(Vec3::new(at("x")?, at("y")?, at("z")?))
+    }
+    #[cfg(not(feature = "plugins"))]
+    {
+        let _ = (engine, actor, from, target);
+        None
     }
 }
 
@@ -1338,7 +1410,82 @@ mod tests {
         // A plugin the runtime doesn't link says so instead of loading.
         assert_eq!(world.plugins().collect::<Vec<_>>(), vec![ID]);
         install(&mut engine, world);
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let ops = &engine.plugins.meshes;
+        let puts = ops.iter().filter(|op| matches!(op, MeshOp::Put { .. }));
+        assert_eq!(puts.count(), 4);
+        // The cave masks for those tiles ride along.
+        assert!(ops.iter().any(|op| matches!(op, MeshOp::CullCells { .. })));
+    }
+
+    /// A mob told to navigate on VOXEL ground walks round a wall the baked
+    /// navmesh never saw, and one off that ground gets no voxel step.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_mob_walks_a_voxel_route_round_a_wall() {
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, Loadout, LoadoutPlugin};
+        use blockloom_plugin_api::record::PluginRecord;
+
+        const ID: &str = "com.blockworked.voxel";
+        let loadout = Loadout {
+            plugins: vec![LoadoutPlugin {
+                id: ID.to_string(),
+                runtime: CodeRuntime::Linked(LinkedModule {
+                    plugin: ID.to_string(),
+                    hash: "h".into(),
+                    capabilities: Default::default(),
+                }),
+                hooks: vec![],
+                blocks: vec![],
+                preview: false,
+                nodes: vec![],
+            }],
+            ..Loadout::default()
+        };
+        crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.project.plugin_resources.push(PluginRecord::new(
+            ID,
+            "world",
+            1,
+            json!({"preset": "flat", "size": [32, 16, 32]}),
+        ));
+        engine.plugins.loadout = loadout.clone();
+        install(&mut engine, WorldPlugins::load(&loadout, "0.0.1"));
+        let world = engine.plugins.world.clone().unwrap();
+        let top = world
+            .borrow_mut()
+            .query(ID, "height", &json!({"x": 4, "z": 4}))
+            .unwrap()["height"]
+            .as_i64()
+            .unwrap();
+        // A wall across x = 16 with a gap at z 28 to 31.
+        world.borrow_mut().act(
+            ID,
+            "fill",
+            &json!({"x1": 16, "y1": top + 1, "z1": 0, "x2": 16, "y2": top + 3, "z2": 27,
+                "material": "stone"}),
+        );
+        let feet = top as f32 + 1.0;
+        let target = [24.5, feet, 4.5];
+        let mut at = Vec3::new(4.5, feet + 0.9, 4.5);
+        let mut through_gap = false;
+        for _ in 0..200 {
+            let spot = voxel_walk_step(&engine, "mob", at, target).expect("a voxel step");
+            assert_eq!(spot.y, feet);
+            if (at - Vec3::new(spot.x, at.y, spot.z)).length() < 1e-3 {
+                break;
+            }
+            at = Vec3::new(spot.x, at.y, spot.z);
+            assert!(at.x != 16.5 || at.z >= 28.0, "walked into the wall at {at}");
+            through_gap |= at.x == 16.5;
+        }
+        assert!(through_gap);
+        assert_eq!([at.x, at.z], [24.5, 4.5]);
+        assert_eq!(
+            voxel_walk_step(&engine, "mob", Vec3::new(4.5, 15.5, 4.5), target),
+            None
+        );
     }
 
     /// A real voxel module, through the effect path to meshes in the ECS.
@@ -1379,7 +1526,11 @@ mod tests {
         install(&mut engine, world);
         assert!(engine.plugins.active());
         // A flat 32x16x32 world is four chunks with ground in each.
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let puts = engine.plugins.meshes.iter();
+        assert_eq!(
+            puts.filter(|op| matches!(op, MeshOp::Put { .. })).count(),
+            4
+        );
 
         let mut app = App::new();
         app.insert_engine(engine)
@@ -1401,6 +1552,197 @@ mod tests {
         assert!(!engine.plugins.active());
         app.update();
         assert!(app.world().resource::<PluginMeshes>().is_empty());
+    }
+
+    /// A native VOXEL slab at a nonzero origin collides with the level's
+    /// queries and holds a character capsule, unlike solid:false; an ordinary
+    /// static floor is the positive control for the same orbit.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_native_voxel_floor_hits_rays_and_holds_a_capsule() {
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::physics::controller::CharacterControllerSpec;
+        use blockloom_core::physics::motor::CharacterMotorSpec;
+        use blockloom_core::physics::query::{QueryFilter, QueryRequest, QueryService};
+        use blockloom_core::physics::{ColliderShape, ColliderSpec};
+        use blockloom_core::project::{Actor, Project};
+        use blockloom_core::scene::Visual;
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, Loadout, LoadoutPlugin};
+        use blockloom_plugin_api::record::PluginRecord;
+
+        const ID: &str = "com.blockworked.voxel";
+        const FLOOR_Y: f32 = 21.0;
+        const LANDED_Y: f32 = 21.98;
+
+        #[derive(Clone, Copy)]
+        enum Floor {
+            Voxel(bool),
+            Static,
+        }
+
+        fn project(floor: Floor) -> Project {
+            let mut project = Project::starter("voxel floor", Mode::ThreeD);
+            project.active_scene_mut().actors.clear();
+            let player = project.add_actor(Actor::new(
+                "Player",
+                Visual::Capsule {
+                    color: "#ffffff".into(),
+                    radius: 0.4,
+                    height: 1.8,
+                },
+            ));
+            let library = project.physics.materials.clone();
+            let scene = project.active_scene_mut();
+            let actor = scene.actors.iter_mut().find(|a| a.id == player).unwrap();
+            actor.components.placement_mut().position = [108.0, 23.3, 208.0];
+            let mut controller = CharacterControllerSpec::default();
+            controller.radius = 0.4;
+            controller.height = 1.8;
+            scene
+                .set_character_controller(&player, controller, &library)
+                .unwrap();
+            scene
+                .set_character_motor(
+                    &player,
+                    CharacterMotorSpec::for_mode(Mode::ThreeD),
+                    &library,
+                )
+                .unwrap();
+            match floor {
+                Floor::Voxel(solid) => project.plugin_resources.push(PluginRecord::new(
+                    ID,
+                    "world",
+                    1,
+                    json!({
+                        "preset": "empty",
+                        "size": [16, 8, 16],
+                        "min_cell": [0, 0, 0],
+                        "seed": 73491,
+                        "voxel_size": 1.0,
+                        "origin": [100.0, 20.0, 200.0],
+                        "solid": solid,
+                        "streamed": false,
+                        "lighting": false,
+                        "ticks": false,
+                        "edits": ["fill 4 0 4 11 0 11 stone"],
+                    }),
+                )),
+                Floor::Static => {
+                    let floor = project.add_actor(Actor::new(
+                        "Static floor",
+                        Visual::Cuboid {
+                            color: "#808080".into(),
+                            size: [8.0, 1.0, 8.0],
+                        },
+                    ));
+                    let library = project.physics.materials.clone();
+                    let scene = project.active_scene_mut();
+                    let actor = scene.actors.iter_mut().find(|a| a.id == floor).unwrap();
+                    actor.components.placement_mut().position = [108.0, 20.5, 208.0];
+                    scene
+                        .add_collider(
+                            &floor,
+                            ColliderSpec::new(ColliderShape::Box {
+                                size: [8.0, 1.0, 8.0],
+                            }),
+                            &library,
+                        )
+                        .unwrap();
+                }
+            }
+            project
+        }
+
+        fn play(floor: Floor) -> (App, Entity) {
+            let project = project(floor);
+            let player = project
+                .actors
+                .iter()
+                .find(|a| a.name == "Player")
+                .unwrap()
+                .id
+                .clone();
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(rx, Mode::ThreeD);
+            engine.project = project;
+            if matches!(floor, Floor::Voxel(_)) {
+                crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
+                engine.plugins.loadout = Loadout {
+                    plugins: vec![LoadoutPlugin {
+                        id: ID.to_string(),
+                        runtime: CodeRuntime::Linked(LinkedModule {
+                            plugin: ID.to_string(),
+                            hash: "test".into(),
+                            capabilities: Default::default(),
+                        }),
+                        hooks: vec![],
+                        blocks: vec![],
+                        preview: false,
+                        nodes: vec![],
+                    }],
+                    ..Loadout::default()
+                };
+            }
+            let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
+            app.init_resource::<crate::plugin_meshes::PluginMeshes>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .add_systems(Update, crate::plugin_meshes::sync);
+            for _ in 0..180 {
+                app.update();
+            }
+            let entity = app.world().non_send::<Engine>().entities[&player];
+            (app, entity)
+        }
+
+        fn ray(app: &mut App) -> blockloom_core::physics::query::QueryOutcome {
+            let request = QueryRequest::Ray {
+                from: [105.0, 25.0, 208.0],
+                to: [105.0, 15.0, 208.0],
+                all: false,
+            };
+            app.world_mut()
+                .run_system_once(move |world: crate::queries::d3::World3| {
+                    world.service().run(&request, &QueryFilter::default(), 8)
+                })
+                .unwrap()
+        }
+
+        let (mut app, entity) = play(Floor::Voxel(true));
+        let hit = ray(&mut app);
+        assert!(hit.error.is_none(), "{:?}", hit.error);
+        assert_eq!(hit.hits.len(), 1, "{hit:?}");
+        assert!((hit.hits[0].point[1] - FLOOR_Y).abs() < 1e-3, "{hit:?}");
+        assert!(hit.hits[0].normal[1] > 0.99, "{hit:?}");
+        let y = app.world().get::<Transform>(entity).unwrap().translation.y;
+        assert!((y - LANDED_Y).abs() < 0.03, "capsule landed at {y}");
+        for _ in 0..120 {
+            app.update();
+        }
+        let stayed = app.world().get::<Transform>(entity).unwrap().translation.y;
+        assert!((stayed - y).abs() < 0.02, "capsule drifted {y} -> {stayed}");
+
+        let (mut control, control_entity) = play(Floor::Static);
+        let hit = ray(&mut control);
+        assert_eq!(hit.hits.len(), 1, "{hit:?}");
+        assert!((hit.hits[0].point[1] - FLOOR_Y).abs() < 1e-3, "{hit:?}");
+        let y = control
+            .world()
+            .get::<Transform>(control_entity)
+            .unwrap()
+            .translation
+            .y;
+        assert!((y - LANDED_Y).abs() < 0.03, "control landed at {y}");
+
+        let (mut open, open_entity) = play(Floor::Voxel(false));
+        let hit = ray(&mut open);
+        assert!(hit.hits.is_empty(), "solid:false blocked a ray: {hit:?}");
+        let y = open
+            .world()
+            .get::<Transform>(open_entity)
+            .unwrap()
+            .translation
+            .y;
+        assert!(y < 15.0, "solid:false held the capsule at {y}");
     }
 
     #[cfg(feature = "plugins")]
@@ -1450,11 +1792,13 @@ mod tests {
                     |mut engine: NonSendMut<Engine>,
                      actors: Query<&Transform, With<crate::engine::ActorId>>| {
                         if engine.project.active_scene().name == "Menu" {
-                            crate::world::perform_scene_switch(
+                            let _ = crate::world::perform_scene_switch(
                                 &mut engine,
                                 &actors,
                                 "Game",
                                 "none",
+                                None,
+                                0.0,
                             );
                         }
                     },
@@ -1472,6 +1816,110 @@ mod tests {
         );
         let mut engine = app.world_mut().non_send_mut::<Engine>();
         end(&mut engine);
+    }
+
+    /// A voxel world whose `set_voxel` statement and a reporter that wrongly
+    /// sets a cell both run its `set` op.
+    #[cfg(feature = "plugins")]
+    fn voxel_with_set_blocks() -> Engine {
+        use blockloom_plugin_api::record::PluginRecord;
+        use blockloom_plugin_host::{module::CodeModule, native::NativeModule, world::Preloaded};
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, Mode::ThreeD);
+        engine.project.plugin_resources.push(PluginRecord::new(
+            "com.blockworked.voxel",
+            "world",
+            1,
+            json!({"preset":"flat", "size":[32,16,32]}),
+        ));
+        let module = unsafe {
+            NativeModule::from_entry(
+                blockloom_voxel::blockloom_plugin_entry_v1,
+                Default::default(),
+                blockloom_plugin_host::native::default_services("0.0.1".into()),
+            )
+        }
+        .unwrap();
+        let slots = json!([
+            {"name":"x","type":"int"}, {"name":"y","type":"int"},
+            {"name":"z","type":"int"}, {"name":"material","type":"text"}
+        ]);
+        let blocks = vec![
+            serde_json::from_value(json!({"type_id":"set_voxel","op":"set","slots":slots}))
+                .unwrap(),
+            serde_json::from_value(json!({
+                "type_id":"set_and_tell","op":"set","slots":slots,"returns":{"type":"int"}
+            }))
+            .unwrap(),
+        ];
+        let world = WorldPlugins::with_modules(vec![Preloaded {
+            id: "com.blockworked.voxel".into(),
+            module: CodeModule::Native(module),
+            hooks: vec![],
+            blocks,
+        }])
+        .unwrap();
+        install(&mut engine, world);
+        engine.plugins.meshes.clear();
+        engine
+    }
+
+    /// A script's `plugin_call` runs the block's op in the world, as the
+    /// same block in the VM does, and what it changed is drawn again.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_script_plugin_call_edits_the_world_and_redraws_it() {
+        let mut engine = voxel_with_set_blocks();
+        let get = |engine: &Engine| {
+            query_for_test(
+                engine,
+                "com.blockworked.voxel",
+                "get",
+                &json!({"x":4,"y":2,"z":4}),
+            )
+        };
+        let before = get(&engine);
+        let mut asked = crate::script::Asked::default();
+        asked.effects.push(blockloom_core::vm::Effect::PluginCall {
+            actor: "a".into(),
+            plugin: "com.blockworked.voxel".into(),
+            block: "set_voxel".into(),
+            args: vec![json!(4), json!(2), json!(4), json!("air")],
+        });
+        let mut out = Vec::new();
+        crate::world::apply_script_asks(&mut engine, asked, &mut out);
+        assert_ne!(get(&engine), before, "the cell never changed");
+        assert!(
+            engine
+                .plugins
+                .meshes
+                .iter()
+                .any(|op| matches!(op, MeshOp::Put { .. })),
+            "the edited tile was never redrawn"
+        );
+    }
+
+    /// A reporter that acts is an error, but its tiles still reach the world:
+    /// the module has already cleared them as drawn.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_reporter_that_acts_keeps_its_effects() {
+        let engine = voxel_with_set_blocks();
+        let world = engine.plugins.world.clone().unwrap();
+        let mut world = world.borrow_mut();
+        let args = [json!(4), json!(2), json!(4), json!("air")];
+        let _ = world.read("com.blockworked.voxel", "set_and_tell", &args, "a");
+        let pending = world.drain();
+        assert!(
+            pending.iter().any(|o| matches!(o, Outcome::Effect { .. })),
+            "{pending:?}"
+        );
+        assert!(
+            pending.iter().any(
+                |o| matches!(o, Outcome::Error { message, .. } if message.contains("not act"))
+            ),
+            "{pending:?}"
+        );
     }
 
     /// The scene view hosts a preview plugin while nothing plays, keeps it
@@ -1539,7 +1987,11 @@ mod tests {
         engine.plugins.loadout.plugins = vec![plugin(true)];
         preview_with(&mut engine, open);
         assert!(engine.plugins.active());
-        assert_eq!(engine.plugins.meshes.len(), 4);
+        let puts = engine.plugins.meshes.iter();
+        assert_eq!(
+            puts.filter(|op| matches!(op, MeshOp::Put { .. })).count(),
+            4
+        );
         assert_eq!(opened.get(), 1);
         // Hooks and blocks stay off: a preview is not a run.
         assert!(!run_block(&mut engine, "a", ID, "set_voxel", &[]));
@@ -1609,7 +2061,7 @@ mod tests {
         assert!(
             engine.plugins.meshes[clear + 1..]
                 .iter()
-                .all(|op| matches!(op, MeshOp::Put { .. }))
+                .all(|op| matches!(op, MeshOp::Put { .. } | MeshOp::CullCells { .. }))
         );
         assert_eq!(
             engine

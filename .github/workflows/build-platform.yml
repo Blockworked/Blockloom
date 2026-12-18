@@ -6,9 +6,6 @@ on:
       os:
         type: string
         required: true
-      qt-arch:
-        type: string
-        required: true
       deployment-target:
         type: string
         default: ''
@@ -44,8 +41,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: ./.github/actions/package-setup
-        with:
-          qt-arch: ${{ matrix.component == 'editor' && inputs.qt-arch || '' }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: packages-${{ inputs.os }}-${{ matrix.component }}-${{ inputs.shipping }}
@@ -77,8 +72,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
       - uses: ./.github/actions/package-setup
-        with:
-          qt-arch: ${{ inputs.qt-arch }}
       - name: Install bundled Android Rust targets
         run: rustup target add aarch64-linux-android x86_64-linux-android
       - uses: actions/download-artifact@v7
@@ -94,11 +87,8 @@ jobs:
         run: |
           python scripts/test-replace.py
           python scripts/test-package-release.py
-      - name: Qt Hub smoke tests
-        env:
-          QT_QPA_PLATFORM: offscreen
-          QT_QUICK_BACKEND: software
-        run: python scripts/test-hub-ui.py
+      - name: Check the standalone GPUI Hub without a display
+        run: python scripts/test-gpui-hub.py
       # Signed only for a tagged release with the certificates set as
       # repository secrets; otherwise macOS builds are signed ad hoc and
       # Windows ones not at all.

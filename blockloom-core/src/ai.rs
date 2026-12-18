@@ -6,14 +6,31 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(tag = "node")]
 pub enum BehaviorNode {
-    Selector { children: Vec<BehaviorNode> },
-    Sequence { children: Vec<BehaviorNode> },
+    Selector {
+        children: Vec<BehaviorNode>,
+    },
+    Sequence {
+        children: Vec<BehaviorNode>,
+    },
     CanSeeTarget,
-    TargetNear { distance: f32 },
+    /// The target is heard at least this loud (0-100): a sound at its spot
+    /// reaching this actor through the same walls and openings players hear.
+    CanHearTarget {
+        loudness: f32,
+    },
+    TargetNear {
+        distance: f32,
+    },
     NavigateToTarget,
+    /// Walk toward where the target is heard from: the opening a sound bends
+    /// through, or the target itself when the way is clear.
+    NavigateToSound,
     FleeTarget,
     Idle,
 }
+
+/// What `CanHearTarget` starts at when picked in the inspector.
+pub const DEFAULT_LOUDNESS: f32 = 20.0;
 
 impl Default for BehaviorNode {
     fn default() -> Self {

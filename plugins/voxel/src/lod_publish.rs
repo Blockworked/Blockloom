@@ -71,6 +71,7 @@ impl Publisher {
     }
 
     pub fn request_effect(&mut self, world: &World) -> Option<Value> {
+        let origin = world.lod_origin();
         let tiles = self
             .build
             .as_ref()
@@ -86,8 +87,8 @@ impl Publisher {
                         }
                         Some(Tile {
                             id: tile_id(key),
-                            min: [0, 1, 2].map(|a| world.origin[a] + lo[a] as f32 * world.voxel),
-                            max: [0, 1, 2].map(|a| world.origin[a] + hi[a] as f32 * world.voxel),
+                            min: [0, 1, 2].map(|a| origin[a] + lo[a] as f32 * world.voxel),
+                            max: [0, 1, 2].map(|a| origin[a] + hi[a] as f32 * world.voxel),
                         })
                     })
                     .collect()
@@ -403,7 +404,7 @@ impl Publisher {
                     normals: group.normals,
                     colors: group.colors,
                     indices: group.indices,
-                    origin: [0, 1, 2].map(|a| world.origin[a] + base[a] as f32 * world.voxel),
+                    origin: [0, 1, 2].map(|a| world.lod_origin()[a] + base[a] as f32 * world.voxel),
                     emission: glow
                         .and_then(|m| world.palette.get(m))
                         .map(|m| m.color.map(|c| c * m.emission)),
@@ -418,6 +419,7 @@ impl Publisher {
                     texture: group.texture,
                     gpu,
                     body: None,
+                    cull_cell: None,
                 };
                 mesh.check()?;
                 let mut effect = crate::serde_value(&mesh);
@@ -1080,11 +1082,14 @@ mod tests {
             };
             let effects = finish(&mut Publisher::default(), &mut world, &[key]);
             let mesh = effects.iter().find(|e| e["effect"] == "mesh").unwrap();
-            let positions = mesh["positions"].as_array().unwrap();
-            assert!(positions.as_chunks::<3>().0.iter().any(|p| {
-                let x = p[0].as_f64().unwrap();
-                x > 4.0 && x < 5.0
-            }));
+            let positions = crate::unpack(mesh).positions;
+            assert!(
+                positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] > 4.0 && p[0] < 5.0)
+            );
         }
     }
 }

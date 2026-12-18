@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 /// Bumped whenever anything in this file changes shape. The host refuses a
 /// library that reports a different one rather than calling into it.
-pub const ABI_VERSION: u32 = 53;
+pub const ABI_VERSION: u32 = 54;
 
 /// A borrowed string, as the boundary passes one. Not NUL-terminated: the
 /// length is the length.
@@ -709,6 +709,10 @@ pub const ACT_MUFFLE_UNDERWATER: u32 = 161;
 /// a JSON array. One verb for every declared block, so new ones need no
 /// new constant.
 pub const ACT_VERB: u32 = 162;
+/// `a` = a screen the scene or game lists, by its file name without the
+/// extension or its path; `n0` = 1 to open it, 0 to close it. `open screen`
+/// and `close screen`.
+pub const ACT_UI_SCREEN: u32 = 163;
 
 /// The three calls a script makes back into the runtime, handed to it on
 /// every entry point along with an opaque context. Three instead of one per
@@ -814,6 +818,11 @@ pub const WASM_MODULE: &str = "blockloom";
 pub const WASM_READ_NUMBER: &str = "read_number";
 pub const WASM_READ_TEXT: &str = "read_text";
 pub const WASM_ACT: &str = "act";
+/// The mutable `i64` global a script built for the web exports as its work
+/// budget. Each function entry and loop pass takes its instruction count off
+/// it, and the module traps once it goes below zero. The host fills it before
+/// every call. See `script::meter`.
+pub const WASM_FUEL: &str = "blockloom_fuel";
 
 /// One call's arguments, as a web script lays them out in its own memory.
 /// Every pointer is an offset into that memory, and every field is a plain

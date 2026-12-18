@@ -4078,3 +4078,170 @@ mod constraint_tests {
         assert!(angle.abs() < 35.0 && angle.abs() > 20.0, "angle {angle}");
     }
 }
+
+#[cfg(test)]
+mod deck_ride_tests {
+    //! Study 037's rider oracle: a character on a plugin's kinematic deck that
+    //! slides at 4 m/s and turns at 30 degrees/s stays where it stood on it.
+    use super::tests::{add, project, run};
+    use super::*;
+    use crate::controller;
+    use crate::plugin_meshes::PluginBody;
+    use bevy_rapier3d::prelude as rp;
+    use blockloom_core::physics::controller::CharacterControllerSpec;
+    use blockloom_core::physics::motor::{CharacterMotorSpec, MotorOwner, support_of};
+    use std::time::Duration;
+
+    const PLUGIN: &str = "com.blockworked.voxel";
+    const NAME: &str = "assembly/1";
+    const SPEED: f32 = 4.0;
+    const TURN: f32 = 30.0;
+
+    #[derive(Resource, Default)]
+    struct Sailing(bool);
+
+    /// Where the deck is, as the plugin's own tick keeps it.
+    #[derive(Resource, Default)]
+    struct Course(Vec3, Quat);
+
+    /// Integrates the deck once a fixed step and queues a `mesh_pose`, as
+    /// VOXEL's `hook.tick` does.
+    fn sail(
+        time: Res<Time>,
+        sailing: Res<Sailing>,
+        mut course: ResMut<Course>,
+        mut engine: NonSendMut<crate::engine::Engine>,
+    ) {
+        if !sailing.0 {
+            return;
+        }
+        let dt = time.delta_secs();
+        course.0.x += SPEED * dt;
+        course.1 = Quat::from_rotation_y(TURN.to_radians() * dt) * course.1;
+        engine.plugins.meshes.push(crate::plugins::MeshOp::Pose {
+            plugin: PLUGIN.into(),
+            pose: blockloom_plugin_api::mesh::MeshPose {
+                name: NAME.into(),
+                position: course.0.to_array(),
+                rotation: course.1.to_array(),
+                velocity: [SPEED, 0.0, 0.0],
+                angular_velocity: [0.0, TURN.to_radians(), 0.0],
+            },
+        });
+    }
+
+    fn start(project: &Project) -> (App, String, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(TransformPlugin);
+        app.init_resource::<Assets<Mesh>>();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs_f32(1.0 / 60.0),
+        ));
+        app.insert_resource(Time::<Fixed>::from_hz(60.0));
+        app.init_resource::<PhysicsLayers>();
+        app.init_resource::<Sailing>();
+        app.insert_resource(Course(Vec3::ZERO, Quat::IDENTITY));
+        app.add_plugins(rp::RapierPhysicsPlugin::<d3::Hooks3>::default().in_fixed_schedule());
+        // A 16 by 8 deck whose top is at y 0.5, as an assembly mesh spawns.
+        let deck = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                rp::RigidBody::KinematicPositionBased,
+                rp::Collider::cuboid(8.0, 0.5, 4.0),
+                PluginBody::new(PLUGIN, NAME),
+                rp::Velocity::default(),
+            ))
+            .id();
+        let mut ids = HashMap::new();
+        for actor in &project.actors {
+            let entity = app
+                .world_mut()
+                .spawn(crate::world::transform_for(actor))
+                .id();
+            ids.insert(actor.id.clone(), entity);
+        }
+        let mut commands = app.world_mut().commands();
+        install_with(
+            &mut commands,
+            project,
+            &ids,
+            &blockloom_core::physics::cook::NoCollisionData,
+        );
+        app.world_mut().flush();
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = crate::engine::Engine::new(incoming, Mode::ThreeD);
+        engine.running = true;
+        engine.entities = ids.clone();
+        app.insert_engine(engine);
+        app.init_resource::<crate::player_camera::BodyFacing>();
+        app.add_systems(
+            FixedUpdate,
+            (
+                sail,
+                crate::plugin_meshes::apply_poses,
+                crate::motor::drive_motors,
+                controller::apply_motion,
+            )
+                .chain()
+                .before(rp::PhysicsSet::SyncBackend),
+        );
+        let actor = project
+            .actors
+            .iter()
+            .find(|a| a.name == "Player")
+            .map(|a| a.id.clone())
+            .unwrap();
+        let entity = ids[&actor];
+        (app, actor, entity, deck)
+    }
+
+    /// Where the rider stands in the deck's own frame.
+    fn local(app: &App, rider: Entity, deck: Entity) -> Vec3 {
+        let deck = app.world().get::<Transform>(deck).unwrap();
+        let rider = app.world().get::<Transform>(rider).unwrap().translation;
+        deck.rotation.inverse() * (rider - deck.translation)
+    }
+
+    #[test]
+    fn a_rider_off_centre_stays_put_on_a_sliding_turning_deck() {
+        let mut p = project();
+        let id = add(&mut p, "Player", [3.0, 1.6, 1.5]);
+        let library = p.physics.materials.clone();
+        let scene = p.active_scene_mut();
+        scene
+            .set_character_controller(&id, CharacterControllerSpec::default(), &library)
+            .unwrap();
+        let mut spec = CharacterMotorSpec::for_mode(Mode::ThreeD);
+        spec.owner = MotorOwner::Script;
+        scene.set_character_motor(&id, spec, &library).unwrap();
+        let (mut app, actor, rider, deck) = start(&p);
+        run(&mut app, 60);
+        assert_eq!(
+            support_of(&actor).as_deref(),
+            Some(PluginBody::new(PLUGIN, NAME).0.as_str()),
+            "stands on the deck"
+        );
+        let before = local(&app, rider, deck);
+        app.world_mut().resource_mut::<Sailing>().0 = true;
+        let mut lowest = f32::MAX;
+        for _ in 0..300 {
+            run(&mut app, 1);
+            lowest = lowest.min(local(&app, rider, deck).y);
+        }
+        let after = local(&app, rider, deck);
+        let deck_at = app.world().get::<Transform>(deck).unwrap().translation;
+        assert!(deck_at.x > 19.0, "the deck sailed: {deck_at:?}");
+        let drift = Vec2::new(after.x - before.x, after.z - before.z).length();
+        assert!(
+            drift <= 0.1,
+            "drifted {drift} m on the deck: {before:?} -> {after:?}"
+        );
+        assert!(
+            lowest >= before.y - 0.05,
+            "sank into the deck: {} -> {lowest}",
+            before.y
+        );
+    }
+}

@@ -19,6 +19,11 @@ pub const MAX_TEXTURE_LAYERS: usize = 256;
 pub enum ColliderKind {
     #[default]
     Trimesh,
+    /// A trimesh for ground built from many pieces, like voxel sections. Its
+    /// shared inner edges are smoothed so a body sliding over a seam between
+    /// two faces does not catch on it. It is one-sided: faces must wind
+    /// counter-clockwise seen from outside, or things pass through them.
+    Terrain,
     ConvexHull,
     /// The mesh's axis-aligned bounding box.
     Aabb,
@@ -46,13 +51,18 @@ pub struct MeshData {
     /// Names the mesh within its plugin; a later mesh with the same name
     /// replaces this one.
     pub name: String,
-    /// x, y, z per vertex, in the mesh's own frame.
+    /// x, y, z per vertex, in the mesh's own frame. This and the other
+    /// vertex lists read as JSON numbers or as packed base64 (`packed`).
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub positions: Vec<f32>,
     /// x, y, z per vertex, unit length.
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub normals: Vec<f32>,
     /// Linear r, g, b, a per vertex, multiplied into the surface color.
+    #[serde(deserialize_with = "crate::packed::f32s")]
     pub colors: Vec<f32>,
     /// Three per triangle, counter-clockwise from the front.
+    #[serde(deserialize_with = "crate::packed::u32s")]
     pub indices: Vec<u32>,
     /// Where the mesh's origin stands in the world.
     #[serde(default)]
@@ -78,7 +88,11 @@ pub struct MeshData {
     #[serde(default, skip_serializing_if = "MeshBlend::is_opaque")]
     pub blend: MeshBlend,
     /// x, y per vertex, into `texture` when one is set. Empty when untextured.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::packed::f32s",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub uvs: Vec<f32>,
     /// Project asset path of the texture the uvs read (for example
     /// `assets/textures/grass_top.png`). The world loads it as the
@@ -90,7 +104,11 @@ pub struct MeshData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texture_layers: Vec<String>,
     /// The `texture_layers` index per vertex. Empty without an array.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::packed::u32s",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub layers: Vec<u32>,
     /// Compute triangle output or persistent compact quads for direct rendering.
     /// CPU arrays remain the collision mesh and the rendering fallback.
@@ -98,6 +116,9 @@ pub struct MeshData {
     pub gpu: Option<GpuVertices>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<MeshBody>,
+    /// The tile of the plugin's cave-culling grid this mesh draws, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull_cell: Option<[i32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +144,7 @@ pub struct CompactQuads {
 /// A movable mesh. Fixed meshes omit this field.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeshBody {
+    /// Ignored for a kinematic body.
     pub mass: f32,
     #[serde(default)]
     pub velocity: [f32; 3],
@@ -130,6 +152,51 @@ pub struct MeshBody {
     pub angular_velocity: [f32; 3],
     #[serde(default = "identity_rotation")]
     pub rotation: [f32; 4],
+    /// Moved only by the plugin's `mesh_pose` effects, never by forces: a deck
+    /// or lift. Riders are carried with it; any collider kind fits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kinematic: bool,
+}
+
+/// Where a plugin moves one of its kinematic meshes this tick. The velocities
+/// are what riders and checkpoints read; the world moves the mesh by the pose.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshPose {
+    pub name: String,
+    pub position: [f32; 3],
+    #[serde(default = "identity_rotation")]
+    pub rotation: [f32; 4],
+    #[serde(default)]
+    pub velocity: [f32; 3],
+    #[serde(default)]
+    pub angular_velocity: [f32; 3],
+}
+
+impl MeshPose {
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() {
+            return Err("a mesh pose needs the mesh's name".to_string());
+        }
+        if self
+            .position
+            .iter()
+            .chain(&self.rotation)
+            .chain(&self.velocity)
+            .chain(&self.angular_velocity)
+            .any(|v| !v.is_finite())
+            || (self.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
+        {
+            return Err(format!(
+                "mesh pose {name}: finite numbers and a unit rotation, please"
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -195,8 +262,7 @@ impl MeshData {
             }
         }
         if let Some(body) = &self.body
-            && (!body.mass.is_finite()
-                || body.mass <= 0.0
+            && ((!body.kinematic && (!body.mass.is_finite() || body.mass <= 0.0))
                 || body
                     .velocity
                     .iter()
@@ -204,11 +270,12 @@ impl MeshData {
                     .any(|v| !v.is_finite())
                 || body.rotation.iter().any(|v| !v.is_finite())
                 || (body.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
-                || self.collider_kind == ColliderKind::Trimesh
+                || (!body.kinematic && self.collider_kind == ColliderKind::Trimesh)
+                || self.collider_kind == ColliderKind::Terrain
                 || !self.collider)
         {
             return Err(format!(
-                "mesh {name}: a moving mesh needs positive mass and a convex collider"
+                "mesh {name}: a moving mesh needs a collider, and a dynamic one positive mass and a convex shape"
             ));
         }
         let count = self.vertex_count();
@@ -308,6 +375,7 @@ mod tests {
             texture: None,
             gpu: None,
             body: None,
+            cull_cell: None,
         }
     }
 
@@ -403,6 +471,7 @@ mod tests {
             velocity: [0.; 3],
             angular_velocity: [0.; 3],
             rotation: [0., 0., 0., 1.],
+            kinematic: false,
         });
         assert!(mesh.check().is_err());
         mesh.collider = true;
@@ -410,6 +479,31 @@ mod tests {
         assert!(mesh.check().is_ok());
         mesh.body.as_mut().unwrap().rotation = [0.; 4];
         assert!(mesh.check().is_err());
+        // A kinematic deck may keep its exact trimesh and needs no mass.
+        mesh.collider_kind = ColliderKind::Trimesh;
+        mesh.body = Some(MeshBody {
+            mass: 0.0,
+            velocity: [0.; 3],
+            angular_velocity: [0.; 3],
+            rotation: [0., 0., 0., 1.],
+            kinematic: true,
+        });
+        assert!(mesh.check().is_ok());
+        mesh.collider = false;
+        assert!(mesh.check().is_err());
+    }
+
+    #[test]
+    fn mesh_poses_need_a_name_and_a_unit_rotation() {
+        let mut pose: MeshPose =
+            serde_json::from_value(serde_json::json!({"name":"deck","position":[1,2,3]})).unwrap();
+        assert_eq!(pose.rotation, [0., 0., 0., 1.]);
+        assert!(pose.check().is_ok());
+        pose.rotation = [0., 0., 0., 2.];
+        assert!(pose.check().is_err());
+        pose.rotation = [0., 0., 0., 1.];
+        pose.velocity[0] = f32::NAN;
+        assert!(pose.check().is_err());
     }
 
     #[test]

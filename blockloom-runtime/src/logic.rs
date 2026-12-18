@@ -23,18 +23,19 @@ use blockloom_core::codegen::{
     ACT_SET_EXPOSURE, ACT_SET_FIELD, ACT_SET_FOCUS, ACT_SET_FOG_DENSITY, ACT_SET_GI_BOUNCES,
     ACT_SET_GI_SAMPLES, ACT_SET_GRAVITY, ACT_SET_HDR_OUTPUT, ACT_SET_IK_TARGET, ACT_SET_LANGUAGE,
     ACT_SET_LETTERBOX, ACT_SET_LIGHT_INTENSITY, ACT_SET_LIGHT_SHADOWS, ACT_SET_LIGHTNING_RATE,
-    ACT_SET_LOOK_2D, ACT_SET_MASS, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX, ACT_SET_PARENT,
-    ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION, ACT_SET_RAY_TRACING,
-    ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT, ACT_SET_ROTATION, ACT_SET_SCALE,
-    ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE, ACT_SET_SLOT_TINT, ACT_SET_SOUND_PITCH,
-    ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL, ACT_SET_TIME_OF_DAY, ACT_SET_TIME_SCALE,
-    ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER, ACT_SET_UI_PROP, ACT_SET_UI_THEME, ACT_SET_VELOCITY,
-    ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT, ACT_SET_WATER, ACT_SET_WIND, ACT_SHOW_ELEMENT,
-    ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH, ACT_STOP_ANIMATION, ACT_STOP_SOUND,
-    ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING, ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN,
-    ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION, ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue,
-    LOGIC_ABI_VERSION, LogicHostApi, READ_SENSE, READ_VARIABLE, TICK_STOPPED, VALUE_BOOL,
-    VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED, VALUE_TEXT,
+    ACT_SET_LOOK_2D, ACT_SET_MASS, ACT_SET_MOISTURE, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX,
+    ACT_SET_PARENT, ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION,
+    ACT_SET_RAY_TRACING, ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT,
+    ACT_SET_ROTATION, ACT_SET_SCALE, ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE,
+    ACT_SET_SLOT_TINT, ACT_SET_SOUND_PITCH, ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL,
+    ACT_SET_TIME_OF_DAY, ACT_SET_TIME_SCALE, ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER,
+    ACT_SET_UI_PROP, ACT_SET_UI_THEME, ACT_SET_VELOCITY, ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT,
+    ACT_SET_WATER, ACT_SET_WIND, ACT_SHOW_ELEMENT, ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH,
+    ACT_STOP_ANIMATION, ACT_STOP_SOUND, ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING,
+    ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN, ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION,
+    ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue, LOGIC_ABI_VERSION, LogicHostApi, READ_SENSE,
+    READ_VARIABLE, TICK_STOPPED, VALUE_BOOL, VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED,
+    VALUE_TEXT,
 };
 // Symbol names for the native `dlopen` path; web builds link statically later.
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,7 +45,7 @@ use blockloom_core::codegen::{
 };
 use blockloom_core::components::CameraView;
 use blockloom_core::project::Project;
-use blockloom_core::scene::{Axis, BodyKind};
+use blockloom_core::scene::Axis;
 use blockloom_core::sense;
 use blockloom_core::sound::SoundBus;
 use blockloom_core::ui::{UiAnchor, UiElement, UiKind, UiProp, UiTheme};
@@ -251,6 +252,7 @@ impl LoadedLogic {
             Event::EnteredRoom { actor, room } => self.fire_raw("EnteredRoom", &actor, &room, ""),
             Event::Motor { actor, event } => self.fire_raw("Motor", &actor, event.name(), ""),
             Event::Weather { weather } => self.fire_raw("Weather", "", &weather, ""),
+            Event::Sprouted { actor, name } => self.fire_raw("Sprouted", &actor, &name, ""),
             Event::CutsceneSignal { signal } => self.fire_raw("CutsceneSignal", "", &signal, ""),
             Event::CutsceneEnded { cutscene } => self.fire_raw("CutsceneEnded", "", &cutscene, ""),
             Event::Action(action) => self.fire_raw("Action", "", &action, ""),
@@ -872,6 +874,10 @@ extern "C" fn act(
                 message: format!("there's no parallax axis called \"{b}\""),
             },
         },
+        ACT_SET_MOISTURE => Effect::SetMoisture {
+            actor: blockloom_core::material_flow::target_id(&actor, a),
+            value: n0 as f32,
+        },
         ACT_SET_WATER => match blockloom_core::water::WaterProperty::parse(a) {
             Some(property) => Effect::SetWater {
                 actor,
@@ -1305,14 +1311,7 @@ fn axis_of(value: f64) -> Axis {
     }
 }
 
-pub(crate) fn body_of(value: &str) -> BodyKind {
-    match value {
-        "Static" => BodyKind::Static,
-        "Dynamic" => BodyKind::Dynamic,
-        "Kinematic" => BodyKind::Kinematic,
-        _ => BodyKind::None,
-    }
-}
+pub(crate) use blockloom_script_host::body_of;
 
 fn view_of(value: &str) -> CameraView {
     match value {
@@ -1374,7 +1373,7 @@ mod tests {
             }))
             .unwrap(),
         };
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1542,7 +1541,7 @@ mod tests {
                 args,
             })
         };
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1654,7 +1653,7 @@ mod tests {
         actor.id = "a1".to_string();
         // The green flag heals by a plugin's own reading, and the plugin's
         // `changed` event calls the block again with a quoted text slot.
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1676,7 +1675,7 @@ mod tests {
                 }),
             ],
         ));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             400,
             vec![
@@ -1782,7 +1781,7 @@ mod tests {
         actor.id = "a1".to_string();
         // The template counts to 5, clones itself, and the copy counts one
         // more onto the number it inherited.
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -1794,7 +1793,7 @@ mod tests {
                 Instruction::new(K::CreateClone { of: String::new() }),
             ],
         ));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             0,
             400,
             vec![

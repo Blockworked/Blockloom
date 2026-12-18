@@ -44,8 +44,7 @@ migration into the editor, and an actor may not have both.
 - Migration (`migrate.rs`): `Scene::physics_migration_preview` shows what each legacy
   `Body` becomes (Rigidbody plus `FromLook` collider plus a stored legacy material,
   ids `{actor}-rigidbody`/`{actor}-collider`); `migrate_physics` applies it
-  idempotently. Only the preview is exposed (`physics-migration-preview`) because
-  the runtime cannot read the result yet.
+  idempotently. See Upgrade, samples and shipping below for the backup and undo path.
 - Commands (`blockloom-app/src/commands/physics.rs`): `add-collider`,
   `set-collider`, `remove-collider`, `fit-collider-to-look`, `set-rigidbody`,
   `remove-rigidbody`, `set-physics-profile`, `add|set|remove-physics-material`, and
@@ -53,9 +52,8 @@ migration into the editor, and an actor may not have both.
   `physics-migration-preview`. A refused edit leaves no undo step. The generic
   `add|set-actor-component` refuse these two components and point at the typed
   commands. The wire spelling is `{"kind": "Shape", "shape": {"kind": "Sphere", ...}}`.
-- Not yet: any UI (the inspector shows an empty card for these components) and
-  verified Unity defaults for the Blockloom-chosen values
-  (`DEFAULT_MAX_LINEAR_VELOCITY` and the sleep and solver defaults).
+- `DEFAULT_MAX_LINEAR_VELOCITY` and the sleep and solver defaults are Blockloom
+  choices. Their Unity equivalents remain unverified.
   Tests: `cargo test -p blockloom-core physics` (`tests/physics_gate.rs` holds the
   gate fixtures) and `cargo test -p blockloom-app --test physics`.
 
@@ -181,6 +179,20 @@ installed a query reports an error and reads as a miss.
 
 ## Physics inspector
 
+The GPUI inspector (`blockloom-gpui/src/sidebar/inspector/physics.rs`) uses
+Blockstitch property forms for legacy Body, Rigidbody and collider cards. A card
+keeps its form while unrelated properties change, keyed by actor and component
+or collider ID. A single field edit updates a copy of the saved spec so hidden
+axes, project material references and collision masks survive the round trip.
+The app validates the result and returns the next snapshot through actor patches.
+
+Creators can add and remove a Rigidbody and multiple colliders, fit simple shapes
+to the look, or switch between following the look and authored primitives. GPUI
+leaves polygon, chain and mesh source data intact when editing other properties.
+Legacy Body actors keep their existing controls until the creator chooses
+**Upgrade physics** for the selected actor. Run the inspector tests with
+`cargo test -p blockloom --bin blockloom sidebar::inspector`.
+
 `RigidbodyForm.qml` and `ColliderForm.qml` are the cards for the two components
 (`InspectorPanel.qml` loads them; a collider is removed by id with `remove_collider`, the
 Rigidbody with `remove_rigidbody`, and Add component gives an actor a Rigidbody or another
@@ -252,7 +264,13 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   second player) into the intent of every player-owned motor; `drive_motors` runs first
   in the fixed chain, before `controller::apply_motion`, with the camera's yaw, the
   actor's facing, platform carry (the support actor's movement since last tick, ignored
-  past 5 m as a teleport) and turning towards the move at `turn_speed`.
+  past 5 m as a teleport) and turning towards the move at `turn_speed`. The carry is
+  the only one: the sweep in `controller.rs` sees colliders but not body velocities, so
+  Rapier's own platform following never adds a second. A plugin's kinematic body
+  (`PluginBody`) carries by its `Transform`, which `plugin_meshes::apply_poses` sets in
+  the fixed step, between the plugin stage and the motor. A grounded motor with no
+  support yet pushes into the floor until the sweep names one; once it has one it
+  moves flat, since a push held the capsule inside the skin and stalled flat sweeps.
 - **Blocks**: `MotorAct` (steer, jump, let go of jump, sprint/crouch on and off, push,
   stop) and `SetMotor` ride the controller op channel (`"motor <op>"` through
   `controller::run_op`, so no ABI change); `MotorNumber`/`MotorText` read the motor
@@ -270,7 +288,9 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
 - **Inspector**: `CharacterMotorForm.qml`. Shell: `set-character-motor`,
   `remove-character-motor`.
 - Tests: `cargo test -p blockloom-core motor input`, `cargo test -p blockloom-runtime
-  --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping).
+  --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping),
+  `deck_ride_tests` (study 037: a rider on a deck sliding at 4 m/s and turning
+  30 degrees/s drifts under 0.1 m in 300 ticks).
 
 ## Player camera, presets and profiles (Phase 6)
 
@@ -285,7 +305,10 @@ carries it and refuses a bad setting by field name (`check_player_camera`).
 
 `blockloom-runtime/src/player_camera.rs` installs it inside `world::drive_camera`.
 The stored `rig.pitch` is the look state, so `set camera pitch` blocks and look
-input share it; yaw lives in `RigState`. Mouse look applies only while
+input share it. Yaw lives in `RigState`. `look_turn` reports rightward input as
+positive and `turned` subtracts it from world yaw because positive Y rotation
+turns -Z toward -X. The web preview converts world yaw to clockwise degrees
+when emitting `orbitYaw`. Mouse look applies only while
 `mouse_locked`; sticks use the "rightstickx/y" axes (0.1 dead zone). Third-person
 pitch is elevation. Wall avoidance is a swept ball `QueryRequest::Cast` from the
 pivot that skips the target and triggers. `BodyFacing` (actor to yaw) is how a

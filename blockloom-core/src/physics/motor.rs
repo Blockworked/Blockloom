@@ -624,8 +624,11 @@ impl MotorState {
                 }
             }
             if !jumped {
-                if self.grounded {
-                    // A small push into the floor keeps the probe honest.
+                if self.grounded && self.support.is_none() {
+                    // Grounded within reach of a floor it never touched: a small
+                    // push meets it, so the support has a name to carry by.
+                    vertical = vertical.min(-pull * spec.gravity_scale * dt);
+                } else if self.grounded {
                     vertical = vertical.min(0.0);
                 } else {
                     vertical -= pull * spec.gravity_scale * dt;
@@ -778,7 +781,7 @@ struct Tracked {
 }
 
 #[derive(Default)]
-struct Registry {
+pub(super) struct Registry {
     motors: HashMap<String, Tracked>,
     /// Events since the engine last collected them.
     outbox: Vec<(String, MotorEvent)>,
@@ -786,6 +789,10 @@ struct Registry {
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+}
+
+pub(super) fn swap_registry(other: &mut Registry) {
+    REGISTRY.with(|slot| std::mem::swap(&mut *slot.borrow_mut(), other));
 }
 
 /// Forgets every motor: a world is being rebuilt or a run ended.

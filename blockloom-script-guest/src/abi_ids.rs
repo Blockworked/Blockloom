@@ -263,6 +263,7 @@ pub const ACT_SET_REVERB: u32 = 160;
 pub const ACT_MUFFLE_UNDERWATER: u32 = 161;
 /// A declared verb. `a` = name, `c` = args as a JSON array.
 pub const ACT_VERB: u32 = 162;
+pub const ACT_UI_SCREEN: u32 = 163;
 pub const ACT_SET_TRAIL_ENABLED: u32 = 142;
 pub const ACT_GLIDE: u32 = 143;
 pub const ACT_FRACTURE: u32 = 144;

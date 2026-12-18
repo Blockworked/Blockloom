@@ -10,6 +10,7 @@
 //! - [`abi`] is the native C boundary: fixed-width, versioned, no Rust types.
 //! - [`loadout`] is what a running world needs to host a plugin's code.
 //! - [`mesh`] is a mesh a plugin submits for the world to draw.
+//! - [`cull`] is which tiles of a plugin's world air joins, for cave culling.
 //! - [`assets`] is what an importer or a build hook is asked and answers.
 //! - [`compute`] is the GPU kernels a plugin ships and the buffer commands it may ask for.
 //! - [`generation`] is typed graph nodes a plugin offers and the graphs built from them.
@@ -24,6 +25,7 @@
 pub mod abi;
 pub mod assets;
 pub mod compute;
+pub mod cull;
 pub mod data;
 pub mod generation;
 pub mod id;
@@ -31,6 +33,7 @@ pub mod loadout;
 pub mod lod;
 pub mod manifest;
 pub mod mesh;
+pub mod packed;
 pub mod record;
 pub mod rendering;
 pub mod schema;

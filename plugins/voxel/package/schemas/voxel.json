@@ -47,6 +47,16 @@
           "description": "Exact cell bounds along x, y and z. Stored in sparse 32-cell sections. At most 4 million cells."
         },
         {
+          "name": "min_cell",
+          "type": "vec3",
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "The world's lowest cell along x, y and z, each a multiple of 32. Cells run from here for size cells, so [0, -4096, 0] puts 4096 cells of rock and caves under height 0. Only graph and empty worlds move it."
+        },
+        {
           "name": "voxel_size",
           "type": "number",
           "min": 0.05,
@@ -203,6 +213,22 @@
           "max": 1.0,
           "default": 1.0,
           "description": "How bright the sky is, 0 at night to 1 at noon; block light is unaffected."
+        },
+        {
+          "name": "colored_sun",
+          "type": "bool",
+          "default": false,
+          "description": "Tint sunlit faces by the transmit color of see-through blocks the sun shines through. A look only; needs lighting."
+        },
+        {
+          "name": "sun_direction",
+          "type": "vec3",
+          "default": [
+            -0.4,
+            -1.0,
+            -0.3
+          ],
+          "description": "Where sunlight travels, from the sun toward the ground."
         },
         {
           "name": "ticks",
@@ -500,6 +526,22 @@
           "max": 1.0,
           "default": 1.0,
           "description": "How bright the sky is, 0 at night to 1 at noon; block light is unaffected."
+        },
+        {
+          "name": "colored_sun",
+          "type": "bool",
+          "default": false,
+          "description": "Tint sunlit faces by the transmit color of see-through blocks the sun shines through. A look only; needs lighting."
+        },
+        {
+          "name": "sun_direction",
+          "type": "vec3",
+          "default": [
+            -0.4,
+            -1.0,
+            -0.3
+          ],
+          "description": "Where sunlight travels, from the sun toward the ground."
         },
         {
           "name": "ticks",
@@ -1217,6 +1259,164 @@
       }
     },
     {
+      "name": "preview_worldgen",
+      "summary": "Answer an overhead map or a vertical slice of a .blockgen draft, generated exactly as Play would, with its generator id.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to preview; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to preview instead of the file."
+        },
+        {
+          "name": "view",
+          "type": "choice",
+          "options": ["map", "slice"],
+          "default": "map"
+        },
+        {"name": "x0", "type": "int", "default": 0},
+        {"name": "x1", "type": "int", "default": 64},
+        {"name": "z0", "type": "int", "default": 0},
+        {"name": "z1", "type": "int", "default": 64},
+        {"name": "y0", "type": "int", "default": 0},
+        {"name": "y1", "type": "int", "default": 64},
+        {"name": "z", "type": "int", "default": 0},
+        {
+          "name": "seed",
+          "type": "text",
+          "default": "",
+          "max_len": 32,
+          "ui": {"label": "Preview seed"},
+          "description": "A seed to preview with instead of the world's. It changes only this preview, never the world or its saves."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.preview"
+      }
+    },
+    {
+      "name": "worldgen_catalog",
+      "summary": "List the worldgen node types by family, with their typed ports and params, defaults and bounds.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "worldgen.catalog"
+      }
+    },
+    {
+      "name": "outline_worldgen",
+      "summary": "Answer a .blockgen draft as cards: every object with its fields and the cards wired into it, by JSON pointer, plus its generator id or what stops it from generating.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to outline; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to outline instead of the file."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.outline"
+      }
+    },
+    {
+      "name": "set_worldgen_value",
+      "summary": "Set one number, word or switch in a .blockgen draft by JSON pointer, changing only that value's bytes, and answer the new text with its outline.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the value, as the outline names it, such as /constants/base."
+        },
+        {
+          "name": "value",
+          "type": "text",
+          "default": "",
+          "max_len": 4096,
+          "description": "The new value: 64, true or \"sand\" as JSON; a bare word is a word."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.set"
+      }
+    },
+    {
+      "name": "expose_worldgen_value",
+      "summary": "Turn one number in a .blockgen draft into a named parameter with that number as its value, so it can be tuned without opening the graph. The cells and generator id stay the same.",
+      "args": [
+        {
+          "name": "file",
+          "type": "asset",
+          "kind": "blockgen",
+          "default": "",
+          "description": "The .blockgen to start from; empty uses the world's worldgen_file."
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "default": "",
+          "max_len": 1048576,
+          "description": "An unsaved draft to edit instead of the file."
+        },
+        {
+          "name": "path",
+          "type": "text",
+          "default": "",
+          "max_len": 1024,
+          "description": "The JSON pointer of the number, as the outline names it."
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "",
+          "max_len": 64,
+          "description": "The parameter's name: letters, digits and _, starting with a letter."
+        },
+        {"name": "token", "type": "int", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "worldgen.expose"
+      }
+    },
+    {
       "name": "voxel_distance",
       "summary": "Answer how far along a ray the first solid cube is, or -1.",
       "args": [
@@ -1261,6 +1461,220 @@
       "action": {
         "do": "module",
         "op": "cast"
+      }
+    },
+    {
+      "name": "water_distance",
+      "summary": "Answer how far along a ray the first water surface is, before any solid cube, or -1.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "min": 0,
+          "max": 100000,
+          "default": 8
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "water_cast"
+      }
+    },
+    {
+      "name": "water_depth",
+      "summary": "Answer how far below the water's surface a point is, or -1 when it is not in water.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "water_at"
+      }
+    },
+    {
+      "name": "submerged_fraction",
+      "summary": "Answer how much of a box is under water, from 0 to 1, given its lowest corner and size.",
+      "args": [
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "sy",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "sz",
+          "type": "number",
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "submerged"
+      }
+    },
+    {
+      "name": "pour_fluid",
+      "summary": "Pour fluid into the pocket of a carved cell's free room around one subcell; it rests on the pocket's floor. Refused if the pocket can't hold it all.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sy",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sz",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "fluid",
+          "type": "text",
+          "default": "water"
+        },
+        {
+          "name": "amount",
+          "type": "int",
+          "min": 1,
+          "max": 512,
+          "default": 64
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "pour"
+      }
+    },
+    {
+      "name": "drain_fluid",
+      "summary": "Take all the fluid out of the pocket of a carved cell around one subcell, answering how many subcells it filled.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sx",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sy",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "sz",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "drain"
       }
     },
     {
@@ -1404,6 +1818,334 @@
       "action": {
         "do": "module",
         "op": "shape"
+      }
+    },
+    {
+      "name": "carve_voxel",
+      "summary": "Cut a box of subcells (eighths of a cell, upper bounds left out) out of a solid cell, keeping its block. Pass the revision from voxel_contents to refuse a cell that changed since; 0 skips the check.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "carve"
+      }
+    },
+    {
+      "name": "uncarve_voxel",
+      "summary": "Give a box of carved subcells back to the cell's block.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "uncarve"
+      }
+    },
+    {
+      "name": "embed_voxel",
+      "summary": "Set a block into carved room in a cell, where the block's embed rule lets it sit in that cell's block. Answers the new part's id.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "lamp"
+        },
+        {
+          "name": "x0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "y0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 6
+        },
+        {
+          "name": "z0",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 3
+        },
+        {
+          "name": "x1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 8
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "min": 0,
+          "max": 8,
+          "default": 5
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "embed"
+      }
+    },
+    {
+      "name": "remove_voxel_part",
+      "summary": "Take one part out of a carved cell, leaving the rest. Answers its block.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "part",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "remove_part"
+      }
+    },
+    {
+      "name": "set_voxel_part",
+      "summary": "Change a part's block or state in place, such as switching a lamp on.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "part",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "lamp"
+        },
+        {
+          "name": "revision",
+          "type": "int",
+          "min": 0,
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "set_part"
+      }
+    },
+    {
+      "name": "voxel_contents",
+      "summary": "Answer what a cell holds: its block, whether it is carved, which subcells the block keeps, each part with its id and block, and the cell's revision.",
+      "args": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "contents"
       }
     },
     {
@@ -1846,6 +2588,237 @@
       }
     },
     {
+      "name": "assemble_voxels",
+      "summary": "Lift the blocks in a box (fluids stay) into a moving assembly, like a ferry or a drawbridge.",
+      "args": [
+        {
+          "name": "x1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "x2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y2",
+          "type": "int",
+          "default": 1
+        },
+        {
+          "name": "z2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assemble"
+      }
+    },
+    {
+      "name": "move_voxel_assembly",
+      "summary": "Set an assembly's velocity in m/s and turn rate in degrees/s about up.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "vx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vy",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "turn",
+          "type": "number",
+          "default": 0,
+          "min": -720,
+          "max": 720
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_motion"
+      }
+    },
+    {
+      "name": "place_voxel_assembly",
+      "summary": "Put an assembly's pivot at a world point, turned yaw degrees.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_place"
+      }
+    },
+    {
+      "name": "edit_voxel_assembly",
+      "summary": "Set a block on an assembly in its local cell coordinates; a cell just outside grows it.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "air"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_set"
+      }
+    },
+    {
+      "name": "cast_voxel_assembly",
+      "summary": "Cast a world-space ray against an assembly.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "default": 32
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_cast"
+      }
+    },
+    {
+      "name": "dock_voxel_assembly",
+      "summary": "Write an assembly back into the world at the nearest quarter turn, all or nothing.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "dock"
+      }
+    },
+    {
+      "name": "voxel_assemblies",
+      "summary": "List assemblies: ids, poses, speeds and sizes.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "assemblies"
+      }
+    },
+    {
       "name": "voxel_blocks",
       "summary": "List the block registry: ids, names, textures and models.",
       "args": [],
@@ -2177,6 +3150,30 @@
         "do": "module",
         "op": "daylight"
       }
+    },
+    {
+      "name": "set_sun",
+      "summary": "Point the sun while the world runs; colored sunlight follows it.",
+      "args": [
+        {"name": "x", "type": "number", "default": -0.4},
+        {"name": "y", "type": "number", "max": -0.01, "default": -1},
+        {"name": "z", "type": "number", "default": -0.3}
+      ],
+      "action": {
+        "do": "module",
+        "op": "sun"
+      }
+    }
+  ],
+  "panels": [
+    {
+      "name": "worldgen",
+      "title": "World generation",
+      "description": "Preview the world's .blockgen graph, or a draft of it, as Play would build it: an overhead map or a vertical slice. Graph shows it as a node board: pick a card to set its values, then save the draft or discard it. Preview shows the unsaved draft.",
+      "items": [
+        {"kind": "command", "command": "preview_worldgen", "label": "Preview"},
+        {"kind": "command", "command": "outline_worldgen", "label": "Graph"}
+      ]
     }
   ],
   "tools": [
@@ -2982,6 +3979,225 @@
       "returns": {
         "type": "number"
       }
+    },
+    {
+      "type_id": "assemble_voxels",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "assemble voxels from {x1} {y1} {z1} to {x2} {y2} {z2} as {label}",
+      "command": "assemble_voxels",
+      "slots": [
+        {
+          "name": "x1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z1",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "x2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "y2",
+          "type": "int",
+          "default": 1
+        },
+        {
+          "name": "z2",
+          "type": "int",
+          "default": 4
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ]
+    },
+    {
+      "type_id": "move_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "move assembly {id} at {vx} {vy} {vz} turning {turn}",
+      "command": "move_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "vx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vy",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "vz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "turn",
+          "type": "number",
+          "default": 0,
+          "min": -720,
+          "max": 720
+        }
+      ]
+    },
+    {
+      "type_id": "place_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "place assembly {id} at {x} {y} {z} facing {yaw}",
+      "command": "place_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type_id": "edit_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "set assembly {id} cell {x} {y} {z} to {material}",
+      "command": "edit_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "material",
+          "type": "text",
+          "default": "air"
+        }
+      ]
+    },
+    {
+      "type_id": "cast_voxel_assembly",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "assembly {id} ray {x} {y} {z} direction {dx} {dy} {dz} reach {reach}",
+      "command": "cast_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "x",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dx",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "dy",
+          "type": "number",
+          "default": -1
+        },
+        {
+          "name": "dz",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "default": 32
+        }
+      ],
+      "returns": {
+        "type": "number"
+      }
+    },
+    {
+      "type_id": "dock_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "dock assembly {id}",
+      "command": "dock_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ]
     },
     {
       "type_id": "stream_voxels",

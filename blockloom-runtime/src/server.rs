@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 pub struct ClientInput {
     pub sensors: Sensors,
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub switches: Vec<(String, String)>,
     pub view: SeatView,
 }
 
@@ -77,6 +79,12 @@ pub struct ServerTick {
     /// when this world may have missed how they came and went (a LAN guest
     /// joining late). Its own server never sends one.
     pub roster: Option<Roster>,
+    /// A scene swap this tick made, by scene id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// A transition this tick started, by its block spelling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -239,6 +247,8 @@ struct Link {
     closed: bool,
     tick: u64,
     effects: Vec<Effect>,
+    last_scene: String,
+    last_switch_serial: u64,
 }
 
 /// A server stepped one fixed tick at a time by its owner: the thread
@@ -259,6 +269,8 @@ impl SteppedServer {
         blockloom_core::value::register_blockloom_operators();
         crate::bridge::mark_server_thread();
         let engine = Engine::new(incoming, mode);
+        let last_scene = engine.project.active_scene.clone();
+        let last_switch_serial = engine.scene_serial;
         let mut app = crate::simulation::headless_server(engine, mode, tick_rate(rate), setup);
         app.insert_resource(Link {
             inbox: std::sync::Mutex::new(inbox),
@@ -266,6 +278,8 @@ impl SteppedServer {
             closed: false,
             tick: 0,
             effects: Vec::new(),
+            last_scene,
+            last_switch_serial,
         });
         register(&mut app);
         Self { app }
@@ -379,6 +393,11 @@ fn register(app: &mut App) {
         FixedUpdate,
         (
             receive.before(SimStep::Sample),
+            // Pause and interface effects are simulation state too: the server
+            // must freeze when a block pauses, not only the client showing it.
+            crate::overlay::apply_ui_effects
+                .after(SimStep::PluginFixed)
+                .before(SimStep::SavedData),
             keep_effects
                 .after(SimStep::Animation)
                 .before(SimStep::ClearEffects),
@@ -395,7 +414,12 @@ fn register(app: &mut App) {
 
 /// Drains clients' input: the newest snapshot stands for the seat, and every
 /// edge is fired once.
-fn receive(mut link: ResMut<Link>, mut engine: NonSendMut<Engine>, mut views: ResMut<SeatViews>) {
+fn receive(
+    mut link: ResMut<Link>,
+    mut engine: NonSendMut<Engine>,
+    mut views: ResMut<SeatViews>,
+    mut effects: ResMut<PendingEffects>,
+) {
     let mut newest = None;
     loop {
         let got = link.inbox.lock().expect("server inbox").try_recv();
@@ -403,6 +427,15 @@ fn receive(mut link: ResMut<Link>, mut engine: NonSendMut<Engine>, mut views: Re
             Ok(ToServer::Input(input)) => {
                 for event in input.events.iter().cloned() {
                     engine.fire(event);
+                }
+                for (scene, transition) in input.switches {
+                    crate::world::request_scene_switch(
+                        &mut engine,
+                        "",
+                        &scene,
+                        &transition,
+                        &mut effects.0,
+                    );
                 }
                 views.0.insert(0, input.view.clone());
                 newest = Some(input.sensors);
@@ -439,9 +472,18 @@ fn keep_effects(mut link: ResMut<Link>, effects: Res<PendingEffects>) {
 
 fn send_tick(
     mut link: ResMut<Link>,
+    engine: NonSendMut<Engine>,
     actors: Query<(&ActorId, &Transform, Option<&PhysicsPose>, &Visibility)>,
 ) {
     link.tick += 1;
+    let scene = (engine.project.active_scene != link.last_scene).then(|| {
+        link.last_scene = engine.project.active_scene.clone();
+        engine.project.active_scene.clone()
+    });
+    let transition = (engine.scene_serial != link.last_switch_serial).then(|| {
+        link.last_switch_serial = engine.scene_serial;
+        engine.scene_transition.clone()
+    });
     let mut poses: Vec<ActorPose> = actors
         .iter()
         .map(|(id, t, pose, visible)| ActorPose {
@@ -456,6 +498,8 @@ fn send_tick(
         effects: std::mem::take(&mut link.effects),
         poses,
         roster: None,
+        scene,
+        transition,
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -479,7 +523,6 @@ impl Following {
     }
 
     /// Whether the server is a host on another machine.
-    #[cfg(test)]
     pub fn remote(&self) -> bool {
         self.server.lock().expect("server link").remote()
     }
@@ -578,6 +621,7 @@ fn client_verbs(effects: Res<PendingEffects>, mut request: ResMut<LinkRequest>) 
 
 /// Joins a host, or comes back from one, and starts this world's run over.
 fn switch_link(world: &mut World) {
+    plugins_play_here(world);
     let Some(change) = world.resource_mut::<LinkRequest>().0.take() else {
         return;
     };
@@ -588,18 +632,8 @@ fn switch_link(world: &mut World) {
                 actor: String::new(),
                 message: why,
             });
-            if integrated() {
-                let engine = world.non_send::<Engine>();
-                let mode = world.resource::<crate::engine::Dimension>().0;
-                let server = IntegratedServer::spawn(mode, engine.project.world.fixed_rate);
-                server.editor(EditorMessage::Load {
-                    project: Box::new(engine.project.clone()),
-                    dir: engine
-                        .project_dir
-                        .as_ref()
-                        .map(|dir| dir.to_string_lossy().into_owned()),
-                });
-                world.insert_resource(Following::new(Box::new(server)));
+            if integrated() && !world.non_send::<Engine>().plugins_here {
+                serve_again(world);
             } else {
                 world.remove_resource::<Following>();
                 world.non_send_mut::<Engine>().authority = true;
@@ -607,6 +641,61 @@ fn switch_link(world: &mut World) {
             world.non_send_mut::<Engine>().restart = true;
         }
     }
+}
+
+/// The integrated server is headless: it has no presentation stage, so a
+/// world plugin's streaming hook (which builds and lights what is drawn, and
+/// queues the pages collision needs) never runs there, and nothing carries
+/// its sections to the drawing world. Until it can, a run whose loadout hosts
+/// world plugins plays in the drawing world, the way
+/// `BLOCKLOOM_SERVER=direct` does; the world follows a fresh server again
+/// once the loadout is empty. Only an idle world switches, and only away
+/// from its own server, never a LAN host.
+fn plugins_play_here(world: &mut World) {
+    let engine = world.non_send::<Engine>();
+    if engine.running || engine.starting {
+        return;
+    }
+    let wants = crate::plugins::hosts_world(engine);
+    let here = engine.plugins_here;
+    match world.get_resource::<Following>() {
+        Some(following) if wants && !following.remote() => {
+            world.remove_resource::<Following>();
+            let mut engine = world.non_send_mut::<Engine>();
+            engine.authority = true;
+            engine.plugins_here = true;
+            if let Some(recorder) = crate::record::Recorder::from_env() {
+                world.insert_resource(recorder);
+            }
+        }
+        None if here && !wants => {
+            world.non_send_mut::<Engine>().plugins_here = false;
+            if integrated() {
+                world.remove_resource::<crate::record::Recorder>();
+                world.non_send_mut::<Engine>().authority = false;
+                serve_again(world);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Follows a new integrated server that holds this world's project.
+fn serve_again(world: &mut World) {
+    let engine = world.non_send::<Engine>();
+    let mode = world.resource::<crate::engine::Dimension>().0;
+    let server = IntegratedServer::spawn(mode, engine.project.world.fixed_rate);
+    server.editor(EditorMessage::Load {
+        project: Box::new(engine.project.clone()),
+        dir: engine
+            .project_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned()),
+    });
+    server.editor(EditorMessage::Plugins {
+        loadout: engine.plugins.loadout.clone(),
+    });
+    world.insert_resource(Following::new(Box::new(server)));
 }
 
 #[cfg(all(
@@ -651,7 +740,10 @@ fn join(_: &mut World, _: String) {
 fn take_ticks(
     mut following: ResMut<Following>,
     mut effects: ResMut<PendingEffects>,
-    engine: NonSend<Engine>,
+    mut engine: NonSendMut<Engine>,
+    mut manager: Option<ResMut<crate::ui::UiManager>>,
+    transforms: Query<&Transform, With<ActorId>>,
+    time: Res<Time>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
     // A world that isn't running draws the document, not the server's run.
@@ -659,10 +751,28 @@ fn take_ticks(
         following.poses.clear();
         return;
     }
+    let now = time.elapsed_secs_f64();
     for tick in ticks {
-        effects
-            .0
-            .extend(tick.effects.into_iter().filter(for_clients));
+        if let Some(transition) = tick.transition.as_deref() {
+            engine.veil.start(transition);
+        }
+        if let Some(scene) = tick.scene.as_deref() {
+            // Anything still queued belongs to the outgoing scene and would
+            // otherwise hit the incoming interface before its own effects.
+            effects.0.clear();
+            crate::world::apply_remote_scene_switch(
+                &mut engine,
+                &transforms,
+                scene,
+                manager.as_deref_mut(),
+                now,
+            );
+        }
+        // Only the authority runs the VM. Its bridge leaves editor output to the client.
+        for effect in tick.effects.into_iter().filter(for_clients) {
+            engine.report_output(&effect);
+            effects.0.push(effect);
+        }
         following.last_tick = tick.tick;
         if !tick.poses.is_empty() {
             following.poses = tick.poses;
@@ -790,6 +900,7 @@ fn send_input(
         .send(ClientInput {
             sensors,
             events,
+            switches: std::mem::take(&mut engine.client_scene_switches),
             view: SeatView {
                 yaw: cameras.iter().next().map(|camera| {
                     let forward = camera.forward();
@@ -831,11 +942,16 @@ mod tests {
                         condition: Value::op(Op::from_name("KeyDown"), vec![Value::text("space")]),
                         body: vec![Instruction::new(InstructionKind::Move {
                             steps: Value::number(5.0),
-                        })],
-                    })],
+                        })]
+                        .into(),
+                    })]
+                    .into(),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let mut project = Project::starter("server", mode);
         project.actors = vec![actor];
         project
@@ -852,6 +968,7 @@ mod tests {
             server.send(ClientInput {
                 sensors,
                 events: Vec::new(),
+                switches: Vec::new(),
                 view: SeatView::default(),
             });
             got.extend(server.ticks());
@@ -887,6 +1004,7 @@ mod tests {
             let input = ClientInput {
                 sensors,
                 events: Vec::new(),
+                switches: Vec::new(),
                 view: SeatView {
                     yaw: Some(0.5),
                     facing: Some((Some("Player".into()), 1.0)),
@@ -970,6 +1088,63 @@ mod tests {
         drop(server);
     }
 
+    /// A run with world plugins plays in the drawing world, where their
+    /// streaming hook runs; with the plugins gone it follows a server again.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_run_with_world_plugins_plays_in_the_drawing_world() {
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, LoadoutPlugin};
+        let project = walker(Mode::ThreeD);
+        let server = IntegratedServer::start(project.clone(), Mode::ThreeD);
+        blockloom_core::value::register_blockloom_operators();
+        let (editor, incoming) = channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        engine.project = project;
+        let mut client = crate::simulation::headless(engine, Mode::ThreeD, false);
+        client.add_systems(Update, crate::world::pump_editor);
+        follow(&mut client, server);
+        // `headless` pressed Play before the world followed: stop first.
+        editor.send(EditorMessage::Stop).unwrap();
+        client.update();
+        let plugin = LoadoutPlugin {
+            id: "com.example.world".into(),
+            runtime: CodeRuntime::Linked(LinkedModule {
+                plugin: "com.example.world".into(),
+                hash: "0".into(),
+                capabilities: Default::default(),
+            }),
+            hooks: vec![],
+            blocks: vec![],
+            preview: false,
+            nodes: vec![],
+        };
+        let mut loadout = blockloom_plugin_api::loadout::Loadout::default();
+        loadout.plugins.push(plugin);
+        // The loadout and the green flag arrive together, as the editor sends them.
+        editor.send(EditorMessage::Plugins { loadout }).unwrap();
+        editor.send(EditorMessage::Start).unwrap();
+        for _ in 0..4 {
+            client.update();
+        }
+        assert!(!client.world().contains_resource::<Following>());
+        let engine = client.world().non_send::<Engine>();
+        assert!(engine.authority && engine.plugins_here && engine.running);
+        assert!(!engine.start_server, "the run began here, not on a server");
+
+        editor.send(EditorMessage::Stop).unwrap();
+        editor
+            .send(EditorMessage::Plugins {
+                loadout: Default::default(),
+            })
+            .unwrap();
+        for _ in 0..3 {
+            client.update();
+        }
+        assert!(client.world().contains_resource::<Following>());
+        let engine = client.world().non_send::<Engine>();
+        assert!(!engine.authority && !engine.plugins_here);
+    }
+
     /// A client world built from the same document, running nothing itself:
     /// its actor stands where the server put it, and its key press is what
     /// moved it there.
@@ -1025,7 +1200,10 @@ mod tests {
                     steps: Value::number(40.0),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let server = IntegratedServer::start(project.clone(), Mode::TwoD);
         blockloom_core::value::register_blockloom_operators();
         let (_editor, incoming) = channel();
@@ -1058,5 +1236,187 @@ mod tests {
             "moved once: {}",
             x(&mut client)
         );
+    }
+
+    fn switch_screen(name: &str) -> blockloom_core::ui_tree::UiScreen {
+        use blockloom_core::ui::UiKind;
+        use blockloom_core::ui_tree::{UiNode, UiScreen, Widget};
+        let mut screen = UiScreen::default();
+        let mut node = UiNode::default();
+        node.name = name.into();
+        node.widget = Widget::blank(UiKind::VerticalBox);
+        screen.nodes.push(node);
+        screen
+    }
+
+    /// The real Play topology: the simulation and its scene switch live on
+    /// the integrated server, while the rendering client follows its ticks and
+    /// must swap its own world and compose the incoming scene's interface.
+    #[test]
+    fn a_following_client_switches_scenes_for_none_and_fade() {
+        use blockloom_core::ui_layers::{self, UiLayer};
+
+        for transition in ["none", "fade"] {
+            let dir = std::env::temp_dir().join(format!(
+                "bloom-client-switch-{transition}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            ui_layers::write(
+                &dir,
+                "assets/ui/title.blockui",
+                &switch_screen("title_root"),
+            )
+            .unwrap();
+            ui_layers::write(
+                &dir,
+                "assets/ui/pause.blockui",
+                &switch_screen("pause_root"),
+            )
+            .unwrap();
+
+            blockloom_core::value::register_blockloom_operators();
+            let mut project = Project::starter("client-switch", Mode::TwoD);
+            project.scenes[0].name = "Title".into();
+            project.scenes[0].world.screens = vec![UiLayer::new("assets/ui/title.blockui")];
+            let arena = project.add_scene("Arena", Some(Mode::TwoD));
+            project.scene_mut(&arena).unwrap().world.screens = vec![UiLayer {
+                screen: "assets/ui/pause.blockui".into(),
+                open: false,
+                inputs: Default::default(),
+            }];
+            let title_id = project
+                .scenes
+                .iter()
+                .find(|s| s.name == "Title")
+                .unwrap()
+                .id
+                .clone();
+            let mut title_flow = Actor::new(
+                "TitleFlow",
+                Visual::Rect {
+                    color: "#FFFFFF".into(),
+                    size: [1., 1.],
+                },
+            );
+            title_flow.graph.push_strand(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenMessage { name: "go".into() }),
+                    Instruction::new(InstructionKind::SwitchScene {
+                        scene: Value::text("Arena"),
+                        transition: Value::text(transition),
+                    }),
+                ],
+            ));
+            let title_actor_id = title_flow.id.clone();
+            project
+                .scene_mut(&title_id)
+                .unwrap()
+                .actors
+                .push(title_flow);
+            let mut arena_flow = Actor::new(
+                "ArenaFlow",
+                Visual::Rect {
+                    color: "#FFFFFF".into(),
+                    size: [1., 1.],
+                },
+            );
+            arena_flow.graph.push_strand(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenSceneStarts),
+                    Instruction::new(InstructionKind::OpenScreen {
+                        screen: Value::text("pause"),
+                    }),
+                ],
+            ));
+            let arena_actor_id = arena_flow.id.clone();
+            project.scene_mut(&arena).unwrap().actors.push(arena_flow);
+            project.set_active_scene(&title_id).unwrap();
+
+            let server = IntegratedServer::spawn(Mode::TwoD, project.world.fixed_rate);
+            server.editor(EditorMessage::Load {
+                project: Box::new(project.clone()),
+                dir: Some(dir.to_string_lossy().into_owned()),
+            });
+            server.editor(EditorMessage::Start);
+
+            let (_editor, incoming) = channel();
+            let mut engine = Engine::new(incoming, Mode::TwoD);
+            engine.project = project;
+            engine.project_dir = Some(dir.clone());
+            engine.vm.load(&engine.project);
+            let mut client = crate::simulation::headless(engine, Mode::TwoD, true);
+            client.add_systems(Update, crate::transition::drive_veil);
+            client.add_systems(
+                FixedUpdate,
+                crate::overlay::apply_ui_effects
+                    .after(SimStep::PluginFixed)
+                    .before(SimStep::SavedData),
+            );
+            {
+                let mut manager =
+                    std::mem::take(&mut *client.world_mut().resource_mut::<crate::ui::UiManager>());
+                let mut engine = client.world_mut().non_send_mut::<Engine>();
+                crate::world::load_interface(&mut engine, &mut manager);
+                client.world_mut().insert_resource(manager);
+            }
+            follow(&mut client, server);
+            for _ in 0..3 {
+                client.update();
+            }
+            client
+                .world_mut()
+                .non_send_mut::<Engine>()
+                .fire(Event::Message("go".into()));
+
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut switched = false;
+            for _ in 0..1500 {
+                client.update();
+                std::thread::sleep(Duration::from_millis(3));
+                let engine = client.world().non_send::<Engine>();
+                let manager = client.world().resource::<crate::ui::UiManager>();
+                if engine.project.active_scene().name == "Arena"
+                    && !engine.veil.running()
+                    && manager.get("pause_root").is_some()
+                {
+                    switched = true;
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{transition}: switch never reached the client"
+                );
+            }
+            assert!(switched, "{transition}: switch never completed");
+            let engine = client.world().non_send::<Engine>();
+            let manager = client.world().resource::<crate::ui::UiManager>();
+            assert!(
+                manager.get("title_root").is_none(),
+                "{transition}: old screen lingered"
+            );
+            assert_eq!(
+                manager.screen_states(),
+                vec![("assets/ui/pause.blockui".to_string(), true)],
+                "{transition}: incoming scene-start effects hit the wrong screens"
+            );
+            assert!(
+                engine
+                    .interface
+                    .widgets
+                    .iter()
+                    .any(|w| w.element.id == "pause_root"),
+                "{transition}: engine.interface stayed on the old scene"
+            );
+            assert!(engine.entities.contains_key(&arena_actor_id));
+            assert!(!engine.entities.contains_key(&title_actor_id));
+            drop(client);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

@@ -3,9 +3,11 @@
 //! The world runs in its own process (`blockloom-runtime`) because Bevy needs
 //! its own window and event loop, separate from the editor's.
 //! The editor spawns it as a child and the two talk newline-delimited JSON over
-//! its stdin and stdout - no sockets, no ports, and the pipe closing is all the
-//! shutdown handshake either side needs.
+//! its stdin and stdout. Closing the pipe ends the session. On Linux, a
+//! separate optional Unix socket carries frames and their file descriptors.
 
+#[cfg(target_os = "linux")]
+pub mod frames;
 pub mod keys;
 
 use blockloom_core::project::Project;
@@ -16,11 +18,9 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 40;
+pub const PROTOCOL_VERSION: u32 = 41;
 
-/// The size a game's window opens at, in pixels - and so the size the
-/// editor's Game view draws it at, scaled to fit, so it shows exactly what a
-/// player would see.
+/// Initial window and preview size until the editor measures the Game pane.
 pub const GAME_SIZE: (u32, u32) = (960, 720);
 
 /// Where the embedded preview streams: the runtime's MJPEG sidecar, which
@@ -33,6 +33,8 @@ pub const PREVIEW_MIME: &str = "multipart/x-mixed-replace; boundary=blockloom-fr
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PreviewInput {
+    /// The offscreen preview target in device pixels and its pixel density.
+    Resize { width: u32, height: u32, scale: f32 },
     /// Pointer moved. `x`/`y` are in preview pixels, `w`/`h` the preview's
     /// size so the runtime can scale onto its window.
     MouseMove { x: f32, y: f32, w: f32, h: f32 },

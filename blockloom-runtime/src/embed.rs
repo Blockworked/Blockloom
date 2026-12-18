@@ -28,7 +28,7 @@ use bevy::app::{PluginsState, TerminalCtrlCHandlerPlugin};
 use bevy::camera::ManualTextureViewHandle;
 #[cfg(target_os = "linux")]
 use bevy::camera::NormalizedRenderTarget;
-use bevy::camera::{RenderTarget, ScalingMode};
+use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 #[cfg(target_os = "linux")]
 use bevy::render::camera::ExtractedCamera;
@@ -49,7 +49,7 @@ use bevy::window::ExitCondition;
 use blockloom_core::scene::Mode;
 #[cfg(target_os = "linux")]
 use blockloom_core::scene::OutputSpace;
-use blockloom_protocol::{EditorMessage, GAME_SIZE, RuntimeMessage};
+use blockloom_protocol::{EditorMessage, RuntimeMessage};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -71,12 +71,9 @@ pub mod remote;
 #[cfg(target_os = "windows")]
 #[path = "embed_windows.rs"]
 mod windows;
-/// What the world draws at until the view says how big it is.
-const SIZE: UVec2 = UVec2::new(GAME_SIZE.0, GAME_SIZE.1);
-/// Bounds on a requested size, so a collapsed or huge view can't ask for
-/// an image nothing can allocate.
-const MIN_SIZE: u32 = 16;
-const MAX_SIZE: u32 = 8192;
+pub use crate::preview::Viewport;
+#[cfg(test)]
+use crate::preview::{MAX_SIZE, MIN_SIZE, SIZE};
 /// The longest a world waits for the display: a hidden view presents
 /// nothing, and the world still has to keep hearing the editor.
 const PACE_TIMEOUT: Duration = Duration::from_millis(50);
@@ -304,24 +301,6 @@ pub struct FrameExchange {
     watch: Mutex<Option<(u64, remote::Watch)>>,
 }
 
-/// What the view shows the game at: physical pixels, and how many of them
-/// make one logical pixel, so a HiDPI view looks the size a player's window
-/// would rather than half of it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Viewport {
-    pub size: UVec2,
-    pub scale: f32,
-}
-
-impl Default for Viewport {
-    fn default() -> Self {
-        Self {
-            size: SIZE,
-            scale: 1.0,
-        }
-    }
-}
-
 /// The tiled modifiers the viewer can sample as a plain texture. Each change
 /// bumps `version`, which is the world's cue to reconsider its ring.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -406,17 +385,12 @@ impl FrameExchange {
     /// The view is `width` x `height` physical pixels at `scale` per logical
     /// one. The world draws at that size from its next frame. Any thread.
     pub fn resize(&self, width: u32, height: u32, scale: f32) {
-        let size = UVec2::new(width, height).clamp(UVec2::splat(MIN_SIZE), UVec2::splat(MAX_SIZE));
-        let scale = if scale.is_finite() {
-            scale.clamp(0.25, 8.0)
-        } else {
-            1.0
-        };
+        let viewport = Viewport::new(width, height, scale);
         if let Ok(mut wanted) = self.wanted.lock() {
-            *wanted = Viewport { size, scale };
+            *wanted = viewport;
         }
         #[cfg(target_os = "linux")]
-        self.notify(remote::ViewEvent::Viewport(Viewport { size, scale }));
+        self.notify(remote::ViewEvent::Viewport(viewport));
     }
 
     fn wanted(&self) -> Viewport {
@@ -884,20 +858,7 @@ fn fit_cameras(
     mut ui_scale: ResMut<UiScale>,
     mut cameras: Query<&mut Projection, With<WorldCamera>>,
 ) {
-    let Viewport { size, scale } = surface.viewport;
-    if ui_scale.0 != scale {
-        ui_scale.0 = scale;
-    }
-    let height = size.y as f32 / scale;
-    for mut projection in &mut cameras {
-        let fitted = matches!(&*projection, Projection::Orthographic(ortho)
-            if matches!(ortho.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
-        if !fitted && let Projection::Orthographic(ortho) = projection.as_mut() {
-            ortho.scaling_mode = ScalingMode::FixedVertical {
-                viewport_height: height,
-            };
-        }
-    }
+    surface.viewport.fit(&mut ui_scale, &mut cameras);
 }
 
 // ─── Read-back frames (no GPU sharing) ──────────────────────────────────────
@@ -2297,8 +2258,7 @@ mod tests {
             }
             project.actors[0]
                 .graph
-                .strands
-                .push(Strand::with_instructions(0, 0, blocks));
+                .push_strand(Strand::with_instructions(0, 0, blocks));
             let (set, index, errors) = run_world_sending(
                 project,
                 |_| {},
@@ -2581,7 +2541,7 @@ mod tests {
                 }
             }
             if let Some(enabled) = switch {
-                room.actors[0].graph.strands.push(Strand::with_instructions(
+                room.actors[0].graph.push_strand(Strand::with_instructions(
                     0,
                     0,
                     vec![
@@ -3497,6 +3457,157 @@ mod tests {
         );
     }
 
+    /// A ground camera looking up at a bank, the scene the cloud style
+    /// dials were tuned on (study 044).
+    fn cloud_bank_room(clouds: blockloom_core::clouds::Clouds) -> blockloom_core::project::Project {
+        let mut room = dark_room(false);
+        // From the ground, so cloud sides stand against the sky.
+        room.world.camera.position = [0.0, 1.0, 0.0];
+        room.world.camera.look_at = [0.0, 400.0, 1000.0];
+        room.world.background = "#87B5E0".into();
+        room.world.lighting.illuminance = 42000.0;
+        room.world.lighting.light_color = "#FFE8CC".into();
+        room.world.lighting.light_direction = [0.4, 0.6, 0.7];
+        room.world.clouds = clouds;
+        room.world.clouds.coverage = 0.38;
+        room.world.clouds.tiling_km = 6.0;
+        room.world.clouds.quality = blockloom_core::clouds::CloudQuality::Low;
+        room
+    }
+
+    fn dump_frame(frame: &[[u8; 3]], size: UVec2, name: &str) {
+        let bytes: Vec<u8> = frame.iter().flatten().copied().collect();
+        if let (Some(dir), Some(image)) = (
+            std::env::var_os("BLOCKLOOM_TEST_DUMP"),
+            image::RgbImage::from_raw(size.x, size.y, bytes),
+        ) {
+            let _ = image.save(std::path::Path::new(&dir).join(format!("{name}.png")));
+        }
+    }
+
+    fn mean_difference(a: &[[u8; 3]], b: &[[u8; 3]]) -> f32 {
+        let total: u32 = a
+            .iter()
+            .zip(b)
+            .flat_map(|(a, b)| (0..3).map(move |i| a[i].abs_diff(b[i]) as u32))
+            .sum();
+        total as f32 / (a.len() * 3) as f32
+    }
+
+    /// Share of neighbouring pixels, across and down, whose luma is within
+    /// one level. Smooth clouds score high; steps add hard edges.
+    fn flatness(frame: &[[u8; 3]], size: UVec2) -> f32 {
+        let luma = |x: usize, y: usize| {
+            let [r, g, b] = frame[y * size.x as usize + x];
+            0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+        };
+        let (mut flat, mut count) = (0.0, 0.0);
+        for y in 0..size.y as usize - 1 {
+            for x in 0..size.x as usize - 1 {
+                for (nx, ny) in [(x + 1, y), (x, y + 1)] {
+                    if (luma(nx, ny) - luma(x, y)).abs() <= 1.0 {
+                        flat += 1.0;
+                    }
+                    count += 1.0;
+                }
+            }
+        }
+        flat / count
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn stepped_clouds_draw_hard_edges() {
+        use blockloom_core::clouds::Clouds;
+        let size = UVec2::new(512, 288);
+        let shot = |clouds: Clouds, name: &str| {
+            let frames = run_world_frames(cloud_bank_room(clouds), size, game_camera(), 60, 1);
+            dump_frame(&frames[0], size, name);
+            frames.into_iter().next().unwrap()
+        };
+        let bank = Clouds::soft_stepped_bank();
+        let plain = Clouds::default();
+        shot(
+            Clouds {
+                blockiness: 0.0,
+                top_tint: plain.top_tint.clone(),
+                underside_tint: plain.underside_tint.clone(),
+                sun_light: plain.sun_light,
+                ..bank.clone()
+            },
+            "before-default-look",
+        );
+        let smooth = shot(
+            Clouds {
+                blockiness: 0.0,
+                ..bank.clone()
+            },
+            "after-smooth",
+        );
+        let stepped = shot(bank.clone(), "after-soft-stepped-bank");
+        let hard = shot(
+            Clouds {
+                blockiness: 1.0,
+                step_size: 150.0,
+                edge_softness: 0.0,
+                ..bank.clone()
+            },
+            "after-hard-150m-steps",
+        );
+        let (f_smooth, f_stepped, f_hard) = (
+            flatness(&smooth, size),
+            flatness(&stepped, size),
+            flatness(&hard, size),
+        );
+        println!(
+            "flatness smooth {f_smooth:.3} stepped {f_stepped:.3} hard {f_hard:.3}, \
+             stepped vs smooth {:.2}, hard vs smooth {:.2}",
+            mean_difference(&smooth, &stepped),
+            mean_difference(&smooth, &hard),
+        );
+        assert!(
+            mean_difference(&smooth, &hard) > 1.0,
+            "blockiness changed nothing"
+        );
+        assert!(
+            f_hard < f_smooth - 0.05 && f_stepped < f_smooth,
+            "steps add no hard edges"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn temporal_reuse_converges_to_the_full_march() {
+        use blockloom_core::clouds::Clouds;
+        let size = UVec2::new(512, 288);
+        let frames = |reuse: bool| {
+            let clouds = Clouds {
+                reuse,
+                ..Clouds::soft_stepped_bank()
+            };
+            run_world_frames(cloud_bank_room(clouds), size, game_camera(), 60, 6)
+        };
+        let full = frames(false);
+        let reused = frames(true);
+        dump_frame(&full[5], size, "reuse-off");
+        dump_frame(&reused[5], size, "reuse-on");
+        let difference = mean_difference(&full[5], &reused[5]);
+        let (spatial_full, temporal_full) = grain(&full, size, 0..size.y as usize);
+        let (spatial_reused, temporal_reused) = grain(&reused, size, 0..size.y as usize);
+        println!(
+            "reuse vs full {difference:.2}; grain full {spatial_full:.2}/{temporal_full:.2}, \
+             reused {spatial_reused:.2}/{temporal_reused:.2}"
+        );
+        assert!(
+            difference < 6.0,
+            "reuse drifted from the full march: {difference:.2}"
+        );
+        assert!(
+            temporal_reused < temporal_full + 1.5,
+            "reuse flickers: {temporal_reused:.2} against {temporal_full:.2}"
+        );
+    }
+
     /// A tile wrap plane near the camera must not draw a line in the sky:
     /// steep sightlines pierce the detail volume's wrap planes inside the
     /// slab, and filtering across the shared atlas page edge would step the
@@ -4179,7 +4290,7 @@ mod tests {
         room.world.lightning.decay = 2.0;
         room.world.lightning.thunder = false;
         let at = Value::number;
-        room.actors[0].graph.strands.push(Strand::with_instructions(
+        room.actors[0].graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![
@@ -4349,8 +4460,8 @@ mod tests {
             }),
         ];
         let graph = &mut project.actors[0].graph;
-        graph.strands.push(Strand::with_instructions(0, 0, show));
-        graph.strands.push(Strand::with_instructions(0, 400, hide));
+        graph.push_strand(Strand::with_instructions(0, 0, show));
+        graph.push_strand(Strand::with_instructions(0, 400, hide));
         project
     }
 
@@ -4770,8 +4881,7 @@ mod tests {
             }
             room.actors[0]
                 .graph
-                .strands
-                .push(Strand::with_instructions(0, 0, blocks));
+                .push_strand(Strand::with_instructions(0, 0, blocks));
             let (set, index, reports) = run_world_reporting(
                 room,
                 |_| {},
@@ -4874,7 +4984,7 @@ mod tests {
             },
         });
         room.actors.push(cube);
-        room.actors[0].graph.strands.push(Strand::with_instructions(
+        room.actors[0].graph.push_strand(Strand::with_instructions(
             0,
             0,
             vec![

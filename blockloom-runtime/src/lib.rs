@@ -31,6 +31,7 @@ pub mod api;
 mod atmosphere;
 mod batching;
 mod beams;
+mod bounce_gpu;
 mod bridge;
 mod camera2d;
 mod capture;
@@ -49,6 +50,7 @@ mod dim2;
 mod dim3;
 mod director;
 mod display;
+mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod embed;
@@ -71,6 +73,7 @@ mod luminance;
 mod materials;
 mod model;
 pub mod module;
+mod moisture;
 mod motor;
 mod player_camera;
 mod post2d;
@@ -129,13 +132,18 @@ mod space;
 mod sprites;
 mod ssr;
 mod streaming;
+pub(crate) mod systems;
 mod terrain;
 mod tiles;
 #[cfg(feature = "ray_tracing")]
 mod traced;
 mod transition;
 mod ui;
+mod ui_access;
+mod ui_core;
 mod ui_design;
+#[cfg(test)]
+mod ui_parity;
 mod ui_systems;
 mod verbs;
 mod vfx;
@@ -304,6 +312,13 @@ pub fn run_android() {
 
 fn run_launch(launch: Launch) {
     let mode = launch.mode();
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(launch, Launch::Editor { .. })
+        && std::env::args().any(|arg| arg == "--offscreen-preview")
+    {
+        preview::run_offscreen(mode, launch.into_engine());
+        return;
+    }
     let title = launch.title();
     let hdr = hdr::HdrPolicy {
         allow: launch.allows_hdr(),
@@ -468,6 +483,13 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         .init_resource::<plugin_meshes::PluginMeshes>()
         .add_systems(Update, plugin_meshes::sync.run_if(is_3d))
         .add_systems(
+            FixedUpdate,
+            plugin_meshes::apply_poses
+                .run_if(is_3d)
+                .after(simulation::SimStep::PluginFixed)
+                .before(simulation::SimStep::Common),
+        )
+        .add_systems(
             PostUpdate,
             plugin_meshes::crossfade
                 .after(bevy::transform::TransformSystems::Propagate)
@@ -508,6 +530,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     module::AddModule::add_module(app, wind::WindModule);
     vfx::register(app, mode);
     water::register(app, mode);
+    moisture::register(app);
     edit::configure(app);
     api::build_engine_modules(app);
     // Both of these only exist to talk to an editor, and a built game has
@@ -626,6 +649,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         culling::register(app);
         probes::register(app);
         light_probes::register(app);
+        dynamic_bounce::register(app);
         pbr_patch::register(app);
         sky::register(app);
         space::register(app);
@@ -687,6 +711,33 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 .after(bevy::ui::UiSystems::PostLayout)
                 .after(bevy::ui::UiSystems::Stack),
         );
+        // Every widget node goes where the interface core lays it out
+        // (study 091); `bevy_ui` then only rounds and draws.
+        app.add_systems(
+            PostUpdate,
+            ui_core::place_from_core.before(bevy::ui::UiSystems::Prepare),
+        );
+        // Screen readers hear the core's description of every widget, and
+        // what they ask for does what a click or the D-pad would.
+        app.init_resource::<bevy::input_focus::InputFocus>()
+            .add_message::<bevy::a11y::ActionRequest>()
+            .add_systems(
+                PostUpdate,
+                ui_access::describe_widgets
+                    .after(bevy::ui::AccessibilityUiSystems)
+                    .before(bevy::a11y::AccessibilitySystems::Update),
+            )
+            .add_systems(Update, ui_access::act_on_requests);
+        // Bigger text for people who need it, until players have a settings
+        // screen of their own: 1 to 2, from the environment.
+        if let Some(scale) = std::env::var("BLOCKLOOM_TEXT_SCALE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+        {
+            app.world_mut()
+                .resource_mut::<ui::UiManager>()
+                .set_text_scale(scale);
+        }
         // The fixed step's simulation is `simulation::add_simulation`; these
         // are the presentation systems that ran inside it, each ordered
         // between the `SimStep`s it used to sit between.
@@ -774,6 +825,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                         shadows::apply_shadows,
                         ray_tracing::apply_ray_tracing,
                         light_probes::load_baked,
+                        dynamic_bounce::relight,
                         light_probes::sync_probes,
                     )
                         .chain()

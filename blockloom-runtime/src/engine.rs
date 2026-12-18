@@ -11,9 +11,9 @@ use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
 use blockloom_core::value::Evaluated;
-use blockloom_core::vm::{Dicts, Lists, Variables, Vm};
-use blockloom_protocol::EditorMessage;
+use blockloom_core::vm::{Dicts, Effect, Lists, Variables, Vm};
 use blockloom_protocol::PreviewInput;
+use blockloom_protocol::{EditorMessage, RuntimeMessage};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -147,6 +147,7 @@ impl ScriptBackend {
     /// artifact loads. When both fail the primary error is reported, so a
     /// broken native build doesn't surface as a confusing wasm complaint.
     pub fn load(project_dir: &std::path::Path, relative: &str) -> Result<ScriptBackend, String> {
+        crate::script::install_host();
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         if is_prebuilt(relative) || is_guest(relative) {
             return load_prebuilt(project_dir, relative);
@@ -362,6 +363,11 @@ pub struct AnimationPlayer {
     pub phase: f32,
     /// The length of one blended cycle, in seconds.
     pub cycle: f32,
+    /// Blend clips on their own clock rather than the cycle, such as an
+    /// idle under a strided walk.
+    pub free: Vec<String>,
+    /// The blend's footfall schedule, warping each synced clip's time.
+    pub sync: Option<blockloom_core::animation::BlendSync>,
 }
 
 /// The previous clip, still advancing while it fades out.
@@ -374,6 +380,8 @@ pub struct AnimationFade {
     pub total: f32,
     /// The blend it was showing, held as it was, and that blend's cycle.
     pub blend: Vec<(String, f32)>,
+    pub free: Vec<String>,
+    pub sync: Option<blockloom_core::animation::BlendSync>,
     pub phase: f32,
     pub cycle: f32,
 }
@@ -463,6 +471,10 @@ pub struct Engine {
     /// False in a client of an integrated server: the server runs the blocks
     /// and physics, and events this world sees go to it instead.
     pub authority: bool,
+    /// This world left its integrated server to play a run with world
+    /// plugins itself (`server::plugins_play_here`); it follows one again
+    /// once the loadout is empty.
+    pub plugins_here: bool,
     /// Events a client saw since it last told its server.
     pub forwarded: Vec<blockloom_core::vm::Event>,
     /// A client's run began: its server presses the green flag next.
@@ -537,6 +549,14 @@ pub struct Engine {
     pub scripts_started: HashSet<(String, String)>,
     /// Events fired since scripts last ran, for their `event` entry points.
     pub script_events: Vec<blockloom_core::vm::Event>,
+    /// The active scene's game systems, in list order.
+    pub systems: Vec<crate::systems::RunningSystem>,
+    /// Events for the systems' next tick, stamped with the tick they fired in.
+    pub system_inbox: Vec<(u64, blockloom_core::vm::Event)>,
+    /// More events fired than the inbox holds; reported once.
+    pub system_inbox_full: bool,
+    /// Fixed ticks the systems have run this scene.
+    pub system_tick: u64,
     /// Interface animations asked for since the last frame: (name, play or stop).
     pub ui_animations: Vec<(String, bool)>,
     /// Which components each actor is carrying right now. Seeded from the
@@ -601,6 +621,17 @@ pub struct Engine {
     /// the outgoing scene on the wall clock first (see `transition`); the
     /// swap waits for cover.
     pub pending_scene: Option<(String, String, u8)>,
+    /// Bumped when a switch request is accepted, so a server can tell its
+    /// client to start the same transition.
+    pub scene_serial: u64,
+    /// The transition name of the latest accepted switch request.
+    pub scene_transition: String,
+    /// A server client's own script requests, forwarded in its next input.
+    pub client_scene_switches: Vec<(String, String)>,
+    /// How long a due switch has waited on the veil, and whether the stuck
+    /// warning has already gone out.
+    pub scene_switch_wait: f32,
+    pub scene_switch_warned: bool,
     /// Set by a scene switch: the interface recomposes for the new scene's screens.
     pub interface_stale: bool,
     /// The interface the run draws: the scene's own plus its screens and the game's.
@@ -648,6 +679,7 @@ impl Engine {
     }
 
     pub fn new(incoming: Receiver<EditorMessage>, mode: Mode) -> Self {
+        crate::script::install_host();
         let variables = Variables::default();
         let lists = Lists::default();
         let dicts = Dicts::default();
@@ -697,6 +729,10 @@ impl Engine {
             scripts: HashMap::new(),
             scripts_started: HashSet::new(),
             script_events: Vec::new(),
+            systems: Vec::new(),
+            system_inbox: Vec::new(),
+            system_inbox_full: false,
+            system_tick: 0,
             ui_animations: Vec::new(),
             // Smoothed milliseconds per script path, for the profiler's
             // `script/*` rows. Timed around each entry's callbacks so one
@@ -718,6 +754,12 @@ impl Engine {
             preview_inputs: Vec::new(),
             pause_after_tick: false,
             pending_scene: None,
+            scene_serial: 0,
+            scene_transition: String::new(),
+            client_scene_switches: Vec::new(),
+            plugins_here: false,
+            scene_switch_wait: 0.0,
+            scene_switch_warned: false,
             interface_stale: false,
             interface: Default::default(),
             veil: crate::transition::SceneVeil::default(),
@@ -875,6 +917,24 @@ impl Engine {
             .map(|(id, _)| id.as_str())
     }
 
+    /// Update local speech bubbles and forward output to the editor.
+    pub(crate) fn report_output(&mut self, effect: &Effect) {
+        match effect {
+            Effect::Say { actor, text } => {
+                self.note_say(actor, text);
+                crate::bridge::send(&RuntimeMessage::Say {
+                    actor: actor.clone(),
+                    text: text.clone(),
+                });
+            }
+            Effect::Error { actor, message } => crate::bridge::send(&RuntimeMessage::Error {
+                actor: actor.clone(),
+                message: message.clone(),
+            }),
+            _ => {}
+        }
+    }
+
     pub fn note_say(&mut self, actor: &str, text: &str) {
         if text.is_empty() {
             self.speech.remove(actor);
@@ -900,13 +960,7 @@ impl Engine {
             Event::UiChanged { id, value } => (id, UiEventKind::Change, Some(value)),
             _ => return,
         };
-        let Some(widget) = self
-            .interface
-            .widgets
-            .iter()
-            .chain(&self.project.world.interface.widgets)
-            .find(|w| &w.element.id == id)
-        else {
+        let Some(widget) = self.interface.widgets.iter().find(|w| &w.element.id == id) else {
             return;
         };
         let actions: Vec<UiDo> = widget
@@ -950,6 +1004,7 @@ impl Engine {
         if self.running && !self.scripts.is_empty() {
             self.script_events.push(event.clone());
         }
+        crate::systems::queue(self, &event);
         if let Some(logic) = &mut self.logic {
             logic.fire(event, &self.project);
         } else {
@@ -994,7 +1049,7 @@ mod tests {
                 },
             },
         ];
-        engine.project.world.interface.widgets.push(slider);
+        engine.interface.widgets.push(slider);
         engine.fire(Event::UiChanged {
             id: "volume".into(),
             value: Evaluated::Number(7.0),

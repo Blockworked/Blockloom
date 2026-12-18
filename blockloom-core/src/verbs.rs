@@ -157,6 +157,57 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "set_bounce",
+        label: "set live bounce of {actor} to {on}",
+        category: "world",
+        section: "Bounce light",
+        purpose: "Turns an irradiance probe's live bounce light on or off for the rest of the run: on, it relights itself as lights and actors move; off, it goes back to its bake.",
+        icon: "sun",
+        args: &[
+            ACTOR,
+            VerbArg {
+                name: "on",
+                ty: ArgType::Bool,
+                default: "true",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "set_bounce_strength",
+        label: "set bounce strength of {actor} to {strength}",
+        category: "world",
+        section: "Bounce light",
+        purpose: "Scales the light a probe gives back for the rest of the run: 1 as captured, 0 none, 2 twice as bright.",
+        icon: "sun",
+        args: &[
+            ACTOR,
+            VerbArg {
+                name: "strength",
+                ty: ArgType::Number,
+                default: "1",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "set_bounce_quality",
+        label: "set bounce quality of {actor} to {quality}",
+        category: "world",
+        section: "Bounce light",
+        purpose: "How finely a live bounce probe sees the scene and how many rays it casts, for the rest of the run. Higher costs more time each frame.",
+        icon: "sun",
+        args: &[
+            ACTOR,
+            VerbArg {
+                name: "quality",
+                ty: ArgType::Choice(&["low", "medium", "high"]),
+                default: "medium",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "play_layer",
         label: "play animation {clip} on layer {layer}",
         category: "looks",
@@ -260,6 +311,20 @@ pub static VERBS: &[VerbSpec] = &[
         purpose: "Hands my model's head back to its animation.",
         icon: "square",
         args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "wag_tail",
+        label: "wag my tail at {amount}",
+        category: "looks",
+        section: "Animation",
+        purpose: "Sets how hard my model's tail wags, from 0 (it hangs and only trails my turns) to 1, easing into it. My Animation component's IK names the tail.",
+        icon: "waves",
+        args: &[VerbArg {
+            name: "amount",
+            ty: ArgType::Number,
+            default: "1",
+        }],
         shape: Shape::Statement,
     },
     VerbSpec {

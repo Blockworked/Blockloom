@@ -1,0 +1,59 @@
+[package]
+name = "blockloom"
+default-run = "blockloom"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version = "1.100"
+publish = false
+
+[lib]
+name = "blockloom_gpui"
+
+[dependencies]
+blockloom-app = { path = "../blockloom-app" }
+blockloom-core = { path = "../blockloom-core" }
+blockloom-ui = { path = "../blockloom-ui" }
+blockloom-node-canvas = { path = "../blockloom-node-canvas" }
+blockloom-plugin-api = { path = "../blockloom-plugin-api" }
+blockloom-protocol = { path = "../blockloom-protocol" }
+anyhow = "1"
+base64.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+tokio = { version = "1", features = ["full"] }
+async-channel = "2"
+blockstitch-gpui.workspace = true
+blockstitch-view.workspace = true
+blockstitch-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sha2.workspace = true
+uuid.workspace = true
+getrandom = "0.3"
+open = "5"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+url = "2.5"
+rodio = { version = "0.22", default-features = false, features = ["playback", "hound", "lewton", "claxon", "mp3"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+glow = "0.18"
+khronos-egl = { version = "6", features = ["dynamic"] }
+x11-dl = "2.21"
+x11rb = { version = "0.13", features = ["shape"] }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"

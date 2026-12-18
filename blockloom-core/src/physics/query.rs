@@ -434,6 +434,29 @@ thread_local! {
     static RECORDS: RefCell<HashMap<String, QueryRecord>> = RefCell::new(HashMap::new());
 }
 
+/// Keep the last hit of each actor local to one world even when several
+/// previews step on the same thread.
+#[derive(Default)]
+pub struct QueryState(HashMap<String, QueryRecord>);
+
+impl QueryState {
+    fn swap(&mut self) {
+        RECORDS.with(|slot| std::mem::swap(&mut *slot.borrow_mut(), &mut self.0));
+    }
+
+    pub fn scope<R>(&mut self, run: impl FnOnce() -> R) -> R {
+        struct Restore<'a>(&'a mut QueryState);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.0.swap();
+            }
+        }
+        self.swap();
+        let _restore = Restore(self);
+        run()
+    }
+}
+
 /// Runs `f` with `service` answering every [`dispatch`] on this thread, as the
 /// world stood at `tick`. Nested scopes restore the outer one on the way out.
 pub fn with_service<R>(service: &dyn QueryService, tick: u64, f: impl FnOnce() -> R) -> R {

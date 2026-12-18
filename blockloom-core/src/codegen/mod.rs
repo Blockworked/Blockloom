@@ -75,20 +75,21 @@ pub use runtime::{
     ACT_SET_EXPOSURE, ACT_SET_FIELD, ACT_SET_FOCUS, ACT_SET_FOG_DENSITY, ACT_SET_GI_BOUNCES,
     ACT_SET_GI_SAMPLES, ACT_SET_GRAVITY, ACT_SET_HDR_OUTPUT, ACT_SET_IK_TARGET, ACT_SET_LANGUAGE,
     ACT_SET_LETTERBOX, ACT_SET_LIGHT_INTENSITY, ACT_SET_LIGHT_SHADOWS, ACT_SET_LIGHTNING_RATE,
-    ACT_SET_LOOK_2D, ACT_SET_MASS, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX, ACT_SET_PARENT,
-    ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION, ACT_SET_RAY_TRACING,
-    ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT, ACT_SET_ROTATION, ACT_SET_SCALE,
-    ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE, ACT_SET_SLOT_TINT, ACT_SET_SOUND_PITCH,
-    ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL, ACT_SET_TIME_OF_DAY, ACT_SET_TIME_SCALE,
-    ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER, ACT_SET_UI_PROP, ACT_SET_UI_THEME, ACT_SET_VELOCITY,
-    ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT, ACT_SET_WATER, ACT_SET_WIND, ACT_SHOW_ELEMENT,
-    ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH, ACT_STOP_ANIMATION, ACT_STOP_SOUND,
-    ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING, ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN,
-    ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION, ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue, Act, Actors,
-    Entry, Host, LOGIC_ABI_VERSION, LogicHostApi, R, READ_SENSE, READ_VARIABLE, Runner,
-    SYM_LOGIC_ABI, SYM_LOGIC_FIRE, SYM_LOGIC_FREE, SYM_LOGIC_NEW, SYM_LOGIC_PAUSE, SYM_LOGIC_RESET,
-    SYM_LOGIC_SCENE, SYM_LOGIC_TICK, SceneTable, State, Status, TICK_STOPPED, VALUE_BOOL,
-    VALUE_ERROR, VALUE_NUMBER, VALUE_STRUCTURED, VALUE_TEXT, Val, plugin_detail,
+    ACT_SET_LOOK_2D, ACT_SET_MASS, ACT_SET_MOISTURE, ACT_SET_MOUSE_LOCKED, ACT_SET_PARALLAX,
+    ACT_SET_PARENT, ACT_SET_PAUSED, ACT_SET_PEAK_BRIGHTNESS, ACT_SET_PRECIPITATION,
+    ACT_SET_RAY_TRACING, ACT_SET_RENDER_SETTING, ACT_SET_REVERB, ACT_SET_RIG_SLOT,
+    ACT_SET_ROTATION, ACT_SET_SCALE, ACT_SET_SCREEN_OPEN, ACT_SET_SHADOW_DISTANCE,
+    ACT_SET_SLOT_TINT, ACT_SET_SOUND_PITCH, ACT_SET_SOUND_VOLUME, ACT_SET_SPRITE_DIAL,
+    ACT_SET_TIME_OF_DAY, ACT_SET_TIME_SCALE, ACT_SET_TRAIL_ENABLED, ACT_SET_TRIGGER,
+    ACT_SET_UI_PROP, ACT_SET_UI_THEME, ACT_SET_VELOCITY, ACT_SET_VISIBLE, ACT_SET_VOLUME_WEIGHT,
+    ACT_SET_WATER, ACT_SET_WIND, ACT_SHOW_ELEMENT, ACT_SKIP_CUTSCENE, ACT_SPAWN_DECAL, ACT_SPLASH,
+    ACT_STOP_ANIMATION, ACT_STOP_SOUND, ACT_STOP_TWEENS, ACT_STRIKE_LIGHTNING,
+    ACT_SWITCH_SAVE_SLOT, ACT_SWITCH_SCENE, ACT_TURN, ACT_TWEEN_COLOR, ACT_TWEEN_ROTATION,
+    ACT_TWEEN_SCALE, ACT_VERB, AbiStr, AbiValue, Act, Actors, Entry, Host, LOGIC_ABI_VERSION,
+    LogicHostApi, R, READ_SENSE, READ_VARIABLE, Runner, SYM_LOGIC_ABI, SYM_LOGIC_FIRE,
+    SYM_LOGIC_FREE, SYM_LOGIC_NEW, SYM_LOGIC_PAUSE, SYM_LOGIC_RESET, SYM_LOGIC_SCENE,
+    SYM_LOGIC_TICK, SceneTable, State, Status, TICK_STOPPED, VALUE_BOOL, VALUE_ERROR, VALUE_NUMBER,
+    VALUE_STRUCTURED, VALUE_TEXT, Val, plugin_detail,
 };
 
 use crate::project::Project;
@@ -437,6 +438,7 @@ fn trigger_name(trigger: &crate::vm::Trigger) -> &'static str {
         Trigger::EnteredRoom { .. } => "EnteredRoom",
         Trigger::Motor(_) => "Motor",
         Trigger::Weather { .. } => "Weather",
+        Trigger::Sprouted { .. } => "Sprouted",
         Trigger::CutsceneSignal { .. } => "CutsceneSignal",
         Trigger::CutsceneEnded => "CutsceneEnded",
         Trigger::ActionPressed(_) => "Action",
@@ -465,6 +467,7 @@ fn trigger_detail(trigger: &crate::vm::Trigger) -> String {
         Trigger::EnteredRoom { room } => room.clone(),
         Trigger::Motor(event) => event.name().to_string(),
         Trigger::Weather { weather } => weather.clone(),
+        Trigger::Sprouted { actor } => actor.clone(),
         Trigger::CutsceneSignal { signal } => signal.clone(),
         Trigger::UiEvent { id, event } => format!("{event}\n{id}"),
         Trigger::UiClicked(id) | Trigger::UiChanged(id) => id.clone(),
@@ -1351,6 +1354,14 @@ impl<'a> Pass<'a> {
                     "Act::SetPrecipitation {{ property: \"{}\", value: slot }}",
                     property.name()
                 ),
+            ),
+            Action::SetMoisture { actor, value } => format!(
+                "    let target = {}.trim().to_string();\n    \
+                 let target = if target.is_empty() {{ me.to_string() }} else {{ target }};\n    \
+                 let value = {};\n    \
+                 h.act(&me, Act::SetMoisture {{ target, value }});\n",
+                self.text(actor)?,
+                self.number(value)?,
             ),
             Action::BlendWeather { weather, seconds } => format!(
                 "    let weather = {}.trim().to_string();\n    let seconds = {};\n    \

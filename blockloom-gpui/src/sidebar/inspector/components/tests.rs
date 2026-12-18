@@ -1,0 +1,123 @@
+use super::{Backend, GROUPS, Inspector, Spec, Value, available, checked, json, merge, selected};
+use blockloom_core::{registry::default_component, scene::Mode};
+
+#[test]
+fn inspector_forms_round_trip_every_offered_component_in_both_dimensions() {
+    for three in [false, true] {
+        let mode = if three { Mode::ThreeD } else { Mode::TwoD };
+        for &(tag, _) in GROUPS.iter().flat_map(|g| g.1) {
+            if !available(tag, three) {
+                continue;
+            }
+            let raw = json!(
+                default_component(tag, mode).unwrap_or_else(|| panic!("no default for {tag}"))
+            );
+            let spec = Spec::new(tag, three);
+            let form = spec.form(&raw);
+            if tag == "Persist" {
+                assert!(form.fields.is_empty());
+                continue;
+            }
+            assert!(!form.fields.is_empty(), "{tag}");
+            assert_eq!(spec.record(&raw, form.value), raw, "{tag}");
+        }
+    }
+    assert!(!available("Light2d", true));
+    assert!(!available("Fracture", false));
+}
+
+#[test]
+fn normalized_arrays_preserve_other_axes_and_unexposed_depth() {
+    let spec = Spec::new("Room", false);
+    let room = json!({"component":"Room","room":{"size":[1,7],"depth":11,"camera":true,"stream":false,"blend":2}});
+    let mut displayed = spec.display(&room);
+    assert_eq!(displayed["size"]["1"], 7);
+    displayed["size"]["0"] = json!(-3);
+    let value = json!(checked(spec.record(&room, displayed)).unwrap());
+    assert_eq!(value["room"]["size"], json!([1., 7.]));
+    assert_eq!(value["room"]["depth"], 11.);
+    assert!(spec.form(&room).fields.iter().all(|f| f["name"] != "depth"));
+}
+
+#[test]
+fn queued_volume_override_preserves_a_later_weight_change() {
+    let original = json!(default_component("Volume", Mode::ThreeD).unwrap());
+    let spec = Spec::new("Volume", true);
+    let mut next = spec.display(&original);
+    next["overrides"]["exposure"]["on"] = true.into();
+    let mut live = original.clone();
+    live["volume"]["weight"] = json!(0.35);
+    merge(&mut live, &original, &spec.record(&original, next)).unwrap();
+    assert_eq!(live["volume"]["weight"], 0.35);
+    assert_eq!(live["volume"]["overrides"]["exposure"]["on"], true);
+    assert_eq!(
+        live["volume"]["overrides"]["exposure"]["value"],
+        original["volume"]["overrides"]["exposure"]["value"]
+    );
+    let mut conflict = original.clone();
+    conflict["volume"]["weight"] = json!(0.1);
+    assert!(merge(&mut live, &original, &conflict).is_err());
+}
+
+#[test]
+fn component_commands_target_the_actor_and_undo_independently() {
+    const CHILD: &str = "BLOCKLOOM_COMPONENTS_TEST";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, tmp.path())
+                .env("HOME", tmp.path())
+                .env("BLOCKLOOM_DATA_DIR", tmp.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    };
+    let backend = Backend::start(blockloom_app::AppHandle::new(|_| {}));
+    let run = |name: &str, args: Value| backend.dispatch(name, args).unwrap();
+    run(
+        "create_project",
+        json!({"name":"Scenery","mode":"TwoD","location":std::path::Path::new(&root)}),
+    );
+    let state = || run("get_state", json!({}));
+    let scope = selected(&state()).unwrap().0;
+    let edit = |action: &str, before: Value, after: Value| {
+        Inspector::edit_component(
+            &backend,
+            json!({"scope":scope,"tag":"Light2d","action":action,"before":before,"after":after}),
+        )
+    };
+    let read = || {
+        selected(&state())
+            .unwrap()
+            .1
+            .iter()
+            .find(|v| v["component"] == "Light2d")
+            .cloned()
+            .unwrap_or_default()
+    };
+    edit("add", Value::Null, Value::Null).unwrap();
+    let original = read();
+    let mut first = original.clone();
+    first["light2d"]["intensity"] = json!(2.5);
+    edit("edit", original.clone(), first).unwrap();
+    let mut second = original.clone();
+    second["light2d"]["shadows"] = true.into();
+    edit("edit", original, second).unwrap();
+    assert_eq!(read()["light2d"]["shadows"], true);
+    assert_eq!(read()["light2d"]["intensity"], 2.5);
+    run("undo", json!({}));
+    assert_eq!(read()["light2d"]["shadows"], false);
+    assert_eq!(read()["light2d"]["intensity"], 2.5);
+    edit("remove", Value::Null, Value::Null).unwrap();
+    assert!(read().is_null());
+    run("undo", json!({}));
+    assert_eq!(read()["light2d"]["intensity"], 2.5);
+    let other = run("add_actor", json!({"name":"Other","shape":"Circle"}));
+    run("select_actor", json!({"actorId":other}));
+    assert!(edit("add", Value::Null, Value::Null).is_err());
+    backend.shutdown();
+}

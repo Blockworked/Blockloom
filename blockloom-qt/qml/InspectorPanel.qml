@@ -125,7 +125,7 @@ Rectangle {
         l.flicker = Object.assign({ amount: 0, speed: 8, seed: 1 }, l.flicker);
         return l;
     }
-    function probeOf(c) { return Object.assign({ kind: "Reflection", size: [10, 5, 10], falloff: 0.2, resolution: 256, grid: [4, 3, 4], intensity: 1, box_projection: true, auto_bake: true }, c.probe || {}); }
+    function probeOf(c) { return Object.assign({ kind: "Reflection", size: [10, 5, 10], falloff: 0.2, resolution: 256, grid: [4, 3, 4], intensity: 1, box_projection: true, auto_bake: true, dynamic: false, quality: "Medium" }, c.probe || {}); }
     function terrainOf(c) { return Object.assign({ size: [256, 256], height: 40, resolution: 257, heights: "", splat: "", holes: "", layers: [newLayer(0)], pixel_error: 4, collision: true, texturing: {}, grass: [], scatter: [] }, c.terrain || {}); }
     function newLayer(n) {
         const looks = [["Grass", "#5E7D3A"], ["Rock", "#77716A"], ["Dirt", "#7A5C3E"], ["Snow", "#E8ECF0"]][n % 4];
@@ -1691,7 +1691,11 @@ Rectangle {
                 NumberField { value: pr.p.grid[0]; fallback: 4; onCommitted: n => root.writeProbe(pr.c, { grid: root.withIndex(pr.p.grid, 0, Math.min(16, Math.max(1, Math.round(n)))) }) }
                 NumberField { value: pr.p.grid[1]; fallback: 3; onCommitted: n => root.writeProbe(pr.c, { grid: root.withIndex(pr.p.grid, 1, Math.min(16, Math.max(1, Math.round(n)))) }) }
                 NumberField { value: pr.p.grid[2]; fallback: 4; onCommitted: n => root.writeProbe(pr.c, { grid: root.withIndex(pr.p.grid, 2, Math.min(16, Math.max(1, Math.round(n)))) }) } }
-            InspectorRow { label: "Auto-bake"; Layout.fillWidth: true
+            InspectorRow { visible: pr.p.kind === "Irradiance"; label: "Dynamic"; Layout.fillWidth: true
+                SwitchField { value: pr.p.dynamic; onToggled: on => root.writeProbe(pr.c, { dynamic: on }) } Item { Layout.fillWidth: true } }
+            InspectorRow { visible: pr.p.kind === "Irradiance" && pr.p.dynamic; label: "Quality"; Layout.fillWidth: true
+                ChoiceField { options: ["Low", "Medium", "High"].map(q => ({ value: q, label: q })); value: pr.p.quality; onChosen: q => root.writeProbe(pr.c, { quality: q }) } }
+            InspectorRow { visible: !(pr.p.kind === "Irradiance" && pr.p.dynamic); label: "Auto-bake"; Layout.fillWidth: true
                 SwitchField { value: pr.p.auto_bake; onToggled: on => root.writeProbe(pr.c, { auto_bake: on }) } Item { Layout.fillWidth: true } }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8

@@ -2,6 +2,7 @@
 //! units, so every cell the ray crosses is visited once, in order.
 
 use crate::grid::Grid;
+use crate::subcell::N;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
@@ -12,6 +13,8 @@ pub struct Hit {
     pub normal: [i32; 3],
     /// How far along the ray, in cell units.
     pub distance: f32,
+    /// In a carved cell, the subcell the ray hit (eighths of the cell).
+    pub sub: Option<[u8; 3]>,
 }
 
 impl Hit {
@@ -28,16 +31,150 @@ pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<
         origin,
         dir,
         reach,
-        [0; 3],
-        grid.size(),
-        |cell, t, _, normal, _| {
-            grid.stops(cell).then_some(Hit {
-                cell,
-                normal,
-                distance: t,
-            })
+        grid.min(),
+        grid.max(),
+        |cell, t, _, normal, dir| {
+            if !grid.stops(cell) {
+                return None;
+            }
+            let Some(contents) = grid.contents(cell) else {
+                return Some(Hit {
+                    cell,
+                    normal,
+                    distance: t,
+                    sub: None,
+                });
+            };
+            // A carved cell stops the ray only where something fills it:
+            // walk its subcells the same way, eight to the cell.
+            let filled = contents.filled();
+            let n = N as f32;
+            let local = [0, 1, 2].map(|a| (origin[a] - cell[a] as f32) * n);
+            walk(
+                local,
+                dir,
+                reach * n,
+                [0; 3],
+                [N as i32; 3],
+                |s, ts, _, inner, _| {
+                    filled
+                        .get(s[0] as usize, s[1] as usize, s[2] as usize)
+                        .then(|| Hit {
+                            cell,
+                            normal: if inner == [0; 3] { normal } else { inner },
+                            distance: ts / n,
+                            sub: Some(s.map(|c| c as u8)),
+                        })
+                },
+            )
         },
     )
+}
+
+/// Which subcell of a carved cell a surface hit landed in: just behind the
+/// surface, against its normal.
+fn locate(grid: &Grid, mut hit: Hit, origin: [f32; 3], dir: [f32; 3]) -> Hit {
+    if grid.contents(hit.cell).is_none() {
+        return hit;
+    }
+    let len = dir.iter().map(|d| d * d).sum::<f32>().sqrt();
+    let n = N as f32;
+    let point =
+        [0, 1, 2].map(|a| origin[a] + dir[a] / len * hit.distance - hit.normal[a] as f32 * 0.5 / n);
+    hit.sub = Some([0, 1, 2].map(|a| {
+        ((point[a] - hit.cell[a] as f32) * n)
+            .floor()
+            .clamp(0.0, n - 1.0) as u8
+    }));
+    hit
+}
+
+/// The first water surface along a ray, before any solid cell: the cell,
+/// the face entered (up when through the surface, zero when the ray starts
+/// in water) and the distance, in cell units. Solid picking is unchanged;
+/// this only answers where the ray meets water.
+pub fn water(
+    grid: &Grid,
+    levels: &crate::water::Levels,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+) -> Option<Hit> {
+    if levels.is_empty() {
+        return None;
+    }
+    walk(
+        origin,
+        dir,
+        reach,
+        [0; 3],
+        grid.size(),
+        |cell, t, end, normal, dir| {
+            // A carved cell: its water, or a miss at its first solid
+            // subcell, or on through its open room.
+            if let Some(contents) = grid.contents(cell) {
+                let filled = contents.filled();
+                let wet = contents.water.map(|pool| pool.wet);
+                let n = N as f32;
+                let local = [0, 1, 2].map(|a| (origin[a] - cell[a] as f32) * n);
+                return walk(
+                    local,
+                    dir,
+                    reach * n,
+                    [0; 3],
+                    [N as i32; 3],
+                    |s, ts, _, inner, _| {
+                        let [x, y, z] = s.map(|c| c as usize);
+                        let hit = |distance| Hit {
+                            cell,
+                            normal: if inner == [0; 3] { normal } else { inner },
+                            distance,
+                            sub: Some(s.map(|c| c as u8)),
+                        };
+                        if wet.is_some_and(|w| w.get(x, y, z)) {
+                            Some(hit(ts / n))
+                        } else {
+                            filled.get(x, y, z).then(|| hit(f32::NAN))
+                        }
+                    },
+                );
+            }
+            if grid.stops(cell) {
+                // A miss: report nothing past the first solid.
+                return Some(Hit {
+                    cell,
+                    normal: [0; 3],
+                    distance: f32::NAN,
+                    sub: None,
+                });
+            }
+            let water = levels.at(grid, cell)?;
+            let top = cell[1] as f32 + water.height;
+            let y = |t: f32| origin[1] + dir[1] * t;
+            if y(t) <= top + 1e-5 {
+                return Some(Hit {
+                    cell,
+                    normal,
+                    distance: t,
+                    sub: None,
+                });
+            }
+            // Above the surface on entry: down through it within the cell.
+            if dir[1] < 0.0 {
+                let through = (top - origin[1]) / dir[1];
+                if through <= end + 1e-5 {
+                    return Some(Hit {
+                        cell,
+                        normal: [0, 1, 0],
+                        distance: through.max(t),
+                        sub: None,
+                    });
+                }
+            }
+            None
+        },
+    )
+    .filter(|hit| hit.distance.is_finite())
 }
 
 fn walk(
@@ -121,12 +258,12 @@ fn walk(
 /// Smooth queries intersect the canonical surface and shaped-cell faces.
 /// The grid walk bounds work to the lattice cubes the ray actually crosses.
 pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit> {
-    walk(
+    let hit = walk(
         origin.map(|v| v - 0.5),
         dir,
         reach,
-        [-1; 3],
-        grid.size(),
+        grid.min().map(|m| m - 1),
+        grid.max(),
         |cell, start, end, _, dir| {
             let mut hit: Option<Hit> = None;
             let mut test = |points, normal: [f32; 3], solid| {
@@ -148,6 +285,7 @@ pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> 
                     cell: solid,
                     normal: face,
                     distance,
+                    sub: None,
                 });
             };
             crate::smooth::triangles(grid, cell, |t| test(t.points, t.normal, t.cell));
@@ -160,7 +298,14 @@ pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> 
                         if shape == crate::grid::Shape::Cube {
                             continue;
                         }
-                        for face in shape.faces() {
+                        let faces = match grid.contents(c) {
+                            Some(contents) => crate::subcell::faces(
+                                &contents.filled(),
+                                &crate::subcell::Mask::EMPTY,
+                            ),
+                            None => shape.faces(),
+                        };
+                        for face in faces {
                             let p: Vec<_> = face
                                 .points
                                 .iter()
@@ -175,7 +320,8 @@ pub fn cast_smooth(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> 
             }
             hit
         },
-    )
+    );
+    hit.map(|hit| locate(grid, hit, origin, dir))
 }
 
 #[cfg(test)]
@@ -244,6 +390,53 @@ mod tests {
         assert_eq!(hit.cell, [5, 4, 7]);
         assert_eq!(hit.normal, [0, 0, 0]);
         assert_eq!(hit.distance, 0.0);
+    }
+
+    #[test]
+    fn rays_go_into_a_carved_hole_and_pick_the_part_set_in_it() {
+        use crate::grid::Mask;
+        use crate::palette::GLOW;
+        let mut grid = Grid::new([16; 3]);
+        grid.set([5, 4, 5], STONE);
+        // A 2x2 hole a quarter deep in the middle of the top.
+        let hole = Mask::block([3, 6, 3], [5, 8, 5]);
+        grid.carve([5, 4, 5], hole, None).unwrap();
+        for caster in [cast, cast_smooth] {
+            // Straight down the hole: its floor, a quarter below the top.
+            let hit = caster(&grid, [5.5, 10.0, 5.5], [0.0, -1.0, 0.0], 20.0).unwrap();
+            assert_eq!(hit.cell, [5, 4, 5]);
+            assert_eq!(hit.normal, [0, 1, 0]);
+            assert!((hit.distance - 5.25).abs() < 1e-3, "{hit:?}");
+            assert_eq!(hit.sub, Some([4, 5, 4]));
+            // Beside the hole the top is where it always was.
+            let hit = caster(&grid, [5.1, 10.0, 5.1], [0.0, -1.0, 0.0], 20.0).unwrap();
+            assert!((hit.distance - 5.0).abs() < 1e-3, "{hit:?}");
+            assert_eq!(hit.sub, Some([0, 7, 0]));
+        }
+        // Sideways just below the top, the ray meets the block's near side
+        // in its top layer of subcells.
+        let hit = cast(&grid, [5.5, 4.95, 0.0], [0.0, 0.0, 1.0], 20.0).unwrap();
+        assert_eq!(hit.cell, [5, 4, 5]);
+        assert_eq!(hit.sub, Some([4, 7, 0]));
+        let lamp = grid.place_part([5, 4, 5], GLOW, hole, None).unwrap();
+        for caster in [cast, cast_smooth] {
+            let hit = caster(&grid, [5.5, 10.0, 5.5], [0.0, -1.0, 0.0], 20.0).unwrap();
+            assert!((hit.distance - 5.0).abs() < 1e-3, "{hit:?}");
+            let contents = grid.contents(hit.cell).unwrap();
+            assert_eq!(contents.at(hit.sub.unwrap()), Some(Some(lamp)));
+        }
+        // Carving the whole top layer open lets a ray pass right over the
+        // block it leaves.
+        let mut grid = Grid::new([16; 3]);
+        grid.set([5, 4, 5], STONE);
+        grid.carve(
+            [5, 4, 5],
+            Mask::block([0, 4, 0], [8, 8, 8]).without(Mask::block([0, 4, 0], [1, 8, 1])),
+            None,
+        )
+        .unwrap();
+        let hit = cast(&grid, [0.0, 4.9, 5.5], [1.0, 0.0, 0.0], 20.0);
+        assert!(hit.is_none(), "{hit:?}");
     }
 
     #[test]

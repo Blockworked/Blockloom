@@ -52,7 +52,7 @@ impl Shell {
             .spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     if line.trim() == ACK {
-                        let _ = counted.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        let _ = counted.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                             Some(n.saturating_sub(1))
                         });
                     }

@@ -7,7 +7,7 @@
 //! per-frame yielding work.
 
 use crate::animation::TweenEasing;
-use crate::blocks::{ActorGraph, Instruction, InstructionKind};
+use crate::blocks::{ActorGraph, Body, Instruction, InstructionKind};
 use crate::components::CameraView;
 use crate::scene::{Axis, BodyKind};
 use crate::sound::SoundBus;
@@ -53,6 +53,11 @@ pub enum Trigger {
     /// The weather blend landed on the named preset. Empty matches any.
     Weather {
         weather: String,
+    },
+    /// An actor with a Moisture component sprouted, by id or name. Empty is
+    /// the strand's own actor.
+    Sprouted {
+        actor: String,
     },
     /// The playing cutscene passed the named signal marker. Empty matches
     /// any signal.
@@ -245,6 +250,10 @@ pub enum Action {
     },
     SetWater {
         property: crate::water::WaterProperty,
+        value: Value,
+    },
+    SetMoisture {
+        actor: Value,
         value: Value,
     },
     PaintTile {
@@ -691,6 +700,9 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             InstructionKind::WhenWeather { weather } => Some(Trigger::Weather {
                 weather: weather.trim().to_string(),
             }),
+            InstructionKind::WhenSprouts { actor } => Some(Trigger::Sprouted {
+                actor: actor.trim().to_string(),
+            }),
             InstructionKind::WhenSceneEnds => Some(Trigger::SceneEnded),
             InstructionKind::WhenTestRuns { name } => Some(Trigger::Test(name.trim().to_string())),
             InstructionKind::WhenPlayerJoins { player } => {
@@ -732,7 +744,7 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             _ => continue,
         };
         let pc = program.steps.len();
-        emit_body(&mut program.steps, &strand.instructions[1..]);
+        emit_body(&mut program.steps, strand.instructions.iter().skip(1));
         program.steps.push(Step::End);
         match (&header.kind, trigger) {
             (InstructionKind::BlockHeader { block_id }, _) => {
@@ -768,7 +780,7 @@ fn compile_graph(graph: &ActorGraph) -> Program {
     program
 }
 
-fn emit_body(steps: &mut Vec<Step>, body: &[Instruction]) {
+fn emit_body<'a>(steps: &mut Vec<Step>, body: impl IntoIterator<Item = &'a Instruction>) {
     for instruction in body {
         emit(steps, &instruction.kind);
     }
@@ -985,6 +997,7 @@ fn action_values(action: &Action) -> Vec<&Value> {
         }
         Action::SetUiProp { id, value, .. } => vec![id, value],
         Action::BlendWeather { weather, seconds } => vec![weather, seconds],
+        Action::SetMoisture { actor, value } => vec![actor, value],
         Action::PlayCutscene { cutscene } => vec![cutscene],
         Action::CameraShake { amount } => vec![amount],
         Action::SetTimeScale { scale } => vec![scale],
@@ -1259,6 +1272,10 @@ fn lift_action(action: Action, ctx: &mut LiftCtx) -> Action {
         },
         Action::SetWater { property, value } => Action::SetWater {
             property,
+            value: lift_one(value, ctx),
+        },
+        Action::SetMoisture { actor, value } => Action::SetMoisture {
+            actor: lift_one(actor, ctx),
             value: lift_one(value, ctx),
         },
         Action::SetCloudDrift(mut t) => {
@@ -1895,6 +1912,7 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
         | K::WhenQualityDrops
         | K::WhenSceneStarts
         | K::WhenWeather { .. }
+        | K::WhenSprouts { .. }
         | K::WhenSceneEnds
         | K::WhenTestRuns { .. }
         | K::WhenPlayerJoins { .. }
@@ -2141,6 +2159,10 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
         })),
         K::SetWater { property, value } => steps.push(Step::Action(Action::SetWater {
             property: *property,
+            value: value.clone(),
+        })),
+        K::SetMoisture { actor, value } => steps.push(Step::Action(Action::SetMoisture {
+            actor: actor.clone(),
             value: value.clone(),
         })),
         K::SetCloudLayer {
@@ -2842,12 +2864,7 @@ fn show(
 /// A call with branches: the call, a jump past the bodies, then each body
 /// ending in `BranchEnd`. The bodies sit in the caller's region, which is
 /// whose parameters they read.
-fn emit_branch_call(
-    steps: &mut Vec<Step>,
-    block_id: &str,
-    args: &[Value],
-    branches: &[Vec<Instruction>],
-) {
+fn emit_branch_call(steps: &mut Vec<Step>, block_id: &str, args: &[Value], branches: &[Body]) {
     let call = steps.len();
     steps.push(Step::Call {
         block_id: block_id.to_string(),
@@ -2869,7 +2886,7 @@ fn emit_branch_call(
     }
 }
 
-fn emit_loop(steps: &mut Vec<Step>, kind: LoopKind, body: &[Instruction]) {
+fn emit_loop(steps: &mut Vec<Step>, kind: LoopKind, body: &Body) {
     let begin = steps.len();
     steps.push(Step::LoopBegin {
         kind: kind.clone(),
@@ -2888,9 +2905,7 @@ mod tests {
 
     fn graph_with(instructions: Vec<Instruction>) -> ActorGraph {
         let mut graph = ActorGraph::new();
-        graph
-            .strands
-            .push(Strand::with_instructions(0, 0, instructions));
+        graph.push_strand(Strand::with_instructions(0, 0, instructions));
         graph
     }
 
@@ -2911,7 +2926,8 @@ mod tests {
                 condition: Value::Bool,
                 body: vec![Instruction::new(InstructionKind::Move {
                     steps: Value::number(1.0),
-                })],
+                })]
+                .into(),
             }),
             Instruction::new(InstructionKind::StopAll),
         ]));
@@ -2932,7 +2948,8 @@ mod tests {
             Instruction::new(InstructionKind::Forever {
                 body: vec![Instruction::new(InstructionKind::Move {
                     steps: Value::number(1.0),
-                })],
+                })]
+                .into(),
             }),
         ]));
         assert_eq!(

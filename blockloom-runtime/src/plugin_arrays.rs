@@ -61,11 +61,13 @@ struct Stack {
 }
 
 impl TextureArrays {
-    /// The array for these layers: white until every source has loaded (or
-    /// failed, which leaves that layer white).
+    /// The array for these layers, project paths read from `dir`: white
+    /// until every source has loaded (or failed, which leaves that layer
+    /// white).
     pub fn array(
         &mut self,
         layers: &[String],
+        dir: Option<&std::path::Path>,
         server: Option<&AssetServer>,
         images: &mut Assets<Image>,
     ) -> Handle<Image> {
@@ -75,7 +77,7 @@ impl TextureArrays {
         let sources = server.map_or_else(Vec::new, |server| {
             layers
                 .iter()
-                .map(|path| server.load(path.clone()))
+                .map(|path| server.load(crate::world::asset_path(dir, path)))
                 .collect()
         });
         let array = images.add(stacked(1, 1, vec![[255; 4]; layers.len()]));
@@ -154,6 +156,7 @@ fn fill_arrays(
     mut arrays: ResMut<TextureArrays>,
     server: Option<Res<AssetServer>>,
     mut images: ResMut<Assets<Image>>,
+    mut materials: Option<ResMut<Assets<ArrayMaterial>>>,
 ) {
     let Some(server) = server else {
         return;
@@ -185,6 +188,26 @@ fn fill_arrays(
             *target = image;
         }
         stack.filled = true;
+        if let Some(materials) = materials.as_mut() {
+            prepare_again(materials, stack.array.id());
+        }
+    }
+}
+
+/// A material keeps the bind group it was prepared with, so the ones made
+/// while an array was still white would go on drawing white (flat vertex
+/// colors) once it fills. Touching them prepares them again.
+fn prepare_again(materials: &mut Assets<ArrayMaterial>, array: AssetId<Image>) {
+    let stale: Vec<_> = materials
+        .iter()
+        .filter(|(_, m)| m.extension.array.id() == array)
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        // Only a mutable borrow marks the asset changed.
+        if let Some(mut material) = materials.get_mut(id) {
+            let _: &mut ArrayMaterial = &mut material;
+        }
     }
 }
 
@@ -217,5 +240,173 @@ mod tests {
             image.texture_view_descriptor.unwrap().dimension,
             Some(TextureViewDimension::D2Array)
         );
+    }
+
+    /// Draws an opaque and a cutout quad with array materials made while the
+    /// array is still white, fills the array the way `fill_arrays` does, and
+    /// returns the frame's pixels.
+    fn render_filled_arrays() -> Vec<u8> {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+        use bevy::render::gpu_readback::{Readback, ReadbackComplete};
+        use std::sync::{Arc, Mutex};
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(bevy::window::WindowPlugin {
+                    primary_window: None,
+                    ..default()
+                })
+                .set(bevy::render::RenderPlugin {
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>()
+                .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+                .disable::<bevy::log::LogPlugin>()
+                .disable::<bevy::audio::AudioPlugin>(),
+        );
+        register(&mut app);
+        while app.plugins_state() == bevy::app::PluginsState::Adding {
+            bevy::tasks::tick_global_task_pools_on_main_thread();
+        }
+        app.finish();
+        app.cleanup();
+        let array =
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .add(stacked(1, 1, vec![[255; 4]]));
+        // A unit quad facing the camera; uvs repeat the 2x2 checker twice.
+        let quad = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0, 1.0, 1.0, 1.0]; 4])
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 2.0], [2.0, 2.0], [2.0, 0.0], [0.0, 0.0]],
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0, 0.0]; 4])
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+        let quad = app.world_mut().resource_mut::<Assets<Mesh>>().add(quad);
+        for (x, alpha_mode) in [(-1.1, AlphaMode::Opaque), (0.1, AlphaMode::Mask(0.5))] {
+            let material =
+                app.world_mut()
+                    .resource_mut::<Assets<ArrayMaterial>>()
+                    .add(ArrayMaterial {
+                        base: StandardMaterial {
+                            alpha_mode,
+                            ..default()
+                        },
+                        extension: ArraySurface {
+                            array: array.clone(),
+                        },
+                    });
+            app.world_mut().spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(material),
+                Transform::from_xyz(x, -0.5, 0.0),
+            ));
+        }
+        app.world_mut().spawn((
+            DirectionalLight {
+                illuminance: 10_000.0,
+                ..default()
+            },
+            Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        let mut image = Image::new_target_texture(
+            128,
+            64,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            None,
+        );
+        image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            bevy::camera::RenderTarget::from(image.clone()),
+            bevy::core_pipeline::prepass::DepthPrepass,
+            Msaa::Off,
+            Transform::from_xyz(0.0, 0.0, 2.6).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The sources settle: the array becomes a red and blue checker.
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let checker = [red, blue, blue, red].concat();
+        let filled = from_bytes(2, 2, 1, checker);
+        *app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .get_mut(array.id())
+            .unwrap() = filled;
+        prepare_again(
+            &mut app.world_mut().resource_mut::<Assets<ArrayMaterial>>(),
+            array.id(),
+        );
+        let pixels = Arc::new(Mutex::new(Vec::new()));
+        let result = pixels.clone();
+        app.world_mut().spawn(Readback::texture(image)).observe(
+            move |event: On<ReadbackComplete>| {
+                *result.lock().unwrap() = event.data.clone();
+            },
+        );
+        for _ in 0..30 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let cache = app
+            .get_sub_app(bevy::render::RenderApp)
+            .unwrap()
+            .world()
+            .resource::<bevy::render::render_resource::PipelineCache>();
+        for pipeline in cache.pipelines() {
+            if let bevy::render::render_resource::CachedPipelineState::Err(error) = &pipeline.state
+            {
+                panic!("array pipeline: {error:?}");
+            }
+        }
+        let pixels = pixels.lock().unwrap().clone();
+        pixels
+    }
+
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn opaque_and_cutout_faces_show_the_filled_array() {
+        let pixels = render_filled_arrays();
+        assert_eq!(pixels.len(), 128 * 64 * 4);
+        // Each half holds one quad: both must show red and blue texels.
+        for (name, xs) in [("opaque", 0..64), ("cutout", 64..128)] {
+            let (mut red, mut blue) = (0, 0);
+            for y in 0..64 {
+                for x in xs.clone() {
+                    let p: Vec<u16> = pixels[(y * 128 + x) * 4..(y * 128 + x) * 4 + 3]
+                        .iter()
+                        .map(|&c| u16::from(c))
+                        .collect();
+                    if p[0] > p[2] + 60 {
+                        red += 1;
+                    } else if p[2] > p[0] + 60 {
+                        blue += 1;
+                    }
+                }
+            }
+            assert!(
+                red > 50 && blue > 50,
+                "{name} quad: {red} red, {blue} blue texels"
+            );
+        }
     }
 }

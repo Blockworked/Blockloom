@@ -1,0 +1,123 @@
+# Distant terrain: streamed page cost (studies 045 to 047)
+
+Study 045 asks to measure before changing anything. Its first fix, a bulk
+fill for `graph` pages, had already shipped, so this starts with timings.
+
+## What a streamed page costs
+
+Release build, one page per tick, stream radius 4, timing each `flush`
+(fill, light and mesh) on a fresh world as the window fills.
+
+| preset   | pages | generate p50 | whole page p50 | p95     | max     |
+|----------|-------|--------------|----------------|---------|---------|
+| infinite | 405   | 0.57 ms      | 7.1 ms         | 8.6 ms  |         |
+| graph    | 243   | 1.41 ms      | 6.9 ms         | 13.5 ms | 31 ms   |
+
+Under callgrind (infinite), meshing was three quarters of a page. It read
+its tile and a one-cell halo through `Grid::get` cell by cell: a map
+lookup for edits, the section and residency each time, and for halo cells
+in pages not yet loaded, a fresh worldgen column, because the 4096-column
+cache evicted columns before the neighbouring page came back for them.
+
+## First slice
+
+- `Grid::gather` and `Grid::gather_cubes` read a box a section slice at a
+  time, with range queries for edits and shapes. The mesher's halo and its
+  custom-model pass use them. A test checks they match `get` and
+  `shape_at` cell for cell, across resident, air, generated and edited
+  pages, shaped cells and block models.
+- The column caches keep 65536 columns (about 5 MB) instead of 4096.
+
+| preset   | generate p50 | whole page p50 | p95     | max     |
+|----------|--------------|----------------|---------|---------|
+| infinite | 0.11 ms      | 3.0 ms         | 5.1 ms  | 6.7 ms  |
+| graph    | 1.38 ms      | 3.6 ms         | 12.5 ms | 30.5 ms |
+
+Mesh counts are unchanged (713 infinite, 648 graph).
+
+## Second slice: the slow graph pages
+
+The pages that still took 12 to 30 ms were not slow to mesh. Each one's
+halo read cells in pages not generated yet, and every such read made a
+whole page: 18 for the first page, 6 for each page after it along an axis.
+
+- An empty tile in a streamed cube world draws nothing, so it is skipped
+  before its halo is read. Air pages above the ground cost almost nothing.
+- Cube faces only look across faces, so the halo leaves air in pages it
+  touches only along an edge or corner. Diagonal pages go unmade.
+- A graph page the generator proves is air (as sky light already does) is
+  not generated to answer a halo read.
+
+| preset   | whole page p50 | p95    | max     |
+|----------|----------------|--------|---------|
+| infinite | 1.07 ms        | 3.8 ms | 5.2 ms  |
+| graph    | 1.38 ms        | 7.0 ms | 11.8 ms |
+
+Mesh counts are unchanged. The slowest graph pages now make two to five
+pages each, all of them face neighbours the window loads next anyway.
+
+## Third slice: one graph page a frame (045 experiment 2)
+
+Before drawing a streamed graph page, a frame now makes at most one page:
+the page itself, then each face neighbour its mesh reads, one a frame. The
+page draws on the frame its last neighbour is made. Pages the player
+stands in still load at once, and pages that leave the window are dropped
+from the queue as before, so nothing is made for them.
+
+This stays on the frame rather than on a worker thread, so it works the
+same in the browser build. A test holds every frame to one new page.
+
+| preset | whole frame p50 | p95    | max     | frames for 243 pages |
+|--------|-----------------|--------|---------|----------------------|
+| before | 1.38 ms         | 7.0 ms | 11.8 ms | 243                  |
+| after  | 1.41 ms         | 5.2 ms | 6.0 ms  | 279                  |
+
+Mesh counts are unchanged.
+
+## Study 046: does coarse terrain come first?
+
+046 asks whether coarse tiles can show distant ground before the full
+pages under them load. Blockloom already has the coarse path (levels 1 to
+4, complete-cut publication), and its edit and stale-tile cases are
+covered by `lod_publish` and `lod_mesh` tests. What was never measured is
+how soon a coarse surface appears. The ignored test
+`lod_mesh::coarse_first::coarse_first_against_full_first` times one coarse
+tile against loading and meshing the pages it covers (infinite preset):
+
+| coarse tile                  | full pages first | coarse first | frames to first surface |
+|------------------------------|------------------|--------------|-------------------------|
+| level 2 (4-cell samples, 32 wide) | 4.0 ms      | 13.9 ms      | 90                      |
+| level 3 (8-cell samples, 64 wide) | 26.5 ms     | 108.8 ms     | 720                     |
+
+Coarse first is about four times the CPU of full first and, at its frame
+budget, takes 12 seconds at 60 frames a second to show a 64-cell tile. It
+fails 046's own test (coarse-first convergence more than 10% slower than
+full-first). The reason: a coarse sample reduces every cell under it, read
+one at a time through `Grid::get`, so an 8-cell sample reads 512 cells; and
+the per-frame budget for procedural worlds (1024 cell visits) was set when
+each read could generate a column, leaving frames at 0.3 ms.
+
+### Bulk coarse reads
+
+`Grid::lod_box` now gives a whole row of coarse samples from one bulk read
+of the cells beneath (a column lookup per x and z, a page lookup per graph
+section) and reduces them in one pass. `Tile::advance` fills its samples a
+row at a time through it. A test holds `lod_box` to `lod_sample` sample for
+sample at every level, with edits, shaped cells, block shapes, densities and
+samples out of bounds, in infinite and finite worlds. Bulk reads cost about
+40 ns a cell, so the procedural budget is now 16384 cells, near 0.7 ms a
+frame:
+
+| coarse tile | full pages first | coarse first | frames to first surface | slowest frame |
+|-------------|------------------|--------------|-------------------------|---------------|
+| level 2     | 5.1 ms           | 5.6 ms       | 6                       | 1.2 ms        |
+| level 3     | 30.0 ms          | 21.7 ms      | 60                      | 1.2 ms        |
+
+A 64-cell coarse tile now shows in one second at 60 frames a second, not
+twelve, and costs about a quarter less than the pages it covers. Level 2
+reads a wider halo than the page it stands for, so it sits about even.
+
+## Next
+
+- Study 047 is about Architect's renderer and asks not to copy Blockloom
+  code, so it has no Blockloom work.

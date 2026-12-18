@@ -23,11 +23,17 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 2;
+pub const PACK_VERSION: u32 = 3;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
 const PACK_BASE: u32 = 1;
+
+/// A pack that carries plugins and no game systems.
+const PACK_PLUGINS: u32 = 2;
+
+/// A pack whose project runs game systems, which older players would skip.
+const PACK_SYSTEMS: u32 = 3;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -77,8 +83,13 @@ fn yes() -> bool {
 
 impl GamePack {
     pub fn new(project: Project) -> Self {
+        let pack = if project.systems.iter().any(|s| s.enabled) {
+            PACK_SYSTEMS
+        } else {
+            PACK_BASE
+        };
         Self {
-            pack: PACK_BASE,
+            pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
             project,
             hdr: true,
@@ -91,7 +102,7 @@ impl GamePack {
     /// than running a game whose plugins it knows nothing about.
     pub fn with_plugins(mut self, plugins: Vec<PackedPlugin>) -> Self {
         if !plugins.is_empty() {
-            self.pack = PACK_VERSION;
+            self.pack = self.pack.max(PACK_PLUGINS);
         }
         self.plugins = plugins;
         self
@@ -221,7 +232,7 @@ mod tests {
         };
         let pack =
             GamePack::new(Project::starter("Pond", Mode::TwoD)).with_plugins(vec![plugin.clone()]);
-        assert_eq!(pack.pack, PACK_VERSION);
+        assert_eq!(pack.pack, PACK_PLUGINS);
         let text = serde_json::to_string(&pack).unwrap();
         let read = GamePack::from_json(&text, "inline").unwrap();
         assert_eq!(read.plugins, vec![plugin]);
@@ -229,5 +240,35 @@ mod tests {
         let plain = GamePack::new(Project::starter("Pond", Mode::TwoD)).with_plugins(vec![]);
         assert_eq!(plain.pack, PACK_BASE);
         assert!(!serde_json::to_string(&plain).unwrap().contains("plugins"));
+    }
+
+    #[test]
+    fn a_pack_with_game_systems_is_the_newest_version() {
+        let mut project = Project::starter("Pond", Mode::TwoD);
+        project.systems.push(crate::systems::GameSystem::new(
+            "waves",
+            "assets/scripts/waves.rs",
+        ));
+        let pack = GamePack::new(project.clone());
+        assert_eq!(
+            pack.pack, PACK_SYSTEMS,
+            "an older player would skip the systems"
+        );
+        let text = serde_json::to_string(&pack).unwrap();
+        let read = GamePack::from_json(&text, "inline").unwrap();
+        assert_eq!(read.project.systems, project.systems);
+        // Plugins don't lower it.
+        let plugin = PackedPlugin {
+            id: "com.example.a".into(),
+            version: "1.0.0".into(),
+            hash: "0".repeat(64),
+            tier: "declarative".into(),
+            dir: "plugins/com.example.a".into(),
+            files: vec![],
+        };
+        assert_eq!(pack.with_plugins(vec![plugin]).pack, PACK_SYSTEMS);
+        // A disabled system runs nowhere, so the pack stays readable by old players.
+        project.systems[0].enabled = false;
+        assert_eq!(GamePack::new(project).pack, PACK_BASE);
     }
 }

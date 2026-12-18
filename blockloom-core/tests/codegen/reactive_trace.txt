@@ -1,0 +1,37 @@
+PauseAndResume 0:0 velocity [8.0, 0.0, 0.0]
+PauseAndResume 0:0 watcher watching
+PauseAndResume 1:1 velocity [0.0, 0.0, 0.0]
+PauseAndResume 1:1 velocity [0.0, 8.0, 0.0]
+PauseAndResume 2:2 paused true
+PauseAndResume 4:2 a1 0.5
+PauseAndResume 4:2 paused false
+PauseAndResume 5:3 velocity [0.0, 0.0, 0.0]
+PauseAndResume 5:3 watcher watcher tick
+PauseAndResume 6:4 a1 reacquired
+PauseAndResume 6:4 velocity [8.0, 0.0, 0.0]
+PauseAndResume 9:7 velocity [0.0, 0.0, 0.0]
+PauseAndResume 9:7 a1 arrived
+PauseAndResume 12:10 position [4.0, 2.0, 0.0]
+LateCue 0:0 velocity [8.0, 0.0, 0.0]
+LateCue 0:0 watcher watching
+LateCue 3:3 velocity [0.0, 0.0, 0.0]
+LateCue 3:3 a1 late cue
+LateCue 3:3 stopped
+LateCue 12:12 position [3.0, 0.0, 0.0]
+Cancel 0:0 velocity [8.0, 0.0, 0.0]
+Cancel 0:0 watcher watching
+Cancel 1:1 velocity [0.0, 0.0, 0.0]
+Cancel 1:1 velocity [0.0, 8.0, 0.0]
+Cancel 2:2 velocity [0.0, 0.0, 0.0]
+Cancel 2:2 a1 canceled
+Cancel 2:2 stopped
+Cancel 12:12 position [1.0, 1.0, 0.0]
+LostGoal 0:0 velocity [8.0, 0.0, 0.0]
+LostGoal 0:0 watcher watching
+LostGoal 1:1 velocity [0.0, 0.0, 0.0]
+LostGoal 1:1 velocity [0.0, 8.0, 0.0]
+LostGoal 3:3 velocity [0.0, 0.0, 0.0]
+LostGoal 3:3 watcher watcher tick
+LostGoal 6:6 a1 goal expired
+LostGoal 6:6 stopped
+LostGoal 12:12 position [1.0, 2.0, 0.0]

@@ -1,8 +1,190 @@
 # Editor frontend and Hub
 
-The QML editor's structure, docks, actions, asset tray, projects and Hub coordination. Split out of `CLAUDE.md`; the index there lists every page.
+The GPUI editor, standalone Hub and optional Qt applications share the project backend and on-disk formats.
 
-## Frontend (`blockloom-qt/qml/`)
+## Default GPUI editor (`blockloom-gpui/`)
+
+`blockloom` opens the library or a project. Its framed workspace hosts
+Code, Game, Interface and Devices. The scene selector in `src/workspace/scenes.rs`
+uses undoable backend commands and locks scene changes during play and pause.
+The separate `blockloom-hub` package in `hub/` builds `src/hub_main.rs`.
+It manages projects and installations through `blockloom-hub-state`.
+`src/startup.rs` handles project paths, `--project` and `--new-project`.
+The editor worker polls for Hub reuse and activation requests while open.
+
+The command worker in `src/backend.rs` decodes the backend's ordered
+`Event::State` messages. `src/updates.rs` applies the initial snapshot and
+subsequent patches in place. It tracks changes to the actor tree, the
+selected script and the Game view separately. An edit to another actor's
+script leaves the active canvas alone. Save runs after 1.5 seconds idle.
+Quit drains queued commands and closes the project before shutting down.
+
+The native editor shows Publish to Loom in the header and File palette by
+default. Set `BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until
+production Loom is deployed. The sheet's Use Loom / Use Loom canary button
+switches server and remembers it in `<data dir>/loom-server.json`;
+`BLOCKLOOM_LOOM_SERVER=production|canary` fixes it. The server's name is
+always on the sheet.
+
+Sign-in (`src/loom_auth.rs`) opens the system browser with loopback PKCE.
+The rotating refresh token is kept per server in the OS credential store
+(`src/loom_auth/store.rs`: macOS Keychain, Secret Service through
+`secret-tool`, Windows Credential Manager), never in a plain file; the access
+token stays in memory. With no usable store the sheet says sign-in ends with
+the editor. Opening the sheet signs back in without a browser. A lock under
+`<data dir>/loom-sign-in/` serializes rotation, so two editors never replay
+a rotated token. Only a refused token is forgotten; an outage keeps it. Sign
+out forgets locally, then revokes. Draft links are per server and account.
+The sheet checks a local web copy without uploading. Test privately and Publish flush Save on the ordered worker,
+then verify the folder owner, revision and exported content before upload.
+Browser sign-in, export and network calls run off the UI thread. Only
+a public action with fresh source consent advances the private draft to a
+release. The game link opens the latest public version. Ordinary Save and
+autosave stay local.
+
+The sheet reads the linked game's releases from Loom when it opens and shows
+what is public, waiting for review, not approved or removed. A project made an
+App on Loom keeps that kind: desktop saves don't reset it, and Publish becomes
+Submit for review. Withdraw takes down one public version or a pending review
+after a confirmation that says what the game link will open next. A pending
+review blocks sharing another revision until it is withdrawn. The last status
+is cached in the folder's link journal, and the Hub's project page shows it
+with Open on Loom and Copy link. The Hub never publishes.
+
+When Loom has a newer revision than the folder last matched, nothing is
+uploaded. The sheet offers Save Loom copy, which downloads the linked draft with
+its media back in place as a `.blockloom` file outside the project folder (the
+same file Loom's own Download gives), and Publish as new game. When a reviewer
+gives a reason for a rejection or removal, Loom keeps it on the release and the
+sheet and the Hub show it as the reviewer's note.
+
+The third-person template exports its character as a sampled mesh. Loom
+uses a kinematic controller capsule for the player and preserves dynamic
+bodies on scenery. The sample’s collision triggers a baked fall and recovery.
+Full skeletal ragdoll simulation and arbitrary desktop models remain desktop
+features. Test the web copy privately before publishing.
+
+A model with several base color textures exports them as layers of one
+texture, up to 8 plus a white layer for untextured parts, with a layer index
+per vertex. The layers share a 256 by 256 pixel budget.
+
+`blockloom-app/src/loom_export.rs` keeps a 3D world's camera, sun, Director
+and the settings in its `WEB_ENVIRONMENT` table, which mirrors Loom's
+`environmentFields`. Keep the two lists together. Any other world setting
+that differs from the starter is named by its path in the preflight error.
+It also keeps 3D `Material` and point or spot `Light` components with the
+dials Loom's `validateSurface` accepts, up to 8 lights and one camera per
+scene, and names any other setting that differs from the native default.
+`Parent` links within a scene export too. The browser player's
+`blockloom-gpui/web/src/parents.rs` carries each child with its parent every
+tick, and a block's move to the child becomes its new offset.
+Project settings keep custom input actions (known key, button and axis
+names only) and sound volumes, while quality and display reset to the
+browser's own. A physics material library and layer matrix export as they
+are, and a collider's library material must be one made for its world.
+A `PlayerCamera` exports with any values its own checks allow, given a
+`Camera` on the same actor. The browser player starts the view behind the
+body, turns the body in first person when asked, and Loom's renderer trails
+the eye by the camera's smoothing.
+A 3D `Emitter` exports when its dials are already in the inspector's
+ranges and it uses no ribbon, mesh-surface spawn, flipbook image, lit or
+soft particles. `blockloom-gpui/web/src/particles.rs` steps each emitter on
+the native CPU pool within the world's particle budget, colliding through
+Rapier, and sends every live particle's position, size, color and turn in
+the frame. Loom's `src/particles3d.js` builds one quad per particle on the
+CPU with the native soft dot.
+
+The native inspector in `src/sidebar/inspector/components.rs` loads one
+component schema on demand. Its property form maps fixed-size arrays to
+named axes. The worker checks the project, scene, selected actor and
+playback state, then merges only changed fields into the latest component.
+Conflicting edits fail without overwriting newer values. Each commit uses
+the backend's existing component commands and undo history.
+
+`src/commands.rs` routes both palette choices and keyboard actions.
+`src/shortcuts.rs` resolves the editor actions against the shared keymap
+and user overrides. The palette sends a fixed set of diagnostic queries
+to the Run log. Each accepts an empty argument list. Project settings
+in `src/project_settings.rs` keep drafts in the dialog until Apply.
+
+The Assets panel verifies the project, scene and material target on its
+worker before placing prefabs or assigning shared assets. Plugin status
+runs on demand. Audio uses a Rodio player on a dedicated thread that
+releases its output when the selection changes or the panel closes.
+The Director and linked environment controls live under
+`src/project_settings/`. The material editor in `src/scene_tools/` keeps
+preview generation and shader checks separate from applying scene edits.
+
+The Assets, Run log, Problems and Profiler panels are mutually exclusive.
+`src/assets.rs` requests listings on navigation and refresh. Search
+waits for 180 ms of idle time and uses the backend's project-wide
+file search. The list renders visible rows only. The plugin manager
+in `src/plugins.rs` previews package changes before submitting them.
+Both views match command replies by request ID so closing and reopening
+a view cannot apply an older result to the new view.
+
+`src/assets/references.rs` gives plugin forms a searchable, read-only
+file list alongside the form. The tray and the embedded list use the
+same drag payload. Asset fields in `src/plugins/picker.rs` check the
+source listing, project and requested file type, then check that the
+file still exists before submitting a project-relative path to the form.
+Saving follows the same validation and undo path as a picker selection.
+
+`src/problems.rs` debounces checks and discards superseded replies.
+`src/profiler.rs` samples runtime status while visible and keeps a
+rolling window of 30 samples. Pausing the profiler leaves playback running.
+
+`src/build_game.rs` uses the backend's build jobs. Platform probes run on
+a separate worker because checking the toolchains can take several seconds.
+The dialog matches replies by request token and polls one job at a time.
+A cancellation requested before startup waits for the job ID.
+
+`src/sidebar.rs` caches actor names, component search terms and tree order.
+Only the visible range gets row elements. Actor switches reuse the palette
+and canvas and reset the view. `src/dialogs.rs` handles actor and Data
+actions with Blockstitch controls. `src/shortcuts.rs` reads saved keymap
+overrides for supported actions. See the [GPUI guide](../../blockloom-gpui/README.md)
+and [Game view study](gpui-game-view.md) for interaction and runtime details.
+
+`blockloom-node-canvas/` is the generic typed node canvas from study 048. It
+has no GPUI dependency. It owns the viewport, placement, culling, hit tests,
+the pending link and the keyboard cursor. A `CanvasDocument` owns the graph,
+validation and undo; `GraphDocument` edits a plugin `GraphDef` with its layout
+saved beside it. Its tests check culling and hits against brute force on 4,096
+cards and keep a single edit under one 60 Hz frame in release.
+In GPUI, `graph_canvas.rs` paints its culled `Frame` and passes keys and the
+pointer through; a plugin panel's `graph` item (`plugins/graphs.rs`) puts one
+over a resource field and writes the graph into the resource form once edits
+settle, so serializing a 4,096-card graph never lands in the edit's frame.
+
+The material panel edits its shader graph on this canvas. The old material
+board, with its list view and click-to-link, was removed once the canvas
+could do everything it did, plus zoom, drag links and undo.
+`scene_tools/graph/document.rs` is the `CanvasDocument` over `ShaderGraph`:
+card ids stay stable while removal reindexes nodes, positions stay out of the
+saved graph, and edits reuse the same connect and remove checks the board
+used, so the saved graph and WESL are what the board wrote. Graphs stay
+capped at 128 nodes. `scene_tools/graph/canvas.rs` mounts it in the panel.
+The side panel's colour values, Use as output, Remove node and the node list
+all run as canvas edits, and each change is copied back into the draft, so
+Apply writes exactly what the document holds. Moving cards does not dirty the
+draft. The colour fields are rebuilt only when they no longer show the
+selected node, so typing keeps focus and undo still shows the old value.
+Added cards read the output and the base colour and are relinked on the
+canvas. The world generation board (`node_canvas.rs` on its branch) should
+become a read-only adapter onto this canvas once both merge.
+
+### Multiplayer blocks
+
+The browser lists **Multiplayer** under Events, after Input. This is
+the native Players section with LAN verbs omitted. The join and leave
+hats take a player number or a blank field for any guest. The same section
+contains player count, player connected and player key down. The number
+slot accepts a reporter, and the key menu offers the arrows and Space.
+The GPUI palette snapshot comes from `node blockloom-gpui/export-palette.mjs`
+after updating the sensing descriptors and rows in `Blocks.qml`.
+
+## Optional Qt frontend (`blockloom-qt/qml/`)
 
 `Start.qml` is the entry point: it adds the Lucide icons blockstitch doesn't
 carry (`Icons.add`) and then creates `Main`. Trigger (hat) labels are
@@ -188,3 +370,47 @@ hash rate-limits 20 an hour, copies group by a signature of where and what
 (numbers left out), staff read them at support.blockworked.com/crashes, and
 they expire after 90 days. Native crashes (a signal, not a panic) write
 nothing yet.
+
+## AI and MCP
+
+The editor has no model client, provider keys or account bridge for inference.
+`blockloom-app/src/mcp` hosts an opt-in MCP server, and
+`blockloom-app/src/bin/mcp.rs` builds the `blockloom-mcp` stdio bridge AI
+clients launch. The AI toolbar button opens `blockloom-gpui/src/mcp_ui.rs`:
+the enable switch, access level (read, edit or full local access), connected
+clients, quick connect and a copyable JSON config. `Host::request` answers the
+worker's `_gpui_mcp` command; `Host::status` returns clients, quick-connect
+state and studio info.
+
+Settings persist in `<data dir>/mcp-server.json`, disabled by default with
+edit access. While enabled the host listens on
+`<data dir>/mcp/<studio_id>.sock` on Linux and macOS. On Windows
+(`mcp/transport.rs`) it listens on an ephemeral 127.0.0.1 port instead and
+publishes `<data dir>/mcp/<studio_id>.port`, JSON with the port and a random
+per-listen token; a TCP connection's first line must be
+`{"op":"auth","token"}` or it is refused and closed.
+`BLOCKLOOM_MCP_TRANSPORT=tcp` selects the TCP path elsewhere, which is how
+`tests/mcp_tcp.rs` covers it from Linux. The bridge speaks newline JSON
+`hello`/`info`/`call`/`ping`, discovers every endpoint file, sends each editor
+the client name and version and routes every tool call by `studio_id`.
+`list_studios` runs in the bridge; `call_tool` checks the access level and runs
+every other tool in `blockloom-app/src/mcp/tools.rs` against the live
+`Backend`. `run_commands` wraps its batch in `commands::begin_batch` /
+`end_batch`, which open a `Tracker` group so every edit in it joins one undo
+step; on a failure the group is rolled back (`atomic`, the default) and the
+redo stack it cleared is put back. An undo, redo or reload mid-batch breaks
+the group, and the reply says so instead of merging steps. Quick connect (`quick.rs`) merges the `blockloom` entry into Claude
+Code, Codex CLI, Cursor, Claude Desktop or VS Code configs and only removes
+its own entry. Tools cover project inspection, script/text reads and exact
+multi-edits, an allowlisted blockloom-shell authoring batch (`run_commands`),
+Play controls, input, live play state (`get_play_state`, from the last
+`RuntimeMessage::Status`), game-view screenshots (`capture_screenshot`, one
+`GET /frame.jpg` from the preview sidecar, scaled and returned under
+`tools::IMAGE_KEY`, which the bridge sends as an MCP image block), tests,
+console and the built-in skills under `mcp/skills`.
+Publishing, account changes, builds, Android tools, plugins, crash reports and
+destructive project commands stay outside the tool catalog.
+
+The earlier collectible preview dialog and offline Codex probe are gone.
+`blockloom-core/src/agent.rs` remains the shared staged collectible recipe for
+the web Studio connected-agent experiment.

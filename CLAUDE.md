@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Blockloom is a Qt/QML desktop app (Windows/Linux/macOS) for building games out
+Blockloom is a GPUI desktop app (Windows/Linux/macOS) for building games out
 of blocks - a Scratch-style block editor driving a real game world, in 2D or
 in 3D. A project is a world plus a set of actors, each with its own block
 canvas; pressing Play runs those blocks against a Bevy world, shown in the
@@ -18,14 +18,16 @@ Before invoking Cargo directly on a fresh checkout, run `just prepare-patched-de
 See `patches/README.md` for prerequisites and updating patches.
 
 ```bash
-just build              # cargo build --release --workspace (the normal build)
+just build              # release build with the GPUI editor, Hub and runtime
 just run                # build, then launch target/release/blockloom
+just hub-run            # build and launch the standalone GPUI Hub
+just run-qt             # optional Qt editor (also just hub-run-qt)
 just qml-preview        # Qt 6.12 live QML edits, with the real backend
 just replace-fast       # Linux: rebuild/reinstall editor and runtime, reuse staged players
 just replace [jobs]     # build editor/web concurrently, reuse runtime, reinstall
 just prune-target --dry-run          # inspect the 20 GiB build-cache budget
-cargo build --workspace && target/debug/blockloom   # debug build/run - faster iteration
-just test               # cargo test --workspace (blockloom-core has the bulk of them)
+cargo build --locked && target/debug/blockloom   # debug build/run - faster iteration
+just test               # workspace tests excluding the two Qt apps
 just qml-test           # every QML test against the pinned blockstitch, no build
 just smoke              # shell flows: edit, undo, Play, Build, run the player, a scripted project (needs a display)
 just corpus [--bless]   # play corpus projects to a fixed tick, held to tests/corpus/
@@ -66,11 +68,9 @@ It locks Cargo profile directories and skips active builds. Temporary overshoot
 and protected outputs are allowed; this is not a filesystem quota. Direct Cargo
 commands need `just prune-target` afterward. See README.md's Build Cache Budget.
 
-Build the whole workspace, not just `-p blockloom`: off Linux (or with
-`BLOCKLOOM_RUNTIME=process`) the editor starts the `blockloom-runtime` binary
-sitting next to it, and a stale or missing runtime is exactly what `cargo run -p
-blockloom` would leave you with. The editor says so in a banner rather than
-letting Play do nothing.
+Use the default Cargo members or `just build` to keep the editor, runtime and
+plugin worker together. `cargo run -p blockloom` alone can leave the separate
+runtime missing or stale. Explicit `--workspace` builds include both Qt apps.
 
 `rust-toolchain.toml` pins the Rust version (rustup installs it on first
 build). There's no clippy.toml/rustfmt.toml - just `cargo clippy`/`cargo fmt` with
@@ -83,33 +83,36 @@ defaults.
 - A refusal names the fix: what is wrong, then a colon and what to do about it ("No project is open: open or create one on the Dashboard"), the way `preflight` does.
 - Write comments like a human: short and terse, 1-2 lines. State what and why briefly. No multi-paragraph essays, no history lessons ("Previously..."), no dangling "see X docs" pointers unless X exists.
 
-### Frontend (`blockloom-qt/qml/`, QML)
+### Default frontend (`blockloom-gpui/`)
+
+The editor and Hub share the root lockfile and standalone GPUI pin.
+Read `blockloom-gpui/README.md` and `docs/architecture/editor.md` for the
+desktop UI. Test both with `cargo test --locked -p blockloom -p blockloom-hub`.
+
+### Optional Qt frontend (`blockloom-qt/qml/`, QML)
 
 The QML is compiled into the binary by `blockloom-qt/build.rs` (cxx-qt's
-`CxxQtBuilder` + qmlcachegen), so a plain `cargo build` picks up every edit.
+`CxxQtBuilder` + qmlcachegen), so a `cargo build -p blockloom-qt` picks up every edit.
 It needs Qt 6.12 or newer with Quick, QuickControls2, QuickDialogs2 and Multimedia; use
 Qt 6's `qml`/`qmlls` (`/usr/lib/qt6/bin` on Arch), not Qt 5's. A new `.qml`
 file must also be listed in `build.rs`'s `QmlModule`.
 
-For live edits, `just qml-preview` builds the workspace with the development-only
-`blockloom/qml-preview` feature and watches both QML modules through the selected
+For live edits, `just qml-preview` builds the Qt editor with the development-only
+`blockloom-qt/qml-preview` feature and watches both QML modules through the selected
 Qt kit's `qmlpreview`. It needs Python 3. Use `restart` for structural edits that
 lose state; Rust/C++ changes and new QML files still need a rebuild. Run `just
-build` before installing or shipping. See README.md's QML Hot Reload section.
+build-qt` before distributing the Qt binary. See README.md's QML Hot Reload section.
 
 ### Local `blockstitch` development
 
-`blockstitch` is a separate sibling repo shared with any other app built on
-the same block editor. Two halves of it are used here:
+`blockstitch` is a sibling repo. The desktop apps use `blockstitch-core`
+for document and editor operations, `blockstitch-view` and `blockstitch-gpui`
+for native controls, and `blockstitch-qml` for Qt. Keep their Git revisions
+and the accessibility patch together in the root manifest. The release
+engine kit vendors each dependency by name and version.
 
-- `crates/blockstitch-core`, the Rust backend (value system, document model,
-  editor operations);
-- the QML block canvas and controls (`blockstitch-qml` at the repo root,
-  module `com.blockworked.Blockstitch`), which lives on blockstitch's `qml`
-  branch.
-
-Both are git dependencies in the root `Cargo.toml`, pinned to the same
-commit. To build against a local checkout instead:
+The local override covers the core and QML packages. To change all pins,
+choose a published revision containing both frontends.
 
 ```bash
 just blockstitch-local [path]        # default path: ../blockstitch, relative to the repo root
@@ -148,38 +151,53 @@ if any command errors. Project folders carry an owner lock
 the attach socket (`blockloom-app/src/attach.rs`, served by the editor) so
 there is one copy at all.
 
-#### MCP server (`mcp/`)
+#### Built-in MCP server
 
-AI agents can also reach this through the Model Context Protocol: `mcp/` is a
-pnpm/Node package (`@blockworked/blockloom-mcp`, entry `src/index.ts`) that
-spawns `blockloom-shell --no-state` and exposes every `--specs` command as an
-MCP tool, with schemas derived from the same registry (see `src/registry.ts`,
-which maps every `ArgSpec.ty` prose string to a zod schema - a new prose type
-must be taught there). Tool calls are one shell line, responses are the
-`{ok, result, error}` shape, plus `blockloom://state` and `blockloom://blocks`
-resources. A project's plugin commands are tools too: after `open-project`, `plugin-*`
-and undo/redo the server re-reads `plugin-commands` and registers (or removes)
-one tool per command, named `plugin-id__name` with a schema built from the
-command's typed arguments (`src/plugins.ts`; a new plugin field type must be
-taught there). Each session is its own backend unless started with `--attach` (see
-above), so without it the window-and-shell sharing rules apply: the shell
-attaches to the live owner's files and follows their saves, and one MCP server
-process and the editor should still not write the same project at once. The shell resolves as `target/debug|release/blockloom-shell`
-beside the repo, `BLOCKLOOM_MCP_SHELL`, or `--shell`; `just mcp` builds
-everything and prints the client config line for the built `dist/index.js`.
-Build/test with `cd mcp && pnpm install && pnpm run build && pnpm test`.
+The desktop editor hosts an opt-in MCP server for AI clients. The AI button in
+the project toolbar opens `blockloom-gpui/src/mcp_ui.rs`: the enable switch,
+access level (read, edit or full local access), connected clients, quick
+connect for supported client configs and a copyable stdio config. Settings live
+in `<data dir>/mcp-server.json` (disabled by default, edit access first);
+while enabled the host listens on `<data dir>/mcp/<studio_id>.sock`, or on
+Windows a token-guarded 127.0.0.1 port named in `<studio_id>.port`
+(`mcp/transport.rs`; `BLOCKLOOM_MCP_TRANSPORT=tcp` forces it for tests).
+`blockloom-app/src/mcp/` owns the tool catalog (`mod.rs`), handlers
+(`tools.rs`), quick connect (`quick.rs`) and socket host (`host.rs`).
+`blockloom-app/src/bin/mcp.rs` builds the `blockloom-mcp` stdio bridge clients
+launch: it discovers enabled editors, sends each its hello (so the dialog shows
+connected clients) and routes every call by `studio_id`. `list_studios` runs in
+the bridge; the other curated tools run in the editor against the live backend
+and cover project inspection, script/text reads and exact `multi_edit` edits,
+an allowlisted blockloom-shell authoring batch (`run_commands`), Play controls,
+input, tests, console and built-in skills. Publishing, account changes,
+builds, plugins, crash reports and destructive project commands are not tools.
+The editor makes no model API calls or provider requests.
+
+The older `mcp/` pnpm/Node package (`@blockworked/blockloom-mcp`, entry
+`src/index.ts`) remains for headless operator automation: it spawns
+`blockloom-shell --no-state` (or `--attach`) and exposes every `--specs`
+command as an MCP tool, with schemas derived from the same registry (see
+`src/registry.ts`, which maps every `ArgSpec.ty` prose string to a zod schema -
+a new prose type must be taught there), plus `blockloom://state`, `blocks` and
+`types` resources. It is not wired to the editor's enable switch and is not the
+creator integration the AI dialog sets up. Build/test it with
+`cd mcp && pnpm install && pnpm run build && pnpm test`. `just mcp` builds
+`blockloom-mcp` and points at the editor's AI dialog; `just mcp-install` builds
+and installs only the bridge beside the editor.
 
 ## Architecture
 
 ### Cargo workspace
 
-The editor, and the game world. On Linux the world runs on a thread inside the
-editor and draws straight into its Game view (see Game view in `docs/architecture/runtime.md`); on
-Windows it runs on a thread too, but reads its target back and the view
-uploads those bytes as an image. Elsewhere it is a child process.
-
-- **`blockloom-qt`** (package `blockloom`) - the editor window and the app's
-  entry point: Qt Quick over cxx-qt. It owns `blockloom-app` directly - there
+- **`blockloom-gpui`** (package `blockloom`) owns the editor and drives
+  `blockloom-app` on a command thread. Game uses a child runtime, with direct
+  GPU sharing on supported Linux systems and a compatibility stream elsewhere.
+  The Interface designer's stage (`src/interface/stage.rs`, painted by
+  `stage/drawn.rs`) lays the screen out with `blockloom-ui` and paints its
+  draw list, so the designer and web Studio show what the player shows.
+- **`blockloom-gpui/hub`** (package `blockloom-hub`) runs the standalone Hub
+  over `blockloom-hub-state`.
+- **`blockloom-qt`** is the optional Qt Quick editor. It uses cxx-qt and owns `blockloom-app` directly - there
   is no daemon. `src/app_bridge.rs` is the one QObject QML talks to:
   `invokeCommand` runs a `Backend::dispatch` command on a worker thread, in
   order, and answers with `replied(token, {ok, result, error})`; the
@@ -204,11 +222,24 @@ uploads those bytes as an image. Elsewhere it is a child process.
   mesh/`bevy_rapier3d` halves. The same binary is what a built game ships:
   with a pack beside it, it loads that instead of waiting for an editor, and
   `src/player.rs` is the whole of the difference (see Building a game in `docs/architecture/shipping.md`).
+- **`blockloom-ui`** - the interface core with no renderer: it lays a game's
+  screens out with the same Taffy and Parley the player uses, so the
+  designer, the player and Loom can share one layout. `src/tree.rs` is the
+  running screen model (the pure half of `UiManager`), `src/paint.rs` the
+  theme palette, `src/input.rs` the hit test, pointer, D-pad and
+  activation rules, `src/frame.rs` the draw list every target paints from,
+  `src/a11y.rs` the AccessKit tree and its actions,
+  `src/edit.rs` typing into the focused input and the wheel,
+  `src/anim.rs` keyed animations and transitions,
+  `src/bind.rs` the dirty-driven binding table the player's `ui_systems::bindings` runs on,
+  `src/play.rs` the core's own player for the browser and Loom (paint and
+  access tree as JSON for a page). The player places its widget nodes at the core's layout (`blockloom-runtime/src/ui_core.rs`) and tells screen readers what the core says of them (`blockloom-runtime/src/ui_access.rs`). `blockloom-runtime/src/ui_parity.rs` holds it to
+  the Bevy player (see Shared interface core in `docs/architecture/interface.md`).
 - **`blockloom-protocol`** - the messages between them: newline-delimited JSON
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  40, the script `ABI_VERSION` 53 and `LOGIC_ABI_VERSION` 43; a version named
+  40, the script `ABI_VERSION` 54 and `LOGIC_ABI_VERSION` 43; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -235,9 +266,12 @@ uploads those bytes as an image. Elsewhere it is a child process.
   `bevy_rapier3d` uses) answering the rows of `docs/physics-compatibility-ledger.md`:
   `materials.rs` (static/dynamic friction through a `modify_solver_contacts` hook),
   `compounds.rs` (ownership, mass), `events.rs` (the Unity pair matrix, per-step
-  event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds) and
+  event delivery), `queries.rs`, `ccd.rs` (what each CCD flag set holds),
   `controller.rs` (Rapier's `KinematicCharacterController` against Unity's skin
-  width, step offset, slopes, overlap recovery and platform carry). Findings to
+  width, step offset, slopes, overlap recovery and platform carry) and
+  `voxel_floor.rs` (VOXEL floor colliders: greedy trimesh seams against parry voxels). `audibility.rs`
+  runs the shared audibility query (`blockloom-core/src/audibility.rs`) on
+  Rapier rays. Findings to
   keep in mind before touching physics: queries are stale until
   `detect_collisions` runs, and syncing a never-stepped velocity-based kinematic
   body freezes it until `wake_up`; Rapier's `offset` is Unity's skin width but its

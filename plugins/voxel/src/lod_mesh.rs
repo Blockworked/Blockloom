@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, VecDeque};
 pub const TILE: i32 = 8;
 pub const MAX_TILES: usize = 4;
 pub const BASE_VISITS_PER_POLL: usize = 65536;
-pub const PROCEDURAL_BASE_VISITS_PER_POLL: usize = 1024;
+/// Unloaded procedural cells read in bulk rows cost about 40 ns each in a
+/// release build, so this keeps a poll near 0.7 ms (study 046).
+pub const PROCEDURAL_BASE_VISITS_PER_POLL: usize = 16384;
 pub const MAX_OUTPUT_WORDS: usize = 262144;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -190,21 +192,25 @@ impl Tile {
         } else {
             BASE_VISITS_PER_POLL
         };
+        // Whole rows of samples at once: one bulk read covers a row's cells, so
+        // shared columns and pages are looked up once, not once per cell.
         while self.samples.len() < self.total() {
-            let i = self.samples.len();
-            let at = [
-                self.lo[0] + (i % n[0]) as i32,
-                self.lo[1] + ((i / n[0]) % n[1]) as i32,
-                self.lo[2] + (i / (n[0] * n[1])) as i32,
-            ];
-            let in_bounds = (0..3).all(|a| (0..size[a]).contains(&at[a]));
-            if in_bounds && self.visits + cost > budget {
+            let row = self.samples.len() / n[0];
+            let y = self.lo[1] + (row % n[1]) as i32;
+            let z = self.lo[2] + (row / n[1]) as i32;
+            let inside = if (0..size[1]).contains(&y) && (0..size[2]).contains(&z) {
+                (self.lo[0].max(0)..self.hi[0].min(size[0])).len()
+            } else {
+                0
+            };
+            let spend = inside * cost;
+            if spend > 0 && self.visits > 0 && self.visits + spend > budget {
                 break;
             }
-            self.samples.push(grid.lod_sample(self.key.level, at)?);
-            if in_bounds {
-                self.visits += cost;
-            }
+            let lo = [self.lo[0], y, z];
+            let hi = [self.hi[0], y + 1, z + 1];
+            self.samples.extend(grid.lod_box(self.key.level, lo, hi));
+            self.visits += spend;
         }
         if self.samples.len() != self.total() {
             return Ok(());
@@ -578,5 +584,75 @@ mod tests {
             edges.values().all(|n| *n == 2),
             "projected boundary is not closed"
         );
+    }
+}
+
+#[cfg(test)]
+mod coarse_first {
+    use super::*;
+    use std::time::Instant;
+
+    fn world() -> Grid {
+        let mut grid = Grid::with_bounds([0, 0, 0], [512, 128, 512]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        grid
+    }
+
+    /// Study 046: how soon a coarse surface shows against loading the pages
+    /// it covers. Run with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn coarse_first_against_full_first() {
+        let palette = Palette::new(&[], &[]).unwrap();
+        for (level, pages) in [(2u8, 1i32), (3, 2)] {
+            // Full first: load and mesh the pages under one coarse tile.
+            let mut grid = world();
+            let t = Instant::now();
+            let mut tiles = 0;
+            for pz in 2..2 + pages {
+                for py in 0..pages {
+                    for px in 2..2 + pages {
+                        grid.load_page([px, py, pz]);
+                        for i in 0..8 {
+                            let base = [
+                                px * 32 + (i & 1) * 16,
+                                py * 32 + ((i >> 1) & 1) * 16,
+                                pz * 32 + (i >> 2) * 16,
+                            ];
+                            let g = mesher::mesh_region(&grid, &palette, base, [16; 3], 1.0);
+                            tiles += usize::from(!g.is_empty());
+                        }
+                    }
+                }
+            }
+            let full = t.elapsed().as_secs_f64() * 1e3;
+            // Coarse first: one tile over the same cells, polled frame by frame.
+            let mut grid = world();
+            let mut cache = Cache::default();
+            let tile = [2 * 32 / (TILE << level), 0, 2 * 32 / (TILE << level)];
+            let key = Key { level, tile };
+            let t = Instant::now();
+            let mut polls = 0;
+            let mut slowest = 0f64;
+            loop {
+                let p = Instant::now();
+                let done = cache
+                    .poll(key, &mut grid, &palette, Surface::Cubes, 1.0)
+                    .unwrap()
+                    .groups
+                    .is_some();
+                slowest = slowest.max(p.elapsed().as_secs_f64() * 1e3);
+                polls += 1;
+                if done {
+                    break;
+                }
+            }
+            let coarse = t.elapsed().as_secs_f64() * 1e3;
+            println!(
+                "level {level} ({} cells wide): full {pages}^3 pages {full:.1} ms ({tiles} drawn tiles); coarse {coarse:.1} ms over {polls} frames, slowest frame {slowest:.2} ms",
+                TILE << level
+            );
+        }
     }
 }

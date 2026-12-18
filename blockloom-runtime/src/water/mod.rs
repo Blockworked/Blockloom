@@ -12,6 +12,7 @@ mod mirror;
 mod surface;
 mod under;
 
+pub(crate) use buoy::half_extents;
 pub use buoy::{float_bodies_2d, float_bodies_3d};
 pub use surface::WaterSurface;
 

@@ -348,6 +348,34 @@ The GPU half is the ignored `embed` tests `a_lake_tints_the_floor_under_it`
 and `a_planar_mirror_reflects_what_stands_over_the_water`; on lavapipe the
 water's pipelines take a few hundred frames to compile.
 
+## Moisture
+
+A `Moisture` component (`blockloom-core/src/material_flow.rs`,
+`MoistureSpec`) makes an actor hold and pass water: cloth, soil, a seed, a
+basin that never runs dry, or a hydrophobic body that passes none. Research
+study 024 picked the model. Every Moisture actor is a node with a capacity,
+a permeability and its moisture; its head is moisture over capacity. Two
+nodes share an edge while their shapes come within `ContactRules::for_mode`
+(4 px in 2D, 0.05 m in 3D; once made, an edge holds out to half again as
+far, so a body resting on the margin does not flicker). Each fixed tick `Flow::step` moves
+`k * dt * min(Ca, Cb) * (ha - hb)` along every edge, `k` the smaller
+permeability, all from the old state, then scales flows so no node goes
+below empty or above full. A basin holds its head at 1 and the refill
+counts as supplied; evaporation counts as lost; `Flow::imbalance` is what
+is left over and stays at rounding. A node with `sprout_at` sprouts after
+its head has stayed at or over it for `sprout_after` seconds. Steady ticks
+allocate nothing.
+
+`blockloom-runtime/src/moisture.rs` builds the graph. Each node's shape is
+its solid colliders, measured with parry's exact distance, or a box the
+size of its look when it has none, so a strip at an angle touches what it
+touches rather than what its bounds reach. Bounds are swept along x first.
+Nodes and edges are ordered by a hash of the actor id, so spawn order does
+not change the result. `wick_2d` and `wick_3d` run in the simulation set
+before the VM, publish `MoistureSense` with `sense::publish_moisture`, and
+forget everything when the run stops. `experiments/024-materials` is the
+study's probe: the puzzle, its controls, a grid baseline and the timings.
+
 ## Particles and VFX
 
 An `Emitter` component (`ParticleSpec`, `blockloom-core/src/material.rs`)
@@ -481,6 +509,40 @@ light shadows, cookie, both probe kinds, a bake leaving out its own actor).
 Those tests start their worlds one at a time: concurrent Vulkan instance
 creation crashes in the loader.
 
+An irradiance probe marked `dynamic` never bakes: `dynamic_bounce.rs` relights
+it while the world runs (study 031). About ten times a second it copies the
+opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
+their triangles, a terrain by its layer tints), gathers the
+Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
+task traces a share of the bricks (`BounceVolume::update`, capped by
+`RAYS_PER_PASS`). Rays that leave the copy see `sky::BounceSky`, an 8 texel a
+side `bounce::SkyMap` of the sky's diffuse light: `SkyParams::radiance` is
+`sky_radiance` in `shaders/sky.wesl` ported to the CPU for the physical and
+gradient kinds, and an HDRI reads its cube's level nearest 8 texels a side
+(`hdri_light`, decoding BC6H), kept when it loads. It carries the ambient
+dimmer and the volumes' `reflections`, is black when the sky doesn't light,
+and is remade only when `SkyParams` changes. Bevy drops the environment map's
+diffuse inside an irradiance volume and adds the flat ambient on top of it,
+so the probe takes the sky's place there and the ambient stays out of it. A
+small cube rather than one ambient cube keeps the horizon: an ambient cube's
+sides would leak half the zenith into a downward face. A brick's hit point reads the last pass's volume, which is the
+multi-bounce. A surface's albedo is its base color times its base color
+texture's mean linear color, and its emission likewise with the emissive
+texture (`texture_mean`, an even grid of at most 32 texels a side, leaving
+out what an alpha mask cuts away), cached per image and dropped on its
+asset event. A format Bevy can't read back (block-compressed) counts as
+white, so base color only, and so do terrain layers, whose arrays live in
+the render world only. `BounceVolume::notice` takes a new scene or light key as a
+reset: three passes without history, then a running mean up to 0.95. The
+grid lands in `LoadedProbes::set_live` as the same image `sync_probes` draws.
+`quality` picks the cell size and rays per brick. The blocks `set live bounce`,
+`set bounce strength` and `set bounce quality` (`dynamic_bounce::
+apply_bounce_verbs`) are property writes on the actor's `Probe`, and
+`probe_actors` reads the run's copy, so they take effect at once; turning a
+probe off puts back the bake it covered (`LoadedProbes::forget_live`). The doorway test in
+`blockloom-core/tests/bounce_doorway.rs` holds the solver to a path-traced
+reference on error, leak, ghosting, response and flicker.
+
 ## Ray-traced lighting
 
 `blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default
@@ -575,6 +637,35 @@ so the march gets up to double its steps there and `density` takes a footprint
 what it resolves, the shape's edges soften and erosion settles to its mean
 (`lost`), rather than aliasing into per-pixel speckle. The ground shadow map
 passes a footprint of 0. Sun and moon have separate shadow switches.
+Style dials sit on top of the shape. `blockiness` snaps density lookups
+toward a lattice of `step_size` metres that rides the cloud drift
+(`stepped` in `clouds.wesl`), so steps move with the clouds instead of
+swimming over them. `edge_softness` is the share of each cell spent ramping
+to the next. The lattice fades by what one pixel covers (`cone`, passed
+apart from the march step through `styled_density`), so it looks the same at
+every quality. Where a step would shrink under about six pixels the lattice
+doubles, up to 16x, cross-fading between octaves; past that it fades back to
+smooth instead of aliasing. Stepped cells are pushed towards full or empty
+(the end of `styled_density`), since thin cells at a bank's edge otherwise
+stack through the slab and blur the steps. The march takes about one sample
+per cell where the lattice is strong at the slab entry (`step_cell`), up to
+4x its usual budget, so near-binary cells don't turn to grain. The ground
+shadow map takes the full snap.
+`top_tint` and `underside_tint` replace
+the fixed sky-light gradient from the slab's top to its base (the defaults
+are the old constants) and `sun_light` scales direct sun on the clouds only.
+`Clouds::soft_stepped_bank` is study 044's starting preset. The GPUI Clouds
+settings page drafts only the dials it changes (`model::soft_stepped_bank`),
+so authored noise volumes stay; the Qt page's Style button writes the same
+values.
+With `reuse` on and a valid history, the march fills one pixel of each 2x2
+per frame, visiting opposite corners first, and marks the rest (`depths.z`
+of -1). The resolve then gathers the nine nearest marched pixels at stride 2
+for its clip box, rebuilds unmarched pixels from clipped history, and falls
+back to their marched neighbours where history is missing. Any reset (edit,
+resize, skipped frame, fast motion) marches every pixel for that frame.
+History tolerates about 0.1 degree of sun or moon turn and 2% of light or
+exposure change per frame, so a running day cycle keeps it.
 The 2048² ground transmittance map is a screen-space approximation over the
 combined surface lighting; it does not isolate the PBR direct-light term.
 Profiler readback reports primary steps and contributing samples per pixel;
@@ -649,12 +740,14 @@ Triangle, chunk and instance counts reach the profiler as `terrain/*`.
 flat layers, 3D only. Coverage is an image's luma or tileable FBM baked from
 the layer's seed (`bake_coverage`), always at `COVERAGE_SIZE`, and `remap`
 turns it into cloud by coverage and contrast; `cloud_layers.wesl` mirrors
-`remap`, so change the two together. `paint-cloud-layer` paints strokes
-(`paint`, wrapping at the tile's edges) into `assets/clouds/layer-N.png` and
-bumps the layer's `revision`, which is how the runtime knows to reread a file
-whose path didn't change. Each stroke keeps a snapshot per revision under
-`.blockloom/cloud-paint`, and undo/redo call `restore_painted` to put the
-file back. `set cloud layer` lands in `SkyRun::cloud_layers`
+`remap`, so change the two together. The GPUI panel under
+`project_settings/clouds` calls `extend_paint` as the pointer moves.
+Apply sends the layer settings first, then one `paint_cloud_layer` per
+stroke. Each stroke wraps at the tile edges and bumps `revision` so the
+runtime reloads coverage. The first stroke picks an unused filename
+starting with `assets/clouds/layer-N.png`. The filename stays with the
+layer when its index changes. Undo and redo call `restore_painted` with
+the corresponding revision under `.blockloom/cloud-paint`. `set cloud layer` lands in `SkyRun::cloud_layers`
 (`CloudLayerOverrides`), laid over the project's layers each frame. `blockloom-runtime/src/cloud_layers.rs` loads or
 bakes every layer into one texture array when their keys change, and draws
 them in `CloudPass`: layers beyond the volumetric slab before `CloudMarch`,

@@ -1,0 +1,217 @@
+use super::{Backend, Tab, Value, command, component, edit::patch, form, json, selected};
+use blockloom_core::{
+    animation::{AnimationClip, AnimationSpec, ClipFrame},
+    scene::Visual,
+    sprite2d::SpriteSpec,
+};
+use std::path::Path;
+
+#[test]
+fn shapes_keep_tint_and_validate_project_paths() {
+    let cube = json!({"shape":"Cuboid","color":"#13579B","size":[2,2,2]});
+    for shape in [
+        "Rect", "Circle", "Image", "Cuboid", "Sphere", "Capsule", "Plane", "Model", "Tilemap",
+    ] {
+        let value = patch("Look", &cube, "/shape", &json!(shape)).unwrap();
+        let visual: Visual = serde_json::from_value(value.clone()).unwrap();
+        if let Some(color) = visual.color() {
+            assert_eq!(color, "#13579B");
+        }
+        let form = form::build(Tab::Look, &value, 0, visual.is_3d());
+        assert_eq!(form.value["/shape"], shape);
+        if shape == "Model" {
+            assert!(patch("Look", &value, "/path", &json!("assets/actor.glb")).is_ok());
+            assert!(patch("Look", &value, "/path", &json!("assets/actor.png")).is_err());
+        }
+        if shape == "Image" {
+            for path in [
+                "../secret.png",
+                "/tmp/outside.png",
+                "file:///x.png",
+                "assets/file.rs",
+            ] {
+                assert!(patch("Look", &value, "/path", &json!(path)).is_err());
+            }
+            assert!(patch("Look", &value, "/path", &json!("assets/player 2.png")).is_ok());
+        }
+    }
+    assert_eq!(
+        patch("Look", &cube, "/color", &json!("abc")).unwrap()["color"],
+        "#abc"
+    );
+    assert!(patch("Look", &cube, "/color", &json!("red")).is_err());
+}
+
+#[test]
+fn sprite_switches_reveal_only_editable_rows_and_preserve_sibling_data() {
+    let mut value = json!(SpriteSpec::default());
+    for (key, next) in [
+        ("/flip_x", json!(true)),
+        ("/slice", json!(true)),
+        ("/slice/border/3", json!(2)),
+        ("/slice/sides", json!("Tile")),
+        ("/stack", json!(true)),
+        ("/stack/layers", json!(200)),
+        ("/outline_width", json!(20)),
+    ] {
+        let visible = form::build(Tab::Sprite, &value, 0, false);
+        assert!(visible.value.get(key).is_some(), "{key}");
+        value = patch("Sprite", &value, key, &next).unwrap();
+    }
+    assert_eq!(value["flip_x"], true);
+    assert_eq!(value["stack"]["layers"], 128);
+    assert_eq!(value["outline_width"], 16.);
+    assert_eq!(value["slice"]["border"], json!([8., 8., 8., 2.]));
+    assert_eq!(value["slice"]["sides"], "Tile");
+    let without = patch("Sprite", &value, "/slice", &json!(false)).unwrap();
+    assert!(
+        form::build(Tab::Sprite, &without, 0, false)
+            .value
+            .get("/slice/sides")
+            .is_none()
+    );
+    assert_eq!(without["stack"], value["stack"]);
+}
+
+#[test]
+fn clip_sheet_ranges_durations_and_markers_use_core_playback() {
+    let mut spec = patch(
+        "Animation",
+        &json!(AnimationSpec::default()),
+        "add_clip",
+        &json!(0),
+    )
+    .unwrap();
+    for (field, value) in [
+        ("frames", json!("assets/a.png, assets/b.png")),
+        ("sheet", json!("assets/sheet.png")),
+        ("sheet/columns", json!(3)),
+        ("sheet/rows", json!(2)),
+        ("sheet/first", json!(4)),
+        ("sheet/count", json!(10)),
+        ("durations", json!("0.5,0.25")),
+        ("markers", json!("0:start, 1:stop")),
+    ] {
+        let key = format!("/clips/0/{field}");
+        assert!(
+            form::build(Tab::Clips, &spec, 0, false)
+                .value
+                .get(&key)
+                .is_some(),
+            "{field}"
+        );
+        spec = patch("Animation", &spec, &key, &value).unwrap();
+    }
+    let clip =
+        |spec: &Value| serde_json::from_value::<AnimationClip>(spec["clips"][0].clone()).unwrap();
+    let c = clip(&spec);
+    assert_eq!(c.frame_count(), 2);
+    assert!(matches!(
+        c.frame_at(0.6),
+        Some(ClipFrame::Cell {
+            index: 5,
+            columns: 3,
+            rows: 2,
+            ..
+        })
+    ));
+    assert_eq!(c.markers[1].name, "stop");
+    assert!(patch("Animation", &spec, "/clips/0/markers", &json!("broken")).is_err());
+    assert!(patch("Animation", &spec, "/clips/0/durations", &json!("0.1, NaN")).is_err());
+    let files = patch("Animation", &spec, "/clips/0/sheet", &json!("")).unwrap();
+    assert_eq!(
+        clip(&files).frame_at(0.6),
+        Some(ClipFrame::File("assets/b.png"))
+    );
+}
+
+#[test]
+fn rename_and_remove_keep_state_machine_edges_consistent() {
+    let mut spec = json!({"clips":[{"name":"Run"},{"name":"Rest"}],"initial":"Entry",
+        "states":[{"name":"Entry","clip":"Run","next":"Idle"},
+        {"name":"Idle","clip":"Rest","blend":{"points":[{"clip":"Run"}]},
+         "transitions":[{"to":"Entry","when":{"kind":"Ended"}}]}]});
+    assert!(patch("Animation", &spec, "/clips/0/name", &json!("rest")).is_err());
+    assert!(patch("Animation", &spec, "/states/0/name", &json!(" ")).is_err());
+    spec = patch("Animation", &spec, "/clips/0/name", &json!("Walk")).unwrap();
+    assert_eq!(spec["states"][0]["clip"], "Walk");
+    assert_eq!(spec["states"][1]["blend"]["points"][0]["clip"], "Walk");
+    spec = patch("Animation", &spec, "/states/0/name", &json!("Go")).unwrap();
+    assert_eq!(spec["initial"], "Go");
+    assert_eq!(spec["states"][1]["transitions"][0]["to"], "Go");
+    spec = patch("Animation", &spec, "delete_clip", &json!(0)).unwrap();
+    assert_eq!(spec["states"][1]["blend"]["points"], json!([]));
+    spec = patch("Animation", &spec, "delete_state", &json!(0)).unwrap();
+    assert_eq!(spec["initial"], "");
+    assert_eq!(spec["states"][0]["transitions"], json!([]));
+}
+
+#[test]
+fn queued_component_edits_use_current_project_history_and_reject_stale_scope() {
+    const CHILD: &str = "BLOCKLOOM_APPEARANCE_TEST";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, tmp.path())
+                .env("HOME", tmp.path())
+                .env("BLOCKLOOM_DATA_DIR", tmp.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    };
+    let backend = Backend::start(blockloom_app::AppHandle::new(|_| {}));
+    let run = |name: &str, args: Value| backend.dispatch(name, args).unwrap();
+    run(
+        "create_project",
+        json!({"name":"Appearance","mode":"TwoD","location":Path::new(&root)}),
+    );
+    run("add_actor", json!({"name":"Hero","shape":"Circle"}));
+    let state = || run("get_state", json!({}));
+    let scope = selected(&state()).unwrap().0;
+    let current = |name: &str| {
+        component(selected(&state()).unwrap().1, name)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let set = |name: &str, key: &str, value: Value| {
+        let (cmd, args) = command(&scope, name, key, &value);
+        crate::backend::dispatch(&backend, &mut None, cmd, args)
+    };
+    set("Look", "/shape", json!("Image")).unwrap();
+    set("Look", "/path", json!("assets/hero.png")).unwrap();
+    set("Look", "/size/0", json!(88)).unwrap();
+    assert_eq!(current("Look")["path"], "assets/hero.png");
+    assert_eq!(current("Look")["size"][0], 88.);
+    set("Sprite", "add", Value::Null).unwrap();
+    set("Sprite", "/flip_y", json!(true)).unwrap();
+    set("Sprite", "/glow", json!(2)).unwrap();
+    let sprite = current("Sprite");
+    assert_eq!(sprite["flip_y"], true);
+    assert_eq!(sprite["glow"], 2.);
+    set("Animation", "add", Value::Null).unwrap();
+    set("Animation", "add_clip", json!(0)).unwrap();
+    let clip_only = current("Animation");
+    set("Animation", "add_state", json!(0)).unwrap();
+    let with_state = current("Animation");
+    set("Animation", "/initial", json!("idle")).unwrap();
+    let saved = current("Animation");
+    assert_eq!(saved["states"][0]["clip"], "walk");
+    assert_eq!(saved["initial"], "idle");
+    run("undo", json!({}));
+    assert_eq!(current("Animation"), with_state);
+    run("undo", json!({}));
+    assert_eq!(current("Animation"), clip_only);
+    assert_eq!(clip_only["clips"][0]["name"], "walk");
+    run("redo", json!({}));
+    assert_eq!(current("Animation"), with_state);
+    run("redo", json!({}));
+    assert_eq!(current("Animation"), saved);
+    run("add_actor", json!({"name":"Other","shape":"Circle"}));
+    assert!(set("Look", "/shape", json!("Rect")).is_err());
+    assert_eq!(current("Look")["shape"], "Circle");
+    backend.shutdown();
+}

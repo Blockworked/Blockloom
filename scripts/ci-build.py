@@ -17,7 +17,7 @@ def archive_outputs(component):
     if component == "editor":
         paths = [directory / (name + suffix) for name in
                  ("blockloom", "blockloom-hub", "blockloom-runtime", "blockloom-shell",
-                  "blockloom-plugin-worker")]
+                  "blockloom-mcp", "blockloom-plugin-worker")]
         paths += [path for path in directory.iterdir()
                   if path.suffix in (".dll", ".dylib") or ".so" in path.name]
     else:

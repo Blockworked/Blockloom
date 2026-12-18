@@ -25,7 +25,7 @@ fn rect() -> Visual {
 /// A project with one actor whose canvas is `strands`.
 fn project_with(strands: Vec<Strand>) -> Project {
     let mut actor = Actor::new("Player", rect());
-    actor.graph.strands = strands;
+    actor.graph.strands = strands.into_iter().map(std::sync::Arc::new).collect();
     let scene = Scene {
         id: "s1".to_string(),
         name: "Scene 1".to_string(),
@@ -51,6 +51,7 @@ fn project_with(strands: Vec<Strand>) -> Project {
         physics: Default::default(),
         multiplayer: Default::default(),
         localization: Default::default(),
+        systems: Vec::new(),
         settings: Default::default(),
     }
 }
@@ -188,7 +189,7 @@ fn a_strand_yields_at_the_dispatch_limit_and_resumes_on_the_next_tick() {
 fn a_repeat_loop_runs_one_iteration_per_frame_and_counts_once() {
     let project = project_with(vec![started(vec![InstructionKind::Repeat {
         count: Value::number(3.0),
-        body: vec![ins(move_by(1.0))],
+        body: vec![ins(move_by(1.0))].into(),
     }])]);
     let mut vm = Harness::started(&project);
     let after_one = vm.run(1);
@@ -204,7 +205,8 @@ fn a_forever_loop_keeps_going_one_step_at_a_time() {
         body: vec![ins(InstructionKind::ChangePosition {
             axis: Axis::X,
             by: Value::number(2.0),
-        })],
+        })]
+        .into(),
     }])]);
     let mut vm = Harness::started(&project);
     let effects = vm.run(4);
@@ -217,7 +219,7 @@ fn escape_loop_leaves_the_loop_and_continue_skips_the_rest_of_the_iteration() {
     let project = project_with(vec![started(vec![
         InstructionKind::Repeat {
             count: Value::number(5.0),
-            body: vec![ins(move_by(1.0)), ins(InstructionKind::EscapeLoop)],
+            body: vec![ins(move_by(1.0)), ins(InstructionKind::EscapeLoop)].into(),
         },
         say("done"),
     ])]);
@@ -833,7 +835,7 @@ fn a_wait_inside_a_reporter_suspends_its_caller() {
 fn stop_all_ends_every_script_including_the_one_that_asked() {
     let project = project_with(vec![
         started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }]),
         started(vec![
             InstructionKind::Wait {
@@ -1082,10 +1084,10 @@ fn setting_a_camera_view_names_the_actor_asking() {
 fn project_with_two(first: Vec<Strand>, second: Vec<Strand>) -> Project {
     let mut player = Actor::new("Player", rect());
     player.id = "a1".to_string();
-    player.graph.strands = first;
+    player.graph.strands = first.into_iter().map(std::sync::Arc::new).collect();
     let mut friend = Actor::new("Friend", rect());
     friend.id = "a2".to_string();
-    friend.graph.strands = second;
+    friend.graph.strands = second.into_iter().map(std::sync::Arc::new).collect();
     let scene = Scene {
         id: "s1".to_string(),
         name: "Scene 1".to_string(),
@@ -1111,6 +1113,7 @@ fn project_with_two(first: Vec<Strand>, second: Vec<Strand>) -> Project {
         physics: Default::default(),
         multiplayer: Default::default(),
         localization: Default::default(),
+        systems: Vec::new(),
         settings: Default::default(),
     }
 }
@@ -1248,7 +1251,7 @@ fn a_clone_answers_to_its_templates_name_so_broadcasts_reach_it() {
 fn deleting_an_actor_stops_its_scripts_and_leaves_everyone_elses_alone() {
     let project = project_with_two(
         vec![started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }])],
         vec![started(vec![
             InstructionKind::Wait {
@@ -1472,7 +1475,7 @@ fn a_click_on_an_element_starts_the_strand_that_names_it_and_no_other() {
 fn pausing_freezes_a_world_strand_but_not_one_the_interface_started() {
     let project = project_with(vec![
         started(vec![InstructionKind::Forever {
-            body: vec![ins(move_by(1.0))],
+            body: vec![ins(move_by(1.0))].into(),
         }]),
         ui_clicked("resume", vec![say("menu is alive")]),
     ]);
@@ -2418,6 +2421,68 @@ fn a_weather_event_starts_only_the_strand_that_names_it() {
     assert_eq!(
         says(&vm.run(1)),
         vec!["storm's here".to_string(), "any weather".to_string()]
+    );
+}
+
+#[test]
+fn a_sprout_starts_the_strands_that_name_it() {
+    let header = |actor: &str| {
+        ins(InstructionKind::WhenSprouts {
+            actor: actor.to_string(),
+        })
+    };
+    let project = project_with_two(
+        vec![
+            Strand::with_instructions(0, 0, vec![header(""), ins(say("me"))]),
+            Strand::with_instructions(0, 400, vec![header("friend"), ins(say("by name"))]),
+            Strand::with_instructions(0, 800, vec![header("a2"), ins(say("by id"))]),
+        ],
+        vec![Strand::with_instructions(
+            0,
+            0,
+            vec![header(""), ins(say("friend's own"))],
+        )],
+    );
+    let mut vm = Harness::new(&project);
+    vm.vm.fire(Event::Sprouted {
+        actor: "a2".to_string(),
+        name: "Friend".to_string(),
+    });
+    let mut heard = says(&vm.run(1));
+    heard.sort();
+    assert_eq!(heard, vec!["by id", "by name", "friend's own"]);
+}
+
+#[test]
+fn set_moisture_names_its_actor_by_id() {
+    let project = project_with(vec![started(vec![
+        InstructionKind::SetMoisture {
+            actor: Value::text(""),
+            value: Value::number(0.25),
+        },
+        InstructionKind::SetMoisture {
+            actor: Value::text("  nobody  "),
+            value: Value::number(1.0),
+        },
+    ])]);
+    let me = project.scenes[0].actors[0].id.clone();
+    let effects = Harness::started(&project).run(1);
+    let set: Vec<_> = effects
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::SetMoisture { .. }))
+        .collect();
+    assert_eq!(
+        set,
+        vec![
+            Effect::SetMoisture {
+                actor: me,
+                value: 0.25,
+            },
+            Effect::SetMoisture {
+                actor: "nobody".to_string(),
+                value: 1.0,
+            },
+        ]
     );
 }
 

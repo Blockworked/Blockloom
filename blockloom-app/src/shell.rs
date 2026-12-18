@@ -3092,6 +3092,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "set-systems",
+        cmd: "set_systems",
+        aliases: &["set_systems"],
+        summary: "Replace the project's game systems list ({id, path, enabled?, scenes?} rows): Rust files that run once per fixed tick with no actor, in list order, after every actor's scripts.",
+        args: &[ArgSpec {
+            name: "systems",
+            ty: "array",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "create-system",
+        cmd: "create_system",
+        aliases: &["create_system"],
+        summary: "Add a game system at the end of the list, with a new Rust file from the system starter. Scenes limit where it runs; none means every scene.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "scenes",
+                ty: "array",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "open-lan",
         cmd: "open_lan",
         aliases: &["open_lan"],
@@ -3121,6 +3150,42 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         cmd: "session_status",
         aliases: &["session_status"],
         summary: "The runtime's latest LAN status, invite, guests and error.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "share-edit",
+        cmd: "share_edit",
+        aliases: &["share_edit"],
+        summary: "Share the open project for editing on the LAN; answers the invite to send.",
+        args: &[ArgSpec {
+            name: "bind",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "join-edit",
+        cmd: "join_edit",
+        aliases: &["join_edit"],
+        summary: "Join a shared project from its invite; the open project becomes the shared one.",
+        args: &[ArgSpec {
+            name: "invite",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "stop-edit",
+        cmd: "stop_edit",
+        aliases: &["stop_edit"],
+        summary: "Stop sharing or leave a shared project, keeping the project as it is.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "coedit-status",
+        cmd: "coedit_status",
+        aliases: &["coedit_status"],
+        summary: "Who is editing together: role, invite and people connected.",
         args: &[],
     },
     CommandSpec {
@@ -4425,6 +4490,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[],
     },
     CommandSpec {
+        name: "plugin-catalog",
+        cmd: "plugin_catalog",
+        aliases: &[],
+        summary: "Browse the Blockworked Community plugin catalog. Each item shows the installed version in the open project, whether an update is available and whether this editor and machine can run it.",
+        args: &[
+            ArgSpec {
+                name: "q",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "offline",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "plugin-check",
         cmd: "plugin_check",
         aliases: &[],
@@ -4625,6 +4708,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &[],
         summary: "Build the open project's own runtime with its plugins' engine crates linked in; Play then starts it as a child process. An engine plugin not installed from a path: folder must be trusted in the editor first.",
         args: &[],
+    },
+    CommandSpec {
+        name: "start-build-project-runtime",
+        cmd: "start_build_project_runtime",
+        aliases: &[],
+        summary: "Start building the open project's runtime in the background and return its job status. Poll project-runtime-build-status; only one build runs at a time.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "project-runtime-build-status",
+        cmd: "project_runtime_build_status",
+        aliases: &[],
+        summary: "Status of a project runtime build job, with step, compiler detail and the first error.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "number",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "cancel-build-project-runtime",
+        cmd: "cancel_build_project_runtime",
+        aliases: &[],
+        summary: "Cancel a running project runtime build job.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "number",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "plugin-gc",

@@ -36,6 +36,19 @@ impl ComputeLink {
 #[derive(Component)]
 pub struct PluginMesh;
 
+/// A plugin's kinematic mesh, named the way a rider's support names it.
+#[derive(Component, Clone, Debug, PartialEq)]
+pub struct PluginBody(pub String);
+
+impl PluginBody {
+    pub fn new(plugin: &str, name: &str) -> Self {
+        PluginBody(format!("{}{plugin}/{name}", Self::PREFIX))
+    }
+
+    /// No actor id starts this way.
+    pub const PREFIX: &'static str = "plugin:";
+}
+
 /// Marks an entity that is one copy of an instance set.
 #[derive(Component)]
 pub struct PluginInstance;
@@ -214,6 +227,15 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
     }
     match data.collider_kind {
         ColliderKind::Trimesh => rp::Collider::trimesh(vertices, triangles).ok(),
+        // Each edge's normal becomes the sum of the faces that share it, so a
+        // body sliding across a seam between coplanar faces sees the plane,
+        // not the edge. The vertices must merge for faces to share edges.
+        ColliderKind::Terrain => rp::Collider::trimesh_with_flags(
+            vertices,
+            triangles,
+            rp::TriMeshFlags::FIX_INTERNAL_EDGES | rp::TriMeshFlags::MERGE_DUPLICATE_VERTICES,
+        )
+        .ok(),
         ColliderKind::ConvexHull => rp::Collider::convex_hull(&vertices),
         ColliderKind::Aabb => {
             let (min, max) = vertices.iter().fold(
@@ -228,6 +250,43 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
             )]))
         }
     }
+}
+
+/// Moves posed bodies in the fixed step their plugin posed them in, so the
+/// motor carries riders and the sweep meets the deck where the tick put it.
+/// Other operations, and poses for bodies not spawned yet, wait for [`sync`].
+pub fn apply_poses(
+    mut engine: NonSendMut<Engine>,
+    mut bodies: Query<(&PluginBody, &mut Transform, Option<&mut rp::Velocity>)>,
+) {
+    if !engine
+        .plugins
+        .meshes
+        .iter()
+        .any(|op| matches!(op, MeshOp::Pose { .. }))
+    {
+        return;
+    }
+    let operations = std::mem::take(&mut engine.plugins.meshes);
+    let mut rest = Vec::with_capacity(operations.len());
+    for op in operations {
+        let MeshOp::Pose { plugin, pose } = op else {
+            rest.push(op);
+            continue;
+        };
+        let key = PluginBody::new(&plugin, &pose.name);
+        let Some((_, mut at, velocity)) = bodies.iter_mut().find(|(body, ..)| **body == key) else {
+            rest.push(MeshOp::Pose { plugin, pose });
+            continue;
+        };
+        at.translation = Vec3::from(pose.position);
+        at.rotation = Quat::from_array(pose.rotation).normalize();
+        if let Some(mut v) = velocity {
+            v.linear = Vec3::from(pose.velocity);
+            v.angular = Vec3::from(pose.angular_velocity);
+        }
+    }
+    engine.plugins.meshes = rest;
 }
 
 /// Applies the queued mesh operations in the order the plugins made them.
@@ -245,6 +304,7 @@ pub fn sync(
     mut arrays: Option<ResMut<crate::plugin_arrays::TextureArrays>>,
     mut array_materials: Option<ResMut<Assets<crate::plugin_arrays::ArrayMaterial>>>,
     mut array_images: Option<ResMut<Assets<Image>>>,
+    mut caves: Option<ResMut<crate::culling::CaveCulling>>,
 ) {
     if engine.plugins.meshes.is_empty() {
         return;
@@ -308,9 +368,12 @@ pub fn sync(
                 // the handle; a missing file keeps the vertex colors alone.
                 let texture_handle = mesh.texture.as_ref().and_then(|path| {
                     state.textures.get(path).cloned().or_else(|| {
+                        // The path is the project's (`assets/...`); Bevy's
+                        // root is this process's folder.
+                        let file = crate::world::asset_path(engine.project_dir.as_deref(), path);
                         images
                             .as_ref()
-                            .map(|server| server.load::<Image>(path.clone()))
+                            .map(|server| server.load::<Image>(file))
                             .inspect(|handle| {
                                 state.textures.insert(path.clone(), handle.clone());
                             })
@@ -402,8 +465,12 @@ pub fn sync(
                             .arrays
                             .entry(key)
                             .or_insert_with(|| {
-                                let array =
-                                    arrays.array(&mesh.texture_layers, images.as_deref(), pool);
+                                let array = arrays.array(
+                                    &mesh.texture_layers,
+                                    engine.project_dir.as_deref(),
+                                    images.as_deref(),
+                                    pool,
+                                );
                                 materials.add(crate::plugin_arrays::ArrayMaterial {
                                     base: StandardMaterial {
                                         base_color: Color::WHITE,
@@ -444,7 +511,17 @@ pub fn sync(
                 if mesh.collider
                     && let Some(shape) = collider(&mesh)
                 {
-                    if let Some(body) = &mesh.body {
+                    if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
+                        entity.insert((
+                            rp::RigidBody::KinematicPositionBased,
+                            shape,
+                            PluginBody::new(&plugin, &mesh.name),
+                            rp::Velocity {
+                                linear: Vec3::from(body.velocity),
+                                angular: Vec3::from(body.angular_velocity),
+                            },
+                        ));
+                    } else if let Some(body) = &mesh.body {
                         entity.insert((
                             rp::RigidBody::Dynamic,
                             shape,
@@ -463,6 +540,12 @@ pub fn sync(
                         elapsed: 0.0,
                         duration: mesh.transition_ms as f32 / 1000.0,
                         retire: false,
+                    });
+                }
+                if let (Some(tile), Some(caves)) = (mesh.cull_cell, caves.as_mut()) {
+                    entity.insert(crate::culling::CullTile {
+                        map: caves.index(&plugin),
+                        tile,
                     });
                 }
                 state
@@ -487,6 +570,25 @@ pub fn sync(
                     } else {
                         Visibility::Hidden
                     });
+                }
+            }
+            MeshOp::Pose { plugin, pose } => {
+                if let Some(&entity) = state.live.get(&(plugin, pose.name.clone())) {
+                    commands
+                        .entity(entity)
+                        .queue(move |mut entity: EntityWorldMut| {
+                            if !entity.contains::<PluginBody>() {
+                                return;
+                            }
+                            if let Some(mut at) = entity.get_mut::<Transform>() {
+                                at.translation = Vec3::from(pose.position);
+                                at.rotation = Quat::from_array(pose.rotation).normalize();
+                            }
+                            if let Some(mut v) = entity.get_mut::<rp::Velocity>() {
+                                v.linear = Vec3::from(pose.velocity);
+                                v.angular = Vec3::from(pose.angular_velocity);
+                            }
+                        });
                 }
             }
             MeshOp::Remove { plugin, name } => {
@@ -564,7 +666,16 @@ pub fn sync(
                     lod.submit(plugin, set);
                 }
             }
+            MeshOp::CullCells { plugin, set } => {
+                if let Some(caves) = caves.as_mut() {
+                    let map = caves.index(&plugin);
+                    caves.maps[map].1.apply(&set);
+                }
+            }
             MeshOp::Clear => {
+                if let Some(caves) = caves.as_mut() {
+                    caves.maps.clear();
+                }
                 if let Some(lod) = &lod {
                     lod.clear();
                 }
@@ -635,6 +746,7 @@ mod tests {
             uvs: Vec::new(),
             texture: None,
             body: None,
+            cull_cell: None,
         }
     }
 
@@ -816,6 +928,69 @@ mod tests {
         assert!(app.world().resource::<PluginMeshes>().quads.is_empty());
     }
 
+    /// The outward quads of unit cubes, four corners apiece and none between
+    /// two cubes, the way VOXEL emits faces.
+    fn cubes(name: &str, at: &[[f32; 3]]) -> MeshData {
+        const FACES: [[[f32; 3]; 4]; 6] = [
+            [[0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]],
+            [[1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]],
+            [[0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]],
+            [[0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]],
+            [[0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]],
+            [[0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]],
+        ];
+        let mut mesh = cube(name, [0.0; 3], true);
+        mesh.collider_kind = ColliderKind::Terrain;
+        mesh.positions.clear();
+        mesh.indices.clear();
+        for o in at {
+            for (f, face) in FACES.iter().enumerate() {
+                let mut next = *o;
+                next[f / 2] += if f % 2 == 0 { -1.0 } else { 1.0 };
+                if at.contains(&next) {
+                    continue;
+                }
+                let base = (mesh.positions.len() / 3) as u32;
+                for corner in *face {
+                    mesh.positions.extend([0, 1, 2].map(|a| o[a] + corner[a]));
+                }
+                mesh.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        let count = mesh.positions.len() / 3;
+        mesh.normals = [0., 1., 0.].repeat(count);
+        mesh.colors = [1.0; 4].repeat(count);
+        mesh.check().unwrap();
+        mesh
+    }
+
+    #[test]
+    fn terrain_colliders_smooth_their_seams() {
+        let shape = |mesh: &MeshData| {
+            let collider = collider(mesh).expect("a terrain mesh collides");
+            let trimesh = collider.raw.as_trimesh().expect("still a trimesh");
+            (
+                trimesh.flags(),
+                trimesh.num_triangles(),
+                trimesh.vertices().len(),
+            )
+        };
+        // A row of two blocks: the per-face corners merge and the seams smooth.
+        let (flags, triangles, vertices) = shape(&cubes("row", &[[0., 0., 0.], [1., 0., 0.]]));
+        assert!(flags.contains(rp::TriMeshFlags::FIX_INTERNAL_EDGES));
+        assert_eq!((triangles, vertices), (20, 12));
+        // Blocks touching along one edge put four faces on it; the mesh still
+        // builds, and Parry leaves the triangles on that edge uncorrected.
+        let (flags, triangles, _) = shape(&cubes("diagonal", &[[0., 0., 0.], [1., 1., 0.]]));
+        assert!(flags.contains(rp::TriMeshFlags::FIX_INTERNAL_EDGES));
+        assert_eq!(triangles, 24);
+        // Plain trimeshes from other plugins are left as they were.
+        let mut plain = cubes("plain", &[[0., 0., 0.]]);
+        plain.collider_kind = ColliderKind::Trimesh;
+        assert!(shape(&plain).0.is_empty());
+    }
+
     #[test]
     fn moving_meshes_have_mass_and_pose_and_gpu_fallback_has_the_fixed_capacity() {
         use blockloom_plugin_api::mesh::{GpuVertices, MeshBody};
@@ -829,6 +1004,7 @@ mod tests {
             velocity: [2.0, 0.0, 0.0],
             angular_velocity: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            kinematic: false,
         });
         mesh.gpu = Some(GpuVertices {
             buffer: "vertices1".into(),
@@ -857,6 +1033,55 @@ mod tests {
         assert_eq!(*mass, rp::ColliderMassProperties::Mass(2500.0));
         assert_eq!(velocity.linear, Vec3::new(2.0, 0.0, 0.0));
         assert_eq!(pose.translation, Vec3::new(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn kinematic_meshes_keep_their_trimesh_and_move_by_pose() {
+        use blockloom_plugin_api::mesh::{MeshBody, MeshPose};
+        let mut app = app();
+        let mut deck = cube("deck", [1.0, 0.0, 0.0], true);
+        deck.body = Some(MeshBody {
+            mass: 0.0,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            kinematic: true,
+        });
+        deck.check().unwrap();
+        // A fixed mesh of the same plugin ignores poses.
+        push(
+            &mut app,
+            vec![put(deck), put(cube("ground", [0.0; 3], true))],
+        );
+        let turn = Quat::from_rotation_y(0.5);
+        let pose = |name: &str| MeshOp::Pose {
+            plugin: "p".into(),
+            pose: MeshPose {
+                name: name.into(),
+                position: [2.0, 0.0, 3.0],
+                rotation: turn.to_array(),
+                velocity: [4.0, 0.0, 0.0],
+                angular_velocity: [0.0, 0.5, 0.0],
+            },
+        };
+        push(&mut app, vec![pose("deck"), pose("ground")]);
+        let (body, owner, at, v) = app
+            .world_mut()
+            .query::<(&rp::RigidBody, &PluginBody, &Transform, &rp::Velocity)>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*body, rp::RigidBody::KinematicPositionBased);
+        assert_eq!(owner.0, "plugin:p/deck");
+        assert_eq!(at.translation, Vec3::new(2.0, 0.0, 3.0));
+        assert!(at.rotation.angle_between(turn) < 1e-5);
+        assert_eq!(v.linear, Vec3::new(4.0, 0.0, 0.0));
+        let fixed: Vec<Vec3> = app
+            .world_mut()
+            .query_filtered::<&Transform, (With<PluginMesh>, Without<PluginBody>)>()
+            .iter(app.world())
+            .map(|t| t.translation)
+            .collect();
+        assert_eq!(fixed, vec![Vec3::ZERO]);
     }
 
     #[test]

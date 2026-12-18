@@ -209,8 +209,9 @@ fn textured_faces_reach_their_meshes_with_uvs() {
         .collect();
     assert!(!textured.is_empty(), "{answer}");
     for mesh in textured {
-        let verts = mesh["positions"].as_array().unwrap().len() / 3;
-        assert_eq!(mesh["uvs"].as_array().unwrap().len(), verts * 2);
+        let data: blockloom_plugin_api::mesh::MeshData =
+            serde_json::from_value(mesh.clone()).unwrap();
+        assert_eq!(data.uvs.len(), data.positions.len() / 3 * 2);
         assert!(["top.png", "side.png", "bottom.png"].contains(&mesh["texture"].as_str().unwrap()));
     }
 }
@@ -258,4 +259,77 @@ fn persistent_infinite_restart_keeps_unloaded_terrain() {
         "{answer}"
     );
     assert_eq!(second.call_json("get", &cell).unwrap(), before);
+}
+
+#[test]
+fn a_pane_edit_redraws_its_neighbour_across_a_section_border() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let m = module(store);
+    let tiles: Vec<String> = (0..16).map(|i| format!("p{i}.png")).collect();
+    let pane = json!({"name": "pane", "id": 9, "appearance": {"tiles": tiles}}).to_string();
+    start(
+        &m,
+        json!({"preset": "flat", "seed": 1, "size": [64, 16, 64], "origin": [0, 0, 0], "blocks": [pane]}),
+    );
+    let set = |x: i32, material: &str| {
+        m.call_json(
+            "set",
+            &json!({"x": x, "y": 10, "z": 4, "material": material}),
+        )
+        .unwrap()
+    };
+    let textures = |answer: &Value| -> BTreeSet<String> {
+        answer["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["effect"] == "mesh")
+            .filter_map(|e| e["texture"].as_str().map(str::to_string))
+            .collect()
+    };
+    set(31, "pane");
+    // Joined across x 32, the front faces read +x and -x tiles.
+    let joined = textures(&set(32, "pane"));
+    assert!(
+        joined.contains("p1.png") && joined.contains("p2.png"),
+        "{joined:?}"
+    );
+    // Clearing one redraws the other, in the next section, alone again.
+    let alone = textures(&set(32, "air"));
+    assert!(alone.contains("p0.png"), "{alone:?}");
+}
+
+#[test]
+fn a_carved_wall_and_its_lamp_survive_walking_away_and_back() {
+    let m = module(Arc::new(MemoryStore::new()));
+    let mut payload = infinite_payload();
+    payload["blocks"] = json!([
+        r##"{"name":"lamp","id":20,"color":"#ffd27a","properties":{"lit":["false","true"]},"embed":{"into":["*"]}}"##,
+    ]);
+    start(&m, payload);
+    m.call_json("stream", &json!({"x": 0.0, "y": 2.0, "z": 0.0}))
+        .unwrap();
+    let cell = json!({"x":0, "y":2, "z":0});
+    let block = m.call_json("get", &cell).unwrap();
+    assert_ne!(block["material"], 0, "{block}");
+    let hole = json!({"x":0,"y":2,"z":0,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5});
+    m.call_json("carve", &hole).unwrap();
+    let mut embed = hole.clone();
+    embed["material"] = json!("lamp[lit=true]");
+    m.call_json("embed", &embed).unwrap();
+    let before = m.call_json("contents", &cell).unwrap();
+
+    // Far enough that the page is evicted, then back again.
+    for _ in 0..8 {
+        m.call_json("stream", &json!({"x": 200.0, "y": 20.0, "z": 200.0}))
+            .unwrap();
+    }
+    let away = m.call_json("count", &json!({})).unwrap();
+    assert!(away["resident"].as_u64().unwrap() <= 32, "{away}");
+    for _ in 0..8 {
+        m.call_json("stream", &json!({"x": 0.0, "y": 2.0, "z": 0.0}))
+            .unwrap();
+    }
+    assert_eq!(m.call_json("contents", &cell).unwrap(), before);
+    assert_eq!(m.call_json("get", &cell).unwrap()["shape"], "carved");
 }

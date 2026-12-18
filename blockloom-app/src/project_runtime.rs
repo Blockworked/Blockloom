@@ -6,10 +6,12 @@
 //! plugin crates and the link are new.
 
 use crate::engine_kit;
+use blockloom_core::build_control;
 use blockloom_plugin_api::manifest::Tier;
 use blockloom_plugin_host::active::ActivePlugins;
 use blockloom_plugin_host::source::Source;
 use blockloom_plugin_host::trust::TrustLedger;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,6 +81,14 @@ pub fn engine_source() -> Option<PathBuf> {
         .then(|| dir.canonicalize().unwrap_or(dir))
 }
 
+/// Why the engine plugins cannot be built on this machine yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineIssue {
+    /// "missing" or "incompatible".
+    pub kind: &'static str,
+    pub message: String,
+}
+
 /// Where engine plugins are built.
 #[derive(Debug, Clone)]
 pub struct Engine {
@@ -89,35 +99,121 @@ pub struct Engine {
     pub target: PathBuf,
     /// An install's kit, linked with rustc rather than built with Cargo.
     pub kit: Option<PathBuf>,
+    /// "source" for a checkout, "kit" for an installed kit.
+    pub kind: &'static str,
+    /// The engine source tree or kit root that was selected.
+    pub path: PathBuf,
+    /// Editor version the build is tied to.
+    pub version: String,
+    /// Changes when the editor, engine source or kit changes.
+    pub identity: String,
+    /// Compiler recorded by the kit (none for a source build).
+    pub rustc: Option<String>,
+}
+
+fn source_identity(src: &Path, version: &str) -> String {
+    let mut bytes = Vec::new();
+    for name in ["Cargo.toml", "Cargo.lock", "blockloom-engine/Cargo.toml"] {
+        if let Ok(data) = std::fs::read(src.join(name)) {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(&data);
+        }
+    }
+    format!("source:{version}:{}", short_hash(&bytes))
 }
 
 /// The engine to build against: a source tree when there is one, else the
 /// install's kit, read in place, with its link folder in the data folder.
-pub fn engine() -> Result<Engine, String> {
+/// An unavailable or incompatible kit is reported with its kind so a
+/// frontend can show why Build cannot run.
+pub fn engine_status() -> Result<Engine, EngineIssue> {
     if let Some(src) = engine_source() {
         let target = std::env::var_os("BLOCKLOOM_ENGINE_TARGET")
             .map(PathBuf::from)
             .unwrap_or_else(|| src.join("target"));
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let identity = source_identity(&src, &version);
         return Ok(Engine {
             build: target.join("project-runtime"),
+            path: src.clone(),
             src,
             target,
             kit: None,
+            kind: "source",
+            identity,
+            version,
+            rustc: None,
         });
     }
-    let kit = kit_dir().ok_or(
-        "Engine plugins need the engine kit beside the editor (or set BLOCKLOOM_ENGINE_SOURCE)",
-    )?;
-    let stamp = std::fs::read(kit.join(engine_kit::KIT_FILE)).map_err(|e| e.to_string())?;
-    let name = format!("{}-{}", env!("CARGO_PKG_VERSION"), short_hash(&stamp));
+    let kit = kit_dir().ok_or_else(|| EngineIssue {
+        kind: "missing",
+        message: "No engine kit was found beside the editor: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE to a Blockloom source checkout.".into(),
+    })?;
+    engine_from_kit(kit)
+}
+
+fn engine_from_kit(kit: PathBuf) -> Result<Engine, EngineIssue> {
+    let path = kit.join(engine_kit::KIT_FILE);
+    let bytes = std::fs::read(&path).map_err(|e| EngineIssue {
+        kind: "incompatible",
+        message: format!(
+            "The engine kit at {} can't be read ({e}): reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE.",
+            path.display()
+        ),
+    })?;
+    let kit_data: engine_kit::Kit = serde_json::from_slice(&bytes).map_err(|e| EngineIssue {
+        kind: "incompatible",
+        message: format!(
+            "The engine kit at {} is damaged ({e}): reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE.",
+            path.display()
+        ),
+    })?;
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    if kit_data.engine_build != version {
+        return Err(EngineIssue {
+            kind: "incompatible",
+            message: format!(
+                "The engine kit was built for Blockloom {}, but this editor is {version}: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE.",
+                kit_data.engine_build
+            ),
+        });
+    }
+    for ext in kit_data.externs.values().flatten() {
+        let file = ext.file.replace("{kit}", &kit.to_string_lossy());
+        if !Path::new(&file).is_file() {
+            return Err(EngineIssue {
+                kind: "incompatible",
+                message: format!(
+                    "The engine kit is missing {}: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE.",
+                    file
+                ),
+            });
+        }
+    }
+    engine_kit::check_rustc(&kit, &kit_data).map_err(|reason| EngineIssue {
+        kind: "incompatible",
+        message: format!("{reason}: reinstall Blockloom or set BLOCKLOOM_ENGINE_SOURCE."),
+    })?;
+    let digest = short_hash(&bytes);
+    let name = format!("{version}-{digest}");
+    let identity = format!("kit:{version}:{digest}");
     Ok(Engine {
         src: kit.join("src"),
         build: blockloom_core::project::data_dir()
             .join("engine-build")
             .join(name),
         target: kit.join("target"),
+        path: kit.clone(),
         kit: Some(kit),
+        kind: "kit",
+        version,
+        identity,
+        rustc: Some(kit_data.rustc),
     })
+}
+
+pub fn engine() -> Result<Engine, String> {
+    engine_status().map_err(|issue| issue.message)
 }
 
 fn short_hash(bytes: &[u8]) -> String {
@@ -348,19 +444,35 @@ pub fn needs_trust(engine_crate: &EngineCrate, ledger: &TrustLedger) -> bool {
     !engine_crate.local && !ledger.is_trusted(&engine_crate.plugin, &engine_crate.hash)
 }
 
-/// What the runtime was last built from: plugin id to content hash.
+const STAMP_FORMAT: u32 = 2;
+
+/// What the runtime was last built from: the editor/engine identity and each
+/// plugin's content hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RuntimeStamp {
+    format: u32,
+    engine: String,
+    plugins: BTreeMap<String, String>,
+}
+
+/// What the runtime was last built from, for a frontend or test.
 fn stamp_path(project: &Path) -> PathBuf {
     crate_dir(project).join("bin/plugins.json")
 }
 
-fn stamp_of(crates: &[EngineCrate]) -> BTreeMap<String, String> {
-    crates
-        .iter()
-        .map(|c| (c.plugin.clone(), c.hash.clone()))
-        .collect()
+fn stamp_of(crates: &[EngineCrate], engine: &str) -> RuntimeStamp {
+    RuntimeStamp {
+        format: STAMP_FORMAT,
+        engine: engine.to_string(),
+        plugins: crates
+            .iter()
+            .map(|c| (c.plugin.clone(), c.hash.clone()))
+            .collect(),
+    }
 }
 
-/// Whether the built runtime is missing, or was built from other packages.
+/// Whether the built runtime is missing, or was built from other packages
+/// or another editor/engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Built {
     Missing,
@@ -372,10 +484,15 @@ pub fn built(project: &Path, crates: &[EngineCrate]) -> Built {
     if !binary(project).exists() {
         return Built::Missing;
     }
+    let engine = match engine_status() {
+        Ok(engine) => engine.identity,
+        Err(_) => "unavailable".to_string(),
+    };
+    let expected = stamp_of(crates, &engine);
     let stamp = std::fs::read(stamp_path(project))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok());
-    if stamp.as_ref() == Some(&stamp_of(crates)) {
+        .and_then(|bytes| serde_json::from_slice::<RuntimeStamp>(&bytes).ok());
+    if stamp.as_ref() == Some(&expected) {
         Built::Current
     } else {
         Built::Stale
@@ -553,16 +670,42 @@ pub fn author_config(engine: &Engine) -> Result<String, String> {
     Ok(out)
 }
 
-/// Builds the project's runtime into `.blockloom/runtime/bin/` and stamps
-/// what it was built from. Returns the binary.
-pub fn build(project: &Path, crates: &[EngineCrate]) -> Result<PathBuf, String> {
+/// A compiled runtime not yet published into a project, and the engine
+/// identity it was built against.
+#[derive(Debug, Clone)]
+pub struct PreparedRuntime {
+    pub binary: PathBuf,
+    pub identity: String,
+}
+
+/// Compiles the project runtime without touching the project folder, so a
+/// longer build can be checked against the project's current state before it
+/// is published.
+pub fn prepare(crates: &[EngineCrate]) -> Result<PreparedRuntime, String> {
     let engine = engine()?;
-    let built = compile(&engine, crates)?;
+    build_control::step("Compiling the project runtime")?;
+    let binary = compile(&engine, crates)?;
+    Ok(PreparedRuntime {
+        binary,
+        identity: engine.identity,
+    })
+}
+
+/// Copies a compiled runtime into `.blockloom/runtime/bin/` and stamps what
+/// it was built from.
+pub fn publish(
+    project: &Path,
+    crates: &[EngineCrate],
+    prepared: &PreparedRuntime,
+) -> Result<PathBuf, String> {
+    build_control::step("Publishing the project runtime")?;
     let out = binary(project);
     std::fs::create_dir_all(out.parent().unwrap_or(project)).map_err(|e| e.to_string())?;
     // Copied rather than linked: the shared target is rebuilt by others.
-    std::fs::copy(&built, &out).map_err(|e| format!("{}: {e}", built.display()))?;
-    let stamp = serde_json::to_vec_pretty(&stamp_of(crates)).map_err(|e| e.to_string())?;
+    std::fs::copy(&prepared.binary, &out)
+        .map_err(|e| format!("{}: {e}", prepared.binary.display()))?;
+    let stamp = serde_json::to_vec_pretty(&stamp_of(crates, &prepared.identity))
+        .map_err(|e| e.to_string())?;
     blockloom_core::files::replace_file(&stamp_path(project), &stamp).map_err(|e| e.to_string())?;
     Ok(out)
 }
@@ -596,17 +739,18 @@ pub fn build_for(
     env: &[(String, String)],
 ) -> Result<PathBuf, String> {
     let out = target_player(project, triple);
-    let stamp = serde_json::to_vec_pretty(&stamp_of(crates)).map_err(|e| e.to_string())?;
-    if out.is_file()
-        && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
-    {
-        return Ok(out);
-    }
     let engine = engine()?;
     if engine.kit.is_some() {
         return Err(format!(
             "Engine plugins build for {triple} only from the Blockloom source tree (set BLOCKLOOM_ENGINE_SOURCE)"
         ));
+    }
+    let stamp = serde_json::to_vec_pretty(&stamp_of(crates, &engine.identity))
+        .map_err(|e| e.to_string())?;
+    if out.is_file()
+        && std::fs::read(target_stamp(project, triple)).ok().as_deref() == Some(&stamp[..])
+    {
+        return Ok(out);
     }
     let web = triple == blockloom_plugin_api::manifest::WEB_TARGET;
     std::fs::create_dir_all(&engine.build).map_err(|e| e.to_string())?;
@@ -686,8 +830,10 @@ pub fn build_for(
 /// build at a time per engine. Returns the binary.
 fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
     if let Some(kit) = &engine.kit {
+        build_control::step("Linking engine plugins against the engine kit")?;
         return engine_kit::link(kit, &engine.build, crates);
     }
+    build_control::step("Compiling project runtime with Cargo")?;
     std::fs::create_dir_all(&engine.build).map_err(|e| e.to_string())?;
     let lock = std::fs::File::create(engine.build.join(".lock")).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
@@ -705,9 +851,8 @@ fn compile(engine: &Engine, crates: &[EngineCrate]) -> Result<PathBuf, String> {
     if release {
         cargo.arg("--release");
     }
-    let output = cargo
-        .output()
-        .map_err(|e| format!("Couldn't run cargo: {e}"))?;
+    let output =
+        build_control::output(&mut cargo).map_err(|e| format!("Couldn't run cargo: {e}"))?;
     if !output.status.success() {
         let log = String::from_utf8_lossy(&output.stderr);
         let tail: Vec<_> = log.lines().rev().take(40).collect();
@@ -761,6 +906,11 @@ mod tests {
             build: PathBuf::new(),
             target: PathBuf::new(),
             kit: None,
+            kind: "source",
+            path: engine.path().to_path_buf(),
+            version: "test".into(),
+            identity: "test".into(),
+            rustc: None,
         })
         .unwrap();
         assert!(config.contains(&format!("foo = {{ path = \"{root}/vendor/foo\" }}")));
@@ -781,11 +931,54 @@ mod tests {
         std::fs::create_dir_all(binary(project.path()).parent().unwrap()).unwrap();
         std::fs::write(binary(project.path()), b"").unwrap();
         assert_eq!(built(project.path(), &crates), Built::Stale);
-        let stamp = serde_json::to_vec(&stamp_of(&crates)).unwrap();
+        let engine = engine_status().unwrap().identity;
+        let stamp = serde_json::to_vec(&stamp_of(&crates, &engine)).unwrap();
         std::fs::write(stamp_path(project.path()), stamp).unwrap();
         assert_eq!(built(project.path(), &crates), Built::Current);
+        // A newer editor or engine kit with the same plugins invalidates it.
+        let other_engine = serde_json::to_vec(&stamp_of(&crates, "kit:other")).unwrap();
+        std::fs::write(stamp_path(project.path()), other_engine).unwrap();
+        assert_eq!(built(project.path(), &crates), Built::Stale);
+        let old_format = serde_json::to_vec(&BTreeMap::from([(
+            "com.example.tally".to_string(),
+            "h1".to_string(),
+        )]))
+        .unwrap();
+        std::fs::write(stamp_path(project.path()), old_format).unwrap();
+        assert_eq!(built(project.path(), &crates), Built::Stale);
         crates[0].hash = "h2".into();
         assert_eq!(built(project.path(), &crates), Built::Stale);
+        let stamp = serde_json::to_vec(&stamp_of(&crates, &engine)).unwrap();
+        std::fs::write(stamp_path(project.path()), stamp).unwrap();
+        assert_eq!(built(project.path(), &crates), Built::Current);
+    }
+
+    #[test]
+    fn a_damaged_or_outdated_kit_is_reported_with_a_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let kit = dir.path().join("engine");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::write(kit.join(engine_kit::KIT_FILE), "{ broken").unwrap();
+        let issue = engine_from_kit(kit.clone()).unwrap_err();
+        assert_eq!(issue.kind, "incompatible");
+        assert!(issue.message.contains("reinstall Blockloom"));
+        let old_kit = engine_kit::Kit {
+            engine_build: "0.0.0".into(),
+            rustc: "rustc 0.0.0".into(),
+            profile: "release".into(),
+            lib_args: vec![],
+            bin_args: vec![],
+            externs: BTreeMap::new(),
+        };
+        std::fs::write(
+            kit.join(engine_kit::KIT_FILE),
+            serde_json::to_vec(&old_kit).unwrap(),
+        )
+        .unwrap();
+        let issue = engine_from_kit(kit).unwrap_err();
+        assert_eq!(issue.kind, "incompatible");
+        assert!(issue.message.contains("built for Blockloom 0.0.0"));
+        assert!(issue.message.contains("reinstall Blockloom"));
     }
 
     #[test]

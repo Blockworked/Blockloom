@@ -48,6 +48,18 @@ pub struct GettingUp {
     total: f32,
 }
 
+impl GettingUp {
+    /// Blends from `from` (each bone's local pose as it lay) over `total`
+    /// seconds.
+    pub fn new(from: Vec<(Entity, Transform)>, total: f32) -> Self {
+        GettingUp {
+            from,
+            left: total,
+            total,
+        }
+    }
+}
+
 fn report(actor: &str, message: String) {
     bridge::send(&RuntimeMessage::Error {
         actor: actor.to_string(),
@@ -189,11 +201,7 @@ pub fn apply_ragdoll_verbs(
                     commands.entity(part.body).despawn();
                 }
                 let mut back = commands.entity(entity);
-                back.remove::<Ragdoll>().insert(GettingUp {
-                    from,
-                    left: total,
-                    total,
-                });
+                back.remove::<Ragdoll>().insert(GettingUp::new(from, total));
                 if limp.disabled_body {
                     back.remove::<rp::RigidBodyDisabled>();
                 }

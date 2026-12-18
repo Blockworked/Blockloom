@@ -66,6 +66,23 @@ fn create_project(backend: &Backend, parent: &Path, name: &str) -> PathBuf {
     dir
 }
 
+/// The scene's own interface as the designer edits it: its saved tree,
+/// lowered to the flat document.
+fn scene_interface(backend: &Backend) -> Value {
+    let state = backend.dispatch("get_state", json!({})).unwrap();
+    let screen: blockloom_core::ui_tree::UiScreen =
+        serde_json::from_value(state["project"]["world"]["interface"].clone()).unwrap();
+    serde_json::to_value(screen.lower().unwrap()).unwrap()
+}
+
+/// A flat document as the scene stores it: read as a tree and lowered again.
+fn as_saved(document: &Value) -> Value {
+    let document: blockloom_core::ui::UiDocument =
+        serde_json::from_value(document.clone()).unwrap();
+    let screen = blockloom_core::ui_tree::UiScreen::from_document(&document);
+    serde_json::to_value(screen.lower().unwrap()).unwrap()
+}
+
 fn state_text(backend: &Backend) -> String {
     let state = backend.dispatch("get_state", json!({})).expect("get-state");
     serde_json::to_string(&state).unwrap()
@@ -544,8 +561,7 @@ fn interface_transactions_save_once_undo_cancel_and_reject_stale_edits() {
     backend
         .dispatch("set_interface", json!({"document": document}))
         .unwrap();
-    let original =
-        backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"].clone();
+    let original = scene_interface(&backend);
     let revision = blockloom_core::sync::read_revision(&dir);
     let saved = std::fs::read(dir.join("project.blockloom")).unwrap();
     let begin = || {
@@ -572,10 +588,7 @@ fn interface_transactions_save_once_undo_cancel_and_reject_stale_edits() {
     }
     assert_eq!(blockloom_core::sync::read_revision(&dir), revision);
     assert_eq!(std::fs::read(dir.join("project.blockloom")).unwrap(), saved);
-    assert_eq!(
-        backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"],
-        original
-    );
+    assert_eq!(scene_interface(&backend), original);
     for edit in [
         json!({"kind":"Move","id":"missing","offset":[0,0]}),
         json!({"kind":"Resize","id":"box","offset":[0,0],"size":[-1,10]}),
@@ -597,14 +610,10 @@ fn interface_transactions_save_once_undo_cancel_and_reject_stale_edits() {
             .is_err()
     );
     backend.dispatch("undo", json!({})).unwrap();
-    assert_eq!(
-        backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"],
-        original
-    );
+    assert_eq!(scene_interface(&backend), original);
     backend.dispatch("redo", json!({})).unwrap();
     assert_eq!(
-        backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"]["widgets"]
-            [0]["element"]["offset"],
+        scene_interface(&backend)["widgets"][0]["element"]["offset"],
         json!([29.0, 20.0])
     );
     let token = begin();
@@ -620,8 +629,7 @@ fn interface_transactions_save_once_undo_cancel_and_reject_stale_edits() {
         .dispatch("commit_interface_edit", json!({"token": token}))
         .unwrap();
     assert_eq!(
-        backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"]["widgets"]
-            [0]["element"]["size"],
+        scene_interface(&backend)["widgets"][0]["element"]["size"],
         json!([200.0, 150.0])
     );
     let token = begin();
@@ -710,9 +718,7 @@ fn interface_property_and_parent_transactions_round_trip_and_undo() {
             {"kind": "Create", "widget": {"element": {"id": "x"}}}
         ]}),
     ] {
-        let before =
-            backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"]
-                .clone();
+        let before = scene_interface(&backend).clone();
         let revision = blockloom_core::sync::read_revision(&dir);
         let bytes = std::fs::read(dir.join("project.blockloom")).unwrap();
         let token = backend
@@ -730,22 +736,18 @@ fn interface_property_and_parent_transactions_round_trip_and_undo() {
             .dispatch("commit_interface_edit", json!({"token": token}))
             .unwrap();
         assert_eq!(blockloom_core::sync::read_revision(&dir), revision + 1);
-        assert_eq!(
-            backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"],
-            draft
-        );
+        // The scene saves a tree, so its widgets come back parent first.
+        let draft = as_saved(&draft);
+        assert_eq!(scene_interface(&backend), draft);
         let saved = blockloom_core::project::read_project_dir(&dir).unwrap();
-        assert_eq!(serde_json::to_value(&saved.world.interface).unwrap(), draft);
-        backend.dispatch("undo", json!({})).unwrap();
         assert_eq!(
-            backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"],
-            before
-        );
-        backend.dispatch("redo", json!({})).unwrap();
-        assert_eq!(
-            backend.dispatch("get_state", json!({})).unwrap()["project"]["world"]["interface"],
+            serde_json::to_value(saved.world.interface.lower().unwrap()).unwrap(),
             draft
         );
+        backend.dispatch("undo", json!({})).unwrap();
+        assert_eq!(scene_interface(&backend), before);
+        backend.dispatch("redo", json!({})).unwrap();
+        assert_eq!(scene_interface(&backend), draft);
     }
 }
 
@@ -797,7 +799,7 @@ fn the_designer_edits_a_screen_file_and_leaves_the_scene_alone() {
     );
     let state = backend.dispatch("get_state", json!({})).unwrap();
     assert!(
-        state["project"]["world"]["interface"]["widgets"]
+        state["project"]["world"]["interface"]["nodes"]
             .as_array()
             .is_none_or(|w| w.is_empty())
     );

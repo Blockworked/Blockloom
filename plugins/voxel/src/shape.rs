@@ -19,6 +19,10 @@ pub enum Facing {
 impl Facing {
     const ALL: [Facing; 4] = [Facing::South, Facing::West, Facing::North, Facing::East];
 
+    pub fn all() -> [Facing; 4] {
+        Self::ALL
+    }
+
     fn name(self) -> &'static str {
         match self {
             Facing::South => "south",
@@ -47,6 +51,10 @@ pub enum Shape {
     Stair(Facing),
     /// A wedge rising towards one side.
     Ramp(Facing),
+    /// Carved on the 8x8x8 lattice: the cell's `grid::Contents` says which
+    /// subcells it still fills and what parts sit in the rest. Carving is
+    /// saved with those contents, never by this name.
+    Carved,
 }
 
 /// One flat piece of a shape's surface, in cell units.
@@ -61,6 +69,17 @@ pub struct Face {
 const EPS: f32 = 1e-4;
 
 impl Shape {
+    /// The shape after `quarters` quarter turns of positive yaw (counter-clockwise
+    /// seen from above); one step of `Facing` is a quarter turn the other way.
+    pub fn yawed(self, quarters: i32) -> Shape {
+        let turn = |f: Facing| Facing::ALL[(f.turns() + 3 * quarters.rem_euclid(4) as usize) % 4];
+        match self {
+            Shape::Stair(f) => Shape::Stair(turn(f)),
+            Shape::Ramp(f) => Shape::Ramp(turn(f)),
+            other => other,
+        }
+    }
+
     pub fn from_name(name: &str) -> Result<Shape, String> {
         let lowered = name.trim().to_ascii_lowercase().replace(['_', '-'], " ");
         let mut words = lowered.split_whitespace();
@@ -98,6 +117,7 @@ impl Shape {
             Shape::Post => "post".to_string(),
             Shape::Stair(f) => format!("stair {}", f.name()),
             Shape::Ramp(f) => format!("ramp {}", f.name()),
+            Shape::Carved => "carved".to_string(),
         }
     }
 
@@ -124,6 +144,8 @@ impl Shape {
                 f,
             ),
             Shape::Ramp(f) => (vec![wedge_faces()], f),
+            // Drawn from the cell's masks (`subcell::faces`), not from here.
+            Shape::Carved => (Vec::new(), Facing::South),
         };
         parts
             .into_iter()
@@ -151,6 +173,7 @@ impl Shape {
                 f,
             ),
             Shape::Ramp(f) => (wedge_faces(), f),
+            Shape::Carved => (Vec::new(), Facing::South),
         };
         faces
             .into_iter()

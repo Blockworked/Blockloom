@@ -21,12 +21,12 @@ them.
 
 ### Prerequisites
 
-- Rust installed through `rustup`. The repository pins Rust 1.98.1 in
+- Rust installed through `rustup`. The repository pins Rust 1.100.0 in
   `rust-toolchain.toml`; rustup selects and installs it when needed.
 - `just`, Git, a C/C++ compiler and the platform's native linker.
   On Windows, use the MSVC Rust toolchain and Visual Studio C++ build tools;
   on macOS, install the Xcode command-line tools.
-- Qt **6.12 or newer**, including development headers and build tools for
+- Only for the optional Qt builds and QML tooling, Qt **6.12 or newer**, including development headers and build tools for
   Core, Gui, Qml, Quick, Quick Controls 2, Quick Dialogs 2 and Multimedia.
   QtGui private headers are needed for the Linux Wayland HDR integration.
   Use a Qt kit matching your compiler and architecture. Set `QMAKE` to its
@@ -34,10 +34,9 @@ them.
 - Bash, curl, tar, patch, and `sha256sum` (or `shasum`) for preparing patched
   dependencies. On Windows, put the Git Bash tools on PATH.
 - On Linux: `pkg-config` and development libraries for ALSA, udev, Wayland,
-  xkbcommon and EGL, plus a working Vulkan loader and GPU driver. Python 3
-  is needed for automatic build-cache cleanup. `lld` must be installed:
-  without it the Qt build probe falls back to the gold linker, which
-  mislinks the editor.
+  xkbcommon, X11/XCB, Fontconfig, EGL and OpenGL, plus a working Vulkan loader
+  and GPU driver. Install `lld` and Python 3 for linking and cache cleanup.
+  The [CI setup](.github/actions/package-setup/action.yml) lists Ubuntu packages.
 - On Windows: a working Vulkan GPU driver. Dependency preparation downloads
   pinned Vulkan headers; a full Vulkan SDK is optional.
 
@@ -77,8 +76,8 @@ outputs in a packaging job per platform. Each build has its own Cargo cache.
 Release runs for `X.Y.Z` tags matching the workspace version, or a manual
 existing-tag dispatch. It builds native and web players with the `dist` profile,
 then publishes editor/Hub archives and `blockloom-catalog.json`. Editor archives
-include Qt, the pinned Rust compiler, web support and optional Android Rust targets.
-The Hub archive currently requires Python 3.11+ installed separately.
+include the GPUI editor, the pinned Rust compiler, web support and optional Android Rust targets.
+The standalone GPUI Hub includes its own project and installation service.
 macOS packages target macOS 27 using GitHub's `xcode-27` runner.
 Windows packages use Visual Studio 2026 on `windows-2025-vs2026`.
 
@@ -87,24 +86,21 @@ Windows packages use Visual Studio 2026 on `windows-2025-vs2026`.
 Run from the repository root:
 
 ```bash
-just build                  # release build of the entire workspace
+just build                  # release build including the GPUI editor, Hub and runtime
 just hub-replace            # rebuild and reinstall only the Hub
 ./target/release/blockloom   # Windows: target\release\blockloom.exe
 just run                    # build, then launch the editor
 ```
 
-Always build the **whole workspace**, not just `-p blockloom`. Linux and
-Windows normally run the world in-process. macOS and `BLOCKLOOM_RUNTIME=process`
-launch the `blockloom-runtime` executable beside the editor.
+GPUI is the default for both desktop applications. The editor runs the
+`blockloom-runtime` executable beside it for Game and Play. The Hub runs
+separately as `blockloom-hub`. See the [GPUI guide](blockloom-gpui/README.md)
+for supported controls, Linux GPU sharing and the compatibility stream.
 
-On Windows the Game view defaults to Vulkan and shares three GPU images with
-Qt through Win32 memory handles. Cameras render directly into those images,
-without CPU readback or a frame copy. Ownership barriers and queue completion
-waits protect frames while Qt samples them, including during resize and shutdown.
-If sharing is unsupported or Qt uses a different GPU, the view falls back to
-readback. `QSG_RHI_BACKEND` can select another Qt renderer, which also uses
-readback. The shared ring currently displays SDR; it does not provide the Linux
-Wayland HDR plane.
+To build both Qt applications separately, use `just build-qt`. Launch them
+with `just run-qt` or `just hub-run-qt`. Their executable names are
+`blockloom-qt` and `blockloom-hub-qt`. An explicit `cargo build --workspace`
+includes these optional applications and requires Qt.
 
 `just` Cargo recipes automatically generate patched Bevy/wgpu sources in
 gitignored `.patched-deps/` from the small in-repo patches. Before running
@@ -112,7 +108,7 @@ Cargo directly on a fresh checkout, prepare them explicitly:
 
 ```bash
 just prepare-patched-deps
-cargo build --workspace
+cargo build --locked
 ./target/debug/blockloom
 cargo fmt --all --check
 just test
@@ -122,12 +118,13 @@ xvfb-run -a just corpus     # play each corpus project to a fixed tick, held to 
 ```
 
 See [patches/README.md](patches/README.md) for patch preparation and maintenance.
-QML is compiled into the editor for normal builds. For live QML iteration,
+QML is compiled into the optional Qt editor. For live QML iteration,
 use the preview workflow below.
 For QML tests, put Qt 6's `qmltestrunner` on PATH or set `QMLTESTRUNNER`
 to its executable.
-Node.js is not needed to build the Qt editor (only for the optional MCP
-server in `mcp/`).
+Node.js is not needed to build the Qt editor (only for the optional
+shell-backed MCP package in `mcp/`). The built-in desktop MCP server ships as
+`blockloom-mcp` beside the editor and is set up from the AI dialog.
 
 ### Build Cache Budget
 
@@ -161,7 +158,7 @@ toward the same budget.
 With Python 3 and Qt 6.12's QML tooling installed, run:
 
 ```bash
-just qml-preview                       # build the workspace, then watch QML edits
+just qml-preview                       # build the Qt editor, then watch QML edits
 just qml-preview --profile dev         # use the debug build instead
 just qml-preview --output session.qtd  # record input for a later session
 just qml-preview --replay session.qtd  # restore a recorded session
@@ -180,8 +177,8 @@ changes can recreate objects; use `restart` at the preview prompt if needed.
 Use `help` for commands and `quit` to end the session. Set
 `QMLPREVIEW_HOTRELOAD=0` to compare with full scene reloads.
 
-The opt-in `blockloom/qml-preview` Cargo feature enables QML debugging.
-Only use it for development. Run `just build` again before installing or
+The opt-in `blockloom-qt/qml-preview` Cargo feature enables QML debugging.
+Only use it for development. Run `just build-qt` again before installing or
 distributing the editor. Rust/C++ edits and new QML module files still need a
 rebuild. Verify final changes with a normal build and fresh launch.
 
@@ -237,7 +234,9 @@ with WebGPU support.
 
 | Crate | What it is |
 | --- | --- |
-| `blockloom-qt` (`blockloom`) | the editor window, in Qt Quick |
+| `blockloom-gpui` (`blockloom`) | default desktop editor |
+| `blockloom-gpui/hub` (`blockloom-hub`) | separate GPUI project and installation manager |
+| `blockloom-qt` and `blockloom-hub` | optional Qt editor and Hub |
 | `blockloom-app` | every command the editor issues, and the state it edits |
 | `blockloom-runtime` | the game world: a Bevy app running the blocks |
 | `blockloom-core` | the shared engine: scene, blocks, VM, project files |

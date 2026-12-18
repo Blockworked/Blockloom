@@ -67,6 +67,12 @@ struct Voice {
     path: PathEffect,
     /// Where the probe last said `path` should be; the voice eases to it.
     path_goal: PathEffect,
+    /// Where the sound seems to come from when it bends round an edge: a
+    /// direction from the listener, and how far the voice has turned to it.
+    bend_dir: Vec3,
+    bend: f32,
+    /// What the probe last said of the bend.
+    bend_goal: Option<Vec3>,
 }
 
 /// What a new voice is made of.
@@ -183,6 +189,9 @@ impl SoundState {
                     gain: 1.0,
                     muffle: 0.0,
                 },
+                bend_dir: Vec3::ZERO,
+                bend: 0.0,
+                bend_goal: None,
             },
         );
     }
@@ -614,9 +623,10 @@ fn load_impulse(dir: Option<&std::path::Path>, path: &str) -> Option<Arc<RawIr>>
     }
 }
 
-/// What walls do to each positional voice on its way to the listener: casts
-/// the line from the voice to the listener against static scenery a few
-/// times a second, and when it is blocked looks for a way round an edge.
+/// What walls do to each positional voice on its way to the listener: asks
+/// the shared audibility query (`blockloom_core::audibility`) a few times a
+/// second, so a voice behind a corner is quieter, duller and heard from the
+/// opening it comes through.
 pub fn probe_occlusion(
     engine: NonSend<Engine>,
     mut sound: ResMut<SoundState>,
@@ -654,76 +664,53 @@ pub fn probe_occlusion(
                     gain: 1.0,
                     muffle: 0.0,
                 };
+                voice.bend_goal = None;
                 continue;
             };
-            voice.path_goal = path_effect(&occlusion, source, ear, is_3d, &walls_between);
+            (voice.path_goal, voice.bend_goal) = heard(&occlusion, source, ear, is_3d);
         }
     });
 }
 
-/// Static scenery crossed by the segment: bodies and triggers never block.
-fn walls_between(from: Vec3, to: Vec3) -> u32 {
-    use blockloom_core::physics::query::{QueryFilter, QueryRequest, TriggerPolicy, dispatch};
-    let request = QueryRequest::Ray {
-        from: from.to_array(),
-        to: to.to_array(),
-        all: true,
+/// The path's effect on top of straight-line falloff, and the direction a
+/// bent route arrives from. A 2D camera's height is not part of the plane.
+fn heard(
+    occlusion: &blockloom_core::soundscape::Occlusion,
+    source: Vec3,
+    ear: Vec3,
+    is_3d: bool,
+) -> (PathEffect, Option<Vec3>) {
+    use blockloom_core::audibility::{Route, hear_in_world};
+    let (source, ear) = if is_3d {
+        (source, ear)
+    } else {
+        (source.with_z(0.0), ear.with_z(0.0))
     };
-    let filter = QueryFilter {
-        triggers: TriggerPolicy::Ignore,
-        ..QueryFilter::default()
+    let heard = hear_in_world(source.to_array(), ear.to_array(), is_3d, occlusion);
+    let effect = PathEffect {
+        gain: heard.path_factor(source.distance(ear), is_3d),
+        muffle: heard.muffle,
     };
-    let length = from.distance(to);
-    let out = dispatch(&request, &filter, 16);
-    out.hits
-        .iter()
-        .filter(|hit| hit.body.is_none() && !hit.trigger)
-        // A hit right at either end is the emitter's own surface or the
-        // listener's, not a wall between them.
-        .filter(|hit| hit.distance > 0.05 && hit.distance < length - 0.05)
-        .count() as u32
+    let bend = (heard.route == Route::Bent).then(|| Vec3::from_array(heard.direction));
+    (effect, bend)
 }
 
-/// The effect of the path from `from` to `to`, given a wall counter for a
-/// segment. A blocked line that has a clear two-leg detour round an edge is
-/// obstruction (dull, not quiet); otherwise each wall costs gain and highs.
-fn path_effect(
-    occlusion: &blockloom_core::soundscape::Occlusion,
-    from: Vec3,
-    to: Vec3,
-    is_3d: bool,
-    walls: &dyn Fn(Vec3, Vec3) -> u32,
-) -> PathEffect {
-    let direct = walls(from, to);
-    if direct == 0 {
-        return occlusion.effect(0, false);
+/// Where a voice is placed for panning: its emitter, turned by `bend` toward
+/// `bend_dir` at the same distance from the ear.
+fn apparent(emitter: Vec3, ear: Vec3, bend_dir: Vec3, bend: f32, is_3d: bool) -> Vec3 {
+    if bend <= 0.0 || bend_dir == Vec3::ZERO {
+        return emitter;
     }
-    let mut bends = false;
-    if occlusion.obstruction > 0.0 {
-        let span = to - from;
-        let length = span.length();
-        let dir = span / length.max(1e-6);
-        let mid = (from + to) * 0.5;
-        let step = (length * 0.25).clamp(if is_3d { 1.0 } else { 40.0 }, f32::MAX);
-        let mut sides = Vec::new();
-        if is_3d {
-            let side = dir.cross(Vec3::Y).normalize_or_zero();
-            sides.extend([side, -side, Vec3::Y]);
-        } else {
-            let side = Vec3::new(-dir.y, dir.x, 0.0);
-            sides.extend([side, -side]);
-        }
-        'search: for scale in [1.0, 2.0] {
-            for side in &sides {
-                let via = mid + *side * step * scale;
-                if walls(from, via) == 0 && walls(via, to) == 0 {
-                    bends = true;
-                    break 'search;
-                }
-            }
-        }
+    let span = if is_3d {
+        emitter - ear
+    } else {
+        (emitter - ear).with_z(0.0)
+    };
+    let mut turned = ear + bend_dir * span.length();
+    if !is_3d {
+        turned.z = emitter.z;
     }
-    occlusion.effect(direct, bends)
+    emitter.lerp(turned, bend.clamp(0.0, 1.0))
 }
 
 /// Follows positional targets, applies per-frame gains, and reaps finished
@@ -753,6 +740,17 @@ pub fn maintain_voices(
     for voice in sound.voices.values_mut() {
         voice.path.gain += (voice.path_goal.gain - voice.path.gain) * ease;
         voice.path.muffle += (voice.path_goal.muffle - voice.path.muffle) * ease;
+        match voice.bend_goal {
+            Some(goal) => {
+                voice.bend_dir = if voice.bend <= 0.0 {
+                    goal
+                } else {
+                    voice.bend_dir.lerp(goal, ease).normalize_or(goal)
+                };
+                voice.bend += (1.0 - voice.bend) * ease;
+            }
+            None => voice.bend -= voice.bend * ease,
+        }
     }
     let is_3d = dimension.0.is_3d();
     let listener = cameras.iter().next().map(|transform| transform.translation);
@@ -823,6 +821,9 @@ pub fn maintain_voices(
             && let Some(ear) = listener
         {
             gain *= distance_gain(position.distance(ear), is_3d);
+            if let Ok((mut transform, _)) = voice_transforms.get_mut(voice.entity) {
+                transform.translation = apparent(position, ear, voice.bend_dir, voice.bend, is_3d);
+            }
         }
         if let Some(target) = &voice.at {
             let (emitter, ear) = match (
@@ -838,7 +839,7 @@ pub fn maintain_voices(
             gain *= distance_gain(emitter.distance(ear), is_3d);
             if let Ok((mut transform, tag)) = voice_transforms.get_mut(voice.entity) {
                 debug_assert_eq!(tag.0, *id);
-                transform.translation = emitter;
+                transform.translation = apparent(emitter, ear, voice.bend_dir, voice.bend, is_3d);
             }
         }
         // Once the file is in, the voice gets its own effect chain and
@@ -1073,30 +1074,21 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_line_with_a_clear_detour_is_obstruction() {
-        use blockloom_core::soundscape::Occlusion;
-        let occ = Occlusion {
-            enabled: true,
-            ..Occlusion::default()
-        };
-        // A wall on the straight line along x between 0 and 10 only.
-        let wall = |a: Vec3, b: Vec3| -> u32 {
-            let crosses = (a.x < 5.0) != (b.x < 5.0);
-            let low = a.y.abs() < 1.0 && b.y.abs() < 1.0;
-            (crosses && low) as u32
-        };
-        let from = Vec3::new(0.0, 0.0, 0.0);
-        let to = Vec3::new(10.0, 0.0, 0.0);
-        let bent = path_effect(&occ, from, to, false, &wall);
-        assert_eq!(bent.gain, 1.0);
-        assert!(bent.muffle > 0.0);
-        // A wall nothing goes round: gain and highs both pay.
-        let solid = |a: Vec3, b: Vec3| -> u32 { ((a.x < 5.0) != (b.x < 5.0)) as u32 };
-        let blocked = path_effect(&occ, from, to, false, &solid);
-        assert!(blocked.gain < 1.0);
-        let clear = path_effect(&occ, from, to, false, &|_, _| 0);
-        assert_eq!(clear.gain, 1.0);
-        assert_eq!(clear.muffle, 0.0);
+    fn a_bent_voice_pans_from_the_opening_at_the_same_distance() {
+        let (emitter, ear) = (Vec3::new(-6.0, 0.0, 0.0), Vec3::ZERO);
+        let toward = Vec3::new(-0.6, 0.0, 0.8);
+        assert_eq!(apparent(emitter, ear, toward, 0.0, true), emitter);
+        let turned = apparent(emitter, ear, toward, 1.0, true);
+        assert!((turned - Vec3::new(-3.6, 0.0, 4.8)).length() < 1e-5);
+        // 2D keeps the emitter's draw depth and ignores the camera's height.
+        let flat = apparent(
+            Vec3::new(-600.0, 0.0, 3.0),
+            Vec3::new(0.0, 0.0, 999.0),
+            Vec3::new(-0.6, 0.8, 0.0),
+            1.0,
+            false,
+        );
+        assert!((flat - Vec3::new(-360.0, 480.0, 3.0)).length() < 1e-3);
     }
 
     #[test]

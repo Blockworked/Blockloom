@@ -1,0 +1,431 @@
+# Blockloom GPUI editor
+
+From the Blockloom checkout, build the editor, Hub, runtime and plugin worker
+together. On a fresh checkout, prepare the patched engine dependencies first.
+
+```sh
+just prepare-patched-deps
+cargo build --locked
+cargo run --locked -p blockloom
+cargo run --locked -p blockloom -- /path/to/project
+cargo test --locked -p blockloom -p blockloom-hub
+```
+
+The root workspace pins Rust 1.100 and standalone GPUI. Both desktop
+frontends and the backend use the same Blockstitch revision.
+
+The editor uses the real project library. It saves after 1.5 seconds of
+inactivity and flushes pending edits when you close the project or quit.
+Use a disposable copy for testing. Set BLOCKLOOM_DATA_DIR to a temporary
+directory to isolate the library. Close the project in Qt before opening it.
+
+## Project library
+
+Launching Blockloom without a project opens its own project library. In the
+editor, use the **All projects** folder beside the project name to return.
+On Linux, drag the project name or empty title bar to move the window,
+double-click to maximize or restore it, and drag the edges to resize it.
+
+In Projects, create a game from a template, import a folder, or locate
+a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
+keys to select a match, Enter to open it, and Escape to clear the search.
+
+## App settings
+
+Use the settings button in Projects, press Ctrl+Alt+, or search for
+App settings in the editor command palette. General lets you follow the
+system theme or choose light or dark for the GPUI editor and its library.
+Automatic crash reporting starts off. When reports are waiting, Projects
+lets you send them once, enable automatic reporting or delete them.
+
+Open Android to check the installed tools. Clear a folder field to use its
+default. **Save paths and check** writes the paths immediately. Installing
+packages and accepting licenses each require an explicit action.
+
+## Standalone Blockloom Hub
+
+The Hub is a separate application. Build both executables in the same folder
+so the Hub can start the editor for new and unassigned projects.
+
+```sh
+cargo build --locked
+cargo run --locked -p blockloom-hub
+```
+
+The Hub uses the same project list, editor installations and backups as the
+Qt Hub. Open uses the assigned editor, then the default installation if the
+project has no assignment. With neither, it starts the adjacent GPUI editor.
+New project opens the creation form in that editor. Editor and backups lets
+you change the assigned editor or restore a backup. Installations manages
+release bundles, development repositories and optional tools.
+
+## Editor
+
+Switch between Code, Game, Interface and Devices with Ctrl+1 through
+Ctrl+4. Use the split button or `Ctrl+\` to put Game beside Code. Drag the
+divider to change the split. The game keeps its state when you change
+tabs. Stop returns to scene editing. Close game ends the runtime.
+When a project has multiple scenes, use the arrows beside the scene
+name to change scenes while stopped.
+
+The title bar groups undo, redo, save and playback. Narrow layouts fold
+panels to keep the center usable. In Code, use the panel button beside
+the tabs to toggle the blocks.
+
+Open the command palette with the search button, Ctrl+K or Ctrl+Shift+P.
+Type part of an action name, use the arrow keys to select a match and
+press Enter. Search for Keyboard shortcuts to record a new binding,
+clear a shortcut or restore the default. The editor flags conflicts
+before saving a new binding.
+
+Open Project settings with Ctrl+, and search for a setting such as
+master volume or the startup scene. Apply saves the changes to the
+project and supports Undo. Under Input actions, select a named action
+or create one. Enter a binding such as `space`, `mouse:left` or
+`gamepad:south` and press Enter. For Move or Look, choose the direction
+first. Apply the changes before starting the next play session.
+
+Use the command palette to export the project or Ctrl+O to import a
+`.blockloom` archive.
+
+Open Assets with Ctrl+Shift+A or the folder button beside the tabs.
+Double-click a folder or scene to open it. Search looks through the
+whole project. Select a row to copy its path, show it in the file
+manager, rename it or check references before deleting. Drag onto a
+folder, the up arrow or the root icon to move it. Clear the search
+to import files or create a folder, file or scene in the current folder.
+Refresh picks up changes from other programs. Use **New lighting** for
+a `.blocklighting` asset. Double-click audio or choose **Play sound** to
+preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
+to adjust its exposure bias from -16 to 16 EV.
+
+Select a prefab to **Place in scene**, a material to **Use on selected
+actor**, or an environment to **Use in open scene**. Stop playback first.
+**Plugin imports** shows the status of each imported source. Update stale
+imports in bulk or confirm a single reimport to replace generated files
+you edited by hand.
+
+Select a PNG or JPEG to preview it. **Inspect import** shows how the
+pipeline processes it. Use **Change role** to set its purpose, then
+**Reimport** to process that image again.
+
+Open Plugins with Ctrl+Shift+X to inspect installed packages, check
+diagnostics or preview a package change. For a local plugin, choose
+Add plugin and select the folder containing `plugin.json`. Review
+its identity and permissions before installing. Only add plugins
+from sources you trust.
+
+Choose **New plugin** to create a Declarative, Portable, Native or Engine
+package. Select a parent folder. Blockloom creates a new subfolder named
+after the plugin ID. Follow the generated README for any build and sealing
+steps. Preview and installation are separate actions. In **Project data**,
+edit the selected actor's plugin components and the project's resources
+using the fields provided by installed plugins. Click an actor, choice or
+asset field to search its options. Actors show both name and ID. Asset lists
+match the requested file type and also accept typed paths. Color fields
+offer swatches, RGBA sliders and hex input. Enter accepts and Escape cancels.
+
+Choose **Assets** in **Project data** or **Panels** to show project files
+beside the form. Search by path, then drag a file onto a matching asset
+field. Blue marks a valid drop and red marks an incompatible file.
+Press Escape to cancel. Save the form to keep the reference. The file
+stays in its original folder. Docked panels have the same Assets button.
+
+**Panels** shows the text, resource fields and commands a plugin contributes.
+Save any resource edits before running a panel command. Review its arguments
+and click Run to execute it. Choose **Dock** to keep the panel below the
+editor while you work. **Undock** moves the same form back into Plugins.
+In a 3D scene, **Plugin tools** in Game lists installed scene tools and
+overlays. Select a tool to edit its options before using it in the scene.
+
+Drag the right edge of the actor tree or block palette to resize it.
+Double-click the edge to restore the default width. Hover over a clipped
+block to see it immediately over the canvas. Its + and × buttons work
+across the edge. The rest of the preview leaves the canvas clickable.
+
+Scroll to pan the Code or Interface canvas. Hold Shift to pan horizontally
+or Ctrl to zoom around the pointer. A mouse wheel step moves the canvas
+by the same distance as a list. A touchpad can pan in both directions
+at once, including while dragging a block.
+
+Use Actors to hide or show the tree. Search by name or component to find
+actors inside collapsed branches. Drag onto the middle of a row to nest an
+actor, onto an edge to reorder it, or into empty space to return it to the
+top level. Right-click an actor to rename, duplicate, hide, show or
+delete it, move it to the top level or save it as a prefab.
+Use the inspector on the right to edit its transform, visibility, 2D draw layer,
+Rigidbody and colliders. You can edit older Body components in place or
+upgrade an individual actor.
+
+For a prefab instance, the inspector lists changes relative to the prefab.
+Revert one field or all the selected actor's overrides. Applying to the
+prefab replaces the shared file and updates its other instances. Unpack
+keeps the entire instance as independent actors.
+
+With playback stopped, select **Components** in the inspector header.
+Click a plus to add a component and open its settings. Click an existing
+component to edit it. The list reflects the scene dimension, with 2D
+lights and conveyor belts in 2D, and light probes and fracture in 3D.
+Open **Advanced** for nested properties such as environment overrides.
+Use the back arrow to choose another component or **Done** to return
+to the inspector. Additions, changes and removals support Undo.
+
+Open **Appearance** beside Visible to change the actor's Look, set sprite
+effects, or edit animation clips and states. In **Clips**, add a clip and
+choose individual frame files or a sprite sheet. Set its rows, columns,
+first cell and count. Step through the preview or play it at the clip rate.
+Click a thumbnail to pause on that frame. Scroll over the strip or drag
+its scrollbar to browse longer clips. With the strip focused, use Left and
+Right to step or Home and End to jump. Dots mark frames with events.
+The eye button toggles the first supported 2D collider on the preview
+and thumbnails. These controls only change the preview.
+If a frame is missing, restore its file and click **Retry frame**.
+In **States**, assign clips, choose the initial state and enter transitions
+such as `idle on end` or `run if speed > 2`.
+
+### Actor and scene tools
+
+Stop playback and select an actor. The inspector includes physics constraints,
+legacy joints and behavior trees. Press Ctrl+K to find the following tools.
+
+- **Rust scripts** opens the actor's scripts. Press Ctrl+Space for suggestions,
+  Ctrl+F to find literal, case-sensitive text or Ctrl+H to replace it.
+  F3 and Shift+F3 cycle through matches. Ctrl+G accepts a line number or
+  `line:column`. Escape returns focus to the source. Replacements stay
+  in the draft until you save with Ctrl+S or save and check with Ctrl+Enter.
+  Click a diagnostic to jump to its location. Open larger files in your IDE.
+- **Material** edits the surface, textures, masks and shader settings. Save
+  a new material asset or link an existing one. Revert discards local
+  overrides. Unlink keeps the current appearance.
+- **Terrain** edits the ground, paint layers, grass and scatter. After adding
+  terrain, open Heightmap to add a paint layer or replace the heights from
+  a project file. Erosion offers thermal and hydraulic passes.
+- **Lighting** edits the scene, including the day colors and shadows.
+  Link a lighting asset to share settings or detach it to edit locally.
+
+Apply pending edits before linking assets, importing heights or running
+erosion. Use project-relative paths for files.
+
+In the inspector, choose **Add brain** to build a behavior tree. Use the
+plus button on a Selector or Sequence to insert a child. The arrows move a
+step and its children together. Each structural change has its own undo step.
+
+### Environments and materials
+
+In Project settings, choose **Director** to set the clock, add a time of
+day preset, or edit a track. Click the graph to insert a key, drag to
+move it or double-click to remove it. You can also select keys with
+Previous and Next and edit their time, value and tangents. **Weather
+presets** lets you make an editable copy. Under **Environment asset**,
+save or link a scene look, revert local changes, update the shared asset
+or unlink. In 3D you can also bake cloud noise.
+
+In a 3D scene, open **Project settings > Cloud layers** to add up to four
+layers. Start from the seed or choose a coverage image in the project.
+Paint with **Cloud**, clear with **Eraser**, soften edges with **Blur**
+or drag with **Advect** to move coverage. Strokes wrap around tile edges.
+Radius is a percentage of tile width. **Undo stroke** removes the last
+stroke on the selected layer. **Cancel** discards the draft. **Apply**
+writes the painted PNGs under `assets/clouds` and keeps the source images
+intact. Use the editor's Undo and Redo to revisit applied strokes.
+
+Under **Material**, change the glow strength and emissive color or check
+a draft WESL shader. Play to verify engine-provided imports. In **Normal
+map**, choose a height image up to 8 MB and 16 megapixels. Preview and
+drag to move the light. Bake creates a new PNG beside the source, even
+if you cancel the dialog. In 3D, assign the texture and apply the material.
+For a linked material, revert individual overrides or confirm replacement
+of the shared file.
+
+### Shader graphs
+
+Open **Material > Node graph**. The graph starts from the current built-in
+effect or loads the nodes saved with a generated shader. Choose **Add node**
+to insert an input or operation, or press A on the canvas. Drag from a
+card's output to an input such as A or B to connect them. Drag the empty
+canvas or scroll to pan, Ctrl+scroll to zoom and press F to fit every card. Ctrl+Z undoes
+and Ctrl+Shift+Z redoes. **Find output** brings the output back into view.
+Select a card to see its inputs and edit a constant's colour. **Use as
+output** chooses which node colors the surface. The preview samples a thumbnail
+of the actor's image or albedo texture with its tint and UV settings.
+If a texture cannot load, the preview shows a warning and falls back to
+the tint. Box projection shows one flat face. Time-dependent graphs show
+three samples.
+
+For an unchanged built-in effect, click **Export graph** first.
+**Apply graph** enables the effect and writes a new file under
+`assets/shaders`. Older files stay available to other actors and Undo.
+For a hand-edited shader, use **New graph** to start separately or keep
+editing the WESL file outside Blockloom.
+
+### Players, scenes and blocks
+
+Choose **Make this a player** in the inspector and preview a preset for
+the scene's dimension. If Blockloom needs to change the actor's physics,
+review the changes and select **Convert physics** before applying them.
+Adjust the controller, motor and camera, then save a profile to reuse the
+setup on another actor.
+
+Use the scene name beside the panel toggles to switch scenes, create a 2D
+or 3D scene, rename, duplicate, choose the default or delete a scene.
+Stop playback before changing scenes. Each project keeps at least one scene.
+
+Select an actor, search for blocks, then drag one onto the canvas, a stack
+or a value slot. Drag a block back to the palette to remove it. Undo and
+redo apply to these edits. Right-click a block to duplicate, delete, cut,
+copy or annotate it. Paste on the canvas of any actor in the same project.
+Closing the project clears the block clipboard. Use Make a Block in
+My blocks to define a custom block. Its optional inputs can be set in
+the palette before a drag or edited on the canvas afterward.
+
+In Data, make a variable, list or dictionary for the current actor or
+share it with every actor. Use the checkboxes to show collection cards.
+
+Run `node export-palette.mjs` after changing the Qt block groups, defaults
+or sensing labels in `Blocks.qml`. Commit the refreshed `src/palette.json`.
+The Rust vocabulary supplies instruction fields and 3D restrictions.
+Built-in reporter verbs keep their palette labels on the canvas. The Plugins
+category appears when an active package contributes blocks. Its event hats,
+statements and reporters use the package's labels and argument order.
+
+## Build a game
+
+Open a project and click the package icon next to Save or press Ctrl+B
+(Cmd+B on macOS). Choose a platform and an output folder. Each platform
+lists the tools it needs. Enable native block compilation and HDR where
+supported. For Android release builds, the project must already have a
+keystore and alias. Remembering passwords in the system keyring is optional.
+
+You can cancel a running build. On success, open the output folder or
+reveal the shareable ZIP. Build again keeps your platform and folder.
+
+## Interface and Devices
+
+Stop the game before editing Interface. Click or drag a widget from the
+palette, select it in the hierarchy or on the stage, and use the inspector
+to edit it. Drag a widget in a free layout to reposition it, or drag its
+edge or corner handles to resize it, even inside a rotated parent.
+Middle-drag to pan, Ctrl-scroll to zoom at the pointer and choose **Fit**
+to return to the whole stage. Edits join the project's undo history.
+Search the hierarchy by widget ID or text. Double-click a row or press F2
+to edit its ID. Ctrl-click to select several widgets for moving, duplication
+or deletion. To align widgets, select two or more unrotated, visible,
+unlocked siblings in a free layout. Select at least three for even gaps
+across or down. One Undo reverses the whole arrangement. The eye and
+lock buttons affect only the design view.
+
+Use **Timeline** to key widget properties, move keys and scrub the animation.
+Preview rotation directly on the stage. Use **Layouts** to save and reuse
+a whole layout or turn a widget into a component. Instances keep their
+overrides until you reset them. Detach an instance to edit it independently. To make space for
+per-instance content, select a container in the source component, name a
+slot and choose **Expose slot**. On the instance, choose a root widget
+and **Move here** to fill that slot.
+
+In Devices, start a scan to find Android devices and emulators. Select
+a device to see deployment, screen and log controls. Screen mirroring
+is opt-in. The Android SDK and an authorized device or emulator are
+needed to deploy. Leaving the tab closes the mirror.
+
+## Game view on Linux
+
+Run `./run-game.sh` from this directory to build the matching debug runtime
+and editor. The script also builds the Hub and plugin worker.
+Use `./run-game.sh --build-only` to stage both without opening a window.
+It leaves the system installation alone. Use an absolute project path if
+passing one on the command line.
+
+Choose Game to open the current scene. Play (F5) starts the scripts
+directly from Code or Game. Click the picture to give it keyboard focus.
+Pause, step, resume or stop from the toolbar. In an idle scene, switch
+between the editor camera and game camera with Scene. Use Move, Rotate,
+Scale, Snap, Grid and Frame selected in the scene toolbar. With the scene
+focused, W, E and R select tools, G toggles the grid and F frames the
+selection.
+
+The toolbar above Game stays visible during Play and pause. **View** selects
+the render pass. **Aspect** and **Resolution** both start at **Free**, so
+the game fills the pane at the display's pixel density. Choose an aspect
+to fit that shape inside the pane and filter the resolution list. A fixed
+resolution uses one device pixel per game pixel when space allows and scales
+down in smaller panes. Changing aspect clears an incompatible resolution.
+The settings last until you close Game.
+
+Use **View options** (the aperture beside the grid, or beside the camera
+during Play) to adjust snapping in pixels or metres,
+rotation and scale. **Display** shows exposure, clipping, bloom and other
+render passes. **Physics** draws colliders, bounding boxes, contacts, joints
+and axes. In 3D, **Lighting** controls volume bounds, blend diagnostics
+and the reference path tracer on supported devices. Check each volume's
+priority, weight and overrides at the camera. **Freeze blend** shows how
+each property changes from its project value through the active volumes.
+Leaving scene editing turns off tracing and releases the frozen blend.
+**Save EXR** captures linear output under the project's screenshots folder.
+
+Stop playback and select a Tilemap actor in a 2D or 3D scene. Expand
+**Tilemap** in the inspector to choose an image, import a Tiled tileset,
+set sheet and map dimensions or configure collision. Press T in Game
+or choose **Tiles**. Open **Tile sheet** to choose a tile. Shift-click to
+add variants and raise Jitter to mix them. You can also enter tile numbers
+starting at 0.
+
+In the Tilemap inspector, choose **Animate a tile**. Enter the base tile,
+frames per second and a sequence such as `0, 3, 15, 3`. Play the preview
+before applying. **Mark a region tile** assigns a region to a tile. The
+same tile can have both a region and an animation.
+
+Paint, erase, fill, draw lines or rectangles, scatter or pick a tile
+from the map. **Overlays** shows collision, regions, rooms, parallax
+and 2D guides.
+
+In a stopped 3D scene, select a terrain actor and press B or choose the
+pencil icon. Drag on the surface to sculpt it. Each stroke is one undo
+step. The arrows beside **Heights** switch to holes, paint layers, grass
+and scatter. Adjust radius in metres, strength and falloff before painting.
+Noise and Terrace also expose scale and step height respectively.
+
+Open Run log (Ctrl + backtick) in either view. Filter by type or search
+by actor or message. Click a line to read or copy the full message.
+Pause log freezes the display while the game continues. Resume log
+shows the latest output. Run tests (Ctrl+F5) opens the log and runs
+the project's tests.
+
+Problems (Ctrl+Shift+M) lists project errors and warnings. Select a
+problem to read the details, copy them or reveal the associated script
+when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
+and timing groups during playback. Filter by name and pause sampling
+to inspect the latest, average and peak values over up to 30 samples.
+Run log, Problems and Profiler share the same panel space.
+
+On Wayland the compositor scales the picture. On X11 an input-transparent
+child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling
+go to the same GPUI controls on both systems.
+
+When a game locks the mouse, press Escape to release it. Click the
+picture to capture it again. Switching windows also releases capture.
+In the 3D editor, hold the right mouse button to look around. On X11,
+movement follows the desktop pointer speed and acceleration. On Wayland,
+a focused, running Game accepts multiple touches in the picture, including
+when using MJPEG. Losing focus cancels active touches. X11 supports mouse
+input only for these gestures.
+
+If the runtime disconnects before the first frame, the view tries a
+fresh GPU connection once. Systems without compatible buffers use
+the MJPEG stream at up to 15 fps.
+Set `BLOCKLOOM_GPUI_MJPEG=1` to force this path. Pointer capture also
+works with this stream on Wayland and X11. See the
+[Game view study](../docs/architecture/gpui-game-view.md).
+
+After staging the debug binaries, run `tests/game_view.sh wayland` or
+`tests/game_view.sh x11` in this directory. Append `mjpeg` to check the
+fallback. The test opens a temporary project in a private KWin session,
+checks keyboard and pointer input, switches tabs and exercises split view.
+It changes the resolution while the scene is open on both preview paths.
+It then closes and reopens Game and copies speech and project test results
+from the Run log. It checks the palette background with and without the actor
+tree. Before returning to the library, it edits an Interface button, changes
+actor gravity, binds a gamepad action, moves and renames an asset, and
+creates a 3D scene. It also previews, installs and removes the local
+Health example in the temporary project. It checks the saved files on disk.
+Run `tests/hub.sh` to check the separate Hub and editor processes. Each script lists
+the required tools and prints the directory containing the captures.

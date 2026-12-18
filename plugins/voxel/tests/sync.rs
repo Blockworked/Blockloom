@@ -161,3 +161,46 @@ fn a_streamed_world_sends_only_its_edits() {
     assert!(runs.as_array().unwrap().iter().any(|r| r[1] == 65535));
     same(&host, &guest, [64, 32, 64]);
 }
+
+#[test]
+fn a_guest_copy_gets_carved_cells_and_their_parts() {
+    let settings = json!({"preset":"empty","size":[16,16,16],"solid":false,
+        "blocks":[r#"{"name":"lamp","id":20,"emission":2,"embed":{"into":["*"]}}"#]});
+    let host = start(&settings);
+    let guest = start(&settings);
+    let first = sync(&host, &guest, 0, None);
+    call(&host, "set", json!({"x":4,"y":4,"z":4,"material":"stone"}));
+    let hole = json!({"x":4,"y":4,"z":4,"x0":3,"y0":6,"z0":3,"x1":5,"y1":8,"z1":5});
+    call(&host, "carve", hole.clone());
+    let mut lamp = hole.clone();
+    lamp["material"] = json!("lamp");
+    call(&host, "embed", lamp);
+    let contents = |m: &NativeModule| call(m, "contents", json!({"x":4,"y":4,"z":4}));
+    let second = sync(&host, &guest, 0, first["generation"].as_u64());
+    assert_eq!(contents(&guest)["parts"], contents(&host)["parts"]);
+    assert_eq!(contents(&guest)["host"], contents(&host)["host"]);
+    assert_eq!(get(&guest, [4, 4, 4]), get(&host, [4, 4, 4]));
+    // Breaking the wall on the host clears it on the guest, which drops
+    // nothing itself.
+    call(&host, "set", json!({"x":4,"y":4,"z":4,"material":"air"}));
+    let sent = call(
+        &host,
+        "sync.sections",
+        json!({"since":second["revision"],"generation":second["generation"]}),
+    );
+    let applied = call(
+        &guest,
+        "sync.apply",
+        json!({"identity":sent["identity"],"sections":sent["sections"]}),
+    );
+    assert!(
+        applied["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] != "part_dropped"),
+        "{applied}"
+    );
+    assert_eq!(contents(&guest)["carved"], false);
+    assert_eq!(get(&guest, [4, 4, 4]).0, 0);
+}

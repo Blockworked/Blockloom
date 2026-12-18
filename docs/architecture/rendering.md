@@ -239,7 +239,9 @@ dropdown in `Blocks.qml`.
 ## Models, tilemaps and surface shaders
 
 A `Visual::Model` draws its glTF/GLB file's first scene as a child of the
-actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale`, and
+actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale` and
+turned half a turn about up, since a glTF model faces +Z and an actor faces -Z
+(`model::scene_transform`). It
 loops the animation the look names (the file's first when empty). The
 authored box stands in until the scene is ready, stays for OBJ/FBX or a file
 that won't load, and is always what the actor collides as. `ModelCache` keeps
@@ -264,7 +266,23 @@ gradient bands. The animator keeps the shares (`AnimationPlayer::blend`), the
 blended cycle length and a shared `phase` on the tick, so every clip of a blend
 plays in step and root motion moves by the weighted share of each clip's
 motion. The heaviest clip is the one the state reports, and the one a 2D blend
-shows. On load `model::on_ready` puts every animation in one `AnimationGraph`
+shows.
+
+A blend point can carry a `stride`, how far one cycle of its clip carries the
+body, and `contacts`, where each foot plants and lifts in that cycle.
+`AnimationSpec::measure_strides` fills both from a model's feet
+(`foot_plant::trace_bone`, the longest run each foot stays low) and moves each
+point to the speed its feet were animated at. A strided blend
+(`BlendSpace::cycle`) then makes one cycle cover the mixed stride at the
+current speed, counting a point with no stride (an idle) as standing still, so
+planted feet move with the ground instead of sliding. That idle plays on its
+own clock (`AnimationPlayer::free`) rather than stretching the step cycle.
+`BlendSpace::sync` averages the mixed clips' contacts into one footfall
+schedule and `BlendSync::local` warps each clip onto it, so a walk and a run
+put a foot down and lift it together however long each keeps it there. Markers
+of a strided blend count on that warped cycle, so footsteps land with the
+feet. `foot_plant_replay` in blockloom-core replays the sample's clips through
+today's foot IK, a phase-gated follower and support-relative locks. On load `model::on_ready` puts every animation in one `AnimationGraph`
 with a `ModelRig` (name to node), looping the look's own animation through
 `AnimationTransitions` until the animator takes over. `model::drive_animations`
 is the drawing half: it removes the transitions and sets every node's weight
@@ -296,13 +314,107 @@ foot and its two parents. A ray down from `foot_reach` above the ankle finds
 the ground under it, ignoring the actor's own colliders and sensors. The
 `hips` drop by however much the lowest foot needs, and `two_bone` bends the
 thigh and shin to put the ankle `foot_height` above the hit, keeping the
-knee's bend side. The foot keeps the world angle its animation gave it. The
+knee's bend side. The foot keeps the world angle its animation gave it.
+`ik.plant` picks what the feet hold to. `Follow`, the default, is the above:
+the ground under the animated foot every frame. Any other mode hands the hits
+to a `foot_plant::FootPlanter` kept on `IkBones`. A foot counts as down while
+its animated ankle is within `foot_height` plus 5 cm of the hit. `Locked`
+holds each foot where it touched down, in the frame of the collider it stands
+on (the collider's entity bits are the support id), so a planted foot rides a
+moving platform and stays put while the animation slides. It lets go when the
+foot lifts, the motor reads not grounded, the collider is gone, the body jumps
+more than a metre in a frame, or the animated foot strays past `max_slip`
+(12 cm). A held spot turns with its collider as well as moving with it.
+While the actor is getting up from a ragdoll the planter is cleared and the
+feet follow the animation, so nothing held from before the fall pulls a leg,
+and they plant afresh once it is up. The planter does its own easing. The sample's third person character
+uses `Locked`. The planter advances once per fixed simulation tick: each frame
+counts the ticks run since it last advanced, catching up at most eight. A frame
+drawn between ticks only poses the feet with `FootPlanter::pose`, so a held foot
+still follows its support as it moves but nothing it remembers changes, and the
+contacts come out the same at 30, 60 and 120 fps. Without a fixed clock it
+advances once a frame. The
 `look_at`, `look_at_point` and `stop_looking` verbs set
 `ik3d::LookTarget` on the tick. The head then turns from the body's facing
 (-Z) toward the target, at most `look_limit`, without needing to know the
 bone's own axes. Each fix eases in and out over 0.15 s. The bones are found by
 name once the model loads and again when `ik` changes, and a missing one is
 reported once.
+
+A model with no clips can still move. `ik.tail` names a tail's bones, root
+first, and `creature_motion::Tail` (blockloom-core, host-independent) sways
+them: a wave that travels down the chain, `tail_sway` degrees at the tip at a
+full wag, plus a swing against the body's turns and a lift when it falls.
+Each joint follows its target on a damped spring stepped exactly for the
+tick's length, so 30, 60 and 144 Hz and a 200 ms hitch all land within 10%
+of each other. Like the planter it advances once per fixed tick. `tail_wag`
+is how hard it wags until the `wag_tail` block sets `ik3d::TailWag` on the
+tick; 0 lets it hang. Loom plays clips only, so a Loom copy refuses the
+block and any `ik.tail`, `ik.gait`, `ik.flight`, `ik.lean` or wing bones rather than
+dropping them, and the web player ignores the block. Each
+frame the tail bones go back to the pose they had before the sway if nothing
+animated them, so a clipless tail swings about its bind pose instead of
+winding round, and a clip that does move the tail still gets the sway laid
+over it. Gameplay sets the wag, never the joints.
+
+`ik.gait` walks the legs `feet` names with no clip. `creature_motion::Gait`
+takes the body's speed along its facing and its turn rate, measured from how
+the actor moved between fixed ticks, and gives each foot where a clip would
+put it: sweeping back under the body at the body's own speed while it is
+down, so it doesn't skate, and arcing forward while it is up. Four feet walk
+hind left, front left, hind right, front right, and blend into a trot (the
+diagonals together, half the cycle down) between `walk_speed` and
+`trot_speed`. Slower than `walk_speed` the step shortens and the cadence
+slows, and turning in place still steps. Each foot's height is the ground
+under it plus its step's lift above its rest, so slopes and steps need no
+clip, and the feet then go through the same `FootPlanter` and `two_bone` as
+clip-driven ones. With a gait, `Follow` holds a foot only while its step is
+down. The rest pose is read from the bones the first time the gait runs.
+
+The gait steps the way the body actually moves, sideways too, so a shove or
+a sidestep moves the feet across under it instead of dragging them. When
+the body comes to rest each foot takes one more small step, in the walk's
+order, back to where it stands at rest, so feet left mid-stride stand square
+again rather than sliding there. `ik.lean` (degrees, 0 by default) tips the
+hips toward the way the body is being pushed or sped up, then lets them
+rock back upright on a spring while the legs still reach their planted
+feet. `creature_motion::Lean` drives the spring in proportion to the push,
+never clamped, so the same shove kicks it the same at any tick rate; only
+the tilt shown is held to the limit. A shove of 0.8 m/s over 0.4 s steps
+the pet 0.32 m to the side, tips it under 15 degrees and leaves it upright
+and square within four seconds. Push recovery stays pose only: nothing
+here pushes back on physics, and a shove too big to step out of still
+needs the ragdoll.
+
+`ik.flight` flies a model with no clip. `left_wing` and `right_wing` each
+name a wing's bones, root first; `creature_motion::Flight` swings the first
+bone up and down about a slight glide by `flap` degrees at `frequency` flaps
+a second, and the second trails it on a spring a little behind, as a
+wingtip does. Climbing flaps hard and fast, level flight easy and slow, and
+a dive glides. The hips bank into turns as a coordinated turn would (the
+lean whose tangent is speed times turn rate over gravity) and pitch with
+the climb. On the ground, the motor's `grounded` reading or, with no motor,
+ground within `perch` metres under the body, the wings fold back and the
+hips level. The flap counts in fixed ticks like the rest, so the tick rate
+and hitches don't change how many flaps there are.
+
+`cargo bench -p blockloom-core --bench creatures` times the generators per
+creature-tick. On 2026-12-17 (a 4-core cloud machine, release) a walker
+(four legs on foot plants and an eight-joint tail) took about 0.5 µs and a
+flyer (two wings and a two-joint tail) about 0.3 µs, the same at 1, 10 and
+100 creatures, against study 083's budget of 50 µs. That covers the pose
+only: the runtime's ground rays, two-bone IK, skinning and drawing are not
+in it.
+
+Every bone the IK names goes back each frame to the pose it had before the
+fixes when nothing animated it since, so the feet, hips, head, tail and
+wings of a model with no clip don't wind further every frame.
+
+Who decides what is split three ways. A game system decides when a pet
+appears and leaves (`create_clone` from a system's tick; the runtime's
+`a_companion_system_brings_one_pet_when_the_game_wants_one` test is the
+pattern), the pet's own blocks set its intent (where it walks through its
+motor, how hard it wags with `wag_tail`), and the engine keeps every joint.
 
 The `ragdoll` field lists the bones `go_limp` hands to physics
 (`ragdoll::apply_ragdoll_verbs`, on the tick, 3D only). Each bone gets a
@@ -324,7 +436,7 @@ a ragdoll is the one part of a run a replay doesn't repeat exactly.
 Run and Jump), which runtime tests load as a tiny fixture. The `third-person`
 sample (3D only) uses `human::GLB` instead: Quaternius's CC0 Animated Human,
 converted by `scripts/convert-human.py` into `res/models/human.glb` (1.8 m
-tall around its origin, facing -Z, license in `res/models/README.md`). It
+tall around its origin, facing +Z like any glTF, license in `res/models/README.md`). It
 ships as `assets/models/human.glb` through `sample::files`, which
 `create-project` writes into the new folder. Its player is the third-person
 preset scaled to the controller's height, with a Locomotion blend over the

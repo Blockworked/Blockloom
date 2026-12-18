@@ -67,6 +67,10 @@ prefab` and `open_project` (a file edited outside the editor) use. The
 inspector draws the link as a card with Apply and per-override Revert, the
 actor list has Make prefab and the tray Place in scene.
 
+Reverting first rebuilds a detached copy so a broken link leaves overrides
+and undo history intact. Apply can recreate a missing root file, but a
+present file must load successfully before the editor replaces it.
+
 A prefab carries the actors hanging off its root (`children` in the file,
 format 2; a single-actor prefab is still written as format 1). Each scene
 actor of an instance links to the file: the root with an empty `member`, the
@@ -161,7 +165,8 @@ default is the container's `Default` where it has one, else its serde
 default.
 
 `blockloom-core/src/registry.rs` lists them: `COMPONENTS` (name, label,
-dimension, repeatable), `default_component(name, mode)`, the world settings
+dimension, repeatable), `default_component(name, mode)`, the single-component
+schema `component_type(name, mode)`, the world settings
 (`world_fields`), the project's game settings (`settings_fields`), `to_json(mode)` (what `type-registry` returns, ids blanked so
 it is stable) and checked writes (`set_component_property`,
 `set_world_property`, `set_settings_property`, paths like `light.beam.motes.count`). The app's

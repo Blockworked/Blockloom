@@ -1,0 +1,80 @@
+//! Controls shared by the desktop frame and browser workspace.
+use blockstitch_gpui::{controls::Kit, paint_list, scene::Item};
+use gpui::{AnyElement, App, canvas, prelude::*, px};
+#[cfg(not(target_arch = "wasm32"))]
+use gpui::{Div, Stateful, div, white};
+use std::rc::Rc;
+
+pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
+    let mut kit = Kit::new(cx, dark, None, vec![]);
+    // Use the same extra Lucide paths as the Qt host.
+    let source = include_str!("../../blockloom-qt/qml/Start.qml");
+    let paths = source
+        .split_once("paths: (")
+        .unwrap()
+        .1
+        .split_once("})")
+        .unwrap()
+        .0;
+    let icons: std::collections::HashMap<String, String> =
+        serde_json::from_str(&format!("{paths}}}")).expect("Blockloom icons");
+    kit.icons.add(icons);
+    Rc::new(kit)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn button(kit: &Kit, label: &'static str, primary: bool) -> Stateful<Div> {
+    let hover = kit.c(if primary { "accentHover" } else { "hover" });
+    let accent = kit.c("accent");
+    div()
+        .id(label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .flex_none()
+        .h(px(34.))
+        .px_3()
+        .text_size(px(13.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(kit.c(if primary { "accent" } else { "border" }))
+        .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
+        .when(primary, |b| b.text_color(white()))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .focus_visible(move |s| s.border_color(if primary { white() } else { accent }))
+        .tab_index(0)
+        .child(label)
+}
+
+/// A Lucide icon at `size` in the token or color `tone`.
+pub fn icon(kit: &Kit, name: &str, size: f32, tone: &str) -> AnyElement {
+    let color = if tone.starts_with('#') {
+        tone.to_owned()
+    } else {
+        kit.painter().c(tone)
+    };
+    let item = Item::Icon {
+        x: 0.0,
+        y: 0.0,
+        w: f64::from(size),
+        h: f64::from(size),
+        name: name.into(),
+        body: kit.icons.body(name).into(),
+        color,
+        stroke_width: 2.0,
+        filled: false,
+        opacity: 1.0,
+        rotation: 0.0,
+    };
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            paint_list(std::slice::from_ref(&item), bounds.origin, window, cx)
+        },
+    )
+    .size(px(size))
+    .flex_none()
+    .into_any_element()
+}

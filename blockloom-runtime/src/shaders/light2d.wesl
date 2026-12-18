@@ -2,7 +2,8 @@
 // multiplies what is under it by ambient plus every light. Each pixel is put
 // back in the world through the view, then measured against the lights the
 // same way `Light2dSense::color_at` measures a point on the CPU - change the
-// two together.
+// two together. Light bounced off walls comes from a small texture the CPU
+// fills (`radiance2d`), sampled the way `IndirectField::sample` samples it.
 
 import bevy_sprite_render::mesh2d::{
     functions as mesh_functions,
@@ -33,11 +34,16 @@ struct Light {
 struct LightMap {
     // Linear ambient, then how many lights are live.
     ambient: vec4<f32>,
+    // The bounce texture's lower left corner in the world, then its world
+    // size. No size is no bounce.
+    bounce: vec4<f32>,
     lights: array<Light, 32>,
     shadows: array<vec4<f32>, 1024>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> map: LightMap;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var bounce_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var bounce_sampler: sampler;
 
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
@@ -95,6 +101,13 @@ fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
     let count = min(u32(map.ambient.w + 0.5), MAX_LIGHTS);
     for (var i = 0u; i < count; i++) {
         light += light_at(map.lights[i], p);
+    }
+    if (map.bounce.z > 0.0) {
+        // Row 0 of the texture is the bottom row of cells, so v follows y.
+        let uv = (p - map.bounce.xy) / map.bounce.zw;
+        if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
+            light += textureSampleLevel(bounce_texture, bounce_sampler, uv, 0.0).rgb;
+        }
     }
     return vec4<f32>(light, 1.0);
 }

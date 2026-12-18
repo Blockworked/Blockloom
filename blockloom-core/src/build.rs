@@ -1184,6 +1184,10 @@ fn android_build_fingerprint(
         let library = script::library_path_for(project_dir, relative, Some(target.triple));
         hash_file_meta(&mut hasher, &library);
     }
+    for relative in crate::systems::script_paths(project) {
+        let module = script::library_path_for(project_dir, relative, Some(script::WEB_TARGET));
+        hash_file_meta(&mut hasher, &module);
+    }
     if options.fast {
         hash_file_meta(
             &mut hasher,
@@ -1303,6 +1307,7 @@ fn android_native_libs(
     let abi = android::abi(target.triple)
         .ok_or_else(|| format!("{} isn't an Android target", target.triple))?
         .to_string();
+    crate::systems::check_target(project, target.label, false)?;
     let triple = Some(target.triple);
     let mut libs = vec![(abi.clone(), runtime_so.to_path_buf())];
     for relative in script_paths(project) {
@@ -1821,6 +1826,8 @@ fn copy_scripts(
     game: &Path,
     target: &Target,
 ) -> Result<usize, String> {
+    crate::systems::check_target(project, target.label, !target.is_android())?;
+    let systems = copy_system_modules(project, project_dir, game, target)?;
     let mut paths: Vec<&str> = project
         .scenes
         .iter()
@@ -1830,7 +1837,7 @@ fn copy_scripts(
     paths.sort_unstable();
     paths.dedup();
     if paths.is_empty() {
-        return Ok(0);
+        return Ok(systems);
     }
 
     let build = script::build_dir(game);
@@ -1872,6 +1879,46 @@ fn copy_scripts(
         std::fs::copy(&library, &to)
             .map_err(|e| format!("{} -> {}: {e}", library.display(), to.display()))?;
         make_executable(&to)?;
+    }
+    Ok(paths.len() + systems)
+}
+
+/// Copies each game system's core wasm module. Systems run in the sandbox on
+/// every desktop and as the page's own module in a browser, so the one
+/// module serves them all. A browser finds it where it finds actor scripts:
+/// flat in the build folder, under the name a wasm player looks for.
+fn copy_system_modules(
+    project: &Project,
+    project_dir: &Path,
+    game: &Path,
+    target: &Target,
+) -> Result<usize, String> {
+    let paths = crate::systems::script_paths(project);
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    if let Err(problems) = crate::systems::validate(project) {
+        return Err(problems.join("\n"));
+    }
+    let wasm = Some(script::WEB_TARGET);
+    for relative in &paths {
+        let module = script::library_path_for(project_dir, relative, wasm);
+        if !module.is_file() {
+            return Err(format!(
+                "System script {relative} hasn't been built for {}, so the game would ship without its rules: press Play once with the wasm32-unknown-unknown target installed",
+                target.label
+            ));
+        }
+        let to = if target.is_web() {
+            script::build_dir(game).join(module.file_name().unwrap_or_default())
+        } else {
+            script::library_path_for(game, relative, wasm)
+        };
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::copy(&module, &to)
+            .map_err(|e| format!("{} -> {}: {e}", module.display(), to.display()))?;
     }
     Ok(paths.len())
 }
@@ -2767,6 +2814,67 @@ mod tests {
         let error =
             android_native_libs(&project, &project_dir, target, &runtime, true).unwrap_err();
         assert!(error.contains("haven't been compiled"), "{error}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_and_web_builds_ship_each_system_module_and_android_refuses() {
+        let root = temp("system-modules");
+        let (mut project, project_dir, _) = a_project(&root);
+        let desktop = host().unwrap();
+        let game = root.join("game");
+        project.systems.push(crate::systems::GameSystem::new(
+            "waves",
+            "assets/scripts/waves.rs",
+        ));
+
+        // Not built yet: the build stops and says how to build it.
+        let error = copy_scripts(&project, &project_dir, &game, desktop).unwrap_err();
+        assert!(error.contains("wasm32-unknown-unknown"), "{error}");
+
+        let module = crate::script::library_path_for(
+            &project_dir,
+            "assets/scripts/waves.rs",
+            Some(crate::script::WEB_TARGET),
+        );
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(&module, b"fake-wasm").unwrap();
+        assert_eq!(
+            copy_scripts(&project, &project_dir, &game, desktop).unwrap(),
+            1
+        );
+        let shipped = crate::script::library_path_for(
+            &game,
+            "assets/scripts/waves.rs",
+            Some(crate::script::WEB_TARGET),
+        );
+        assert_eq!(std::fs::read(shipped).unwrap(), b"fake-wasm");
+
+        // A broken list stops the build with its fix.
+        project.systems.push(project.systems[0].clone());
+        let error = copy_scripts(&project, &project_dir, &game, desktop).unwrap_err();
+        assert!(error.contains("rename one of them"), "{error}");
+        project.systems.pop();
+
+        // The web ships it flat in the build folder, under the name the
+        // player looks up, which is where the page compiles script modules.
+        let web = target(crate::script::WEB_TARGET).unwrap();
+        let web_game = root.join("web-game");
+        assert_eq!(
+            copy_scripts(&project, &project_dir, &web_game, web).unwrap(),
+            1
+        );
+        let flat = crate::script::build_dir(&web_game).join(module.file_name().unwrap());
+        assert_eq!(flat.file_name().unwrap(), "waves.wasm");
+        assert_eq!(std::fs::read(flat).unwrap(), b"fake-wasm");
+
+        // Android can't run systems yet, and says so.
+        let android = target(android::ARM64_TRIPLE).unwrap();
+        let runtime = root.join("libblockloom_runtime.so");
+        std::fs::write(&runtime, b"fake-so").unwrap();
+        let error =
+            android_native_libs(&project, &project_dir, android, &runtime, false).unwrap_err();
+        assert!(error.contains("game systems"), "{error}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

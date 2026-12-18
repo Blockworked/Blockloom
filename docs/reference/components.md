@@ -34,6 +34,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
+- [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
 - [Persist](#persist)
@@ -342,9 +343,10 @@ A 2D world starts it with its own defaults.
 | `brain.fov` | number | `120.0` | Full field of view in degrees; 360 sees in every direction. |
 | `brain.separation` | number | `1.0` | Radius for avoiding other moving actors. |
 | `brain.layer` | whole number from 0 | `1` | Bit mask used by navigation areas and links. |
-| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `TargetNear`, `NavigateToTarget`, `FleeTarget`, `Idle` |  |  |
+| `brain.tree` | one of `Selector`, `Sequence`, `CanSeeTarget`, `CanHearTarget`, `TargetNear`, `NavigateToTarget`, `NavigateToSound`, `FleeTarget`, `Idle` |  |  |
 | `brain.tree (Selector).children` | list of JSON |  |  |
 | `brain.tree (Sequence).children` | list of JSON |  |  |
+| `brain.tree (CanHearTarget).loudness` | number |  |  |
 | `brain.tree (TargetNear).distance` | number |  |  |
 
 ## Camera
@@ -692,6 +694,8 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.states[].blend.points[].clip` | text |  |  |
 | `animation.states[].blend.points[].x` | number | `0.0` |  |
 | `animation.states[].blend.points[].y` | number | `0.0` |  |
+| `animation.states[].blend.points[].stride` | number | `0.0` | How far the clip carries the body in one cycle, in metres. Zero keeps the clip on its own clock. |
+| `animation.states[].blend.points[].contacts` | list of list of number | `[]` | Where each foot plants and lifts in the clip's cycle, as fractions of it. Clips mixed in step are warped so these line up, so a walk and a run put a foot down together however long each keeps it there. |
 | `animation.initial` | text |  | The state the player starts in when the run does. Empty starts idle. |
 | `animation.crossfade` | number | `0.0` | Crossfade seconds for a transition that doesn't set its own. |
 | `animation.rig` | text |  | A skeletal rig file (Spine or DragonBones JSON) under the project's assets. Empty, or a file that won't load, plays the flipbooks. |
@@ -710,6 +714,22 @@ Add component calls it "Hurt volume". 2D worlds only.
 | `animation.ik.foot_height` | number | `0.0` | The ankle's height above the sole, in metres. |
 | `animation.ik.head` | text |  |  |
 | `animation.ik.look_limit` | number | `70.0` | The most the head turns from the body's facing, in degrees. |
+| `animation.ik.plant` | one of `Follow`, `PhaseGated`, `Locked` | `Follow` | What the feet hold to. Follow sets them on the ground under them each frame, PhaseGated only while they are down, and Locked keeps each where it touched down until it lifts, riding whatever it stands on. |
+| `animation.ik.tail` | list of text | `[]` | A tail's bones, root first. They sway with no clip, trail the body's turns and lift when it falls. |
+| `animation.ik.tail_sway` | number | `35.0` | How far the tail's tip swings to each side at a full wag, in degrees. |
+| `animation.ik.tail_wag` | number | `0.5` | How hard the tail wags, 0 to 1, until a block sets it. |
+| `animation.ik.gait` | record or none | `null` | A walk with no clip: the feet step at the body's own speed and turn, on the same plants and leg IK a clip gets. Four feet walk and trot as left front, right front, left hind, right hind. |
+| `animation.ik.gait.stride` | number | `0.3499999940395355` | The longest step a foot takes, back to front. |
+| `animation.ik.gait.lift` | number | `0.07999999821186066` | How high a foot lifts mid-step. |
+| `animation.ik.gait.walk_speed` | number | `0.800000011920929` | The speed a full stride is reached at. |
+| `animation.ik.gait.trot_speed` | number | `1.600000023841858` | The speed legs move in diagonal pairs from. |
+| `animation.ik.left_wing` | list of text | `[]` | The left wing's bones, root first: a shoulder, then the bone that trails it. They flap with no clip while `flight` is set. |
+| `animation.ik.right_wing` | list of text | `[]` | The right wing's bones, root first. |
+| `animation.ik.flight` | record or none | `null` | Flight with no clip: the wings flap while the body is off the ground and fold back when it lands, and the hips bank into turns and pitch to climb. |
+| `animation.ik.flight.flap` | number | `50.0` | How far the wings swing up and down at full effort, in degrees. |
+| `animation.ik.flight.frequency` | number | `3.0` | Flaps per second at full effort. |
+| `animation.ik.flight.perch` | number | `0.30000001192092896` | How close below the body the ground must be for it to count as perched, in metres, when no motor says whether it's grounded. |
+| `animation.ik.lean` | number | `0.0` | The most the hips tip when the body is shoved or speeds up, in degrees; they rock back upright while the feet step under. 0 holds them still. |
 | `animation.ragdoll` | record or none | `null` | The bones `go limp` hands to physics. |
 | `animation.ragdoll.bones` | list of text | `[]` |  |
 | `animation.ragdoll.radius` | number | `0.07999999821186066` | Each body's radius, in metres. |
@@ -981,6 +1001,8 @@ Add component calls it "Sound zone".
 | `probe.intensity` | number | `1.0` | Scales what the probe gives back. |
 | `probe.box_projection` | switch | `true` | Reflections line up with the box's walls rather than sitting at infinity. Right for rooms, wrong for an open sky. |
 | `probe.auto_bake` | switch | `true` | Rebakes by itself in the scene view once the probe or the scene around it has changed since the last bake. |
+| `probe.dynamic` | switch | `false` | Relights itself as lights and actors move, from a voxel copy of the scene, instead of baking. Irradiance probes only. |
+| `probe.quality` | one of `Low`, `Medium`, `High` | `Medium` | How fine a dynamic probe sees the scene and how many rays a brick casts. |
 
 ## Terrain
 
@@ -1231,6 +1253,20 @@ A 2D world starts it with its own defaults.
 | `buoyancy.angular_drag` | number | `1.0` | How hard it damps the body's spin, per second. |
 | `buoyancy.points` | whole number from 0 | `4` | Where the water is sampled: 1 at the centre, 4 on the corners of the footprint (tips and rolls with the waves), 8 on the box's corners. |
 | `buoyancy.splash` | switch | `true` | Whether this body splashes when it hits the water. |
+
+## Moisture
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `moisture` | record |  |  |
+| `moisture.preset` | one of `Cloth`, `Soil`, `Seed`, `Basin`, `Hydrophobic`, `Custom` | `Cloth` |  |
+| `moisture.capacity` | number from 0 | `1.0` | Used when `preset` is `Custom`. Water the body can hold. |
+| `moisture.permeability` | number from 0 (/s) | `1.0` | Used when `preset` is `Custom`. How fast water crosses into or out of it, per second. 0 takes none. |
+| `moisture.evaporation` | number 0 to 1 (/s) | `0.0` | Used when `preset` is `Custom`. Share of held water lost each second. |
+| `moisture.reservoir` | switch | `false` | Used when `preset` is `Custom`. Stays full whatever flows out. |
+| `moisture.sprout_at` | number 0 to 1 | `0.0` | Used when `preset` is `Custom`. How wet (0-1) it must stay to sprout. 0 never sprouts. |
+| `moisture.sprout_after` | number from 0 (s) | `0.0` | Used when `preset` is `Custom`. Seconds it must stay that wet. |
+| `moisture.start` | number 0 to 1 | `0.0` | How wet (0-1) it starts. |
 
 ## Parallax
 

@@ -1,0 +1,18 @@
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -402,6 +402,15 @@
+             wgpu::TextureFormat::Bgra8Unorm,
+             wgpu::TextureFormat::Rgba8Unorm,
+         ];
++        // wgpu puts navigator.gpu.getPreferredCanvasFormat() first on WebGPU.
++        #[cfg(target_family = "wasm")]
++        let preferred_formats = if adapter.get_info().backend == wgpu::Backend::BrowserWebGpu
++            && surface_caps.formats.first() == Some(&wgpu::TextureFormat::Rgba8Unorm)
++        {
++            [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm]
++        } else {
++            preferred_formats
++        };
+         let surface_format = preferred_formats
+             .iter()
+             .find(|f| surface_caps.formats.contains(f))

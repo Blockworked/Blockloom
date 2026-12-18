@@ -46,6 +46,12 @@ pub(crate) struct Shading<'a> {
     pub array: Option<&'a [String]>,
     /// See-through states mapped to their type, so water levels share faces.
     pub family: Option<&'a BTreeMap<crate::grid::Block, crate::grid::Block>>,
+    /// Blocks whose face textures follow their neighbours.
+    pub looks: Option<&'a crate::registry::Looks>,
+    /// Sunlight colored by the see-through blocks it crossed.
+    pub sun: Option<&'a crate::light::SunTint>,
+    /// Fluid levels; with them a fluid draws at its level's height.
+    pub water: Option<&'a crate::water::Levels>,
 }
 
 impl Shading<'_> {
@@ -54,10 +60,22 @@ impl Shading<'_> {
             .map_or(crate::light::MAX, |(field, day)| field.level(cell, day))
     }
 
+    /// The sun tint index of `cell`, 0 for white.
+    fn tint(&self, cell: [i32; 3]) -> u8 {
+        self.sun.map_or(0, |sun| sun.at(cell))
+    }
+
+    fn tinted(&self, color: [f32; 3], tint: u8) -> [f32; 3] {
+        match self.sun {
+            Some(sun) if tint > 0 => [0, 1, 2].map(|c| color[c] * sun.tints[usize::from(tint)][c]),
+            _ => color,
+        }
+    }
+
     /// The color a face takes in the light of `cell`.
     fn lit(&self, color: [f32; 3], cell: [i32; 3]) -> [f32; 3] {
         let b = crate::light::brightness(self.level(cell));
-        color.map(|c| c * b)
+        self.tinted(color.map(|c| c * b), self.tint(cell))
     }
 
     /// Lit by the brightest cell beside `cell`, for a block that fills it.
@@ -75,6 +93,40 @@ impl Shading<'_> {
         .max()
         .unwrap_or(crate::light::MAX);
         color.map(|c| c * crate::light::brightness(level))
+    }
+
+    /// The appearance mask of block `m`'s face at `cell`: bit 1 +u, 2 -u,
+    /// 4 +v, 8 -v, set where that in-plane neighbour meets the look's rule.
+    fn join(
+        &self,
+        m: crate::grid::Block,
+        cell: [i32; 3],
+        axis: usize,
+        sign: i32,
+        at: &impl Fn([i32; 3]) -> crate::grid::Block,
+    ) -> u8 {
+        use crate::registry::Connect;
+        let Some(looks) = self.looks else {
+            return 0;
+        };
+        let Some((connect, kind)) = looks.rule(m, face_name(axis, sign)) else {
+            return 0;
+        };
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut mask = 0;
+        for (bit, (a, d)) in [(u, 1), (u, -1), (v, 1), (v, -1)].into_iter().enumerate() {
+            let mut n = cell;
+            n[a] += d;
+            let other = at(n);
+            let joins = match connect {
+                Connect::Same => looks.kind(other) == Some(kind),
+                Connect::Open => !self.hides(m, other),
+            };
+            if joins {
+                mask |= 1 << bit;
+            }
+        }
+        mask
     }
 
     /// Whether neighbour `n` hides the face of block `m` it touches.
@@ -95,6 +147,8 @@ pub(crate) struct Quad {
     pub(crate) at: [i32; 2],
     pub(crate) size: [i32; 2],
     pub(crate) color: [f32; 3],
+    /// The appearance mask its faces share; 0 for blocks without a look.
+    pub(crate) look: u8,
 }
 
 impl Group {
@@ -266,33 +320,32 @@ pub(crate) fn mesh_region_with(
     extent: [i32; 3],
     voxel: f32,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
-    // Sample the tile and its face halo once, instead of looking up each
-    // voxel repeatedly for all six face directions.
+    // Sample the tile and its face halo once, a section slice at a time,
+    // instead of looking up each voxel for all six face directions. Faces
+    // read only face neighbours, so the halo's edges and corners go unread.
     let width = extent.map(|n| (n + 2) as usize);
-    let mut cells = Vec::with_capacity(width.iter().product());
-    for z in 0..width[2] {
-        for y in 0..width[1] {
-            for x in 0..width[0] {
-                let cell = [
-                    base[0] + x as i32 - 1,
-                    base[1] + y as i32 - 1,
-                    base[2] + z as i32 - 1,
-                ];
-                let material = grid.get(cell);
-                cells.push(
-                    if material != 0 && grid.shape_at(cell) == crate::shape::Shape::Cube {
-                        material
-                    } else {
-                        0
-                    },
-                );
+    let mut cells = grid.halo_cubes(base, extent);
+    // Fluids draw at their surface below, not as cubes.
+    if let Some(water) = shading.water {
+        for material in &mut cells {
+            if water.is_fluid(*material) {
+                *material = 0;
             }
         }
     }
-    let mut groups = mesh_cubes_with(palette, registry, shading, base, extent, voxel, |cell| {
-        let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
-        cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
-    });
+    let mut groups = mesh_cubes_with(
+        palette,
+        registry,
+        shading,
+        base,
+        extent,
+        voxel,
+        |cell| {
+            let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
+            cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
+        },
+        |material, next, axis, sign| carved_side_hides(grid, &shading, material, next, axis, sign),
+    );
     mesh_shapes_inner(
         grid,
         palette,
@@ -304,16 +357,32 @@ pub(crate) fn mesh_region_with(
         false,
         &mut TupleGroups::Textured(&mut groups),
     );
+    if let Some(levels) = shading.water {
+        water_faces(
+            grid,
+            palette,
+            registry,
+            shading,
+            levels,
+            base,
+            extent,
+            voxel,
+            &mut groups,
+        );
+    }
     // Custom mesh models draw over their cell's cube faces.
     if let Some(reg) = registry {
         emit_custom_models(
-            grid,
             palette,
             reg,
             shading,
             base,
             extent,
             voxel,
+            |cell| {
+                let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
+                cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
+            },
             &mut groups,
         );
     }
@@ -343,6 +412,7 @@ pub(crate) fn mesh_cubes(
         base,
         extent,
         material_at,
+        |_, _, _, _| false,
         |quad, material| {
             let look = palette.get(material).unwrap();
             let key = (look.emission > 0.0).then_some(material);
@@ -361,6 +431,7 @@ pub(crate) fn mesh_cubes_with(
     extent: [i32; 3],
     voxel: f32,
     material_at: impl Fn([i32; 3]) -> crate::grid::Block,
+    covered: impl Fn(crate::grid::Block, [i32; 3], usize, i32) -> bool,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
     let mut groups: BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> = BTreeMap::new();
     cube_quads(
@@ -369,9 +440,17 @@ pub(crate) fn mesh_cubes_with(
         base,
         extent,
         material_at,
+        covered,
         |quad, material| {
             let def = registry.and_then(|reg| reg.get(material));
-            let texture = def.and_then(|def| def.texture_face(face_name(quad.axis, quad.sign)));
+            let face = face_name(quad.axis, quad.sign);
+            let texture = def.and_then(|def| {
+                def.appearance
+                    .as_ref()
+                    .filter(|_| shading.looks.is_some())
+                    .and_then(|a| a.tile(face, quad.look))
+                    .or_else(|| def.texture_face(face))
+            });
             let layer = texture.and_then(|t| {
                 let index = shading
                     .array?
@@ -394,6 +473,124 @@ pub(crate) fn mesh_cubes_with(
         },
     );
     groups
+}
+
+/// Each fluid cell in the region drawn up to its surface: a top at its
+/// height unless the same fluid sits on it, and sides only where they show,
+/// down to a lower neighbour's surface or the floor.
+#[allow(clippy::too_many_arguments)]
+fn water_faces(
+    grid: &Grid,
+    palette: &Palette,
+    registry: Option<&crate::registry::Registry>,
+    shading: Shading,
+    levels: &crate::water::Levels,
+    base: [i32; 3],
+    extent: [i32; 3],
+    voxel: f32,
+    groups: &mut BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
+) {
+    for z in 0..extent[2] {
+        for y in 0..extent[1] {
+            for x in 0..extent[0] {
+                let cell = [base[0] + x, base[1] + y, base[2] + z];
+                let Some(water) = levels.at(grid, cell) else {
+                    continue;
+                };
+                let id = grid.get(cell);
+                let Some(look) = palette.get(id) else {
+                    continue;
+                };
+                let color = shading.lit(look.color, cell);
+                let h = water.height;
+                // How low a face toward `d` reaches, or None where it is hidden.
+                let shown = |d: [i32; 3]| -> Option<f32> {
+                    let next = [cell[0] + d[0], cell[1] + d[1], cell[2] + d[2]];
+                    if let Some(other) = levels.at(grid, next)
+                        && other.family == water.family
+                    {
+                        return (d[1] == 0 && other.height < h).then_some(other.height);
+                    }
+                    let block = grid.get(next);
+                    // The surface stays open to a solid cell resting on it.
+                    let hidden = d[1] <= 0
+                        && block != 0
+                        && !levels.is_fluid(block)
+                        && grid.is_full(next)
+                        && shading.hides(id, block);
+                    (!hidden).then_some(0.0)
+                };
+                let mut faces: Vec<(Vec<[f32; 3]>, [f32; 3])> = Vec::new();
+                if shown([0, 1, 0]).is_some() {
+                    faces.push((
+                        vec![[0.0, h, 0.0], [0.0, h, 1.0], [1.0, h, 1.0], [1.0, h, 0.0]],
+                        [0.0, 1.0, 0.0],
+                    ));
+                }
+                if shown([0, -1, 0]).is_some() {
+                    faces.push((
+                        vec![
+                            [0.0, 0.0, 0.0],
+                            [1.0, 0.0, 0.0],
+                            [1.0, 0.0, 1.0],
+                            [0.0, 0.0, 1.0],
+                        ],
+                        [0.0, -1.0, 0.0],
+                    ));
+                }
+                for (axis, sign) in [(0usize, 1i32), (0, -1), (2, 1), (2, -1)] {
+                    let mut d = [0; 3];
+                    d[axis] = sign;
+                    let Some(lo) = shown(d) else {
+                        continue;
+                    };
+                    let plane = if sign > 0 { 1.0 } else { 0.0 };
+                    let other = 2 - axis;
+                    let corner = |u: f32, v: f32| {
+                        let mut p = [0.0; 3];
+                        p[axis] = plane;
+                        p[other] = u;
+                        p[1] = v;
+                        p
+                    };
+                    let mut normal = [0.0; 3];
+                    normal[axis] = sign as f32;
+                    faces.push((
+                        vec![
+                            corner(0.0, lo),
+                            corner(1.0, lo),
+                            corner(1.0, h),
+                            corner(0.0, h),
+                        ],
+                        normal,
+                    ));
+                }
+                let def = registry.and_then(|reg| reg.get(id));
+                let at = [x as f32, y as f32, z as f32];
+                for (mut points, normal) in faces {
+                    // Wind each face counter-clockwise seen from outside.
+                    let e1 = [0, 1, 2].map(|a| points[1][a] - points[0][a]);
+                    let e2 = [0, 1, 2].map(|a| points[2][a] - points[0][a]);
+                    let cross = [
+                        e1[1] * e2[2] - e1[2] * e2[1],
+                        e1[2] * e2[0] - e1[0] * e2[2],
+                        e1[0] * e2[1] - e1[1] * e2[0],
+                    ];
+                    if (0..3).map(|a| cross[a] * normal[a]).sum::<f32>() < 0.0 {
+                        points.reverse();
+                    }
+                    let texture = def
+                        .and_then(|def| def.texture_face(face_for_normal(normal)))
+                        .map(str::to_string);
+                    let points: Vec<[f32; 3]> = points
+                        .iter()
+                        .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
+                        .collect();
+                    group_for(groups, palette, def, id, texture).push_poly(&points, normal, color);
+                }
+            }
+        }
+    }
 }
 
 /// The group a block's faces go in: glowing and see-through blocks get one
@@ -429,6 +626,7 @@ pub(crate) fn cube_quads(
     base: [i32; 3],
     extent: [i32; 3],
     material_at: impl Fn([i32; 3]) -> crate::grid::Block,
+    covered: impl Fn(crate::grid::Block, [i32; 3], usize, i32) -> bool,
     mut emit: impl FnMut(Quad, crate::grid::Block),
 ) {
     for axis in 0..3 {
@@ -436,8 +634,8 @@ pub(crate) fn cube_quads(
         for sign in [1, -1] {
             let n = extent[u] as usize;
             let rows = extent[v] as usize;
-            // Material in the low 16 bits, the face's light above, so faces
-            // merge only where both match.
+            // Material in the low 16 bits, then the face's light, appearance
+            // mask and sun tint, so faces merge only where all match.
             let mut mask = vec![0u32; n * rows];
             for slice in 0..extent[axis] {
                 mask.fill(0);
@@ -454,9 +652,15 @@ pub(crate) fn cube_quads(
                         }
                         let mut next = cell;
                         next[axis] += sign;
-                        if !shading.hides(material, material_at(next)) {
+                        if !shading.hides(material, material_at(next))
+                            && !covered(material, next, axis, -sign)
+                        {
                             let level = u32::from(shading.level(next));
-                            mask[j as usize * n + i as usize] = u32::from(material) | level << 16;
+                            let look =
+                                u32::from(shading.join(material, cell, axis, sign, &material_at));
+                            let tint = u32::from(shading.tint(next));
+                            mask[j as usize * n + i as usize] =
+                                u32::from(material) | level << 16 | look << 20 | tint << 24;
                         }
                     }
                 }
@@ -469,7 +673,9 @@ pub(crate) fn cube_quads(
                             continue;
                         }
                         let material = (key & 0xffff) as crate::grid::Block;
-                        let level = (key >> 16) as u8;
+                        let level = (key >> 16 & 0xf) as u8;
+                        let joined = (key >> 20 & 0xf) as u8;
+                        let tint = (key >> 24) as u8;
                         let mut w = 1;
                         while i + w < n && mask[j * n + i + w] == key {
                             w += 1;
@@ -489,7 +695,11 @@ pub(crate) fn cube_quads(
                                     plane: slice + i32::from(sign > 0),
                                     at: [i as i32, j as i32],
                                     size: [w as i32, h as i32],
-                                    color: look.color.map(|c| c * crate::light::brightness(level)),
+                                    color: shading.tinted(
+                                        look.color.map(|c| c * crate::light::brightness(level)),
+                                        tint,
+                                    ),
+                                    look: joined,
                                 },
                                 material,
                             );
@@ -557,46 +767,135 @@ fn mesh_shapes_inner(
         if !(0..3).all(|a| (base[a]..base[a] + extent[a]).contains(&cell[a])) {
             continue;
         }
-        let id = grid.get(cell);
-        let Some(look) = palette.get(id) else {
-            continue;
-        };
-        let glow = (look.emission > 0.0).then_some(id);
-        let color = shading.lit(look.color, cell);
         let at = [0, 1, 2].map(|a| (cell[a] - base[a]) as f32);
-        for face in shape.faces() {
-            if let Some(e) = face.edge
-                && !smooth
-                && grid.is_full([cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]])
-            {
+        for (id, faces) in cell_faces(grid, &shading, cell, shape) {
+            let Some(look) = palette.get(id) else {
                 continue;
-            }
-            let points: Vec<[f32; 3]> = face
-                .points
-                .iter()
-                .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
-                .collect();
-            match &mut *groups {
-                TupleGroups::Plain(groups) => {
-                    groups
-                        .entry(glow)
-                        .or_default()
-                        .push_poly(&points, face.normal, color);
+            };
+            let glow = (look.emission > 0.0).then_some(id);
+            let color = shading.lit(look.color, cell);
+            for face in faces {
+                if let Some(e) = face.edge
+                    && !smooth
+                {
+                    let next = [cell[0] + e[0], cell[1] + e[1], cell[2] + e[2]];
+                    let axis = (0..3).find(|&a| e[a] != 0).unwrap_or(0);
+                    // Water stops short of the cell's top, so it hides
+                    // nothing of a shape beside it.
+                    let water = shading.water.is_some_and(|w| w.is_fluid(grid.get(next)));
+                    if (grid.is_full(next) && !water)
+                        || carved_side_hides(grid, &shading, id, next, axis, -e[axis])
+                    {
+                        continue;
+                    }
                 }
-                TupleGroups::Textured(groups) => {
-                    let def = registry.and_then(|reg| reg.get(id));
-                    let texture = def
-                        .and_then(|def| def.texture_face(face_for_normal(face.normal)))
-                        .map(str::to_string);
-                    group_for(groups, palette, def, id, texture).push_poly(
-                        &points,
-                        face.normal,
-                        color,
-                    );
+                let points: Vec<[f32; 3]> = face
+                    .points
+                    .iter()
+                    .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
+                    .collect();
+                match &mut *groups {
+                    TupleGroups::Plain(groups) => {
+                        groups
+                            .entry(glow)
+                            .or_default()
+                            .push_poly(&points, face.normal, color);
+                    }
+                    TupleGroups::Textured(groups) => {
+                        let def = registry.and_then(|reg| reg.get(id));
+                        let texture = def
+                            .and_then(|def| def.texture_face(face_for_normal(face.normal)))
+                            .map(str::to_string);
+                        group_for(groups, palette, def, id, texture).push_poly(
+                            &points,
+                            face.normal,
+                            color,
+                        );
+                    }
                 }
             }
         }
     }
+}
+
+/// Each material a shaped cell draws and its faces. A carved cell draws its
+/// host and every part from their subcells, each hiding only against what
+/// it can't be seen through, so stone stays visible behind a glass insert.
+fn cell_faces(
+    grid: &Grid,
+    shading: &Shading,
+    cell: [i32; 3],
+    shape: crate::grid::Shape,
+) -> Vec<(crate::grid::Block, Vec<crate::shape::Face>)> {
+    let Some(contents) = grid
+        .contents(cell)
+        .filter(|_| shape == crate::grid::Shape::Carved)
+    else {
+        return vec![(grid.get(cell), shape.faces())];
+    };
+    let host = grid.get(cell);
+    let members: Vec<(crate::grid::Block, crate::subcell::Mask)> =
+        std::iter::once((host, contents.host))
+            .chain(contents.parts.iter().map(|part| (part.block, part.mask)))
+            // Water held in the free room draws as its fluid, its top
+            // flat on the subcells it fills.
+            .chain(contents.water.map(|pool| (pool.family, pool.wet)))
+            .collect();
+    members
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, mask))| {
+            let covers = members
+                .iter()
+                .enumerate()
+                .filter(|&(j, &(other, _))| j != i && shading.hides(id, other))
+                .fold(crate::subcell::Mask::EMPTY, |all, (_, &(_, m))| all.or(m));
+            (id, crate::subcell::faces(&mask, &covers))
+        })
+        .collect()
+}
+
+/// Whether the side of carved cell `cell` facing along `axis` (`sign` +1 or
+/// -1) is covered all over by members that each hide `material`'s face, so
+/// a neighbour pressed against it needn't draw that face. A hole or a
+/// see-through part on that side leaves it showing.
+fn carved_side_hides(
+    grid: &Grid,
+    shading: &Shading,
+    material: crate::grid::Block,
+    cell: [i32; 3],
+    axis: usize,
+    sign: i32,
+) -> bool {
+    use crate::subcell::N;
+    let Some(contents) = grid.contents(cell) else {
+        return false;
+    };
+    let host = shading.hides(material, grid.get(cell));
+    let parts: Vec<bool> = contents
+        .parts
+        .iter()
+        .map(|part| shading.hides(material, part.block))
+        .collect();
+    let layer = if sign > 0 { N - 1 } else { 0 };
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    (0..N).all(|a| {
+        (0..N).all(|b| {
+            let mut p = [0; 3];
+            p[axis] = layer;
+            p[u] = a;
+            p[v] = b;
+            if contents.host.get(p[0], p[1], p[2]) {
+                return host;
+            }
+            contents
+                .parts
+                .iter()
+                .zip(&parts)
+                .find(|(part, _)| part.mask.get(p[0], p[1], p[2]))
+                .is_some_and(|(_, &hides)| hides)
+        })
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -628,14 +927,15 @@ pub(crate) fn mesh_shapes_textured(
 /// Shaped cells keep their shape path above; only whole cubes with a
 /// `mesh` model land here.
 #[allow(clippy::too_many_arguments)]
+/// `cube` gives a cell's block where it draws as a whole cube, else air.
 pub(crate) fn emit_custom_models(
-    grid: &Grid,
     palette: &Palette,
     registry: &crate::registry::Registry,
     shading: Shading,
     base: [i32; 3],
     extent: [i32; 3],
     voxel: f32,
+    cube: impl Fn([i32; 3]) -> crate::grid::Block,
     groups: &mut BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
 ) {
     use crate::registry::BlockModel;
@@ -643,8 +943,8 @@ pub(crate) fn emit_custom_models(
         for y in 0..extent[1] {
             for x in 0..extent[0] {
                 let cell = [base[0] + x, base[1] + y, base[2] + z];
-                let id = grid.get(cell);
-                if id == 0 || grid.shape_at(cell) != crate::grid::Shape::Cube {
+                let id = cube(cell);
+                if id == 0 {
                     continue;
                 }
                 let (model, color, emission, texture) = match registry.get(id) {
@@ -742,6 +1042,7 @@ mod tests {
                         0
                     }
                 },
+                |_, _, _, _| false,
             );
             mesh_shapes_textured(
                 &grid,
@@ -898,6 +1199,85 @@ mod tests {
         assert_eq!(groups[&Some(GLOW)].triangles(), 12);
     }
 
+    fn area(group: &Group) -> f32 {
+        let at = |i: u32| {
+            let i = i as usize * 3;
+            [
+                group.positions[i],
+                group.positions[i + 1],
+                group.positions[i + 2],
+            ]
+        };
+        group
+            .indices
+            .chunks(3)
+            .map(|tri| {
+                let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+                let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let cross = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                cross.iter().map(|c| c * c).sum::<f32>().sqrt() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_carved_cell_shows_its_recess_and_a_flush_lamp_closes_it() {
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        let hole = crate::subcell::Mask::block([3, 6, 3], [5, 8, 5]);
+        grid.carve([5, 6, 7], hole, None).unwrap();
+        let groups = mesh_chunk(&grid, &palette(), [0, 0, 0], 1.0);
+        // The top keeps its area (the hole's floor makes up for its
+        // mouth), and the hole adds four walls a quarter by a quarter.
+        assert!((area(&groups[&None]) - 6.25).abs() < 1e-4);
+        grid.place_part([5, 6, 7], GLOW, hole, None).unwrap();
+        let groups = mesh_chunk(&grid, &palette(), [0, 0, 0], 1.0);
+        let stone = area(&groups[&None]);
+        let lamp = area(&groups[&Some(GLOW)]);
+        // Flush in its hole, the lamp shows only its top, and the walls
+        // and floor behind it are gone.
+        assert!((lamp - 0.0625).abs() < 1e-4, "{lamp}");
+        assert!((stone - (6.0 - 0.0625)).abs() < 1e-4, "{stone}");
+    }
+
+    #[test]
+    fn faces_pressed_against_a_covered_carved_side_are_hidden() {
+        let top = crate::subcell::Mask::block([3, 6, 3], [5, 8, 5]);
+        let total = |grid: &Grid| -> f32 {
+            mesh_chunk(grid, &palette(), [0, 0, 0], 1.0)
+                .values()
+                .map(area)
+                .sum()
+        };
+        // A plain cube beside a cell with a hole in its top: their shared
+        // side is closed, so neither draws it.
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        grid.set([6, 6, 7], STONE);
+        grid.carve([6, 6, 7], top, None).unwrap();
+        assert!((total(&grid) - 10.25).abs() < 1e-4, "{}", total(&grid));
+        // Two carved cells side by side hide their shared side too.
+        grid.carve([5, 6, 7], top, None).unwrap();
+        assert!((total(&grid) - 10.5).abs() < 1e-4, "{}", total(&grid));
+        // A lamp flush in the side of a cell covers it like the stone did.
+        let mut grid = Grid::new([16, 16, 16]);
+        grid.set([5, 6, 7], STONE);
+        grid.set([6, 6, 7], STONE);
+        let side = crate::subcell::Mask::block([0, 3, 3], [2, 5, 5]);
+        grid.carve([6, 6, 7], side, None).unwrap();
+        // Open, the cube's face shows through the hole, so it is drawn,
+        // along with the hole's floor and four walls.
+        let open = total(&grid);
+        assert!((open - (10.0 + 1.0 + 0.3125)).abs() < 1e-4, "{open}");
+        grid.place_part([6, 6, 7], GLOW, side, None).unwrap();
+        assert!((total(&grid) - 10.0).abs() < 1e-4, "{}", total(&grid));
+    }
+
     #[test]
     fn winding_agrees_with_the_normals() {
         let mut grid = Grid::new([16, 16, 16]);
@@ -954,6 +1334,9 @@ mod tests {
             rules: Some(&rules),
             array: None,
             family: None,
+            looks: None,
+            sun: None,
+            water: None,
         };
         let groups = mesh_region_with(
             &grid,
@@ -974,6 +1357,92 @@ mod tests {
     }
 
     #[test]
+    fn water_draws_to_its_level_and_steps_down_between_levels() {
+        let reg = crate::water::tests::registry();
+        let levels = crate::water::Levels::new(&reg);
+        let colors: Vec<String> = (0..28).map(|_| "#3366cc".to_string()).collect();
+        let palette = Palette::new(&colors, &[]).unwrap();
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 0..6 {
+            grid.set([x, 0, 2], STONE);
+        }
+        grid.set([1, 1, 2], STONE);
+        grid.set([2, 1, 2], 20);
+        grid.set([3, 1, 2], 23);
+        let shading = Shading {
+            water: Some(&levels),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(&grid, &palette, Some(&reg), shading, [0; 3], [16; 3], 1.0);
+        let faces = |id| {
+            let group = &groups[&(Some(id), None)];
+            let at = |i: u32| {
+                let i = i as usize * 3;
+                [
+                    group.positions[i],
+                    group.positions[i + 1],
+                    group.positions[i + 2],
+                ]
+            };
+            let (mut area, mut top) = (0.0f32, f32::MIN);
+            for tri in group.indices.chunks(3) {
+                let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+                let ab = [0, 1, 2].map(|k| b[k] - a[k]);
+                let ac = [0, 1, 2].map(|k| c[k] - a[k]);
+                let cross = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                let n = tri[0] as usize * 3;
+                let normal = &group.normals[n..n + 3];
+                assert!(
+                    (0..3).map(|k| cross[k] * normal[k]).sum::<f32>() > 0.0,
+                    "faces wind toward their normals"
+                );
+                area += (cross.iter().map(|v| v * v).sum::<f32>()).sqrt() / 2.0;
+                if normal[1] == 1.0 {
+                    top = top.max(a[1]);
+                }
+            }
+            (area, top)
+        };
+        // The source: its top, two open sides and the strip above the lower
+        // level beside it; the stone and the floor hide the rest.
+        let (area, top) = faces(20);
+        assert!((top - (1.0 + 8.0 / 9.0)).abs() < 1e-5, "{top}");
+        assert!(
+            (area - (1.0 + 2.0 * 8.0 / 9.0 + 3.0 / 9.0)).abs() < 1e-4,
+            "{area}"
+        );
+        // Level 3: no side toward the higher source, three open sides.
+        let (area, top) = faces(23);
+        assert!((top - (1.0 + 5.0 / 9.0)).abs() < 1e-5, "{top}");
+        assert!((area - (1.0 + 3.0 * 5.0 / 9.0)).abs() < 1e-4, "{area}");
+        // The stone beside the water shows the face the water no longer covers.
+        let stone = &groups[&(None, None)];
+        assert!(
+            stone
+                .normals
+                .chunks(3)
+                .zip(stone.positions.chunks(3))
+                .any(|(n, p)| n[0] == 1.0 && p[0] == 2.0 && p[1] > 1.0),
+        );
+        // Water stacked on water fills its cell, with no face between them.
+        grid.set([2, 2, 2], 20);
+        let groups = mesh_region_with(&grid, &palette, Some(&reg), shading, [0; 3], [16; 3], 1.0);
+        let group = &groups[&(Some(20), None)];
+        assert!(
+            !group
+                .positions
+                .chunks(3)
+                .zip(group.normals.chunks(3))
+                .any(|(p, n)| n[1] != 0.0 && (p[1] - 2.0).abs() < 1e-5),
+            "no top or bottom at the seam"
+        );
+    }
+
+    #[test]
     fn array_faces_merge_tile_and_name_their_layer() {
         let mut grid = Grid::new([16, 16, 16]);
         for x in 2..6 {
@@ -985,6 +1454,7 @@ mod tests {
         let shading = Shading {
             array: Some(&layers),
             family: None,
+            water: None,
             ..Shading::default()
         };
         let groups = mesh_region_with(
@@ -1104,5 +1574,135 @@ mod tests {
             &group.uvs[group.uvs.len() - 6..],
             &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
         );
+    }
+
+    fn panes(connect: &str, faces: &str) -> crate::registry::Registry {
+        let tiles: Vec<String> = (0..16).map(|i| format!("\"p{i}.png\"")).collect();
+        crate::registry::Registry::parse(&[format!(
+            r##"{{"name":"pane","id":9,"color":"#ffffff","appearance":{{"connect":"{connect}","faces":{faces},"tiles":[{}]}}}}"##,
+            tiles.join(",")
+        )])
+        .unwrap()
+    }
+
+    /// The tile each +z face of block 9 drew, by its world cell's x and y.
+    fn front_tiles(
+        groups: &BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
+        layers: &[String],
+        base: [i32; 3],
+    ) -> BTreeMap<(i32, i32), u8> {
+        let mut tiles = BTreeMap::new();
+        for ((_, texture), group) in groups {
+            if texture.as_deref() != Some(ARRAY) {
+                continue;
+            }
+            for quad in 0..group.positions.len() / 12 {
+                let p = &group.positions[quad * 12..quad * 12 + 12];
+                if group.normals[quad * 12 + 2] <= 0.0 {
+                    continue;
+                }
+                let x = (0..4).map(|k| p[k * 3]).fold(f32::MAX, f32::min) as i32;
+                let y = (0..4).map(|k| p[k * 3 + 1]).fold(f32::MAX, f32::min) as i32;
+                let name = &layers[group.layers[quad * 4] as usize];
+                let mask = name[1..name.len() - 4].parse().unwrap();
+                tiles.insert((x + base[0], y + base[1]), mask);
+            }
+        }
+        tiles
+    }
+
+    fn window(
+        reg: &crate::registry::Registry,
+        grid: &Grid,
+        base: [i32; 3],
+        extent: [i32; 3],
+    ) -> BTreeMap<(i32, i32), u8> {
+        let layers = reg.texture_layers();
+        let looks = reg.looks();
+        let shading = Shading {
+            array: Some(&layers),
+            looks: Some(&looks),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(
+            grid,
+            &textured_palette(),
+            Some(reg),
+            shading,
+            base,
+            extent,
+            1.0,
+        );
+        front_tiles(&groups, &layers, base)
+    }
+
+    #[test]
+    fn a_window_picks_each_pane_tile_from_its_neighbours() {
+        let reg = panes("same", "null");
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 4..7 {
+            for y in 4..7 {
+                grid.set([x, y, 4], 9);
+            }
+        }
+        grid.set([7, 5, 4], STONE);
+        let tiles = window(&reg, &grid, [0; 3], [16; 3]);
+        // Reference: bit 1 +x, 2 -x, 4 +y, 8 -y where a pane sits beside.
+        let mut expected = BTreeMap::new();
+        for x in 4..7 {
+            for y in 4..7 {
+                let pane =
+                    |dx: i32, dy: i32| (4..7).contains(&(x + dx)) && (4..7).contains(&(y + dy));
+                let mask = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| pane(d.0, d.1))
+                    .fold(0, |m, (bit, _)| m | 1 << bit);
+                expected.insert((x, y), mask);
+            }
+        }
+        assert_eq!(tiles, expected);
+        // Split across two regions, the faces read the same tiles.
+        let mut split = window(&reg, &grid, [0; 3], [5, 16, 16]);
+        split.extend(window(&reg, &grid, [5, 0, 0], [11, 16, 16]));
+        assert_eq!(split, expected);
+    }
+
+    #[test]
+    fn open_looks_mark_exposed_edges_and_skip_faces_they_do_not_cover() {
+        let reg = panes("open", r#"["side"]"#);
+        let mut grid = Grid::new([16, 16, 16]);
+        for x in 4..7 {
+            for y in 4..7 {
+                grid.set([x, y, 4], 9);
+            }
+        }
+        let tiles = window(&reg, &grid, [0; 3], [16; 3]);
+        assert_eq!(tiles[&(5, 5)], 0);
+        assert_eq!(tiles[&(4, 6)], 2 | 4);
+        assert_eq!(tiles[&(6, 4)], 1 | 8);
+        // Tops are not covered, so they draw the plain look.
+        let layers = reg.texture_layers();
+        let looks = reg.looks();
+        let shading = Shading {
+            array: Some(&layers),
+            looks: Some(&looks),
+            ..Shading::default()
+        };
+        let groups = mesh_region_with(
+            &grid,
+            &textured_palette(),
+            Some(&reg),
+            shading,
+            [0; 3],
+            [16; 3],
+            1.0,
+        );
+        let array = groups
+            .iter()
+            .find(|((_, t), _)| t.as_deref() == Some(ARRAY))
+            .unwrap()
+            .1;
+        assert!(array.normals.chunks(3).all(|n| n[1] == 0.0));
     }
 }

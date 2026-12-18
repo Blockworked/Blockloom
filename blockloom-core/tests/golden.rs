@@ -209,6 +209,7 @@ fn default_components(player: &str) -> (Vec<serde_json::Value>, Vec<String>) {
         ("Sprite", "sprite", empty()),
         ("Water", "water", empty()),
         ("Buoyancy", "buoyancy", empty()),
+        ("Moisture", "moisture", empty()),
         ("Parallax", "parallax", empty()),
         ("Room", "room", empty()),
         ("SoundZone", "zone", empty()),

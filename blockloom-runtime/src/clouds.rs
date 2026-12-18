@@ -50,6 +50,11 @@ struct CloudUniforms {
     // shared image plus its depth slab (offset, extent) in 0-1.
     noise_shape: Vec4,
     noise_detail: Vec4,
+    // Blockiness, step size, edge softness, temporal reuse (0/1).
+    style: Vec4,
+    // Linear sky-light tint at the top, and the sun multiplier.
+    top_tint: Vec4,
+    underside_tint: Vec4,
 }
 
 /// Default atlas pages when nothing is authored: a 128^3 shape slab under
@@ -369,6 +374,14 @@ fn resolve(
             ),
             noise_shape,
             noise_detail,
+            style: Vec4::new(
+                c.blockiness,
+                c.step_size,
+                c.edge_softness,
+                if c.reuse { 1.0 } else { 0.0 },
+            ),
+            top_tint: tint(&c.top_tint).extend(c.sun_light),
+            underside_tint: tint(&c.underside_tint).extend(0.0),
             ..default()
         }
     });
@@ -381,6 +394,10 @@ fn resolve(
             commands.entity(entity).remove::<CloudView>();
         }
     }
+}
+
+fn tint(hex: &str) -> Vec3 {
+    crate::world::parse_color(hex).to_linear().to_vec3()
 }
 
 /// The preset's cap on authored march quality, mirroring the fog grid cap:
@@ -717,7 +734,35 @@ fn noise_atlas_texture(
     }
     ((t, v), pages)
 }
+/// Whether last frame's history still describes this frame's clouds. Drift,
+/// a slowly turning sun or moon and a settling exposure keep it: the resolve
+/// clips history to what the march shows now. Any other change clears it.
 fn compatible_history(mut old: CloudUniforms, next: CloudUniforms) -> bool {
+    // About a tenth of a degree, and 2% of brightness, per frame.
+    const TURN: f32 = 0.002;
+    const SHADE: f32 = 0.02;
+    let turned = |a: Vec4, b: Vec4| {
+        a.w != b.w
+            || a.truncate()
+                .normalize_or_zero()
+                .angle_between(b.truncate().normalize_or_zero())
+                > TURN
+    };
+    let shaded =
+        |a: Vec3, b: Vec3| (a - b).abs().max_element() > SHADE * a.max(b).max_element().max(1e-6);
+    if turned(old.sun, next.sun)
+        || turned(old.moon, next.moon)
+        || shaded(old.sun_color.truncate(), next.sun_color.truncate())
+        || shaded(old.moon_color.truncate(), next.moon_color.truncate())
+        || shaded(Vec3::splat(old.lighting.w), Vec3::splat(next.lighting.w))
+    {
+        return false;
+    }
+    old.sun = next.sun;
+    old.moon = next.moon;
+    old.sun_color = next.sun_color;
+    old.moon_color = next.moon_color;
+    old.lighting.w = next.lighting.w;
     let limit = next.layer.z * 0.1;
     if old.drift.truncate().distance(next.drift.truncate()) > limit
         || old
@@ -1229,11 +1274,46 @@ mod tests {
         next = base;
         next.steps.w = 4;
         assert!(!compatible_history(base, next));
+        next = base;
+        next.style.x = 0.5;
+        assert!(!compatible_history(base, next), "style edits clear history");
+    }
+
+    #[test]
+    fn history_follows_a_slow_sun_but_not_a_jump() {
+        let base = CloudUniforms {
+            layer: Vec4::new(1500.0, 3500.0, 12000.0, 0.01),
+            sun: Vec3::new(0.0, 0.5, 1.0).normalize().extend(1.0),
+            sun_color: Vec4::new(100.0, 95.0, 90.0, 0.0),
+            moon: Vec3::Y.extend(1.0),
+            lighting: Vec4::new(1.0, 0.65, 0.3, 1.0),
+            ..default()
+        };
+        // A 20-minute day turns the sun about 0.005 degrees a frame at 60 Hz.
+        let mut next = base;
+        next.sun = (Quat::from_rotation_x(0.0001) * base.sun.truncate()).extend(1.0);
+        next.sun_color *= 1.005;
+        next.lighting.w = 1.01;
+        assert!(compatible_history(base, next));
+        next.sun = (Quat::from_rotation_x(0.05) * base.sun.truncate()).extend(1.0);
+        assert!(
+            !compatible_history(base, next),
+            "a time skip clears history"
+        );
+        next = base;
+        next.sun_color *= 1.5;
+        assert!(!compatible_history(base, next));
+        next = base;
+        next.sun.w = 0.0;
+        assert!(
+            !compatible_history(base, next),
+            "toggling sun shadows clears it"
+        );
     }
 
     #[test]
     fn uniform_layout() {
-        assert_eq!(CloudUniforms::min_size().get(), 128 + 21 * 16);
+        assert_eq!(CloudUniforms::min_size().get(), 128 + 24 * 16);
     }
 
     #[test]

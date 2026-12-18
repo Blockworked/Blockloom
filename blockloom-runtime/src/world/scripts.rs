@@ -149,55 +149,26 @@ pub fn step_scripts(
         *slot += (ms - *slot) * 0.1;
     }
     engine.scripts_started.extend(fresh);
+    apply_script_asks(&mut engine, asked, &mut effects.0);
+}
+
+/// Applies what scripts or systems asked for this step: broadcasts fire,
+/// clones and new actors get made, says and errors reach the editor, and
+/// plugin calls, scene and save slot switches run. What's left for the world to apply joins `out`.
+pub(crate) fn apply_script_asks(
+    engine: &mut Engine,
+    mut asked: crate::script::Asked,
+    out: &mut Vec<Effect>,
+) {
     for message in asked.messages.drain(..) {
         engine.fire(Event::Message(message));
     }
-    script_lifetimes(&mut engine, &mut asked);
-    let mut switch_request: Option<(String, String)> = None;
+    script_lifetimes(engine, &mut asked);
     for effect in &asked.effects {
-        // Says and errors go to the editor the same way the VM's do.
-        match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
-            }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
-            Effect::SwitchScene {
-                actor,
-                scene,
-                transition,
-            } if switch_request.is_none() && engine.pending_scene.is_none() => {
-                switch_request = Some((scene.clone(), transition.clone()));
-                // A script's ask names who asked only for the log line;
-                // the switch itself is window-global.
-                let _ = actor;
-            }
-            _ => {}
-        }
+        // The same effects the VM applies, applied the same way.
+        super::vm::apply_engine_effect(engine, effect, out);
     }
-    if let Some((scene, transition)) = switch_request {
-        // Scripts report through the same validation as blocks: a typo
-        // reports on the tick it was asked.
-        match resolve_scene(&engine, &scene) {
-            None => bridge::send(&RuntimeMessage::Error {
-                actor: String::new(),
-                message: format!("there's no scene named \"{scene}\""),
-            }),
-            Some(target) if target == engine.project.active_scene => {}
-            Some(_) => {
-                engine.fire(Event::SceneEnded);
-                engine.veil.start(&transition);
-                engine.pending_scene = Some((scene, transition, 2));
-            }
-        }
-    }
-    effects.0.append(&mut asked.effects);
+    out.append(&mut asked.effects);
 }
 
 /// Once per rendered frame: `frame` while unpaused (camera and UI motion on
@@ -281,17 +252,20 @@ pub fn step_scripts_frame_ui(
     script_lifetimes(&mut engine, &mut asked);
     for effect in &asked.effects {
         match effect {
-            Effect::Say { actor, text } => {
-                engine.note_say(actor, text);
-                bridge::send(&RuntimeMessage::Say {
-                    actor: actor.clone(),
-                    text: text.clone(),
-                });
+            Effect::SwitchScene {
+                scene, transition, ..
+            } if !engine.authority => {
+                // The UI script callbacks of a paused client run here, not
+                // on the headless server: hand the request to the server
+                // with the next input.
+                engine
+                    .client_scene_switches
+                    .push((scene.trim().to_string(), transition.trim().to_string()));
             }
-            Effect::Error { actor, message } => bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: message.clone(),
-            }),
+            Effect::Say { .. } | Effect::Error { .. } => engine.report_output(effect),
+            _ if engine.authority => {
+                super::vm::apply_engine_effect(&mut engine, effect, &mut effects.0)
+            }
             _ => {}
         }
     }

@@ -30,5 +30,12 @@ opencode.json
 .mcp.json
 plans/
 .codex/
+
+# JetBrains Air agent session state
+.awb/
 # Staged by blockloom-qt/build.rs from the lucide-qt crate (do not commit).
 blockloom-qt/qml/Lucide/
+
+# Local wrangler cache and generated script IDE scaffolds
+.wrangler/
+**/.blockloom/ide/

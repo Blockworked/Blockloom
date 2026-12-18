@@ -8,6 +8,10 @@ description = "An example plugin with an importer and a build hook: GIMP palette
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Direct Wasm linking without the standalone guest ABI exports.
+embedded = []
+
 [dependencies]
 blockloom-plugin-sdk = { path = "../../../blockloom-plugin-sdk" }
 

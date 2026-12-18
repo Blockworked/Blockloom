@@ -59,10 +59,13 @@ pub(crate) fn next_message(s: &mut AppState) -> Option<String> {
         }
     };
     let first = publisher.fields.is_empty();
+    // Live log events bypass this snapshot. A clear can return to the last
+    // published empty array even though the window now has lines.
+    let log_changed = publisher.fields.get("log_total") != Some(&s.log_total.to_string());
     let mut set = Map::new();
     for (key, value) in fields {
         let text = value.to_string();
-        if first || publisher.fields.get(&key) != Some(&text) {
+        if first || (key == "log" && log_changed) || publisher.fields.get(&key) != Some(&text) {
             publisher.fields.insert(key.clone(), text);
             set.insert(key, value);
         }
@@ -100,6 +103,17 @@ pub(crate) fn next_message(s: &mut AppState) -> Option<String> {
                 })
                 .ok()?;
                 let mut changed = Map::new();
+                // FrontendView omits empty plugin resources and other default
+                // fields. Clear them in the window and forget the old value so
+                // restoring it later (e.g. undo) also sends a patch.
+                publisher.project_fields.retain(|key, _| {
+                    if value.get(key).is_some() {
+                        true
+                    } else {
+                        changed.insert(key.clone(), Value::Null);
+                        false
+                    }
+                });
                 for (key, text) in project_fields(&value) {
                     if publisher.project_fields.get(&key) != Some(&text) {
                         changed.insert(key.clone(), value[&key].clone());

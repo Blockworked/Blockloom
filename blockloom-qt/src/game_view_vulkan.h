@@ -4,7 +4,7 @@
 #include <QtQuick/QSGTexture>
 #include <QtGui/QVulkanFunctions>
 #include <vector>
-#include "blockloom/src/game_view.cxx.h"
+#include "blockloom-qt/src/game_view.cxx.h"
 
 // Render-thread owner of the imported images and their dedicated memory.
 class GameVulkanRing

@@ -109,13 +109,31 @@ A panic inside a script is caught by `export!` and
 logged rather than being allowed to cross the C boundary, which would abort
 the whole game window.
 
+## The shared script host
+
+What a script reads and asks for lives in `blockloom-script-host`, a crate with
+no Bevy in it: the `number_for`/`text_for`/`act_for` answers over the `sense`
+snapshot, `Asked` and `ScriptEvent`, per-actor script storage, the native
+`HostApi` table (`call_native`) and the wasmi sandbox (`sandbox::WasmScript`,
+which builds for every target, a browser included). A player sets where run-log
+messages go with `set_messenger`, opens scripts its own way and applies what
+comes back. `blockloom-runtime/src/script.rs` keeps only the loaders (native
+libraries and the page's compiled modules) and re-exports the rest, so Loom's
+browser player can host scripts and game systems with the same crate.
+
 ## Script sandbox and guest languages
 
 Besides the native `cdylib`, a script can run as a core wasm module under
-wasmi (`blockloom-runtime/src/script_wasm.rs`, the shape web builds already
+wasmi (`blockloom-script-host/src/sandbox.rs`, the shape web builds already
 ship): only the three `blockloom.read_number/read_text/act` imports (WASI and
 anything else is refused at load), a 64 MiB ceiling, fuel per call, and a trap
-or empty tank stops that script with an error effect, not the run. Play builds
+or empty tank stops that script with an error effect, not the run. A browser
+runs web builds as its own WebAssembly, which nothing outside can interrupt,
+so `compile_for` meters every wasm32 build (`blockloom-core/src/script/meter.rs`):
+an exported `blockloom_fuel` global loses each function's and loop pass's
+instruction count and the module traps below zero. The web player fills it
+with the same budget the sandbox uses (10 ms of work for `tick`/`frame`/`ui`,
+50 ms otherwise) and reports a spent budget like the sandbox does. Play builds
 the wasm beside the native library when the machine has the target's std;
 `ScriptBackend` (`engine.rs`) loads native first and falls back to wasm
 (`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it); wasm32 and Android only have the
@@ -167,6 +185,55 @@ repo's own folder. A runtime test builds `templates/minimal.c` through
 `build_guest` and opens it through `ScriptBackend`, holding its effects to the
 WAT fixture's.
 
+## Game systems
+
+A project's Systems list (`project.systems`, `blockloom-core/src/systems.rs`)
+holds Rust entry files that run once per fixed tick with no actor: a wave
+director, scoring, match rules. Each row has a stable id, a `.rs` path under
+`assets/scripts/`, an enabled flag and the scene ids it runs in (none means
+every scene). List order is execution order. A missing list means no systems,
+and `systems::validate` refuses duplicate ids, paths outside the scripts
+folder, non-Rust entries and scenes that no longer exist, each with its fix.
+
+Systems run only as wasm: Play, desktop and web exports compile every enabled
+system, in every scene, to core wasm (`wasm32-unknown-unknown` is required, and
+its absence is an error, not a fallback), and the build copies that module. A
+desktop runs it sandboxed under wasmi; a web build puts it flat in
+`.blockloom/build/`, where the page compiles it like an actor's script, and the
+player opens it the same way. Android builds and hosted Loom publishing refuse a
+project with enabled systems.
+
+At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
+active scene's systems fresh after its actors' scripts, so a scene switch
+starts them at tick zero with empty data. `SimStep::Systems` runs between
+`Scripts` and `PluginFixed`, authority only, `tick` and `event` only (no
+`frame` or `ui`). The calls run as `system:<id>`, never an actor id. Events
+reach systems through their own bounded inbox (`INBOX_LIMIT`): everything fired
+in tick N is heard on tick N + 1, once, in firing order; contacts stay with the
+actors touching, and nothing is queued while paused. Each call fills its own
+`Asked`; a trap discards that whole buffer, stops the system for the scene and
+logs one line naming it, while the others carry on. An ask aimed at the system
+itself (say, move, clone or delete "myself") is dropped and reported once.
+What a system asks is then applied by `apply_script_asks`, the same path as
+scripts. Variable, list and dict writes land at once through the shared
+stores, so a read straight after sees them, but each store keeps an undo
+journal while a system's call runs (`begin_undo`/`finish_undo`): a trap puts
+back every value that call changed before the next system runs.
+
+A system's source uses `blockloom::export_system!(start = .., tick = ..,
+event = ..)`, whose functions take a `&System` instead of an `&Actor`.
+`System` offers the world-level half of `Actor` (its own data and timers,
+globals, lists, dicts, input, `actor(name)`, clone, create, delete, broadcast,
+scene switch, log) and nothing that acts on "myself", so most self-asks fail
+to compile before the host ever has to refuse them. The host side is the
+`SystemModule` trait (`start`, `tick`, `event`, `is_stopped`, each filling the
+`Asked` it is handed), so another sandbox can run systems by implementing it.
+
+The `create-system` command adds a row at the end of the list with a new file
+from `systems::starter` under `assets/scripts/systems/`; `set-systems` replaces
+the whole list after `validate`, which is also how a reorder or a toggle is
+saved. Both are on the MCP edit list, and `get_studio_state` reports the list.
+
 ## Compiling the blocks
 
 `blockloom-core/src/codegen/` emits a project's blocks as Rust source: an
@@ -214,12 +281,17 @@ prints what each one asked for and which tick it asked on, and compares line
 for line. Add a block to the emitter and add a case there, or the two halves
 drift and a compiled game stops meaning what the played one meant.
 
-The one difference on purpose is the VM's per-tick step budget, which compiled
-strands don't count against. Every back edge belongs to a loop and every loop
-yields, so a compiled strand can't spin; the budget only catches ten thousand
-straight-line blocks in a row, and a counter on every block would cost what
-compiling was for. A reporter body does count, since nothing in one yields and
-the budget is the only thing that ends a runaway.
+The VM caps a strand's slice at 10,000 dispatches. Generated nonrecursive
+strands fuse straight-line work without that slice counter. Loops yield each
+iteration, but a large batch of straight-line instructions or nested
+statement calls can finish earlier in generated native logic. Reporter
+bodies have a dispatch budget because they cannot yield.
+
+A global event can also start actors in a different order. The VM walks its
+program hash map and generated native walks the scene's entry table. The
+[fixed-tick dispatch fixtures](../reactive-lifecycle-parity.md#global-event-ordering)
+record both differences and show how to express order and yields in the
+canvas.
 
 `codegen/runtime.rs` is the support code a generated program is built on - the
 value type, the operators over it, the `State` a suspended strand is kept in,

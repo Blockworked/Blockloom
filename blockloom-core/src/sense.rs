@@ -188,8 +188,11 @@ pub struct Sensors {
     pub touches: Vec<TouchSense>,
     /// True when at least one gamepad is connected.
     pub gamepad_connected: bool,
-    /// The player numbers LAN guests hold (2 and up); the host is player 1.
+    /// The player numbers guests hold (2 and up). The host is player 1.
     pub guest_players: Vec<u8>,
+    /// Browser controls stay on the host. LAN guests send actions instead.
+    #[serde(skip)]
+    pub guest_keys: HashMap<u8, HashSet<String>>,
     /// Games of this build announcing themselves on the LAN, by name.
     pub lan_games: Vec<String>,
     /// This run has a LAN game open.
@@ -221,6 +224,8 @@ pub struct Sensors {
     pub atmosphere: AtmosphereSense,
     /// Every water body, sampled with the atmosphere on the fixed tick.
     pub water: crate::water::WaterSense,
+    /// How wet each Moisture body is, sampled on the fixed tick.
+    pub moisture: crate::material_flow::MoistureSense,
     /// The 2D lit look: what `light level at` and `is night?` read.
     pub light2d: crate::light2d::Light2dSense,
     /// The 2D camera: what `camera zoom` and `is camera at bounds?` read.
@@ -568,6 +573,35 @@ impl Default for ActorSense {
 }
 
 impl Sensors {
+    pub fn player_key_down(&self, player: f64, key: &str) -> bool {
+        if player == 1.0 {
+            return self.keys.contains(key);
+        }
+        let Some(seat) = self.guest_players.iter().find(|n| f64::from(**n) == player) else {
+            return false;
+        };
+        if let Some(keys) = self.guest_keys.get(seat) {
+            return keys.contains(key);
+        }
+        // Native LAN carries the standard Move and Jump actions for each seat.
+        if key == "space" {
+            return self
+                .actions
+                .get(&format!("Jump P{seat}"))
+                .is_some_and(|a| a.held);
+        }
+        let Some(action) = self.actions.get(&format!("Move P{seat}")) else {
+            return false;
+        };
+        match key {
+            "left arrow" => action.vector[0] < 0.,
+            "right arrow" => action.vector[0] > 0.,
+            "up arrow" => action.vector[1] > 0.,
+            "down arrow" => action.vector[1] < 0.,
+            _ => false,
+        }
+    }
+
     /// How many actors answer to `name` right now - clones included, since
     /// they share their template's. An empty name counts every actor.
     pub fn count_named(&self, name: &str) -> usize {
@@ -825,6 +859,11 @@ pub fn locale_text(key: &str) -> String {
 /// Samples the water at the head of each fixed tick, beside the atmosphere.
 pub fn publish_water(water: crate::water::WaterSense) {
     SENSORS.with(|slot| slot.borrow_mut().water = water);
+}
+
+/// Every Moisture body's reading, published after the fixed tick moves water.
+pub fn publish_moisture(moisture: crate::material_flow::MoistureSense) {
+    SENSORS.with(|slot| slot.borrow_mut().moisture = moisture);
 }
 
 /// The live tilemaps and rooms, published each frame after the rest.

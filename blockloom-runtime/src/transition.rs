@@ -126,9 +126,10 @@ impl SceneVeil {
     }
 
     /// Opens the reveal after the swap. A `none` switch never covered, so
-    /// there is nothing to open.
+    /// there is nothing to open. A client told to swap while its own cover
+    /// is still coming down jumps straight to covered before revealing.
     pub fn begin_reveal(&mut self) {
-        if self.phase == VeilPhase::Covered {
+        if matches!(self.phase, VeilPhase::Covered | VeilPhase::Out) {
             self.phase = VeilPhase::In;
             self.t = 1.0;
         }
@@ -167,7 +168,7 @@ pub fn drive_veil(
     mut commands: Commands,
     mut engine: NonSendMut<crate::engine::Engine>,
     real: Res<Time<Real>>,
-    warmup: Res<crate::streaming::Warmup>,
+    warmup: Option<Res<crate::streaming::Warmup>>,
     mut nodes: Query<
         (Entity, &mut Node, &mut BackgroundColor),
         (With<VeilNode>, Without<VeilCircle>),
@@ -189,12 +190,17 @@ pub fn drive_veil(
     let dt = real.delta_secs().max(0.0);
     match engine.veil.phase {
         VeilPhase::Out => {
-            engine.veil.advance_out(dt);
+            // An authority world covers on its simulation clock so a
+            // headless server switches too; a client draws and advances
+            // its own cover from the transition notice.
+            if !engine.authority {
+                engine.veil.advance_out(dt);
+            }
         }
         VeilPhase::In => {
             // The new scene rebuilds under cover; revealing early would
             // flash pipelines still compiling.
-            if !warmup.active() {
+            if warmup.as_ref().is_none_or(|warmup| !warmup.active()) {
                 engine.veil.advance_in(dt);
             }
         }

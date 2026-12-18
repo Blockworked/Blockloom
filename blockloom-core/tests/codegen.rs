@@ -22,8 +22,9 @@
 
 use blockloom_core::animation::TweenEasing;
 use blockloom_core::blocks::{
-    BlockDef, BlockPiece, BlockShape, DictDef, DictEntry, DictItem, EmitterDial, InputValueType,
-    Instruction, InstructionKind as K, ListDef, ListItem, SpriteDial, Strand, VariableDef,
+    BlockDef, BlockPiece, BlockShape, Body, DictDef, DictEntry, DictItem, EmitterDial,
+    InputValueType, Instruction, InstructionKind as K, ListDef, ListItem, SpriteDial, Strand,
+    VariableDef,
 };
 use blockloom_core::cloud_layers::CloudLayerProperty;
 use blockloom_core::clouds::CloudProperty;
@@ -40,6 +41,12 @@ use blockloom_core::vm::{Effect, Event, Vm};
 use blockloom_core::water::WaterProperty;
 use blockloom_core::wind::WindProperty;
 use std::process::Command;
+
+#[path = "codegen/reactive_dispatch.rs"]
+mod reactive_dispatch;
+
+#[path = "codegen/reactive_lifecycle.rs"]
+mod reactive_lifecycle;
 
 // ─── The world both halves see ──────────────────────────────────────────────
 // Small and fixed. The VM reads it from a published snapshot; the compiled
@@ -1197,6 +1204,7 @@ fn line_of(act: &Act) -> String {
         Act::SetLetterbox { on } => format!("SetLetterbox {on:?}"),
         Act::FadeScreen { color } => format!("FadeScreen {color}"),
         Act::SetWater { property, value } => format!("SetWater {property} {value:?}"),
+        Act::SetMoisture { target, value } => format!("SetMoisture {target} {value:?}"),
         Act::PaintTile { map, tile, x, y, z } => format!(
             "PaintTile {map} {} {x:?} {y:?} {z:?}",
             (tile.floor() as i32).max(-1)
@@ -1338,6 +1346,8 @@ fn main() {
     // A storm arriving, beside the green flag: a case with a `when weather
     // becomes` strand gets one, and nothing else sees it.
     runner.fire("Weather", "", "Storm", "");
+    // The harness player sprouting, likewise.
+    runner.fire("Sprouted", "a1", "Player", "");
     // A cutscene signal and end, likewise.
     runner.fire("CutsceneSignal", "", "beat", "");
     runner.fire("CutsceneEnded", "", "Opener", "");
@@ -1553,6 +1563,11 @@ fn line_of(effect: &Effect) -> Option<String> {
             property,
             value,
         } => format!("{actor}|SetWater {} {value:?}", property.name()),
+        // The effect carries its target, not the strand that ran it; the
+        // harness always runs as ACTOR. Both halves resolve empty to me.
+        Effect::SetMoisture { actor, value } => {
+            format!("{ACTOR}|SetMoisture {actor} {value:?}")
+        }
         Effect::PaintTile {
             actor,
             map,
@@ -1804,6 +1819,7 @@ fn project_with_headers(
             instructions.extend(body.into_iter().map(Instruction::new));
             Strand::with_instructions(0, index as i32 * 400, instructions)
         })
+        .map(std::sync::Arc::new)
         .collect();
 
     // A custom block is a prototype plus a strand headed by it: that header
@@ -1813,7 +1829,7 @@ fn project_with_headers(
             block_id: block.id.to_string(),
         })];
         instructions.extend(block.body.into_iter().map(Instruction::new));
-        actor.graph.strands.push(Strand::with_instructions(
+        actor.graph.push_strand(Strand::with_instructions(
             600,
             index as i32 * 400,
             instructions,
@@ -1877,6 +1893,7 @@ fn project_with_headers(
         physics: Default::default(),
         multiplayer: Default::default(),
         localization: Default::default(),
+        systems: Vec::new(),
         settings: Default::default(),
     }
 }
@@ -2028,6 +2045,10 @@ fn by_vm_ticks(project: &Project) -> Vec<String> {
     vm.fire(Event::Weather {
         weather: "Storm".to_string(),
     });
+    vm.fire(Event::Sprouted {
+        actor: ACTOR.to_string(),
+        name: "Player".to_string(),
+    });
     // A cutscene signal and end, likewise: a case with a `when cutscene`
     // strand gets them, and nothing else sees them.
     vm.fire(Event::CutsceneSignal {
@@ -2147,11 +2168,15 @@ fn by_compiler(project: &Project, globals: &[(&str, Evaluated)], case: &str) -> 
         dict_seed.join(", ")
     );
 
+    run_native_program(&source, case)
+}
+
+fn run_native_program(source: &str, case: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("blockloom-codegen-{case}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a build folder");
     let path = dir.join("program.rs");
-    std::fs::write(&path, &source).expect("the generated source");
+    std::fs::write(&path, source).expect("the generated source");
 
     let binary = dir.join(if cfg!(windows) {
         "program.exe"
@@ -2450,6 +2475,14 @@ fn arithmetic_lands_on_the_same_numbers() {
             K::SetWater {
                 property: WaterProperty::Chop,
                 value: Value::text("choppy"),
+            },
+            K::SetMoisture {
+                actor: Value::text(""),
+                value: op("Div", vec![number(1.0), number(4.0)]),
+            },
+            K::SetMoisture {
+                actor: Value::text("  basin "),
+                value: Value::text("wet"),
             },
             K::Move {
                 steps: op("Math", vec![Value::text("Sqrt"), number(2.0)]),
@@ -3327,6 +3360,47 @@ fn when_weather_becomes_starts_only_for_its_weather() {
 }
 
 #[test]
+fn when_an_actor_sprouts_starts_for_itself_by_id_or_by_name() {
+    assert_same_headed(
+        "sprouts",
+        vec![
+            (
+                K::WhenSprouts {
+                    actor: "".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("me"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "player".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("by name"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "a1".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("by id"),
+                }],
+            ),
+            (
+                K::WhenSprouts {
+                    actor: "seed".to_string(),
+                },
+                vec![K::Say {
+                    text: Value::text("never"),
+                }],
+            ),
+        ],
+    );
+}
+
+#[test]
 fn the_cutscene_blocks_ask_for_the_same_things_in_the_same_order() {
     // Both halves read each slot in row order, trim names, normalize the
     // fade, and keep the strand running - a cutscene plays beside the
@@ -3557,7 +3631,7 @@ fn when_a_plugin_fires_only_its_hats_start() {
     );
 }
 
-fn body(kinds: Vec<K>) -> Vec<Instruction> {
+fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 
@@ -4603,7 +4677,8 @@ fn a_wait_inside_a_reporter_suspends_its_caller() {
                     count: number(2.0),
                     body: vec![Instruction::new(K::Say {
                         text: Value::text("loop"),
-                    })],
+                    })]
+                    .into(),
                 },
                 K::WaitUntil {
                     condition: op("KeyDown", vec![Value::text("space")]),
@@ -4644,7 +4719,8 @@ fn a_loop_inside_a_statement_call_still_costs_its_ticks() {
                     count: number(3.0),
                     body: vec![Instruction::new(K::Say {
                         text: Value::text("round"),
-                    })],
+                    })]
+                    .into(),
                 },
                 K::Wait {
                     duration: number(0.1),
@@ -4674,7 +4750,7 @@ fn a_recursive_reporter_keeps_each_calls_own_inputs() {
             vec![
                 K::If {
                     condition: op("Lte", vec![param("n"), number(1.0)]),
-                    body: vec![Instruction::new(K::Return { value: number(1.0) })],
+                    body: vec![Instruction::new(K::Return { value: number(1.0) })].into(),
                 },
                 K::Return {
                     value: op(
@@ -4736,7 +4812,8 @@ fn a_return_from_inside_a_loop_leaves_the_block() {
                                 text: Value::text("once"),
                             }),
                             Instruction::new(K::Return { value: number(0.0) }),
-                        ],
+                        ]
+                        .into(),
                     },
                     K::Say {
                         text: Value::text("never"),
@@ -4748,7 +4825,7 @@ fn a_return_from_inside_a_loop_leaves_the_block() {
                 &[],
                 vec![K::Repeat {
                     count: number(5.0),
-                    body: vec![Instruction::new(K::Return { value: number(7.0) })],
+                    body: vec![Instruction::new(K::Return { value: number(7.0) })].into(),
                 }],
             ),
         ],
@@ -4833,13 +4910,15 @@ fn recursive_statement_blocks_keep_their_own_loop_tallies() {
                     body: vec![Instruction::new(calling(
                         "countdown",
                         vec![op("Sub", vec![param("n"), number(1.0)])],
-                    ))],
+                    ))]
+                    .into(),
                 },
                 K::Repeat {
                     count: number(2.0),
                     body: vec![Instruction::new(K::Say {
                         text: op("Join", vec![Value::text("round "), param("n")]),
-                    })],
+                    })]
+                    .into(),
                 },
             ],
         )],
@@ -4928,7 +5007,7 @@ fn stopping_from_inside_a_reporter_ends_the_run_the_same_way() {
                 },
             ],
             vec![K::Forever {
-                body: vec![Instruction::new(K::Move { steps: number(1.0) })],
+                body: vec![Instruction::new(K::Move { steps: number(1.0) })].into(),
             }],
         ],
         vec![block(
@@ -5798,7 +5877,7 @@ fn branches_nest_wait_and_leave_like_the_vm() {
                 &["body"],
                 vec![K::Repeat {
                     count: number(3.0),
-                    body: vec![Instruction::new(run_branch("body"))],
+                    body: vec![Instruction::new(run_branch("body"))].into(),
                 }],
             ),
             branched(

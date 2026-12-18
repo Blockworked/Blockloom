@@ -20,74 +20,72 @@ pub fn name(id: u64) -> String {
     format!("fragment/{id}")
 }
 
+/// A small grid's whole surface as one mesh in its own frame, with the
+/// average glow and the mass its materials weigh.
+pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, f32) {
+    let mut merged = mesher::Group::default();
+    let mut emission = [0.0f32; 3];
+    let mut glowing = 0usize;
+    let mut mass = 0.0;
+    for (cell, m) in grid.solid_cells() {
+        if m == 0 {
+            continue;
+        }
+        let volume = match grid.shape_at(cell) {
+            Shape::Cube => 1.0,
+            Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
+            Shape::Post => 0.25,
+            Shape::Stair(_) => 0.75,
+            Shape::Carved => grid.filled_fraction(cell),
+        };
+        let density = world
+            .settings
+            .palette_density
+            .get(m as usize - 1)
+            .copied()
+            .unwrap_or(1000.0);
+        mass += density as f32 * volume * world.voxel.powi(3);
+    }
+    for [x, y, z] in grid.section_addresses() {
+        let groups = match world.surface {
+            Surface::Cubes => mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+            Surface::Smooth => smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+        };
+        for (glow, group) in groups {
+            let base = merged.positions.len() as u32 / 3;
+            for p in group.positions.as_chunks::<3>().0 {
+                merged.positions.extend([
+                    p[0] + (x * grid::SECTION) as f32 * world.voxel,
+                    p[1] + (y * grid::SECTION) as f32 * world.voxel,
+                    p[2] + (z * grid::SECTION) as f32 * world.voxel,
+                ]);
+            }
+            if let Some(m) = glow
+                && let Some(look) = world.palette.get(m)
+            {
+                for (a, color) in look.color.iter().enumerate() {
+                    emission[a] += color * look.emission * group.normals.len() as f32 / 3.0;
+                }
+                glowing += group.normals.len() / 3;
+            }
+            merged.normals.extend(group.normals);
+            merged.colors.extend(group.colors);
+            merged
+                .indices
+                .extend(group.indices.iter().map(|i| i + base));
+        }
+    }
+    let count = merged.positions.len() / 3;
+    if glowing > 0 {
+        emission = emission.map(|v| v / count as f32);
+    }
+    (merged, (glowing > 0).then_some(emission), mass)
+}
+
 impl Fragment {
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)?;
-        let mut merged = mesher::Group::default();
-        let mut emission = [0.0f32; 3];
-        let mut glowing = 0usize;
-        let mut mass = 0.0;
-        for (cell, m) in grid.solid_cells() {
-            if m == 0 {
-                continue;
-            }
-            let volume = match grid.shape_at(cell) {
-                Shape::Cube => 1.0,
-                Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 0.5,
-                Shape::Post => 0.25,
-                Shape::Stair(_) => 0.75,
-            };
-            let density = world
-                .settings
-                .palette_density
-                .get(m as usize - 1)
-                .copied()
-                .unwrap_or(1000.0);
-            mass += density as f32 * volume * world.voxel.powi(3);
-        }
-        let n = grid.section_counts();
-        for z in 0..n[2] {
-            for y in 0..n[1] {
-                for x in 0..n[0] {
-                    let groups = match world.surface {
-                        Surface::Cubes => {
-                            mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
-                        }
-                        Surface::Smooth => {
-                            smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel)
-                        }
-                    };
-                    for (glow, group) in groups {
-                        let base = merged.positions.len() as u32 / 3;
-                        for p in group.positions.as_chunks::<3>().0 {
-                            merged.positions.extend([
-                                p[0] + (x * grid::SECTION) as f32 * world.voxel,
-                                p[1] + (y * grid::SECTION) as f32 * world.voxel,
-                                p[2] + (z * grid::SECTION) as f32 * world.voxel,
-                            ]);
-                        }
-                        if let Some(m) = glow
-                            && let Some(look) = world.palette.get(m)
-                        {
-                            for (a, color) in look.color.iter().enumerate() {
-                                emission[a] +=
-                                    color * look.emission * group.normals.len() as f32 / 3.0;
-                            }
-                            glowing += group.normals.len() / 3;
-                        }
-                        merged.normals.extend(group.normals);
-                        merged.colors.extend(group.colors);
-                        merged
-                            .indices
-                            .extend(group.indices.iter().map(|i| i + base));
-                    }
-                }
-            }
-        }
-        let count = merged.positions.len() / 3;
-        if glowing > 0 {
-            emission = emission.map(|v| v / count as f32);
-        }
+        let (merged, emission, mass) = surface(world, &grid);
         let data = MeshData {
             name: name(self.id),
             positions: merged.positions,
@@ -95,7 +93,7 @@ impl Fragment {
             colors: merged.colors,
             indices: merged.indices,
             origin: self.origin,
-            emission: (glowing > 0).then_some(emission),
+            emission,
             roughness: 0.9,
             transition_ms: 0,
             collider: true,
@@ -111,7 +109,9 @@ impl Fragment {
                 velocity: self.velocity,
                 angular_velocity: self.angular_velocity,
                 rotation: self.rotation,
+                kinematic: false,
             }),
+            cull_cell: None,
         };
         data.check().map_err(Error::new)?;
         let mut value = serde_value(&data);
@@ -121,8 +121,9 @@ impl Fragment {
 }
 
 pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Error> {
-    let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(0));
-    let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(world.grid.size()[i] - 1));
+    let (min, max) = (world.grid.min(), world.grid.max());
+    let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
+    let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
     let volume: i64 = (0..3)
         .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
         .product();
@@ -203,6 +204,10 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
         for &cell in &region {
             let local = [0, 1, 2].map(|i| cell[i] - offset[i]);
             grid.set_shaped(local, world.grid.get(cell), world.grid.shape_at(cell));
+            // A carved cell goes whole, with whatever is set into it.
+            if let Some(contents) = world.grid.contents(cell) {
+                grid.put_contents(local, contents.clone());
+            }
             if world.grid.shape_at(cell) == Shape::Cube {
                 grid.set_density(local, world.grid.density(cell), world.grid.get(cell));
             }
@@ -246,6 +251,8 @@ pub fn detach(world: &mut World, a: [i32; 3], b: [i32; 3]) -> Result<Value, Erro
                     }
                 }
             }
+            // Its parts left with the fragment, so none drop here.
+            world.grid.take_contents(cell);
             world.grid.set(cell, 0);
         }
         world.next_fragment = fragment.id + 1;
@@ -305,6 +312,20 @@ pub fn edit(
         return Err(Error::bad_argument("fragment cell budget exceeded"));
     }
     let mut effects = Vec::new();
+    // Parts whose host was edited away fall out where that cell is now.
+    for (cell, part) in local.grid.take_dropped() {
+        let centre = rotate(
+            fragment.rotation,
+            cell.map(|c| (c as f32 + 0.5) * world.voxel),
+        );
+        let at: [f32; 3] = [0, 1, 2].map(|i| fragment.origin[i] + centre[i]);
+        let block = world.registry.get(part.block).map_or_else(
+            || part.block.to_string(),
+            |d| crate::registry::state_name(&d.type_name, &d.state),
+        );
+        effects.push(json!({"effect":"event","name":"fragment_part_dropped",
+            "args":[block, id, at[0], at[1], at[2], part.id]}));
+    }
     if changed > 0 {
         if local.grid.solid_count() == 0 {
             world.fragments.remove(&id);
@@ -324,7 +345,7 @@ pub fn edit(
     Ok(json!({"changed":changed,"effects":effects}))
 }
 
-fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+pub fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let cross = |a: [f32; 3], b: [f32; 3]| {
         [
             a[1] * b[2] - a[2] * b[1],

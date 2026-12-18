@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 
 pub const KIT_FILE: &str = "kit.json";
 /// Stands for the kit's root in recorded flags.
@@ -51,6 +52,14 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
     let profile = profile_dir();
     let dir = project_runtime::generate(&build, &src, &[])?;
     // Only units that compile print their command, so these two always do.
+    for name in ["blockloom-engine", "blockloom-project-runtime"] {
+        let units = target.join(profile).join("build").join(name);
+        if let Ok(entries) = std::fs::read_dir(units) {
+            for entry in entries.flatten() {
+                let _ = std::fs::remove_dir_all(entry.path().join("fingerprint"));
+            }
+        }
+    }
     if let Ok(entries) = std::fs::read_dir(target.join(profile).join(".fingerprint")) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -170,6 +179,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     };
     let mut plugins = Vec::new();
     for engine_crate in crates {
+        blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
         let manifest = Manifest::read(&engine_crate.dir)?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
         let mut command = Command::new(&rustc);
@@ -211,6 +221,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             deps.join(format!("lib{}-{tag}.rlib", engine_crate.lib)),
         ));
     }
+    blockloom_core::build_control::step("Linking the project runtime")?;
     let main = build.join("main.rs");
     blockloom_core::files::write_atomic(&main, project_runtime::main_source(crates).as_bytes())
         .map_err(|e| e.to_string())?;
@@ -239,8 +250,7 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
-    let output = command
-        .output()
+    let output = blockloom_core::build_control::output(command)
         .map_err(|e| format!("Couldn't run rustc: {e}"))?;
     if output.status.success() {
         return Ok(());
@@ -249,6 +259,24 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
         "Compiling {what} failed:\n{}",
         tail(&String::from_utf8_lossy(&output.stderr))
     ))
+}
+
+/// Checks the kit's compiler here against the one that built it, cached so
+/// status snapshots do not spawn rustc on every edit.
+pub fn check_rustc(root: &Path, kit: &Kit) -> Result<(), String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Result<(), String>>>> = OnceLock::new();
+    let key = format!("{}|{}|{}", root.display(), kit.rustc, kit.engine_build);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(result) = map.get(&key)
+    {
+        return result.clone();
+    }
+    let result = rustc_for(root, kit).map(|_| ());
+    if let Ok(mut map) = cache.lock() {
+        map.insert(key, result.clone());
+    }
+    result
 }
 
 fn tail(log: &str) -> String {
@@ -491,15 +519,62 @@ fn prune(target: &Path, profile: &str) -> Result<(), String> {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    for entry in std::fs::read_dir(dir.join("deps"))
+    if dir.join("deps").is_dir() {
+        prune_legacy_outputs(&dir)?;
+    } else {
+        // Cargo 1.100 keeps both library artifacts and generated native
+        // libraries in build/<package>/<unit>/out. Keep those paths intact
+        // because they are embedded in rustc's --extern and -L arguments.
+        for package in std::fs::read_dir(dir.join("build"))
+            .map_err(|e| e.to_string())?
+            .flatten()
+        {
+            for unit in std::fs::read_dir(package.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let _ = std::fs::remove_dir_all(unit.path().join("fingerprint"));
+                let _ = std::fs::remove_dir_all(unit.path().join("run"));
+                prune_artifacts(&unit.path().join("out"))?;
+            }
+        }
+    }
+    // Any other profile was left by someone else.
+    for entry in std::fs::read_dir(target)
         .map_err(|e| e.to_string())?
         .flatten()
     {
+        if entry.file_name() != profile {
+            let path = entry.path();
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+fn prune_artifacts(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".d") || name.starts_with("blockloom_runtime-") {
+        if name.ends_with(".d")
+            || name.starts_with("blockloom_runtime-")
+            || matches!(
+                name.as_str(),
+                "build_script_build" | "build_script_build.exe"
+            )
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+    Ok(())
+}
+
+fn prune_legacy_outputs(dir: &Path) -> Result<(), String> {
+    prune_artifacts(&dir.join("deps"))?;
     // A build script's `out` may hold native libraries the link searches.
     for entry in std::fs::read_dir(dir.join("build"))
         .map_err(|e| e.to_string())?
@@ -519,17 +594,6 @@ fn prune(target: &Path, profile: &str) -> Result<(), String> {
             } else {
                 let _ = std::fs::remove_file(&path);
             }
-        }
-    }
-    // Any other profile was left by someone else.
-    for entry in std::fs::read_dir(target)
-        .map_err(|e| e.to_string())?
-        .flatten()
-    {
-        if entry.file_name() != profile {
-            let path = entry.path();
-            let _ = std::fs::remove_dir_all(&path);
-            let _ = std::fs::remove_file(&path);
         }
     }
     Ok(())
@@ -673,6 +737,42 @@ fn pick<'a>(kit: &'a Kit, dep: &Dep) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pruned_kit_can_link_a_fresh_runtime_after_moving() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("kit");
+        let engine = root.join("src/blockloom-engine");
+        std::fs::create_dir_all(engine.join("src")).unwrap();
+        std::fs::write(
+            root.join("src/Cargo.toml"),
+            "[workspace]\nmembers = [\"blockloom-engine\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            engine.join("Cargo.toml"),
+            r#"[package]
+name = "blockloom-engine"
+version = "0.0.1"
+edition = "2024"
+[features]
+desktop = []
+portable = []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            engine.join("src/lib.rs"),
+            "pub fn run(f: impl FnOnce()) { f() }",
+        )
+        .unwrap();
+        let kit = capture(&root).unwrap();
+        std::fs::write(root.join(KIT_FILE), serde_json::to_vec(&kit).unwrap()).unwrap();
+        let moved = temp.path().join("installed kit");
+        std::fs::rename(root, &moved).unwrap();
+        let runtime = link(&moved, &temp.path().join("check"), &[]).unwrap();
+        assert!(Command::new(runtime).status().unwrap().success());
+    }
 
     #[test]
     fn cargo_commands_split_like_a_shell() {

@@ -44,6 +44,16 @@ struct VariableState {
     scope_ids: FxHashMap<String, ScopeId>,
     /// Actor id and slots per scope; `None` once the actor is forgotten.
     scopes: Vec<Option<(String, Slots)>>,
+    /// While a game system's call runs: each write's slot (actor id, or
+    /// `None` for a global) and what it held, so a trap can put them back.
+    undo: Option<Vec<(Option<String>, VarId, Option<Evaluated>)>>,
+    /// Names written since [`Variables::take_touched`] last ran, once each,
+    /// so a player's bindings wake on writes instead of reading every source.
+    touched: Vec<VarId>,
+    touched_flag: Vec<bool>,
+    /// False until the first take, and again after a change too broad to
+    /// list by name (a load, a roll-back, an actor copied or forgotten).
+    settled: bool,
 }
 
 impl VariableState {
@@ -96,8 +106,40 @@ impl VariableState {
             .unwrap_or(Evaluated::Number(0.0))
     }
 
+    /// Which slot [`Self::write`] is about to change, and what it holds.
+    fn slot_before(
+        &self,
+        actor: &str,
+        scope: Option<ScopeId>,
+        var: VarId,
+    ) -> (Option<String>, VarId, Option<Evaluated>) {
+        if let Some(value) = scope.and_then(|scope| get(self.slots(scope)?, var)) {
+            return (Some(actor.to_string()), var, Some(value.clone()));
+        }
+        if let Some(value) = get(&self.globals, var) {
+            return (None, var, Some(value.clone()));
+        }
+        (Some(actor.to_string()), var, None)
+    }
+
+    fn touch(&mut self, var: VarId) {
+        let index = var.0 as usize;
+        if self.touched_flag.len() <= index {
+            self.touched_flag.resize(index + 1, false);
+        }
+        if !self.touched_flag[index] {
+            self.touched_flag[index] = true;
+            self.touched.push(var);
+        }
+    }
+
     /// The actor's slot, else the global, else a new actor slot.
     fn write(&mut self, actor: &str, scope: Option<ScopeId>, var: VarId, value: Evaluated) {
+        self.touch(var);
+        if self.undo.is_some() {
+            let before = self.slot_before(actor, scope, var);
+            self.undo.as_mut().unwrap().push(before);
+        }
         if let Some(slot) = scope
             .and_then(|scope| self.slots_mut(scope))
             .and_then(|slots| get_mut(slots, var))
@@ -143,6 +185,7 @@ pub struct Variables(Rc<RefCell<VariableState>>);
 impl Variables {
     pub fn load(&self, project: &Project) {
         let mut state = self.0.borrow_mut();
+        state.settled = false;
         state.scope_ids.clear();
         state.scopes.clear();
         let globals = project
@@ -172,6 +215,7 @@ impl Variables {
     /// authored. Globals always keep what the run wrote.
     pub fn load_scene_keep(&self, project: &Project, keep: &std::collections::HashSet<String>) {
         let mut state = self.0.borrow_mut();
+        state.settled = false;
         // Drop every scope except survivors; survivors keep live locals.
         state.scope_ids.retain(|id, _| keep.contains(id));
         state
@@ -214,11 +258,44 @@ impl Variables {
         state.write(actor, scope, var, value);
     }
 
+    /// Starts recording writes so [`Self::finish_undo`] can take them back.
+    pub fn begin_undo(&self) {
+        self.0.borrow_mut().undo = Some(Vec::new());
+    }
+
+    /// Stops recording. With `roll_back`, every write since
+    /// [`Self::begin_undo`] is undone, newest first.
+    pub fn finish_undo(&self, roll_back: bool) {
+        let mut state = self.0.borrow_mut();
+        let Some(undo) = state.undo.take() else {
+            return;
+        };
+        if !roll_back {
+            return;
+        }
+        state.settled = false;
+        for (owner, var, value) in undo.into_iter().rev() {
+            let slots = match owner {
+                None => Some(&mut state.globals),
+                Some(actor) => match state.scope_ids.get(&actor).copied() {
+                    Some(scope) => state.slots_mut(scope),
+                    None => None,
+                },
+            };
+            if let Some(slots) = slots
+                && let Some(slot) = slots.get_mut(var.0 as usize)
+            {
+                *slot = value;
+            }
+        }
+    }
+
     /// Gives `to` its own copy of `from`'s variables, as they stand. A clone
     /// starts life with whatever its template had counted up to, and changes
     /// either way after that.
     pub fn copy_actor(&self, from: &str, to: &str) {
         let mut state = self.0.borrow_mut();
+        state.settled = false;
         let copied = state
             .scope_ids
             .get(from)
@@ -235,9 +312,30 @@ impl Variables {
     /// of the run, and so is what it was remembering.
     pub fn forget_actor(&self, actor: &str) {
         let mut state = self.0.borrow_mut();
+        state.settled = false;
         if let Some(scope) = state.scope_ids.remove(actor) {
             state.scopes[scope.0 as usize] = None;
         }
+    }
+
+    /// What changed since the last call: `None` when the change was too
+    /// broad to name (the first call, a load, a roll-back, an actor copied
+    /// or forgotten), else the names written, once each.
+    pub fn take_touched(&self) -> Option<Vec<String>> {
+        let mut state = self.0.borrow_mut();
+        let touched = std::mem::take(&mut state.touched);
+        for var in &touched {
+            state.touched_flag[var.0 as usize] = false;
+        }
+        if !std::mem::replace(&mut state.settled, true) {
+            return None;
+        }
+        Some(
+            touched
+                .into_iter()
+                .map(|var| state.names[var.0 as usize].clone())
+                .collect(),
+        )
     }
 
     pub fn snapshot(&self) -> VariableSnapshot {
@@ -298,6 +396,22 @@ impl Variables {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_are_listed_once_each_and_a_copy_lists_everything() {
+        let variables = Variables::default();
+        assert_eq!(variables.take_touched(), None, "the first take is broad");
+        variables.write("a", "score", Evaluated::Number(1.0));
+        variables.write("b", "score", Evaluated::Number(2.0));
+        variables.write("a", "lives", Evaluated::Number(3.0));
+        assert_eq!(
+            variables.take_touched(),
+            Some(vec!["score".into(), "lives".into()])
+        );
+        assert_eq!(variables.take_touched(), Some(vec![]));
+        variables.copy_actor("a", "c");
+        assert_eq!(variables.take_touched(), None);
+    }
 
     fn n(value: f64) -> Evaluated {
         Evaluated::Number(value)

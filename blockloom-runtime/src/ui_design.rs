@@ -1141,9 +1141,10 @@ mod tests {
             .push(UiLayer::new("assets/ui/Pause.blockui".to_string()));
         let mut forest = blockloom_core::scene::World::default();
         let mut cave = blockloom_core::scene::World::default();
-        let mut hud = blockloom_core::ui::UiWidget::default();
-        hud.element.id = "torch".into();
-        cave.interface.widgets.push(hud);
+        cave.interface.nodes.push(blockloom_core::ui_tree::UiNode {
+            name: "torch".into(),
+            ..Default::default()
+        });
         forest.interface.reference_size = [960., 720.];
         let a = ui_layers::scene_interface(Some(&dir), &forest, &settings);
         let b = ui_layers::scene_interface(Some(&dir), &cave, &settings);

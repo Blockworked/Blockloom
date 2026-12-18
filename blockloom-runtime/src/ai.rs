@@ -2,9 +2,12 @@
 
 use bevy::prelude::*;
 use blockloom_core::ai::{BehaviorNode, BrainSpec};
+use blockloom_core::audibility::{Audibility, Route, hear_in_world};
 use blockloom_core::physics::query::{self, QueryFilter, QueryRequest, TriggerPolicy};
 use blockloom_core::scene::Mode;
+use blockloom_core::soundscape::Occlusion;
 use blockloom_core::vm::Effect;
+use std::cell::OnceCell;
 
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
 use crate::world::forward_of;
@@ -17,6 +20,10 @@ struct Decision<'a> {
     facing: Vec3,
     brain: &'a BrainSpec,
     mode: Mode,
+    /// The project's occlusion rules, so hearing matches what players hear.
+    occlusion: &'a Occlusion,
+    /// Asked once per decision, however many nodes read it.
+    heard: OnceCell<Option<Audibility>>,
 }
 
 impl Decision<'_> {
@@ -70,6 +77,24 @@ impl Decision<'_> {
             .is_none_or(|hit| Some(hit.actor.as_str()) == self.target_id)
     }
 
+    /// How this actor hears a sound at the target's spot, if there is a target.
+    fn heard(&self) -> Option<Audibility> {
+        *self.heard.get_or_init(|| {
+            let to = self.to?;
+            let (source, ear) = if self.mode == Mode::TwoD {
+                (to.with_z(0.0), self.from.with_z(0.0))
+            } else {
+                (to, self.from)
+            };
+            Some(hear_in_world(
+                source.to_array(),
+                ear.to_array(),
+                self.mode.is_3d(),
+                self.occlusion,
+            ))
+        })
+    }
+
     fn eval(&self, node: &BehaviorNode, effects: &mut Vec<Effect>, depth: usize) -> bool {
         if depth > 32 {
             return false;
@@ -96,6 +121,10 @@ impl Decision<'_> {
                 true
             }
             BehaviorNode::CanSeeTarget => self.visible(),
+            BehaviorNode::CanHearTarget { loudness } => self.heard().is_some_and(|heard| {
+                heard.route != Route::Silent
+                    && blockloom_core::sound::gain_to_user(heard.gain) as f32 >= loudness.max(0.0)
+            }),
             BehaviorNode::TargetNear { distance } => self
                 .delta()
                 .is_some_and(|d| d.length() <= distance.max(0.0)),
@@ -106,6 +135,24 @@ impl Decision<'_> {
                 effects.push(Effect::NavigateTo {
                     actor: self.actor.to_string(),
                     target: to.to_array(),
+                    speed: self.brain.speed.max(0.0),
+                });
+                true
+            }
+            BehaviorNode::NavigateToSound => {
+                let Some(heard) = self.heard() else {
+                    return false;
+                };
+                let mut target = match heard.via {
+                    Some(via) if heard.route == Route::Bent => via,
+                    _ => self.to.unwrap_or(self.from).to_array(),
+                };
+                if self.mode == Mode::TwoD {
+                    target[2] = self.from.z;
+                }
+                effects.push(Effect::NavigateTo {
+                    actor: self.actor.to_string(),
+                    target,
                     speed: self.brain.speed.max(0.0),
                 });
                 true
@@ -178,6 +225,8 @@ pub fn tick(
                 facing: forward_of(transform, dimension.0),
                 brain,
                 mode: dimension.0,
+                occlusion: &engine.project.world.soundscape.occlusion,
+                heard: OnceCell::new(),
             };
             decision.eval(&brain.tree, &mut effects.0, 0);
         }
@@ -233,6 +282,8 @@ mod tests {
             facing,
             brain: &brain,
             mode: Mode::TwoD,
+            occlusion: &Occlusion::default(),
+            heard: OnceCell::new(),
         };
         query::with_service(world, 1, || decision.visible())
     }
@@ -260,6 +311,8 @@ mod tests {
             facing: Vec3::X,
             brain: &brain,
             mode: Mode::TwoD,
+            occlusion: &Occlusion::default(),
+            heard: OnceCell::new(),
         };
         let tree = BehaviorNode::Selector {
             children: vec![
@@ -272,5 +325,85 @@ mod tests {
         let mut effects = Vec::new();
         assert!(decision.eval(&tree, &mut effects, 0));
         assert!(effects.is_empty());
+    }
+
+    /// A wall along x = 2 in 3D with a gap above z = 1, between the enemy at
+    /// the origin and the player at x = 4.
+    struct Doorway {
+        open: bool,
+    }
+
+    impl QueryService for Doorway {
+        fn run(&self, request: &QueryRequest, _: &QueryFilter, limit: usize) -> QueryOutcome {
+            let QueryRequest::Ray { from, to, .. } = request else {
+                return QueryOutcome::failed("rays only");
+            };
+            let (a, b) = (Vec3::from_array(*from), Vec3::from_array(*to));
+            let mut hits = Vec::new();
+            if (a.x < 2.0) != (b.x < 2.0) {
+                let t = (2.0 - a.x) / (b.x - a.x);
+                let point = a.lerp(b, t);
+                if !self.open || point.z < 1.0 {
+                    hits.push(QueryHit {
+                        actor: "wall".into(),
+                        body: None,
+                        collider: "w".into(),
+                        subshape: 0,
+                        point: point.to_array(),
+                        normal: [-(b.x - a.x).signum(), 0.0, 0.0],
+                        distance: a.distance(b) * t,
+                        fraction: t,
+                        started_inside: false,
+                        trigger: false,
+                    });
+                }
+            }
+            QueryOutcome::finish(hits, limit)
+        }
+    }
+
+    #[test]
+    fn hearing_follows_the_opening_and_the_loudness_bar() {
+        let brain = BrainSpec {
+            target: "player".to_string(),
+            ..Default::default()
+        };
+        let occlusion = Occlusion {
+            enabled: true,
+            ..Occlusion::default()
+        };
+        let decide = |open: bool, node: BehaviorNode| {
+            let decision = Decision {
+                actor: "enemy",
+                target_id: Some("player"),
+                from: Vec3::ZERO,
+                to: Some(Vec3::X * 4.0),
+                facing: Vec3::X,
+                brain: &brain,
+                mode: Mode::ThreeD,
+                occlusion: &occlusion,
+                heard: OnceCell::new(),
+            };
+            let mut effects = Vec::new();
+            let ok = query::with_service(&Doorway { open }, 1, || {
+                decision.eval(&node, &mut effects, 0)
+            });
+            (ok, effects)
+        };
+        let hear = |loudness| BehaviorNode::CanHearTarget { loudness };
+        // Through the wall it is muffled and quiet; round the opening, louder.
+        assert!(decide(false, hear(40.0)).0);
+        assert!(!decide(false, hear(60.0)).0);
+        assert!(decide(true, hear(60.0)).0);
+        // Walking toward the sound heads through the opening, not the wall.
+        let (ok, effects) = decide(true, BehaviorNode::NavigateToSound);
+        assert!(ok);
+        let Some(Effect::NavigateTo { target, .. }) = effects.first() else {
+            panic!("expected a NavigateTo, got {effects:?}");
+        };
+        assert!(
+            (target[0] - 2.0).abs() < 0.5 && target[2] >= 1.0,
+            "{target:?}"
+        );
     }
 }

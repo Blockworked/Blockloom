@@ -1,5 +1,6 @@
 //! Model looks. A `Visual::Model` actor draws its glTF file's first scene as
-//! a child entity, scaled by the look's `scale`, and loops one of the file's
+//! a child entity, scaled by the look's `scale` and turned to the actor's
+//! facing (see `scene_transform`), and loops one of the file's
 //! animations on the rig. The authored box stands in while the file loads and
 //! stays when it won't, and it is always what the actor collides as.
 
@@ -87,9 +88,33 @@ pub struct ModelCache(HashMap<PathBuf, (SystemTime, Handle<Gltf>, Handle<WorldAs
 
 /// Whether the runtime can draw `path` as a scene. OBJ and FBX have no Bevy
 /// loader, so they keep the box.
+/// Where a blend's cycle stands `ahead` seconds on. A zero cycle steps
+/// nowhere, as when only an idle shows.
+fn cycle_phase(phase: f32, ahead: f32, cycle: f32) -> f32 {
+    if cycle > 1e-4 {
+        phase + ahead / cycle
+    } else {
+        phase
+    }
+}
+
+/// A blend clip's own cycle position, warped onto the footfall schedule.
+fn synced(sync: &Option<blockloom_core::animation::BlendSync>, clip: &str, phase: f32) -> f32 {
+    sync.as_ref()
+        .and_then(|sync| sync.local(clip, phase))
+        .unwrap_or(phase)
+}
+
 pub fn is_gltf(path: &str) -> bool {
     let lower = path.to_lowercase();
     lower.ends_with(".gltf") || lower.ends_with(".glb")
+}
+
+/// Where a model's scene sits under its actor. glTF puts a model's front at
+/// +Z and an actor faces -Z, so the scene turns half a turn about up.
+pub fn scene_transform(scale: [f32; 3]) -> Transform {
+    Transform::from_scale(Vec3::from(scale))
+        .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
 }
 
 /// Start drawing `visual`'s file under `entity`. Answers whether the scene is
@@ -127,7 +152,7 @@ pub fn attach(
     let child = commands
         .spawn((
             WorldAssetRoot(scene),
-            Transform::from_scale(Vec3::from(*scale)),
+            scene_transform(*scale),
             ModelScene {
                 actor: entity,
                 id: actor.to_string(),
@@ -393,9 +418,18 @@ pub fn drive_animations(
         if logical.blend.is_empty() {
             put(&logical.clip, fade_in, logical.elapsed + now, None);
         } else {
-            let phase = logical.phase + now / logical.cycle.max(1e-4);
+            let phase = cycle_phase(logical.phase, now, logical.cycle);
             for (name, w) in &logical.blend {
-                put(name, w * fade_in, 0.0, Some(phase));
+                if logical.free.contains(name) {
+                    put(name, w * fade_in, logical.elapsed + now, None);
+                } else {
+                    put(
+                        name,
+                        w * fade_in,
+                        0.0,
+                        Some(synced(&logical.sync, name, phase)),
+                    );
+                }
             }
         }
         if let Some(fade) = &logical.fade {
@@ -404,9 +438,13 @@ pub fn drive_animations(
             if fade.blend.is_empty() {
                 put(&fade.clip, out, fade.elapsed + then, None);
             } else {
-                let phase = fade.phase + then / fade.cycle.max(1e-4);
+                let phase = cycle_phase(fade.phase, then, fade.cycle);
                 for (name, w) in &fade.blend {
-                    put(name, w * out, 0.0, Some(phase));
+                    if fade.free.contains(name) {
+                        put(name, w * out, fade.elapsed + then, None);
+                    } else {
+                        put(name, w * out, 0.0, Some(synced(&fade.sync, name, phase)));
+                    }
                 }
             }
         }
@@ -733,6 +771,117 @@ mod tests {
         assert!((weight(&app, jump_upper) - 0.5).abs() < 1e-4);
         assert!((at(&app, jump_upper).unwrap() - 0.2).abs() < 1e-4);
         assert!((at(&app, walk_upper).unwrap() - 0.1).abs() < 1e-4);
+    }
+
+    /// Each node's world transform with every channel of `clip` at its first
+    /// key, read straight from the file.
+    fn posed(glb: &[u8], clip: &str) -> HashMap<String, bevy::math::Affine3A> {
+        use bevy::gltf::gltf::animation::util::ReadOutputs;
+        let gltf = bevy::gltf::gltf::Gltf::from_slice(glb).expect("a valid glb");
+        let blob = gltf.blob.as_deref().expect("a binary chunk");
+        let mut local: Vec<Transform> = gltf
+            .nodes()
+            .map(|node| {
+                let (t, r, s) = node.transform().decomposed();
+                Transform {
+                    translation: Vec3::from(t),
+                    rotation: Quat::from_array(r),
+                    scale: Vec3::from(s),
+                }
+            })
+            .collect();
+        let animation = gltf
+            .animations()
+            .find(|a| a.name() == Some(clip))
+            .expect("the clip");
+        for channel in animation.channels() {
+            let node = channel.target().node().index();
+            match channel.reader(|_| Some(blob)).read_outputs() {
+                Some(ReadOutputs::Translations(mut keys)) => {
+                    local[node].translation = Vec3::from(keys.next().unwrap());
+                }
+                Some(ReadOutputs::Rotations(keys)) => {
+                    local[node].rotation = Quat::from_array(keys.into_f32().next().unwrap());
+                }
+                Some(ReadOutputs::Scales(mut keys)) => {
+                    local[node].scale = Vec3::from(keys.next().unwrap());
+                }
+                _ => {}
+            }
+        }
+        let mut parent = HashMap::new();
+        for node in gltf.nodes() {
+            for child in node.children() {
+                parent.insert(child.index(), node.index());
+            }
+        }
+        gltf.nodes()
+            .map(|node| {
+                let mut at = node.index();
+                let mut world = local[at].compute_affine();
+                while let Some(&up) = parent.get(&at) {
+                    world = local[up].compute_affine() * world;
+                    at = up;
+                }
+                (node.name().unwrap_or_default().to_string(), world)
+            })
+            .collect()
+    }
+
+    /// Where the human's toes point, flat, in its file's own frame: heel to
+    /// toe tip of both feet in the first frame of its walk.
+    fn human_toes() -> Vec3 {
+        let pose = posed(blockloom_core::human::GLB, "Walk");
+        let toes = ["Left", "Right"]
+            .iter()
+            .map(|side| {
+                pose[&format!("{side}Toe_End")].translation
+                    - pose[&format!("{side}Foot")].translation
+            })
+            .sum::<bevy::math::Vec3A>();
+        Vec3::new(toes.x, 0.0, toes.z).normalize()
+    }
+
+    #[test]
+    fn a_gltf_model_faces_the_way_its_actor_does() {
+        // glTF's front is +Z, and the sample's human follows it.
+        assert!(human_toes().dot(Vec3::Z) > 0.95, "{}", human_toes());
+        // Under an unturned actor, which faces -Z, the toes point -Z too.
+        let drawn = scene_transform([1.0; 3]).rotation * human_toes();
+        assert!(drawn.dot(Vec3::NEG_Z) > 0.95, "{drawn}");
+        // The scene's scale stays the look's.
+        assert_eq!(
+            scene_transform([2.0, 3.0, 4.0]).scale,
+            Vec3::new(2.0, 3.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn the_figure_bends_its_knees_back_from_its_front() {
+        // The figure faces +Z too: a bent knee leaves the ankle toward -Z.
+        let pose = posed(&blockloom_core::figure::glb(), "Run");
+        let knee = pose["ShinL"].translation;
+        let ankle = pose["FootL"].translation;
+        assert!(ankle.z < knee.z - 0.05, "knee {knee}, ankle {ankle}");
+    }
+
+    #[test]
+    fn a_walking_actor_shows_its_model_walking_forward() {
+        // The motor faces an actor at atan2(-x, -z) of its velocity.
+        for heading in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Z,
+            Vec3::new(1.0, 0.0, -1.0).normalize(),
+        ] {
+            let yaw = (-heading.x).atan2(-heading.z);
+            let actor = Quat::from_rotation_y(yaw);
+            let toes = actor * scene_transform([1.0; 3]).rotation * human_toes();
+            assert!(
+                toes.dot(heading) > 0.95,
+                "walking {heading}, toes point {toes}"
+            );
+        }
     }
 
     #[test]

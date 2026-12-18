@@ -2,7 +2,7 @@
 //! boxes (each rigidly on one bone) with Idle, Walk, Run and Jump clips. The
 //! third-person sample ships it, so the template needs no outside asset and
 //! tests can make it again. It stands 1.8 m tall around its origin (feet at
-//! -0.9) and faces -Z, the way a 3D actor does.
+//! -0.9) and faces +Z, glTF's front, like any model a game imports.
 
 use serde_json::{Value, json};
 
@@ -70,8 +70,8 @@ const BONES: &[Bone] = &[
         name: "FootL",
         parent: Some(6),
         at: [0.0, -0.4, 0.0],
-        min: [-0.06, -0.05, -0.18],
-        max: [0.06, 0.03, 0.05],
+        min: [-0.06, -0.05, -0.05],
+        max: [0.06, 0.03, 0.18],
     },
     Bone {
         name: "ThighR",
@@ -91,8 +91,8 @@ const BONES: &[Bone] = &[
         name: "FootR",
         parent: Some(9),
         at: [0.0, -0.4, 0.0],
-        min: [-0.06, -0.05, -0.18],
-        max: [0.06, 0.03, 0.05],
+        min: [-0.06, -0.05, -0.05],
+        max: [0.06, 0.03, 0.18],
     },
 ];
 
@@ -106,7 +106,8 @@ pub const RAGDOLL: [&str; 9] = [
 /// The bones of its upper-body layer.
 pub const UPPER_BODY: [&str; 1] = ["Spine"];
 
-/// A clip: name, length, and per bone a list of (time, degrees about X).
+/// A clip: name, length, and per bone a list of (time, degrees about X),
+/// positive swinging the limb forward (+Z).
 struct Clip {
     name: &'static str,
     seconds: f32,
@@ -437,7 +438,8 @@ pub fn glb() -> Vec<u8> {
             let rotations: Vec<f32> = keys
                 .iter()
                 .flat_map(|(_, degrees)| {
-                    let half = degrees.to_radians() / 2.0;
+                    // About +X, a positive turn swings a limb down toward -Z.
+                    let half = -degrees.to_radians() / 2.0;
                     [half.sin(), 0.0, 0.0, half.cos()]
                 })
                 .collect();
@@ -536,6 +538,11 @@ mod tests {
             .chain([&HIPS])
         {
             assert!(BONES.iter().any(|b| b.name == *name), "{name}");
+        }
+        // Toes forward, along glTF's +Z.
+        for foot in FEET {
+            let bone = BONES.iter().find(|b| b.name == foot).unwrap();
+            assert!(bone.max[2] > -bone.min[2], "{foot}");
         }
         assert_eq!(&bytes[..4], b"glTF");
         assert_eq!(

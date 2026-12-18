@@ -18,7 +18,8 @@ Pond Game/
     game.pack          the document, and the format version it was written at
     assets/...         the project's assets, minus the script sources
     .blockloom/atlas.* the Image looks baked into one sprite sheet
-    .blockloom/build/  native blocks and script libraries
+    .blockloom/build/  native blocks and script libraries; game systems'
+                       wasm modules under wasm32-unknown-unknown/
 ```
 
 ```text
@@ -36,6 +37,11 @@ it. The player finds `game/game.pack` beside its own executable, or under the
 app's `Contents/Resources` on macOS. That `game/` is handed to the runtime as
 the project folder, which is why assets and native libraries keep the spelling
 they have inside a project.
+
+The pack is written at the oldest version that can run it: 1 for a plain
+game, 2 with plugins, 3 with an enabled game system, so an older player refuses
+a game whose rules it would skip. Web and Android builds refuse game systems
+for now.
 
 Project Settings holds one image asset for build branding. Packaging converts
 it into a multi-size Windows ICO, a macOS ICNS and a Linux PNG; an empty setting
@@ -83,7 +89,7 @@ called the same thing would be three chances to ship the wrong one.
 
 A version tag matching `Cargo.toml` runs `release.yml`: `build-packages.yml`
 builds each desktop's editor, Hub and players, and `package-release.py`
-zips the editor (with Qt, the pinned Rust toolchain and the engine kit) and
+zips the GPUI editor (with the pinned Rust toolchain and the engine kit) and
 the Hub, writing `catalog-<target>.json` beside them for the Hub's release
 list and update check. Signing happens only for a tag, and only with these
 repository secrets; without them macOS is signed ad hoc and Windows not at

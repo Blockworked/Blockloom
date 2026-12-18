@@ -42,6 +42,13 @@ folds a line that repeats the last one into it (`count`, latest `time`), so a
 `LOG_EVERY` (100 ms), leaving the rest for the next status. `RunLog.qml`
 reconciles by line `id` rather than rebuilding its list.
 
+GPUI's offscreen MJPEG path sends `PreviewInput::Resize` to the child
+(editor/runtime protocol 41, rebuild the editor and runtime together).
+`preview::aim_preview` replaces the render target on size changes. Both the
+shared ring and the MJPEG target use `preview::Viewport` to fit the 2D
+projection and UI scale. Pointer mapping and scene gizmos use the current
+target's physical dimensions.
+
 Input is `PreviewInput`, as it is for the MJPEG preview: keys, buttons,
 position, text, scroll, touch, plus `focus` (which, once sent, decides whether
 the game is focused, and releases held keys and fingers when lost) and
@@ -157,6 +164,13 @@ themselves `.after`/`.before` the steps they used to sit between, so the order
 is unchanged. A new simulation system is a `SimStep` member; a new
 presentation system that reads an effect goes between two steps in lib.rs.
 
+The physics pipelines decide whether to step at the head of the fixed tick.
+When `stop all` ends an active tick, explicit `set velocity` effects before
+the first stop reach their bodies in queue order before the run ends. The
+already enabled physics step uses those velocities. Other effects keep their
+normal schedule and stop gates. The editor still rebuilds its scene view,
+and the built player still receives its exit request on that tick.
+
 `world/` is split by job: `run` (the editor link, Play and Stop, saves,
 pause), `rebuild`, `scripts`, `sensors`, `ui_input`, `geometry`, `vm`,
 `effects`, `lifetimes`, `status` and `helpers`, each re-exported from
@@ -262,18 +276,46 @@ a guest's world follows the host through `lan/remote.rs`, the other
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing
-world instead, to compare. `SteppedServer` is the server itself, one fixed
+world instead, to compare. A run whose loadout hosts world plugins also plays
+in the drawing world (`server::plugins_play_here`, from `switch_link`): the
+server is headless, so a plugin's presentation hook (the voxel world's
+streaming, which builds, lights and queues collision pages) never runs there
+and nothing carries its sections to the client. An idle world leaves its own
+server when such a loadout arrives (`pump_editor` holds that run's Start a
+frame for it) and follows a fresh one once the loadout is empty; a LAN guest
+never switches. `SteppedServer` is the server itself, one fixed
 tick per `step`: the thread paces it, and on the web `JsonServer` wraps it
-in the JSON the worker's messages carry. `add_world` spawns the
-server and follows it, `pump_editor` forwards the editor's messages (LAN ones
-go only to the server), the client's own green flag (`begin_run`) starts the
-server's run, and the client quits when its server does. On the server thread
+in the JSON the worker's messages carry. The fixed step advances a scene
+transition's cover on the wall clock even without presentation, and a
+`ServerTick` carries the transition notice and scene swap to clients; a
+following client shows its own veil, then swaps its active scene, loads the
+incoming interface and rebuilds before applying that tick's effects.
+`add_world` spawns the server and follows it, `pump_editor` forwards the
+editor's messages (LAN ones go only to the server), the client's own green
+flag (`begin_run`) starts the server's run, and the client quits when its
+server does. On the server thread
 `bridge` only passes the LAN session, script loads, plugin diagnostics and
 fatal errors, since the client reports everything else as it applies the same
 effects. The corpus is blessed through the server. Against the direct world
 it matches on five of six entries; playground-3d's stacked crates land about
 2 cm apart, most likely because the drawing world's interpolated transforms,
 put back by `restore_poses`, read to Rapier as moved bodies there.
+
+### Multiplayer input in the browser preview
+
+The browser preview runs the project's VM on the host. Each simulation
+tick samples local keys for player 1 and one control set for each connected
+guest from player 2 through 8. Each seat change queues `PlayerJoined(n)` or
+`PlayerLeft(n)` once. Simultaneous events targeting the same hat restart it
+under the usual VM rules. Only the host can trigger ordinary key hats. Both the web VM and
+the native runtime publish `Sensors::guest_players` for the player count
+and connection reporters.
+
+`PlayerKeyDown` checks the selected seat on the current snapshot. Browser
+guest keys stay local to the VM and are skipped during serialization.
+Native LAN uses its existing seat actions, mapping the directions to the
+signed axes of `Move P2` and Space to `Jump P2`, and likewise for later seats.
+Native projects need those player action copies for guest controls.
 
 ## Per-frame cost
 
@@ -323,8 +365,12 @@ needs the sink). Looping is done in that decoder; Bevy's `repeat_infinite`
 would replay processed samples. Per frame each voice's cutoff is the
 combination of underwater, zone and occlusion muffle, and its reverb is the
 listener's blend for its bus. A WAV impulse response (project or zone) swaps the comb tail for per-channel partitioned FFT convolution (`RawIr`, `Convolver`). `probe_occlusion` (outside the big `Update`
-chain, which is at the tuple limit) rays positional voices to the listener
-through `QueryAccess` against static scenery only.
+chain, which is at the tuple limit) asks the shared audibility query
+(`blockloom-core/src/audibility.rs`) for each positional voice through
+`QueryAccess`, against static scenery only. A blocked line looks for an
+opening along the wall it hit (at most `RAY_BUDGET` rays); a route that bends
+round an edge sets the voice's gain and muffle and eases its sink toward the
+opening's direction, at the emitter's distance, so it pans from the doorway.
 
 ## Cinematics
 

@@ -20,7 +20,8 @@
 //! module's op returns `{"value": ...}`. Reads are memoized until anything
 //! else calls into the module or the world starts a new frame
 //! ([`WorldPlugins::forget_reads`]), so a loop asking the same question every
-//! step costs one call. A read is a question, so it may log but not act.
+//! step costs one call. A read is a question: one that acts is an error, though
+//! what it did still reaches the world.
 
 use crate::diagnostics::Diagnostics;
 use crate::generation::{GraphCache, GraphRun};
@@ -66,10 +67,14 @@ pub enum Effect {
     Mesh(MeshData),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
     LodTiles(blockloom_plugin_api::lod::TileSet),
+    /// Which faces air joins in tiles of the plugin's world, for cave culling.
+    CullCells(blockloom_plugin_api::cull::CullCells),
     /// Takes the plugin's mesh of that name out of the world.
     RemoveMesh { name: String },
     /// Changes drawing without removing the mesh or its collider.
     MeshVisibility { name: String, visible: bool },
+    /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
+    MeshPose(blockloom_plugin_api::mesh::MeshPose),
     /// Draws many copies of one of the plugin's meshes in one batch,
     /// replacing the plugin's set of the same name.
     Instances(InstanceData),
@@ -232,7 +237,7 @@ pub struct WorldPlugins {
     diagnostics: Arc<Diagnostics>,
     jobs: Arc<Mutex<JobTable>>,
     /// The graph nodes each plugin computes.
-    nodes: BTreeMap<String, Vec<NodeSchema>>,
+    nodes: BTreeMap<String, (String, Vec<NodeSchema>)>,
     graph_runs: BTreeMap<u64, GraphRun>,
     graph_cache: GraphCache,
     /// What the modules were opened with, so a reloaded one gets the same.
@@ -298,7 +303,7 @@ impl WorldPlugins {
                             .capabilities()
                             .contains(&Capability::GpuCompute),
                     );
-                    world.set_nodes(&plugin.id, plugin.nodes.clone());
+                    world.set_nodes(&plugin.id, plugin.runtime.hash(), plugin.nodes.clone());
                     hooks.extend(plugin.hooks.iter().map(|h| (plugin.id.as_str(), h)));
                 }
                 Err(message) => world.error(&plugin.id, format!("could not load: {message}")),
@@ -370,9 +375,11 @@ impl WorldPlugins {
     }
 
     /// Tells the world which graph nodes `plugin`'s module computes.
-    pub fn set_nodes(&mut self, plugin: &str, nodes: Vec<NodeSchema>) {
+    /// `module` is its code hash, so a reload never reads the old cache.
+    pub fn set_nodes(&mut self, plugin: &str, module: &str, nodes: Vec<NodeSchema>) {
         if !nodes.is_empty() {
-            self.nodes.insert(plugin.to_string(), nodes);
+            self.nodes
+                .insert(plugin.to_string(), (format!("{plugin}@{module}"), nodes));
         }
     }
 
@@ -386,13 +393,13 @@ impl WorldPlugins {
         let mut run = match self.graph_runs.remove(&job.id) {
             Some(run) => run,
             None => {
-                let nodes = self
+                let (owner, nodes) = self
                     .nodes
                     .get(&job.plugin)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+                    .map(|(o, n)| (o.as_str(), n.as_slice()))
+                    .unwrap_or(("", &[]));
                 match GraphRun::new(nodes, &job.args) {
-                    Ok(run) => run,
+                    Ok(run) => run.owned_by(owner),
                     Err(e) => return (Vec::new(), Err(e)),
                 }
             }
@@ -665,7 +672,7 @@ impl WorldPlugins {
                             .contains(&Capability::GpuCompute),
                     );
                     self.nodes.remove(id);
-                    self.set_nodes(id, plugin.nodes.clone());
+                    self.set_nodes(id, plugin.runtime.hash(), plugin.nodes.clone());
                     let mut input = records(id);
                     if let Some(object) = input.as_object_mut() {
                         object.insert("plugin".to_string(), json!(id));
@@ -850,14 +857,19 @@ impl WorldPlugins {
             return Ok(known.clone());
         }
         let (outcomes, answer, missing) = self.call_answer(plugin, &spec.op, &input, false, false);
+        // A reporter that acts is a mistake worth saying, but what it did has
+        // happened in the module: its effects (redrawn tiles above all) still
+        // reach the world, and the answer is not remembered.
+        let mut acted = false;
         for outcome in outcomes {
-            match outcome {
-                Outcome::Effect { .. } => self.error(
+            if matches!(outcome, Outcome::Effect { .. }) && !acted {
+                acted = true;
+                self.error(
                     plugin,
                     format!("{}: a reporter can only answer, not act", spec.op),
-                ),
-                other => self.pending.push(other),
+                );
             }
+            self.pending.push(outcome);
         }
         if missing {
             return Err(format!(
@@ -871,27 +883,27 @@ impl WorldPlugins {
         let Some(value) = answer.get("value") else {
             return Err(format!("{plugin}/{block}: the answer has no value"));
         };
-        if let Some(hosted) = self.modules.get_mut(plugin) {
+        if !acted && let Some(hosted) = self.modules.get_mut(plugin) {
             hosted.reads.insert(key, value.clone());
         }
         Ok(value.clone())
     }
 
     /// Asks a module op directly and answers what it said, for the editor's
-    /// own questions (a tool's cast). Nothing it does is applied: this is a
-    /// read, so effects in the answer are an error.
+    /// own questions (a tool's cast). A query should only answer, so effects
+    /// in it are an error, but they still reach the world like a reporter's.
     pub fn query(&mut self, plugin: &str, op: &str, input: &Value) -> Result<Value, String> {
         if !self.modules.contains_key(plugin) {
             return Err(format!("{plugin} is not hosted here"));
         }
         let (outcomes, answer, missing) = self.call_answer(plugin, op, input, false, false);
+        let mut acted = false;
         for outcome in outcomes {
-            match outcome {
-                Outcome::Effect { .. } => {
-                    self.error(plugin, format!("{op}: a query can only answer, not act"))
-                }
-                other => self.pending.push(other),
+            if matches!(outcome, Outcome::Effect { .. }) && !acted {
+                acted = true;
+                self.error(plugin, format!("{op}: a query can only answer, not act"));
             }
+            self.pending.push(outcome);
         }
         if missing {
             return Err(format!("{plugin}: the module has no op {op}"));
@@ -1080,7 +1092,15 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_string(),
                     message: format!("{op}: GPU meshes need the gpu-compute capability"),
                 },
+                Ok(Effect::MeshPose(pose)) if pose.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", pose.check().unwrap_err()),
+                },
                 Ok(Effect::LodTiles(set)) if set.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", set.check().unwrap_err()),
+                },
+                Ok(Effect::CullCells(set)) if set.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", set.check().unwrap_err()),
                 },
@@ -1665,6 +1685,24 @@ mod tests {
     }
 
     #[test]
+    fn mesh_pose_effects_are_read_and_checked() {
+        let outcomes = effects_of(
+            "p",
+            "hook.tick",
+            &json!({"effects":[
+                {"effect":"mesh_pose","name":"deck","position":[1,2,3],"velocity":[4,0,0]},
+                {"effect":"mesh_pose","name":"deck","position":[1,2,3],"rotation":[0,0,0,0]}
+            ]}),
+            false,
+        );
+        assert!(matches!(
+            &outcomes[0],
+            Outcome::Effect { effect: Effect::MeshPose(pose), .. } if pose.velocity == [4.0, 0.0, 0.0]
+        ));
+        assert!(matches!(outcomes[1], Outcome::Error { .. }));
+    }
+
+    #[test]
     fn mesh_effects_are_read_and_checked() {
         let triangle = json!({
             "effect": "mesh", "name": "t",
@@ -1986,7 +2024,7 @@ mod tests {
         ]))
         .unwrap();
         let mut world = counting_world();
-        world.set_nodes("a", nodes);
+        world.set_nodes("a", "m1", nodes);
         let table = world.job_table();
         let args = json!({
             "graph": {

@@ -162,6 +162,7 @@ impl ServerLink for RemoteServer {
                 effects: Vec::new(),
                 poses,
                 roster,
+                ..Default::default()
             });
         }
         ticks
@@ -259,11 +260,16 @@ mod tests {
                         ),
                         body: vec![Instruction::new(InstructionKind::Move {
                             steps: Value::number(5.0),
-                        })],
-                    })],
+                        })]
+                        .into(),
+                    })]
+                    .into(),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let mut project = Project::starter("lan", Mode::TwoD);
         project.actors = vec![actor];
         project.multiplayer.enabled = true;
@@ -484,7 +490,10 @@ mod tests {
                     of: "myself".into(),
                 }),
             ],
-        )];
+        )]
+        .into_iter()
+        .map(std::sync::Arc::new)
+        .collect();
         let mut project = Project::starter("late", Mode::TwoD);
         project.actors = vec![actor];
         project.multiplayer.enabled = true;

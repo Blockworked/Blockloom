@@ -645,7 +645,9 @@ pub struct BlendSpace {
     pub points: Vec<BlendPoint>,
 }
 
-/// One clip of a blend space, and where it sits.
+/// One clip of a blend space, and where it sits. `stride` is how far one
+/// cycle of the clip carries the body, read against the `x` input as a speed;
+/// zero leaves the clip out of the step cycle.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
 pub struct BlendPoint {
     #[serde(default)]
@@ -654,6 +656,68 @@ pub struct BlendPoint {
     pub x: f32,
     #[serde(default)]
     pub y: f32,
+    /// How far the clip carries the body in one cycle, in metres. Zero
+    /// keeps the clip on its own clock.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stride: f32,
+    /// Where each foot plants and lifts in the clip's cycle, as fractions of
+    /// it. Clips mixed in step are warped so these line up, so a walk and a
+    /// run put a foot down together however long each keeps it there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<[f32; 2]>,
+}
+
+/// The shared footfall schedule of a blend's synced clips: marks from the
+/// first plant at zero, each clip's own marks and where its first plant is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlendSync {
+    marks: Vec<f32>,
+    clips: Vec<(String, f32, Vec<f32>)>,
+}
+
+impl BlendSync {
+    /// A clip's own cycle position at the shared `phase`, both counted in
+    /// cycles and never stepping back, or `None` for a clip not synced.
+    pub fn local(&self, clip: &str, phase: f32) -> Option<f32> {
+        let (_, start, own) = self.clips.iter().find(|(name, _, _)| name == clip)?;
+        let into = phase.rem_euclid(1.0);
+        let k = self
+            .marks
+            .iter()
+            .rposition(|&mark| mark <= into)
+            .unwrap_or(0);
+        let (from, to) = (self.marks[k], self.marks.get(k + 1).copied().unwrap_or(1.0));
+        let (a, b) = (own[k], own.get(k + 1).copied().unwrap_or(1.0));
+        let t = if to - from > 1e-6 {
+            (into - from) / (to - from)
+        } else {
+            0.0
+        };
+        Some(phase.floor() + start + a + t * (b - a))
+    }
+
+    /// How much of the shared cycle foot `foot` spends down.
+    fn stance(marks: &[f32], foot: usize) -> f32 {
+        let next = marks.get(2 * foot + 1).copied().unwrap_or(1.0);
+        next - marks[2 * foot]
+    }
+}
+
+/// A point's marks from its first plant, in order, or `None` when the
+/// contacts don't run plant, lift, plant, lift round the cycle.
+fn marks_of(contacts: &[[f32; 2]]) -> Option<(f32, Vec<f32>)> {
+    let start = contacts.first()?[0];
+    let marks: Vec<f32> = contacts
+        .iter()
+        .flat_map(|&[plant, lift]| [plant, lift])
+        .map(|mark| (mark - start).rem_euclid(1.0))
+        .collect();
+    let rising = marks.windows(2).all(|pair| pair[1] > pair[0]) && marks[0] == 0.0;
+    rising.then_some((start, marks))
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 impl BlendSpace {
@@ -671,8 +735,98 @@ impl BlendSpace {
                     *v = 0.0;
                 }
             }
+            if !point.stride.is_finite() || point.stride < 0.0 {
+                point.stride = 0.0;
+            }
+            point
+                .contacts
+                .retain(|pair| pair.iter().all(|v| v.is_finite()));
+            for pair in &mut point.contacts {
+                pair.iter_mut().for_each(|v| *v = v.rem_euclid(1.0));
+            }
             !point.clip.is_empty()
         });
+    }
+
+    /// Some point carries a stride, so the blend steps by distance.
+    pub fn strided(&self) -> bool {
+        self.points.iter().any(|point| point.stride > 0.0)
+    }
+
+    /// The point plays on its own clock rather than the step cycle: an idle
+    /// in a strided blend, so it neither stretches nor freezes the steps.
+    pub fn own_clock(&self, point: usize) -> bool {
+        self.strided() && self.points.get(point).is_some_and(|p| p.stride <= 0.0)
+    }
+
+    /// The footfall schedule for `weights`: each synced point's marks
+    /// averaged by share. `None` when no point with weight has contacts.
+    pub fn sync(&self, weights: &[(usize, f32)]) -> Option<BlendSync> {
+        let mut clips = Vec::new();
+        let mut marks: Vec<f32> = Vec::new();
+        let mut share = 0.0;
+        for &(i, w) in weights {
+            let point = &self.points[i];
+            let Some((start, own)) = marks_of(&point.contacts) else {
+                continue;
+            };
+            if !marks.is_empty() && own.len() != marks.len() {
+                continue;
+            }
+            if marks.is_empty() {
+                marks = vec![0.0; own.len()];
+            }
+            marks.iter_mut().zip(&own).for_each(|(m, o)| *m += o * w);
+            share += w;
+            clips.push((point.clip.clone(), start, own));
+        }
+        if clips.is_empty() || share <= 1e-6 {
+            return None;
+        }
+        marks.iter_mut().for_each(|m| *m /= share);
+        Some(BlendSync { marks, clips })
+    }
+
+    /// Seconds per shared cycle for `weights` at input `x`. Without strides
+    /// it is each clip's length by its share. With them a cycle carries the
+    /// mixed stride at speed `x`, an idle's counting as none since its feet
+    /// stay put, so planted feet move with the ground; synced clips count
+    /// only the ground their feet cover while down. Zero means nothing steps.
+    pub fn cycle(&self, weights: &[(usize, f32)], x: f32, duration: impl Fn(&str) -> f32) -> f32 {
+        if !self.strided() {
+            return weights
+                .iter()
+                .map(|&(i, w)| duration(&self.points[i].clip) * w)
+                .sum();
+        }
+        if x.abs() <= 1e-3 {
+            return 0.0;
+        }
+        let sync = self.sync(weights);
+        let feet = sync.as_ref().map_or(0, |sync| sync.marks.len() / 2);
+        let down: f32 = (0..feet)
+            .map(|foot| BlendSync::stance(&sync.as_ref().unwrap().marks, foot))
+            .sum();
+        let covered: f32 = weights
+            .iter()
+            .map(|&(i, w)| {
+                let point = &self.points[i];
+                let own = marks_of(&point.contacts)
+                    .map(|(_, own)| own)
+                    .filter(|own| feet > 0 && own.len() == feet * 2);
+                let fraction = match own {
+                    Some(own) => (0..feet).map(|foot| BlendSync::stance(&own, foot)).sum(),
+                    None if feet > 0 => down,
+                    None => 1.0,
+                };
+                point.stride * w * fraction
+            })
+            .sum();
+        let down = if feet > 0 { down } else { 1.0 };
+        if covered <= 1e-4 || down <= 1e-4 {
+            return 0.0;
+        }
+        covered / down / x.abs()
     }
 
     /// Each point's share at `(x, y)`, summing to one; points with no share
@@ -913,6 +1067,163 @@ pub struct ModelIk {
     /// The most the head turns from the body's facing, in degrees.
     #[serde(default = "default_look_limit")]
     pub look_limit: f32,
+    /// What the feet hold to. Follow sets them on the ground under them each
+    /// frame, PhaseGated only while they are down, and Locked keeps each
+    /// where it touched down until it lifts, riding whatever it stands on.
+    #[serde(default)]
+    pub plant: crate::foot_plant::PlantMode,
+    /// A tail's bones, root first. They sway with no clip, trail the body's
+    /// turns and lift when it falls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail: Vec<String>,
+    /// How far the tail's tip swings to each side at a full wag, in degrees.
+    #[serde(default = "default_tail_sway")]
+    pub tail_sway: f32,
+    /// How hard the tail wags, 0 to 1, until a block sets it.
+    #[serde(default = "default_tail_wag")]
+    pub tail_wag: f32,
+    /// A walk with no clip: the feet step at the body's own speed and turn,
+    /// on the same plants and leg IK a clip gets. Four feet walk and trot
+    /// as left front, right front, left hind, right hind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gait: Option<GaitSpec>,
+    /// The left wing's bones, root first: a shoulder, then the bone that
+    /// trails it. They flap with no clip while `flight` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_wing: Vec<String>,
+    /// The right wing's bones, root first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub right_wing: Vec<String>,
+    /// Flight with no clip: the wings flap while the body is off the
+    /// ground and fold back when it lands, and the hips bank into turns and
+    /// pitch to climb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<FlightSpec>,
+    /// The most the hips tip when the body is shoved or speeds up, in
+    /// degrees; they rock back upright while the feet step under. 0 holds
+    /// them still.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lean: f32,
+}
+
+/// How a clipless creature flies.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct FlightSpec {
+    /// How far the wings swing up and down at full effort, in degrees.
+    #[serde(default = "default_flight_flap")]
+    pub flap: f32,
+    /// Flaps per second at full effort.
+    #[serde(default = "default_flight_frequency")]
+    pub frequency: f32,
+    /// How close below the body the ground must be for it to count as
+    /// perched, in metres, when no motor says whether it's grounded.
+    #[serde(default = "default_flight_perch")]
+    pub perch: f32,
+}
+
+impl Default for FlightSpec {
+    fn default() -> Self {
+        FlightSpec {
+            flap: default_flight_flap(),
+            frequency: default_flight_frequency(),
+            perch: default_flight_perch(),
+        }
+    }
+}
+
+fn default_flight_flap() -> f32 {
+    50.0
+}
+
+fn default_flight_frequency() -> f32 {
+    3.0
+}
+
+fn default_flight_perch() -> f32 {
+    0.3
+}
+
+impl FlightSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, max)
+            } else {
+                default
+            }
+        };
+        self.flap = clean(self.flap, default_flight_flap(), 90.0);
+        self.frequency = clean(self.frequency, default_flight_frequency(), 30.0);
+        self.perch = clean(self.perch, default_flight_perch(), 10.0);
+    }
+}
+
+/// How a clipless walk steps, in metres and metres per second.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+pub struct GaitSpec {
+    /// The longest step a foot takes, back to front.
+    #[serde(default = "default_gait_stride")]
+    pub stride: f32,
+    /// How high a foot lifts mid-step.
+    #[serde(default = "default_gait_lift")]
+    pub lift: f32,
+    /// The speed a full stride is reached at.
+    #[serde(default = "default_gait_walk")]
+    pub walk_speed: f32,
+    /// The speed legs move in diagonal pairs from.
+    #[serde(default = "default_gait_trot")]
+    pub trot_speed: f32,
+}
+
+fn default_gait_stride() -> f32 {
+    0.35
+}
+
+fn default_gait_lift() -> f32 {
+    0.08
+}
+
+fn default_gait_walk() -> f32 {
+    0.8
+}
+
+fn default_gait_trot() -> f32 {
+    1.6
+}
+
+impl Default for GaitSpec {
+    fn default() -> Self {
+        GaitSpec {
+            stride: default_gait_stride(),
+            lift: default_gait_lift(),
+            walk_speed: default_gait_walk(),
+            trot_speed: default_gait_trot(),
+        }
+    }
+}
+
+impl GaitSpec {
+    pub fn normalize(&mut self) {
+        let clean = |v: f32, default: f32, min: f32, max: f32| {
+            if v.is_finite() {
+                v.clamp(min, max)
+            } else {
+                default
+            }
+        };
+        self.stride = clean(self.stride, default_gait_stride(), 0.01, 5.0);
+        self.lift = clean(self.lift, default_gait_lift(), 0.0, 2.0);
+        self.walk_speed = clean(self.walk_speed, default_gait_walk(), 0.01, 50.0);
+        self.trot_speed = clean(self.trot_speed, default_gait_trot(), self.walk_speed, 100.0);
+    }
+}
+
+fn default_tail_sway() -> f32 {
+    35.0
+}
+
+fn default_tail_wag() -> f32 {
+    0.5
 }
 
 fn default_foot_reach() -> f32 {
@@ -931,6 +1242,12 @@ impl ModelIk {
         });
         self.hips = self.hips.trim().to_string();
         self.head = self.head.trim().to_string();
+        for bones in [&mut self.tail, &mut self.left_wing, &mut self.right_wing] {
+            bones.retain_mut(|bone| {
+                *bone = bone.trim().to_string();
+                !bone.is_empty()
+            });
+        }
         let clean = |v: f32, default: f32, max: f32| {
             if v.is_finite() {
                 v.clamp(0.0, max)
@@ -941,6 +1258,15 @@ impl ModelIk {
         self.foot_reach = clean(self.foot_reach, default_foot_reach(), 5.0);
         self.foot_height = clean(self.foot_height, 0.0, 1.0);
         self.look_limit = clean(self.look_limit, default_look_limit(), 180.0);
+        self.tail_sway = clean(self.tail_sway, default_tail_sway(), 180.0);
+        self.tail_wag = clean(self.tail_wag, default_tail_wag(), 1.0);
+        self.lean = clean(self.lean, 0.0, 60.0);
+        if let Some(gait) = &mut self.gait {
+            gait.normalize();
+        }
+        if let Some(flight) = &mut self.flight {
+            flight.normalize();
+        }
     }
 }
 
@@ -1061,7 +1387,13 @@ impl AnimationSpec {
             (named(&["run", "sprint"], false), sprint_speed),
         ]
         .into_iter()
-        .filter_map(|(clip, x)| clip.map(|clip| BlendPoint { clip, x, y: 0.0 }))
+        .filter_map(|(clip, x)| {
+            clip.map(|clip| BlendPoint {
+                clip,
+                x,
+                ..Default::default()
+            })
+        })
         .collect();
         if points.len() < 2 {
             return false;
@@ -1111,6 +1443,89 @@ impl AnimationSpec {
         }
         self.initial = LOCOMOTION.to_string();
         true
+    }
+
+    /// Measures how far one cycle of each looping clip on a `speed` blend
+    /// carries the body, from the model's feet while they are down, sets
+    /// those strides and moves each clip to the speed it was animated at, so
+    /// steps keep pace with the ground and play near their own rate. A clip
+    /// whose feet barely move, an idle, keeps no stride. Answers how many it
+    /// set.
+    pub fn measure_strides(&mut self, glb: &[u8], feet: &[&str]) -> Result<usize, String> {
+        use crate::foot_plant::{StanceBand, find_stance, stance_speed, trace_bone};
+        const SAMPLES: usize = 120;
+        const TOLERANCE: f32 = 0.035;
+        const STILL: f32 = 0.2;
+        let up = glam::Vec3::Y;
+        let mut set = 0;
+        let clips = self.clips.clone();
+        for state in &mut self.states {
+            let Some(space) = state.blend.as_mut().filter(|space| space.x == "speed") else {
+                continue;
+            };
+            for point in &mut space.points {
+                let Some(clip) = clips
+                    .iter()
+                    .find(|clip| clip.name.eq_ignore_ascii_case(&point.clip))
+                    .filter(|clip| clip.loop_mode != LoopMode::Once)
+                else {
+                    continue;
+                };
+                let mut speeds = Vec::new();
+                let mut contacts = Vec::new();
+                let mut duration = 0.0;
+                for foot in feet {
+                    let trace = trace_bone(glb, clip.rig_name(), foot, SAMPLES)?;
+                    duration = trace.duration;
+                    if let Some(band) = find_stance(&trace, up, TOLERANCE)
+                        .filter(|band| *band != StanceBand::ALWAYS)
+                    {
+                        speeds.push(stance_speed(&trace, band, up));
+                        contacts.push([band.start, band.end]);
+                    }
+                }
+                let speed = if speeds.is_empty() {
+                    0.0
+                } else {
+                    speeds.iter().sum::<f32>() / speeds.len() as f32
+                };
+                point.stride = if speed > STILL { speed * duration } else { 0.0 };
+                if point.stride > 0.0 {
+                    point.x = speed;
+                    // Every foot or none, so synced clips agree on the count.
+                    point.contacts = if contacts.len() == feet.len() {
+                        contacts
+                    } else {
+                        Vec::new()
+                    };
+                    set += 1;
+                } else {
+                    point.contacts.clear();
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    /// `measure_strides` for the feet `ik` names, all or nothing: a model
+    /// that won't trace (not a GLB, a clip missing a foot) leaves the spec
+    /// as it was. How many points it set.
+    pub fn measure_ik_strides(&mut self, glb: &[u8]) -> usize {
+        let Some(feet) = self.ik.as_ref().map(|ik| ik.feet.clone()) else {
+            return 0;
+        };
+        if feet.is_empty() {
+            return 0;
+        }
+        let feet: Vec<&str> = feet.iter().map(String::as_str).collect();
+        let mut measured = self.clone();
+        match measured.measure_strides(glb, &feet) {
+            Ok(set) => {
+                *self = measured;
+                set
+            }
+            Err(_) => 0,
+        }
     }
 
     pub fn find_clip(&self, name: &str) -> Option<&AnimationClip> {
@@ -1579,11 +1994,137 @@ mod tests {
     }
 
     #[test]
+    fn ik_feet_measure_strides_all_or_nothing() {
+        let mut spec = AnimationSpec::default();
+        spec.add_model_clips(&crate::human::clips());
+        assert!(spec.add_locomotion(5.0, 8.0));
+        // No feet named, nothing to measure.
+        assert_eq!(spec.measure_ik_strides(crate::human::GLB), 0);
+        spec.ik =
+            Some(serde_json::from_value(serde_json::json!({"feet": crate::human::FEET})).unwrap());
+        let before = spec.clone();
+        // A file that isn't a GLB changes nothing.
+        assert_eq!(spec.measure_ik_strides(b"not a model"), 0);
+        assert_eq!(spec, before);
+        // A foot no clip has changes nothing either.
+        let mut wrong = spec.clone();
+        wrong.ik.as_mut().unwrap().feet.push("Tail".to_string());
+        assert_eq!(wrong.measure_ik_strides(crate::human::GLB), 0);
+        assert_eq!(wrong.states, before.states);
+        assert_eq!(spec.measure_ik_strides(crate::human::GLB), 2);
+        assert_ne!(spec, before);
+    }
+
+    #[test]
+    fn strides_keep_steps_with_the_ground_and_idle_on_its_own_clock() {
+        let mut spec = AnimationSpec::default();
+        spec.add_model_clips(&crate::human::clips());
+        assert!(spec.add_locomotion(5.0, 8.0));
+        let set = spec
+            .measure_strides(crate::human::GLB, &crate::human::FEET)
+            .unwrap();
+        assert_eq!(set, 2);
+        let space = spec.find_state(LOCOMOTION).unwrap().blend.clone().unwrap();
+        let stride = |name: &str| {
+            space
+                .points
+                .iter()
+                .find(|p| p.clip == name)
+                .map_or(-1.0, |p| p.stride)
+        };
+        // Walk plants at about 1.7 m/s over a 1 s loop, Run at about 5.4 over 0.625 s.
+        assert!(
+            (1.5..2.0).contains(&stride("Walk")),
+            "walk {}",
+            stride("Walk")
+        );
+        assert!((3.0..3.8).contains(&stride("Run")), "run {}", stride("Run"));
+        assert_eq!(stride("Idle"), 0.0);
+        let idle = space.points.iter().position(|p| p.clip == "Idle").unwrap();
+        assert!(space.own_clock(idle));
+        let duration = |name: &str| spec.find_clip(name).map_or(0.0, AnimationClip::duration);
+
+        // Each clip now sits at the speed its feet were animated at.
+        let at = |name: &str| space.points.iter().find(|p| p.clip == name).unwrap().x;
+        assert!((at("Walk") - stride("Walk") / duration("Walk")).abs() < 1e-4);
+        assert!((at("Run") - stride("Run") / duration("Run")).abs() < 1e-4);
+        // Between Idle and Walk the steps keep Walk's own rate, whatever the
+        // speed, and Idle never stretches the cycle.
+        let slow = at("Walk") * 0.5;
+        let cycle = space.cycle(&space.weights(slow, 0.0), slow, duration);
+        assert!((cycle - duration("Walk")).abs() < 1e-3, "cycle {cycle}");
+        // Alone, a clip's stride over one cycle is the speed.
+        for name in ["Walk", "Run"] {
+            let speed = at(name);
+            let cycle = space.cycle(&space.weights(speed, 0.0), speed, duration);
+            assert!((stride(name) / cycle - speed).abs() < 1e-3, "{name}");
+        }
+        // Mixed, both clips put each foot down and lift it together.
+        let between = space.weights(3.5, 0.0);
+        assert_eq!(between.len(), 2);
+        let sync = space.sync(&between).unwrap();
+        let contacts = |name: &str| {
+            space
+                .points
+                .iter()
+                .find(|p| p.clip == name)
+                .unwrap()
+                .contacts
+                .clone()
+        };
+        assert_eq!(contacts("Walk").len(), 2);
+        assert!(contacts("Idle").is_empty());
+        for step in 0..200 {
+            let phase = step as f32 / 50.0;
+            let down = |name: &str| {
+                let local = sync.local(name, phase).unwrap().rem_euclid(1.0);
+                contacts(name)
+                    .iter()
+                    .map(|&[plant, lift]| {
+                        let band = crate::foot_plant::StanceBand {
+                            start: plant,
+                            end: lift,
+                        };
+                        band.contains(local)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(down("Walk"), down("Run"), "at {phase}");
+        }
+        // The shared clock never steps back.
+        let mut last = f32::MIN;
+        for step in 0..400 {
+            let local = sync.local("Run", step as f32 / 100.0).unwrap();
+            assert!(local >= last - 1e-5, "stepped back at {step}");
+            last = local;
+        }
+        assert!(sync.local("Idle", 0.5).is_none());
+        // Faster than Run plays it quicker; standing still steps nowhere.
+        assert!(space.cycle(&space.weights(8.0, 0.0), 8.0, duration) < duration("Run"));
+        assert_eq!(space.cycle(&space.weights(0.0, 0.0), 0.0, duration), 0.0);
+
+        // Strides survive a save, and a blend without them is unchanged.
+        let json = serde_json::to_string(&space).unwrap();
+        assert!(json.contains("stride"));
+        let mut plain = space.clone();
+        plain.points.iter_mut().for_each(|p| p.stride = 0.0);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("stride"));
+        assert!(!plain.own_clock(idle));
+        let mixed = plain.weights(2.5, 0.0);
+        let old: f32 = mixed
+            .iter()
+            .map(|&(i, w)| duration(&plain.points[i].clip) * w)
+            .sum();
+        assert_eq!(plain.cycle(&mixed, 2.5, duration), old);
+    }
+
+    #[test]
     fn a_blend_space_mixes_its_neighbours() {
         let point = |clip: &str, x: f32, y: f32| BlendPoint {
             clip: clip.to_string(),
             x,
             y,
+            ..Default::default()
         };
         let line = BlendSpace {
             x: "speed".to_string(),

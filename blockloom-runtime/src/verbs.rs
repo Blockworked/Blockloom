@@ -69,7 +69,7 @@ pub fn apply_property_writes(mut effects: ResMut<PendingEffects>, mut engine: No
     }
 }
 
-fn write_property(
+pub(crate) fn write_property(
     engine: &mut Engine,
     target: &str,
     property: &str,

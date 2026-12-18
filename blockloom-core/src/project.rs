@@ -556,7 +556,6 @@ impl Scene {
     }
 
     fn normalize_scene(&mut self) {
-        self.world.interface.migrate();
         self.migrate_camera_follow();
         self.prune_parents();
         let known: std::collections::HashSet<String> =
@@ -735,6 +734,9 @@ pub struct ProjectFile {
         skip_serializing_if = "crate::locale::Localization::is_default"
     )]
     pub localization: crate::locale::Localization,
+    /// Game systems in execution order. Absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<crate::systems::GameSystem>,
     /// Absent in files written before these left the scenes; see
     /// [`Project::adopt_scene_settings`].
     #[serde(default)]
@@ -985,6 +987,9 @@ pub struct Project {
     /// Localized interface strings plus the language a fresh run speaks.
     /// Absent (and written absent) for a project with no translations.
     pub localization: crate::locale::Localization,
+    /// Rust entry files run once per fixed tick with no actor, in this
+    /// order. See [`crate::systems`].
+    pub systems: Vec<crate::systems::GameSystem>,
     /// Quality, input, sound and display: the same for every scene.
     pub settings: crate::settings::GameSettings,
 }
@@ -1040,7 +1045,7 @@ impl Project {
         active_actors: bool,
     ) -> Result<S::Ok, S::Error> {
         let active = self.active_scene_ref();
-        let mut s = serializer.serialize_struct("Project", 15)?;
+        let mut s = serializer.serialize_struct("Project", 16)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("icon", &self.icon)?;
@@ -1083,6 +1088,9 @@ impl Project {
         if !self.localization.is_default() {
             s.serialize_field("localization", &self.localization)?;
         }
+        if !self.systems.is_empty() {
+            s.serialize_field("systems", &self.systems)?;
+        }
         s.serialize_field("settings", &self.settings)?;
         s.end()
     }
@@ -1124,6 +1132,8 @@ impl<'de> Deserialize<'de> for Project {
             multiplayer: crate::multiplayer::MultiplayerSettings,
             #[serde(default)]
             localization: crate::locale::Localization,
+            #[serde(default)]
+            systems: Vec<crate::systems::GameSystem>,
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
         }
@@ -1170,6 +1180,7 @@ impl<'de> Deserialize<'de> for Project {
             physics: de.physics,
             multiplayer: de.multiplayer,
             localization: de.localization,
+            systems: de.systems,
             settings: de.settings.clone().unwrap_or_default(),
         };
         project.ensure_scene_invariants();
@@ -1442,6 +1453,7 @@ impl Project {
             physics: crate::physics::PhysicsSettings::default(),
             multiplayer: Default::default(),
             localization: Default::default(),
+            systems: Vec::new(),
             settings: crate::settings::GameSettings::starter(),
         }
     }
@@ -1854,7 +1866,7 @@ impl Project {
                 if actor.graph.variables.iter().any(|v| v.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_var(old, &trimmed);
                     }
@@ -1939,7 +1951,7 @@ impl Project {
                 if actor.graph.lists.iter().any(|list| list.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_list(old, &trimmed);
                     }
@@ -2013,7 +2025,7 @@ impl Project {
                 if actor.graph.dicts.iter().any(|dict| dict.name == old) {
                     continue;
                 }
-                for strand in &mut actor.graph.strands {
+                for strand in actor.graph.strands_mut() {
                     for instruction in &mut strand.instructions {
                         instruction.rename_dict(old, &trimmed);
                     }
@@ -2589,6 +2601,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         physics: file.physics,
         multiplayer: file.multiplayer,
         localization: file.localization,
+        systems: file.systems,
         settings: file.settings.clone().unwrap_or_default(),
     };
     project.adopt_scene_settings(file.settings.is_some());
@@ -2623,6 +2636,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         physics: project.physics.clone(),
         multiplayer: project.multiplayer.clone(),
         localization: project.localization.clone(),
+        systems: project.systems.clone(),
         settings: Some(project.settings.clone()),
     }
 }
@@ -2709,6 +2723,585 @@ pub fn delete_project_dir(dir: &Path) -> Result<(), String> {
         ));
     }
     std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+// ─── Import and export ─────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+struct ImportLimits {
+    max_entries: usize,
+    max_bytes: u64,
+}
+
+const DEFAULT_IMPORT_LIMITS: ImportLimits = ImportLimits {
+    max_entries: 100_000,
+    max_bytes: 16 * 1024 * 1024 * 1024,
+};
+
+/// Project paths that are machine-local or rebuildable, never copied on import
+/// or into an export archive.
+const IMPORT_EXCLUDED: [&str; 12] = [
+    ".git",
+    ".svn",
+    ".blockloom/runtime",
+    ".blockloom/build",
+    ".blockloom/backups",
+    ".blockloom/probes",
+    ".blockloom/cooked",
+    ".blockloom/ide",
+    ".blockloom/lock.json",
+    ".blockloom/revision.json",
+    ".blockloom/hub.json",
+    ".blockloom/focus.json",
+];
+
+fn is_import_excluded(relative: &str) -> bool {
+    let relative = relative.trim_end_matches('/');
+    if relative.is_empty() {
+        return false;
+    }
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    if name.ends_with(crate::files::TEMP_SUFFIX) || name.ends_with(".blockloom-bak") {
+        return true;
+    }
+    IMPORT_EXCLUDED.iter().any(|excluded| {
+        relative == *excluded
+            || relative
+                .strip_prefix(excluded)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+struct StagingGuard {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl StagingGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, keep: false }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn import_staging_dir(parent: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let path = parent.join(format!(
+        ".blockloom-import-{}{}",
+        new_id(),
+        crate::files::TEMP_SUFFIX
+    ));
+    std::fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn unsupported_import_source(source: &Path) -> String {
+    format!(
+        "Can't import {}: choose a project folder, .zip archive, or .blockloom export",
+        source.display()
+    )
+}
+
+fn unsafe_zip_path(name: &str) -> String {
+    format!(
+        "Archive entry \"{name}\" points outside the project folder: zip the project folder again without absolute paths, .., or backslashes"
+    )
+}
+
+fn zip_entry_parts(name: &str) -> Result<Vec<String>, String> {
+    if name.is_empty()
+        || name.contains('\0')
+        || name.contains('\\')
+        || name.starts_with('/')
+        || name
+            .as_bytes()
+            .get(..2)
+            .is_some_and(|head| head[0].is_ascii_alphabetic() && head[1] == b':')
+    {
+        return Err(unsafe_zip_path(name));
+    }
+    let trimmed = name.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(unsafe_zip_path(name));
+    }
+    let mut parts = Vec::new();
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(unsafe_zip_path(name));
+        }
+        parts.push(part.to_string());
+    }
+    Ok(parts)
+}
+
+fn is_mac_junk(parts: &[String]) -> bool {
+    parts.first().is_some_and(|part| part == "__MACOSX")
+        || parts.last().is_some_and(|part| part == ".DS_Store")
+}
+
+fn copy_project_tree(
+    source: &Path,
+    destination: &Path,
+    limits: &ImportLimits,
+) -> Result<(), String> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        destination: &Path,
+        relative: &str,
+        limits: &ImportLimits,
+        entries: &mut usize,
+        bytes: &mut u64,
+    ) -> Result<(), String> {
+        let mut items: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        items.sort_by_key(|entry| entry.file_name());
+        for item in items {
+            let parent_relative = relative;
+            let file_name = item.file_name();
+            let name = file_name.to_string_lossy().into_owned();
+            let relative = if parent_relative.is_empty() {
+                name
+            } else {
+                format!("{parent_relative}/{name}")
+            };
+            if is_import_excluded(&relative) {
+                continue;
+            }
+            let path = item.path();
+            let meta =
+                std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "{} contains a symbolic link ({relative}): remove it before importing",
+                    root.display()
+                ));
+            }
+            if !meta.is_file() && !meta.is_dir() {
+                return Err(format!(
+                    "{} contains a special file ({relative}): remove it before importing",
+                    root.display()
+                ));
+            }
+            *entries += 1;
+            if *entries > limits.max_entries {
+                return Err(format!(
+                    "{} has too many files to import: remove build output or backups and try again",
+                    root.display()
+                ));
+            }
+            let target = if parent_relative.is_empty() {
+                destination.join(&file_name)
+            } else {
+                destination.join(parent_relative).join(&file_name)
+            };
+            if meta.is_dir() {
+                std::fs::create_dir_all(&target)
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+                walk(root, &path, destination, &relative, limits, entries, bytes)?;
+            } else {
+                *bytes = bytes.saturating_add(meta.len());
+                if *bytes > limits.max_bytes {
+                    return Err(format!(
+                        "{} has too much data to import: remove large unrelated files and try again",
+                        root.display()
+                    ));
+                }
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("{}: {e}", parent.display()))?;
+                }
+                std::fs::copy(&path, &target).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    let mut entries = 0;
+    let mut bytes = 0;
+    walk(
+        source,
+        source,
+        destination,
+        "",
+        limits,
+        &mut entries,
+        &mut bytes,
+    )
+}
+
+fn finalize_import(staging: &Path, parent: &Path) -> Result<(Project, PathBuf), String> {
+    let mut project = read_project_dir(staging)?;
+    // Fresh id so importing the same game twice keeps two separate projects.
+    project.id = new_id();
+    // Old folders kept scenes inside the project file; give them asset files
+    // before the index starts pointing at them.
+    for scene in &project.scenes {
+        let path = staging.join(scene.asset_path());
+        if !path.is_file() {
+            save_scene_file(staging, scene)?;
+        }
+    }
+    // Only the index changes; scene files, assets and plugin files stay as copied.
+    let index = serde_json::to_string_pretty(&project_to_file(&project))
+        .map_err(|e| format!("{}: {e}", project_file(staging).display()))?;
+    crate::files::write_atomic(&project_file(staging), index)?;
+    let final_dir = unused_project_dir(parent, &project.name);
+    std::fs::rename(staging, &final_dir)
+        .map_err(|e| format!("{} -> {}: {e}", staging.display(), final_dir.display()))?;
+    Ok((project, final_dir))
+}
+
+fn import_folder_project(
+    source: &Path,
+    parent: &Path,
+    limits: &ImportLimits,
+) -> Result<(Project, PathBuf), String> {
+    if !is_project_dir(source) {
+        let built =
+            source.join("game.pack").is_file() || source.join("game").join("game.pack").is_file();
+        return Err(if built {
+            format!(
+                "{} is a built game, not an editable Blockloom project: choose the project folder or its .zip export",
+                source.display()
+            )
+        } else {
+            format!(
+                "{} isn't a Blockloom project folder: choose the folder that holds project.blockloom at its root",
+                source.display()
+            )
+        });
+    }
+    // Check the folder really parses before copying it anywhere.
+    read_project_dir(source)?;
+    let staging = import_staging_dir(parent)?;
+    let mut guard = StagingGuard::new(staging);
+    copy_project_tree(source, guard.path(), limits)?;
+    let result = finalize_import(guard.path(), parent);
+    if result.is_ok() {
+        guard.disarm();
+    }
+    result
+}
+
+struct ZipPlan {
+    index: usize,
+    parts: Vec<String>,
+    dir: bool,
+}
+
+fn import_zip_project(
+    source: &Path,
+    parent: &Path,
+    limits: &ImportLimits,
+) -> Result<(Project, PathBuf), String> {
+    let file = std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        format!(
+            "{} isn't a readable .zip archive ({e}): choose a project folder, .zip archive, or .blockloom export",
+            source.display()
+        )
+    })?;
+    if archive.len() > limits.max_entries {
+        return Err(format!(
+            "{} has too many files to import: zip the project folder without build output or backups",
+            source.display()
+        ));
+    }
+    let mut total_declared = 0u64;
+    let mut plans = Vec::new();
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        let name = entry.name().to_string();
+        let parts = zip_entry_parts(&name)?;
+        if entry.encrypted() {
+            return Err(format!(
+                "Archive entry \"{name}\" is encrypted: zip the project folder without a password"
+            ));
+        }
+        if entry.is_symlink() {
+            return Err(format!(
+                "Archive entry \"{name}\" is a symlink: zip the project folder without links"
+            ));
+        }
+        if let Some(mode) = entry.unix_mode() {
+            let kind = mode & 0o170000;
+            if kind != 0 && kind != 0o100000 && kind != 0o040000 {
+                return Err(format!(
+                    "Archive entry \"{name}\" isn't a regular file or folder: remove it and zip the project folder again"
+                ));
+            }
+        }
+        let dir = entry.is_dir() || name.ends_with('/');
+        if !dir {
+            total_declared = total_declared.saturating_add(entry.size());
+            if total_declared > limits.max_bytes {
+                return Err(format!(
+                    "{} unpacks to too much data: zip the project folder without build output or large unrelated files",
+                    source.display()
+                ));
+            }
+        }
+        if is_mac_junk(&parts) {
+            continue;
+        }
+        plans.push(ZipPlan { index, parts, dir });
+    }
+    let strip = if plans
+        .iter()
+        .any(|plan| !plan.dir && plan.parts.len() == 1 && plan.parts[0] == PROJECT_FILE)
+    {
+        None
+    } else {
+        let mut candidates: Vec<String> = plans
+            .iter()
+            .filter(|plan| !plan.dir && plan.parts.len() == 2 && plan.parts[1] == PROJECT_FILE)
+            .map(|plan| plan.parts[0].clone())
+            .collect();
+        candidates.sort();
+        candidates.dedup();
+        if candidates.len() > 1 {
+            return Err(
+                "That archive contains more than one Blockloom project: zip a single project folder so project.blockloom sits at its top."
+                    .into(),
+            );
+        }
+        match candidates.pop() {
+            Some(folder) => {
+                if plans.iter().any(|plan| plan.parts.first() != Some(&folder)) {
+                    return Err(
+                        "That .zip archive has files outside the project folder: zip the project folder itself so project.blockloom sits at its top."
+                            .into(),
+                    );
+                }
+                Some(folder)
+            }
+            None => {
+                let built = plans.iter().any(|plan| {
+                    !plan.dir && plan.parts.last().is_some_and(|part| part == "game.pack")
+                });
+                return Err(if built {
+                    "That archive is a built game, not an editable Blockloom project: choose the project folder or its .zip export."
+                        .into()
+                } else {
+                    "That archive doesn't contain a Blockloom project: zip the project folder that holds project.blockloom at its top, or export a .blockloom file."
+                        .into()
+                });
+            }
+        }
+    };
+
+    let staging = import_staging_dir(parent)?;
+    let mut guard = StagingGuard::new(staging);
+    let mut written_total = 0u64;
+    for plan in plans {
+        let relative_parts: &[String] = match &strip {
+            Some(folder) => {
+                if plan.parts.len() == 1 && plan.parts[0] == *folder {
+                    continue;
+                }
+                &plan.parts[1..]
+            }
+            None => &plan.parts,
+        };
+        let relative = relative_parts.join("/");
+        if is_import_excluded(&relative) {
+            continue;
+        }
+        let mut entry = archive
+            .by_index(plan.index)
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        let target = guard.path().join(&relative);
+        if plan.dir {
+            std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+            continue;
+        }
+        if let Some(parent_dir) = target.parent() {
+            std::fs::create_dir_all(parent_dir)
+                .map_err(|e| format!("{}: {e}", parent_dir.display()))?;
+        }
+        let mut out =
+            std::fs::File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = std::io::Read::read(&mut entry, &mut buffer)
+                .map_err(|e| format!("{}: {e}", source.display()))?;
+            if read == 0 {
+                break;
+            }
+            written_total = written_total.saturating_add(read as u64);
+            if written_total > limits.max_bytes {
+                return Err(format!(
+                    "{} unpacks to too much data: zip the project folder without build output or large unrelated files",
+                    source.display()
+                ));
+            }
+            std::io::Write::write_all(&mut out, &buffer[..read])
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+    }
+    let result = finalize_import(guard.path(), parent);
+    if result.is_ok() {
+        guard.disarm();
+    }
+    result
+}
+
+/// Imports a game into a new folder under `parent`, leaving the source alone.
+/// Accepts a project folder (one holding `project.blockloom`), a `.zip` of one,
+/// or a `.blockloom` export. Folder and zip imports keep assets, scenes and
+/// plugin files, skip transient runtime state, and get a fresh project id.
+pub fn import_project_to(source: &Path, parent: &Path) -> Result<(Project, PathBuf), String> {
+    let meta = std::fs::metadata(source).map_err(|e| {
+        format!(
+            "{}: {e}: choose a project folder, .zip archive, or .blockloom export",
+            source.display()
+        )
+    })?;
+    if meta.is_dir() {
+        return import_folder_project(source, parent, &DEFAULT_IMPORT_LIMITS);
+    }
+    if !meta.is_file() {
+        return Err(unsupported_import_source(source));
+    }
+    let extension = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension == PROJECT_EXTENSION {
+        let mut project = read_project(source)?;
+        project.id = new_id();
+        let dir = create_project(&project, parent)?;
+        return Ok((project, dir));
+    }
+    if extension == "zip" {
+        return import_zip_project(source, parent, &DEFAULT_IMPORT_LIMITS);
+    }
+    Err(unsupported_import_source(source))
+}
+
+fn collect_export_files(
+    root: &Path,
+    dir: &Path,
+    relative: &str,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut items: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    items.sort_by_key(|entry| entry.file_name());
+    for item in items {
+        let name = item.file_name();
+        let name = name.to_str().ok_or_else(|| {
+            format!(
+                "{} has a file name that isn't valid UTF-8: rename it before exporting",
+                item.path().display()
+            )
+        })?;
+        let relative = if relative.is_empty() {
+            name.to_string()
+        } else {
+            format!("{relative}/{name}")
+        };
+        if is_import_excluded(&relative) {
+            continue;
+        }
+        let path = item.path();
+        let meta =
+            std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "{} contains a symbolic link ({relative}): remove it before exporting",
+                root.display()
+            ));
+        }
+        if meta.is_dir() {
+            collect_export_files(root, &path, &relative, out)?;
+        } else if meta.is_file() {
+            out.push(relative);
+        } else {
+            return Err(format!(
+                "{} contains a special file ({relative}): remove it before exporting",
+                root.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Packs a project folder into a `.zip` archive with `project.blockloom` at
+/// its root, keeping assets, scenes and plugin files and skipping transient
+/// runtime state.
+pub fn export_project_zip(dir: &Path, destination: &Path) -> Result<(), String> {
+    if !is_project_dir(dir) {
+        return Err(format!(
+            "{} isn't a Blockloom project folder: open a project before exporting",
+            dir.display()
+        ));
+    }
+    let mut files = Vec::new();
+    collect_export_files(dir, dir, "", &mut files)?;
+    if let Some(parent) = destination.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let file_name = destination
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export.zip".to_string());
+    let temp = destination.with_file_name(format!(
+        ".{file_name}.{}{}",
+        new_id(),
+        crate::files::TEMP_SUFFIX
+    ));
+    let write = || -> Result<(), String> {
+        let file = std::fs::File::create(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for relative in &files {
+            zip.start_file(relative.as_str(), options)
+                .map_err(|e| format!("{}: {e}", destination.display()))?;
+            let bytes = std::fs::read(dir.join(relative))
+                .map_err(|e| format!("{}: {e}", dir.join(relative).display()))?;
+            std::io::Write::write_all(&mut zip, &bytes)
+                .map_err(|e| format!("{}: {e}", destination.display()))?;
+        }
+        zip.finish()
+            .map_err(|e| format!("{}: {e}", destination.display()))?;
+        if destination.exists() {
+            std::fs::remove_file(destination)
+                .map_err(|e| format!("{}: {e}", destination.display()))?;
+        }
+        std::fs::rename(&temp, destination)
+            .map_err(|e| format!("{} -> {}: {e}", temp.display(), destination.display()))
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -3295,8 +3888,7 @@ mod tests {
         let ground = project.actors[1].id.clone();
         project.actors[0]
             .graph
-            .strands
-            .push(crate::blocks::Strand::with_instructions(
+            .push_strand(crate::blocks::Strand::with_instructions(
                 0,
                 0,
                 vec![Instruction::new(InstructionKind::PointTowards {
@@ -3356,8 +3948,7 @@ mod tests {
             };
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![Instruction::new(InstructionKind::Say { text: read })],
@@ -3756,8 +4347,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![adds, reads],
@@ -3813,8 +4403,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(0, 0, vec![repeat]));
+                .push_strand(crate::blocks::Strand::with_instructions(0, 0, vec![repeat]));
         }
         project.rename_global("score", "points").unwrap();
 
@@ -3879,8 +4468,7 @@ mod tests {
             });
             project.actors[index]
                 .graph
-                .strands
-                .push(crate::blocks::Strand::with_instructions(
+                .push_strand(crate::blocks::Strand::with_instructions(
                     0,
                     0,
                     vec![sets, reads],
@@ -3913,8 +4501,7 @@ mod tests {
         project.create_input_action("Dash").unwrap();
         project.actors[0]
             .graph
-            .strands
-            .push(crate::blocks::Strand::with_instructions(
+            .push_strand(crate::blocks::Strand::with_instructions(
                 0,
                 0,
                 vec![
@@ -3963,5 +4550,417 @@ mod tests {
             binding,
             crate::value::Value::Text { value } if value == "shift"
         ));
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            zip.start_file(*name, options).unwrap();
+            std::io::Write::write_all(&mut zip, bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn folder_entries(root: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        let mut items: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .collect();
+        items.sort_by_key(|entry| entry.file_name());
+        for item in items {
+            let name = item.file_name().to_string_lossy().into_owned();
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let path = item.path();
+            if path.is_dir() {
+                folder_entries(&path, &relative, out);
+            } else {
+                out.push((relative, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+
+    fn write_folder_zip(path: &Path, source: &Path, prefix: &str, junk: bool) {
+        let mut entries = Vec::new();
+        folder_entries(source, prefix, &mut entries);
+        if junk {
+            entries.push(("__MACOSX/._project.blockloom".into(), b"junk".to_vec()));
+            let store = if prefix.is_empty() {
+                ".DS_Store".to_string()
+            } else {
+                format!("{prefix}/.DS_Store")
+            };
+            entries.push((store, b"junk".to_vec()));
+        }
+        let refs: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        write_zip(path, &refs);
+    }
+
+    #[test]
+    fn importing_a_project_folder_keeps_content_and_skips_transient_state() {
+        let temp = TempDir::new();
+        let source_parent = temp.0.join("source");
+        let project = Project::starter("Pond", Mode::TwoD);
+        let actor_id = project.actors[0].id.clone();
+        let scene_id = project.active_scene.clone();
+        let source = create_project(&project, &source_parent).unwrap();
+        std::fs::create_dir_all(source.join("assets/sprites")).unwrap();
+        std::fs::write(source.join("assets/sprites/hero.png"), b"png").unwrap();
+        std::fs::write(source.join("plugins.json"), "{}").unwrap();
+        std::fs::write(source.join("plugins.lock"), "{}").unwrap();
+        std::fs::write(source.join("plugins.local.json"), "{}").unwrap();
+        std::fs::create_dir_all(source.join(".blockloom/plugin-data/com.example.game")).unwrap();
+        std::fs::write(
+            source.join(".blockloom/plugin-data/com.example.game/state.bin"),
+            b"plugin data",
+        )
+        .unwrap();
+        std::fs::write(source.join(".blockloom/imports.json"), "{}").unwrap();
+        for (relative, bytes) in [
+            (".blockloom/runtime/bin/player", b"runtime".as_slice()),
+            (".blockloom/build/player/run", b"build".as_slice()),
+            (".blockloom/backups/old.blockloom", b"backup".as_slice()),
+            (".blockloom/probes/probe.bin", b"probe".as_slice()),
+            (".blockloom/cooked/collision/a.cook", b"cook".as_slice()),
+            (".blockloom/ide/blockloom/Cargo.toml", b"ide".as_slice()),
+            (".blockloom/lock.json", b"lock".as_slice()),
+            (".blockloom/revision.json", b"revision".as_slice()),
+            (".blockloom/hub.json", b"hub".as_slice()),
+            (".blockloom/focus.json", b"focus".as_slice()),
+            (".project.blockloom.1-0.blockloom-tmp", b"tmp".as_slice()),
+        ] {
+            let path = source.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let scene_path = source.join(&project.scenes[0].asset_path());
+        let scene_before = std::fs::read(&scene_path).unwrap();
+
+        let dest = temp.0.join("dest");
+        let (imported, dir) = import_project_to(&source, &dest).unwrap();
+        assert_eq!(dir.file_name().unwrap(), "Pond");
+        assert_ne!(imported.id, project.id);
+        assert_eq!(imported.name, "Pond");
+        assert_eq!(imported.active_scene, scene_id);
+        assert!(imported.actor(&actor_id).is_some());
+        assert_eq!(read_project_dir(&dir).unwrap().id, imported.id);
+        assert_eq!(
+            std::fs::read(dir.join(&project.scenes[0].asset_path())).unwrap(),
+            scene_before
+        );
+        assert_eq!(
+            std::fs::read(dir.join("assets/sprites/hero.png")).unwrap(),
+            b"png"
+        );
+        for kept in [
+            "plugins.json",
+            "plugins.lock",
+            "plugins.local.json",
+            ".blockloom/plugin-data/com.example.game/state.bin",
+            ".blockloom/imports.json",
+        ] {
+            assert!(dir.join(kept).is_file(), "{kept}");
+        }
+        for skipped in [
+            ".blockloom/runtime",
+            ".blockloom/build",
+            ".blockloom/backups",
+            ".blockloom/probes",
+            ".blockloom/cooked",
+            ".blockloom/ide",
+            ".blockloom/lock.json",
+            ".blockloom/revision.json",
+            ".blockloom/hub.json",
+            ".blockloom/focus.json",
+            ".project.blockloom.1-0.blockloom-tmp",
+        ] {
+            assert!(!dir.join(skipped).exists(), "{skipped}");
+        }
+        // The original folder is untouched.
+        assert_eq!(read_project_dir(&source).unwrap().id, project.id);
+        assert!(source.join(".blockloom/runtime/bin/player").is_file());
+        assert!(source.join(".blockloom/backups/old.blockloom").is_file());
+        assert_eq!(std::fs::read(&scene_path).unwrap(), scene_before);
+
+        let (second, second_dir) = import_project_to(&source, &dest).unwrap();
+        assert_eq!(second_dir.file_name().unwrap(), "Pond 2");
+        assert_ne!(second.id, imported.id);
+        assert_ne!(second.id, project.id);
+    }
+
+    #[test]
+    fn importing_a_zip_accepts_root_and_single_folder_layouts() {
+        let temp = TempDir::new();
+        let source_parent = temp.0.join("source");
+        let project = Project::starter("Pond", Mode::TwoD);
+        let scene_id = project.active_scene.clone();
+        let source = create_project(&project, &source_parent).unwrap();
+        std::fs::create_dir_all(source.join("assets/sprites")).unwrap();
+        std::fs::write(source.join("assets/sprites/hero.png"), b"png").unwrap();
+        std::fs::write(source.join("plugins.json"), "{}").unwrap();
+        std::fs::write(source.join("plugins.lock"), "{}").unwrap();
+
+        let root_zip = temp.0.join("root.zip");
+        write_folder_zip(&root_zip, &source, "", true);
+        let dest = temp.0.join("dest");
+        let (root_import, root_dir) = import_project_to(&root_zip, &dest).unwrap();
+        assert_eq!(root_dir.file_name().unwrap(), "Pond");
+        assert_eq!(root_import.name, "Pond");
+        assert_ne!(root_import.id, project.id);
+        assert_eq!(root_import.active_scene, scene_id);
+        assert!(root_dir.join("assets/sprites/hero.png").is_file());
+        assert!(root_dir.join("plugins.lock").is_file());
+        assert!(!root_dir.join(".DS_Store").exists());
+        assert!(!root_dir.join("__MACOSX").exists());
+
+        let nested_zip = temp.0.join("nested.zip");
+        write_folder_zip(&nested_zip, &source, "My Pond Export", true);
+        let (nested_import, nested_dir) = import_project_to(&nested_zip, &dest).unwrap();
+        assert_eq!(nested_dir.file_name().unwrap(), "Pond 2");
+        assert_ne!(nested_import.id, root_import.id);
+        assert_eq!(nested_import.name, "Pond");
+        assert!(nested_dir.join("assets/sprites/hero.png").is_file());
+        assert!(nested_dir.join("plugins.json").is_file());
+        assert!(!nested_dir.join("My Pond Export").exists());
+        assert!(!nested_dir.join(".DS_Store").exists());
+        assert!(!nested_dir.join("__MACOSX").exists());
+        assert!(std::fs::read_dir(&dest).unwrap().all(|entry| {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            !name.ends_with(".blockloom-tmp")
+        }));
+        // The source folder is still there, untouched.
+        assert_eq!(read_project_dir(&source).unwrap().id, project.id);
+    }
+
+    #[test]
+    fn importing_a_zip_rejects_unsafe_entries_bad_files_and_non_projects() {
+        let temp = TempDir::new();
+        let dest = temp.0.join("dest");
+        let cases: Vec<(&str, Vec<(&str, &[u8])>, &str)> = vec![
+            (
+                "traversal.zip",
+                vec![("../evil.txt", b"x".as_slice())],
+                "points outside",
+            ),
+            (
+                "absolute.zip",
+                vec![("/tmp/evil.txt", b"x".as_slice())],
+                "points outside",
+            ),
+            (
+                "backslash.zip",
+                vec![("Pond\\..\\evil.txt", b"x".as_slice())],
+                "points outside",
+            ),
+            (
+                "drive.zip",
+                vec![("C:/evil.txt", b"x".as_slice())],
+                "points outside",
+            ),
+            (
+                "built.zip",
+                vec![("Pond/game.pack", b"pack".as_slice())],
+                "built game",
+            ),
+            (
+                "missing.zip",
+                vec![("readme.txt", b"hello".as_slice())],
+                "doesn't contain a Blockloom project",
+            ),
+            (
+                "two.zip",
+                vec![
+                    ("A/project.blockloom", b"{}".as_slice()),
+                    ("B/project.blockloom", b"{}".as_slice()),
+                ],
+                "more than one Blockloom project",
+            ),
+            (
+                "stray.zip",
+                vec![
+                    ("Pond/project.blockloom", b"{}".as_slice()),
+                    ("notes.txt", b"stray".as_slice()),
+                ],
+                "files outside the project folder",
+            ),
+        ];
+        for (name, entries, expected) in cases {
+            let path = temp.0.join(name);
+            write_zip(&path, &entries);
+            let error = import_project_to(&path, &dest).unwrap_err();
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+        assert!(!temp.0.join("evil.txt").exists());
+
+        let bad = temp.0.join("bad.zip");
+        std::fs::write(&bad, b"not a zip archive").unwrap();
+        let error = import_project_to(&bad, &dest).unwrap_err();
+        assert!(error.contains("readable .zip archive"), "{error}");
+
+        let other = temp.0.join("picture.png");
+        std::fs::write(&other, b"x").unwrap();
+        let error = import_project_to(&other, &dest).unwrap_err();
+        assert!(
+            error.contains("project folder, .zip archive, or .blockloom export"),
+            "{error}"
+        );
+
+        let empty_folder = temp.0.join("Empty");
+        std::fs::create_dir_all(&empty_folder).unwrap();
+        let error = import_project_to(&empty_folder, &dest).unwrap_err();
+        assert!(
+            error.contains("isn't a Blockloom project folder"),
+            "{error}"
+        );
+
+        let built_folder = temp.0.join("Built");
+        std::fs::create_dir_all(built_folder.join("game")).unwrap();
+        std::fs::write(built_folder.join("game/game.pack"), b"pack").unwrap();
+        let error = import_project_to(&built_folder, &dest).unwrap_err();
+        assert!(error.contains("built game"), "{error}");
+
+        assert!(!dest.exists() || std::fs::read_dir(&dest).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn importing_a_zip_enforces_unpack_limits() {
+        let temp = TempDir::new();
+        let dest = temp.0.join("dest");
+        let many = temp.0.join("many.zip");
+        write_zip(
+            &many,
+            &[
+                ("a.txt", b"a".as_slice()),
+                ("b.txt", b"b".as_slice()),
+                ("c.txt", b"c".as_slice()),
+            ],
+        );
+        let limits = ImportLimits {
+            max_entries: 2,
+            max_bytes: 1024,
+        };
+        let error = import_zip_project(&many, &dest, &limits).unwrap_err();
+        assert!(error.contains("too many files"), "{error}");
+
+        let large = temp.0.join("large.zip");
+        write_zip(&large, &[("big.bin", &[0u8; 64])]);
+        let limits = ImportLimits {
+            max_entries: 100,
+            max_bytes: 16,
+        };
+        let error = import_zip_project(&large, &dest, &limits).unwrap_err();
+        assert!(error.contains("too much data"), "{error}");
+        assert!(!dest.exists() || std::fs::read_dir(&dest).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn importing_an_old_embedded_folder_writes_its_scene_assets() {
+        let temp = TempDir::new();
+        let project = Project::starter("Old Folder", Mode::TwoD);
+        let source = create_project(&project, &temp.0.join("source")).unwrap();
+        // Rewrite it as the pre-asset shape: embedded scenes, no scene files.
+        let mut value = serde_json::to_value(&project).unwrap();
+        for scene in value["scenes"].as_array_mut().unwrap() {
+            scene.as_object_mut().unwrap().remove("path");
+        }
+        std::fs::write(
+            project_file(&source),
+            serde_json::to_string(&value).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(source.join(&project.scenes[0].asset_path())).unwrap();
+        let dest = temp.0.join("dest");
+        let (imported, dir) = import_project_to(&source, &dest).unwrap();
+        assert_eq!(imported.name, "Old Folder");
+        assert_ne!(imported.id, project.id);
+        assert!(dir.join(&imported.scenes[0].asset_path()).is_file());
+        let loaded = read_project_dir(&dir).unwrap();
+        assert_eq!(loaded.id, imported.id);
+        assert_eq!(loaded.scenes.len(), 1);
+        assert_eq!(loaded.actors, imported.actors);
+    }
+
+    #[test]
+    fn importing_a_blockloom_export_still_creates_a_fresh_project() {
+        let temp = TempDir::new();
+        let source = Project::starter("Packed", Mode::ThreeD);
+        let file = temp.0.join("Packed.blockloom");
+        export_project(&source, &file).unwrap();
+        let dest = temp.0.join("dest");
+        let (imported, dir) = import_project_to(&file, &dest).unwrap();
+        assert_ne!(imported.id, source.id);
+        assert_eq!(imported.name, "Packed");
+        assert!(is_project_dir(&dir));
+        assert_eq!(dir.file_name().unwrap(), "Packed");
+        assert_eq!(read_project_dir(&dir).unwrap().id, imported.id);
+    }
+
+    #[test]
+    fn exporting_a_folder_to_zip_round_trips_assets_and_skips_transient_state() {
+        let temp = TempDir::new();
+        let source_parent = temp.0.join("source");
+        let project = Project::starter("Pond", Mode::TwoD);
+        let source = create_project(&project, &source_parent).unwrap();
+        std::fs::create_dir_all(source.join("assets/sprites")).unwrap();
+        std::fs::write(source.join("assets/sprites/hero.png"), b"png").unwrap();
+        std::fs::write(source.join("plugins.json"), "{}").unwrap();
+        std::fs::write(source.join("plugins.lock"), "{}").unwrap();
+        std::fs::create_dir_all(source.join(".blockloom/runtime/bin")).unwrap();
+        std::fs::write(source.join(".blockloom/runtime/bin/player"), b"runtime").unwrap();
+        std::fs::create_dir_all(source.join(".blockloom/build")).unwrap();
+        std::fs::write(source.join(".blockloom/build/cache"), b"build").unwrap();
+        std::fs::write(source.join(".blockloom/lock.json"), b"lock").unwrap();
+        std::fs::create_dir_all(source.join(".blockloom/plugin-data/com.example.game")).unwrap();
+        std::fs::write(
+            source.join(".blockloom/plugin-data/com.example.game/state.bin"),
+            b"data",
+        )
+        .unwrap();
+
+        let zip_path = temp.0.join("out/Pond.zip");
+        export_project_zip(&source, &zip_path).unwrap();
+        let archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        assert!(
+            names.contains(&"project.blockloom".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"assets/sprites/hero.png".to_string()));
+        assert!(names.contains(&"plugins.lock".to_string()));
+        assert!(names.contains(&".blockloom/plugin-data/com.example.game/state.bin".to_string()));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.starts_with(".blockloom/runtime")
+                    || name.starts_with(".blockloom/build")
+                    || name == ".blockloom/lock.json"),
+            "{names:?}"
+        );
+
+        let dest = temp.0.join("dest");
+        let (imported, dir) = import_project_to(&zip_path, &dest).unwrap();
+        assert_ne!(imported.id, project.id);
+        assert_eq!(imported.name, "Pond");
+        assert_eq!(
+            std::fs::read(dir.join("assets/sprites/hero.png")).unwrap(),
+            b"png"
+        );
+        assert!(dir.join("plugins.json").is_file());
+        assert!(
+            dir.join(".blockloom/plugin-data/com.example.game/state.bin")
+                .is_file()
+        );
+        assert!(!dir.join(".blockloom/runtime").exists());
+        assert!(!dir.join(".blockloom/build").exists());
+        assert!(!dir.join(".blockloom/lock.json").exists());
     }
 }

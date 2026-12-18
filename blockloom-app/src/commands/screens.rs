@@ -92,7 +92,7 @@ pub(crate) fn create_screen(
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
     let screen = if from_interface {
-        UiScreen::from_document(&project.world.interface)
+        project.world.interface.clone()
     } else {
         UiScreen::default()
     };

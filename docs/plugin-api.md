@@ -139,7 +139,9 @@ asks the world to act, in order. A plugin never touches the world itself.
 
 A mesh is checked (array lengths, indices in range, finite, at most
 `MAX_VERTICES`). `collider: true` makes the mesh solid; `collider_kind` is `trimesh` (exact, for
-fixed things), `convex_hull` or `aabb` (cheaper, for movers).
+fixed things), `terrain` (a trimesh whose inner seams are smoothed, for ground
+built from many faces such as voxel sections), `convex_hull` or `aabb` (cheaper,
+for movers).
 
 `world.save` answers `{"state": ...}`; `world.restore` receives that same state
 under `state`. This is module hot reload, separate from player save storage.
@@ -196,7 +198,10 @@ op once more with `cancel: true`.
 A graph is data: `nodes` (typed ports, parameters, a `margin`) in the schema
 and a `GraphDef` in a resource. A job named `graph.evaluate` with
 `{graph, tile, seed?, extra?}` evaluates one node per slice with a tile cache,
-so a changed parameter recomputes only what it feeds.
+so a changed parameter recomputes only what it feeds. A panel item
+`{"kind": "graph", "resource": "...", "field": "..."}` edits that `GraphDef`
+on a node canvas in the editor; the field must be `opaque`, and the canvas
+keeps card positions under the graph's `layout` key.
 
 ## GPU compute
 
@@ -373,3 +378,10 @@ plugin commands are shell and MCP tools as `plugin-id/name`.
 archive and an index entry into a registry folder; serve that folder over
 HTTPS and add it with `plugin-registry`. Installs check each archive's hash
 against the index.
+
+For the Blockworked Community catalog, upload the sealed `.zip` on the
+Community site (`/submit/plugin`); reviewed releases appear in the Plugins
+dialog's Browse page and resolve through the default `blockworked` registry
+at `https://community.blockworked.com/api/catalog/v1/plugins`. The Community
+server checks the manifest and files, stores the archive by hash and serves
+the same `index.json` registry view.

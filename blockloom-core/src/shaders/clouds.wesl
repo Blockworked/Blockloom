@@ -27,6 +27,12 @@ struct CloudUniforms {
     // shadow pass bind once instead of once per volume.
     noise_shape: vec4<f32>,
     noise_detail: vec4<f32>,
+    // Blockiness, step size (m), edge softness, temporal reuse (0/1).
+    style: vec4<f32>,
+    // Linear sky-light tint at the top (rgb) and the sun multiplier (w).
+    top_tint: vec4<f32>,
+    // Linear sky-light tint at the base (rgb).
+    underside_tint: vec4<f32>,
 }
 fn atlas_uv(q: vec3<f32>, page: vec4<f32>, dims: vec3<f32>) -> vec3<f32> {
     // Pages share one atlas with no gutter between them, so clamp the
@@ -47,7 +53,43 @@ fn lost(footprint: f32, feature: f32) -> f32 {
 }
 // Mean of the erosion channels, what a filtered-out detail settles to.
 const EROSION_MEAN = 0.45;
-fn density(p: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, repeat: sampler, footprint: f32) -> f32 {
+// Snaps a point towards a lattice of `size` metres that drifts with the
+// clouds, so steps ride with the shape instead of swimming over it.
+fn snap(p: vec3<f32>, c: CloudUniforms, size: f32) -> vec3<f32> {
+    let q = (p - c.drift.xyz) / size;
+    let cell = floor(q);
+    let w = max(c.style.z * 0.5, 0.001);
+    let t = smoothstep(vec3<f32>(0.5 - w), vec3<f32>(0.5 + w), q - cell);
+    return (cell + t) * size + c.drift.xyz;
+}
+// Steps stay at least about six pixels wide so they read: past that the
+// lattice doubles, up to 16x, cross-fading between octaves so nothing
+// jumps. Further out it fades back to smooth rather than aliasing.
+fn step_amount(c: CloudUniforms, cone: f32) -> f32 {
+    return c.style.x * (1.0 - lost(cone, c.style.y * 8.0));
+}
+fn step_level(c: CloudUniforms, cone: f32) -> f32 {
+    return clamp(log2(max(cone * 6.0 / c.style.y, 1.0)), 0.0, 4.0);
+}
+// The lattice cell a pixel of this cone lands in, in metres.
+fn step_cell(c: CloudUniforms, cone: f32) -> f32 {
+    return c.style.y * exp2(floor(step_level(c, cone)));
+}
+fn stepped(p: vec3<f32>, c: CloudUniforms, cone: f32) -> vec3<f32> {
+    let amount = step_amount(c, cone);
+    if amount <= 0.0 { return p; }
+    let level = step_level(c, cone);
+    let near = c.style.y * exp2(floor(level));
+    let snapped = mix(snap(p, c, near), snap(p, c, near * 2.0), fract(level));
+    return mix(p, snapped, amount);
+}
+fn density(at: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, repeat: sampler, footprint: f32) -> f32 {
+    return styled_density(at, c, noise_tex, repeat, footprint, footprint);
+}
+// `cone` is what one pixel covers, apart from the march step, so the lattice
+// fades by screen size alone and looks the same at every quality.
+fn styled_density(at: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, repeat: sampler, footprint: f32, cone: f32) -> f32 {
+    let p = stepped(at, c, cone);
     let h = (p.y-c.layer.x) / (c.layer.y-c.layer.x);
     if h <= 0.0 || h >= 1.0 || c.shape.x <= 0.0 { return 0.0; }
     let dims = vec3<f32>(textureDimensions(noise_tex));
@@ -69,5 +111,13 @@ fn density(p: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, repeat: s
         e = mix(e,textureSampleLevel(noise_tex,repeat,atlas_uv(dq+curl*0.15,c.noise_detail,dims),0.0).xyz,kept);
     }
     let erosion = dot(e,vec3<f32>(0.625,0.25,0.125))*c.detail.y*mix(0.5,1.0,c.shape.z);
-    return max(base*height-erosion*(1.0-base*0.5),0.0)*c.shape.y*0.004;
+    var shaped = max(base*height-erosion*(1.0-base*0.5),0.0);
+    // Stepped cells are mostly full or empty, or the thin cells at a bank's
+    // edge stack through the slab and blur the steps away.
+    let blocky = step_amount(c, cone);
+    if blocky > 0.0 {
+        let w = 0.01 + c.style.z * 0.15;
+        shaped = mix(shaped, smoothstep(0.12 - w, 0.12 + w, shaped) * mix(0.6, 1.0, shaped), blocky);
+    }
+    return shaped*c.shape.y*0.004;
 }

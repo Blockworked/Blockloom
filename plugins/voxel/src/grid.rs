@@ -1,8 +1,9 @@
 //! Authoritative cells in sparse 32-cell sections, grouped into full-height columns.
 //!
-//! A section that holds only air is not allocated. Cell coordinates are signed
-//! and start at zero in one corner; anything outside the box reads as air and
-//! ignores writes.
+//! A section that holds only air is not allocated. Cell coordinates are signed:
+//! the box runs from `min` (a multiple of the section width, below zero if the
+//! world reaches down there) for `size` cells, and anything outside it reads
+//! as air and ignores writes.
 
 pub use crate::shape::Shape;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 pub const SECTION: i32 = 32;
-const LEGACY_PAGE: i32 = 16;
+/// Edge of one mesh tile; a section draws as eight of them.
+pub const TILE: i32 = 16;
+/// Every tile of a section.
+pub const ALL_TILES: u8 = 0xFF;
 pub type ColumnAddress = [i32; 2];
 pub type SectionAddress = [i32; 3];
 pub const SECTION_CELLS: usize = (SECTION * SECTION * SECTION) as usize;
@@ -19,28 +23,179 @@ pub const SECTION_CELLS: usize = (SECTION * SECTION * SECTION) as usize;
 pub type Block = u16;
 pub const MAX_BLOCK: Block = u16::MAX - 1;
 pub const KEEP: Block = u16::MAX;
-/// What a checkpoint written before 16-bit ids used for `KEEP`.
-const LEGACY_KEEP: u16 = 256;
 
 pub type Cells = crate::section::Packed;
 
+/// Cubic graph pages kept for cells read before their page loads; an air
+/// page is kept as an empty buffer, so a tall sky costs almost nothing.
+const GRAPH_PAGES: usize = 1024;
+/// How far under a graph world's top `height_at` looks for ground.
+pub const GROUND_SEARCH: i32 = 2048;
+/// How far from zero a world's lowest corner may sit on each axis.
+pub const MAX_MIN: i32 = 1 << 24;
+
+pub use crate::subcell::Mask;
+
+/// A part set into a carved cell, named by an id the world never reuses, so
+/// a click or an update aimed at one lamp can't land on its replacement.
+pub type PartId = u64;
+/// Parts one cell can hold, as the embedding rules study proposes.
+pub const MAX_PARTS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub id: PartId,
+    /// Its block or block state: a lamp toggles by changing this, keeping
+    /// its id.
+    pub block: Block,
+    /// The subcells it fills, none of them the host's or another part's.
+    pub mask: Mask,
+}
+
+/// Water in a carved cell's free room. It counts whole subcells, so an
+/// edit can show it kept every one: each pocket's water lies in its lowest
+/// subcells, and an edit that leaves water nowhere to go is refused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pool {
+    /// The fluid's type (its source state).
+    pub family: Block,
+    /// The subcells it fills, all of them free.
+    pub wet: Mask,
+}
+
+/// What a carved cell holds besides its block: the subcells the host block
+/// still fills and the parts in the rest. Ordinary cells have none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contents {
+    pub host: Mask,
+    pub parts: Vec<Part>,
+    /// Water held in the free room, if any.
+    pub water: Option<Pool>,
+    /// The grid revision of its last change: a click carries it, and a
+    /// change since makes the click stale.
+    pub revision: u64,
+}
+
+impl Contents {
+    /// Which member fills a subcell: `Some(None)` the host, `Some(Some(id))`
+    /// a part, `None` nothing.
+    pub fn at(&self, sub: [u8; 3]) -> Option<Option<PartId>> {
+        let [x, y, z] = sub.map(usize::from);
+        if self.host.get(x, y, z) {
+            return Some(None);
+        }
+        self.parts
+            .iter()
+            .find(|part| part.mask.get(x, y, z))
+            .map(|part| Some(part.id))
+    }
+
+    /// Everything solid in the cell.
+    pub fn filled(&self) -> Mask {
+        self.parts
+            .iter()
+            .fold(self.host, |all, part| all.or(part.mask))
+    }
+
+    /// The room nothing solid fills.
+    pub fn free(&self) -> Mask {
+        Mask::FULL.without(self.filled())
+    }
+
+    /// How many subcells of water the cell holds.
+    pub fn volume(&self) -> u32 {
+        self.water.map_or(0, |pool| pool.wet.count())
+    }
+
+    /// Lays the water out again after an edit changed the room, given the
+    /// free room before it. Water still in free room stays with its pocket;
+    /// water an edit filled over moves to the free room left in the pocket
+    /// it was in, lowest pocket first; pockets an edit joined pool their
+    /// water. Each pocket's water then rests in its lowest subcells. Every
+    /// subcell of water is kept, or the edit is refused.
+    pub fn settle(&mut self, before: Mask) -> Result<(), String> {
+        let Some(pool) = self.water else {
+            return Ok(());
+        };
+        let free = self.free();
+        let pockets = free.pieces();
+        let mut volume: Vec<u32> = pockets.iter().map(|p| pool.wet.and(*p).count()).collect();
+        for old in before.pieces() {
+            let mut moved = pool.wet.and(old).without(free).count();
+            if moved == 0 {
+                continue;
+            }
+            for (pocket, held) in pockets.iter().zip(volume.iter_mut()) {
+                if !pocket.overlaps(&old) {
+                    continue;
+                }
+                let room = pocket.count() - *held;
+                let take = room.min(moved);
+                *held += take;
+                moved -= take;
+            }
+            if moved > 0 {
+                return Err("there's no room for the water there".into());
+            }
+        }
+        let wet = pockets
+            .iter()
+            .zip(&volume)
+            .fold(Mask::EMPTY, |wet, (pocket, &held)| {
+                wet.or(pocket.lowest(held))
+            });
+        debug_assert_eq!(wet.count(), pool.wet.count());
+        self.water = (!wet.is_empty()).then_some(Pool { wet, ..pool });
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn part(&self, id: PartId) -> Option<&Part> {
+        self.parts.iter().find(|part| part.id == id)
+    }
+}
+
+/// The pocket of free room around a subcell.
+fn pocket_at(contents: &Contents, sub: [u8; 3]) -> Result<Mask, String> {
+    if sub.iter().any(|&c| usize::from(c) >= crate::subcell::N) {
+        return Err("that subcell is outside the cell".into());
+    }
+    let [x, y, z] = sub.map(usize::from);
+    contents
+        .free()
+        .pieces()
+        .into_iter()
+        .find(|pocket| pocket.get(x, y, z))
+        .ok_or_else(|| "that subcell is solid".into())
+}
+
 pub struct Grid {
+    /// The lowest cell on each axis, a multiple of `SECTION`.
+    min: [i32; 3],
     /// Exact logical bounds in cells; section padding is air.
     size: [i32; 3],
     sections: BTreeMap<SectionAddress, Box<Cells>>,
     resident: BTreeSet<SectionAddress>,
     generator: Option<(String, i64)>,
-    generator_size: Option<[i32; 3]>,
     /// Infinite config for the `infinite` preset (noise, biomes, features).
     worldgen: Option<crate::worldgen::Worldgen>,
-    /// The `.blockgen` a `graph` preset samples.
+    /// The `.blockgen` a `graph` preset samples, one cubic page per section.
     graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
+    /// Recent cubic pages, for cells read before their page is resident.
+    graph_pages: Mutex<BTreeMap<SectionAddress, std::sync::Arc<Vec<Block>>>>,
     /// Registry block names to ids for infinite sampling.
     block_ids: BTreeMap<String, Block>,
     columns: Mutex<BTreeMap<ColumnAddress, crate::worldgen::Column>>,
     edits: BTreeMap<[i32; 3], Block>,
     /// The cells that are not whole cubes.
     shapes: BTreeMap<[i32; 3], Shape>,
+    /// Carved cells' host subcells and parts (their shape is `Carved`).
+    contents: BTreeMap<[i32; 3], Contents>,
+    next_part: PartId,
+    /// Parts whose host went away, each listed once, for the world to drop.
+    dropped: Vec<([i32; 3], Part)>,
+    /// Water whose carved cell was written over, for the world to report.
+    spilled: Vec<([i32; 3], Pool)>,
     /// The shape a block's model gives every cell of it (a stair state).
     block_shapes: std::sync::Arc<BTreeMap<Block, Shape>>,
     /// Blocks rays pass through (fluids and other non-colliding blocks).
@@ -50,8 +205,15 @@ pub struct Grid {
     /// Sections whose meshes are out of date: those written to, and the
     /// neighbours that see one of their cells across a boundary.
     dirty: BTreeSet<[i32; 3]>,
+    /// For dirty sections, which of their eight 16-cube mesh tiles an edit
+    /// reached (bit `(z * 2 + y) * 2 + x`). A section dirty for any other
+    /// reason has all eight bits set.
+    dirty_tiles: BTreeMap<[i32; 3], u8>,
     /// Sections whose own cells changed since multiplayer sync last asked.
     edited: BTreeSet<SectionAddress>,
+    /// Walk clusters written to since mobs last asked; `None` until they
+    /// ask, and again once their walk graphs must start over.
+    walk_edits: Option<BTreeSet<[i32; 3]>>,
     lod: crate::lod::Cache,
     revision: u64,
     lod_changes: Option<([i32; 3], [i32; 3])>,
@@ -73,24 +235,37 @@ fn local(cell: [i32; 3]) -> usize {
 
 impl Grid {
     pub fn new(size: [i32; 3]) -> Grid {
+        Grid::with_bounds([0; 3], size)
+    }
+
+    /// A box of `size` cells whose lowest corner is `min`, which is rounded
+    /// down to a section boundary.
+    pub fn with_bounds(min: [i32; 3], size: [i32; 3]) -> Grid {
         let size = size.map(|s| s.max(1));
         Grid {
+            min: min.map(|m| m.div_euclid(SECTION) * SECTION),
             size,
             sections: BTreeMap::new(),
             resident: BTreeSet::new(),
             generator: None,
-            generator_size: None,
             worldgen: None,
             graph: None,
+            graph_pages: Mutex::new(BTreeMap::new()),
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
             shapes: BTreeMap::new(),
+            contents: BTreeMap::new(),
+            next_part: 1,
+            dropped: Vec::new(),
+            spilled: Vec::new(),
             block_shapes: Default::default(),
             passable: Default::default(),
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            dirty_tiles: BTreeMap::new(),
             edited: BTreeSet::new(),
+            walk_edits: None,
             lod: crate::lod::Cache::default(),
             revision: 0,
             lod_changes: None,
@@ -101,6 +276,33 @@ impl Grid {
         self.size
     }
 
+    /// The lowest cell on each axis.
+    pub fn min(&self) -> [i32; 3] {
+        self.min
+    }
+
+    /// One past the highest cell on each axis.
+    pub fn max(&self) -> [i32; 3] {
+        [0, 1, 2].map(|a| self.min[a] + self.size[a])
+    }
+
+    /// The first section on each axis and one past the last.
+    pub fn section_bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let max = self.max();
+        (
+            self.min.map(|m| m.div_euclid(SECTION)),
+            max.map(|m| (m + SECTION - 1).div_euclid(SECTION)),
+        )
+    }
+
+    /// Every section address inside the bounds, x fastest.
+    pub fn section_addresses(&self) -> impl Iterator<Item = SectionAddress> + use<> {
+        let (lo, hi) = self.section_bounds();
+        (lo[2]..hi[2]).flat_map(move |z| {
+            (lo[1]..hi[1]).flat_map(move |y| (lo[0]..hi[0]).map(move |x| [x, y, z]))
+        })
+    }
+
     pub fn procedural_infinite(&self) -> bool {
         self.generator
             .as_ref()
@@ -109,6 +311,17 @@ impl Grid {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Carries on past `earlier`'s revisions when this grid replaces it, as
+    /// a restore does, so a pick made before the restore can't match a
+    /// carved cell again by chance.
+    pub fn resume_after(&mut self, earlier: u64) {
+        self.revision = self.revision.max(earlier).wrapping_add(1);
+        let revision = self.revision;
+        for contents in self.contents.values_mut() {
+            contents.revision = revision;
+        }
     }
 
     pub fn take_lod_changes(&mut self) -> Option<([i32; 3], [i32; 3])> {
@@ -123,7 +336,145 @@ impl Grid {
         self.lod.samples()
     }
 
+    /// The level-`level` samples of the lattice box `lo..hi`, x fastest:
+    /// what `lod_sample` gives each, reduced from one bulk read of the cells
+    /// beneath instead of a lookup per cell (study 046).
+    pub fn lod_box(&self, level: u8, lo: [i32; 3], hi: [i32; 3]) -> Vec<crate::lod::Sample> {
+        use crate::lod::Sample;
+        let scale = 1 << level;
+        let n = [0, 1, 2].map(|a| (hi[a] - lo[a]).max(0));
+        let base_lo = lo.map(|c| c * scale);
+        let base_n = n.map(|c| c * scale);
+        let world_lo = [0, 1, 2].map(|a| base_lo[a] + self.min[a]);
+        let blocks = self.gather(world_lo, base_n);
+        let width = base_n.map(|c| c as usize);
+        let at = |i: usize| {
+            [
+                (i % width[0]) as i32,
+                ((i / width[0]) % width[1]) as i32,
+                (i / (width[0] * width[1])) as i32,
+            ]
+        };
+        // Shapes by block model, then each cell's own shape over it.
+        let mut shapes: Vec<Shape> = blocks
+            .iter()
+            .map(|b| {
+                if *b == 0 || self.block_shapes.is_empty() {
+                    Shape::Cube
+                } else {
+                    self.block_shapes.get(b).copied().unwrap_or_default()
+                }
+            })
+            .collect();
+        let index = |c: [i32; 3]| {
+            let l = [0, 1, 2].map(|a| (c[a] - world_lo[a]) as usize);
+            (l[2] * width[1] + l[1]) * width[0] + l[0]
+        };
+        let world_hi = [0, 1, 2].map(|a| world_lo[a] + base_n[a]);
+        let inside = |c: &[i32; 3]| (0..3).all(|a| (world_lo[a]..world_hi[a]).contains(&c[a]));
+        for x in world_lo[0]..world_hi[0] {
+            for (cell, shape) in self
+                .shapes
+                .range([x, world_lo[1], i32::MIN]..[x, world_hi[1], i32::MIN])
+            {
+                if inside(cell) {
+                    shapes[index(*cell)] = *shape;
+                }
+            }
+        }
+        let mut samples: Vec<Sample> = blocks
+            .iter()
+            .zip(&shapes)
+            .enumerate()
+            .map(|(i, (&material, &shape))| {
+                let c = at(i);
+                let lattice = [0, 1, 2].map(|a| base_lo[a] + c[a]);
+                if (0..3).any(|a| lattice[a] < 0 || lattice[a] >= self.size[a]) {
+                    return Sample::AIR;
+                }
+                let opacity = if material == 0 {
+                    0
+                } else {
+                    match shape {
+                        Shape::Cube => 255,
+                        Shape::Slab | Shape::TopSlab | Shape::Ramp(_) => 128,
+                        Shape::Post => 64,
+                        Shape::Stair(_) => 192,
+                        Shape::Carved => {
+                            let cell = [0, 1, 2].map(|a| world_lo[a] + c[a]);
+                            (self.filled_fraction(cell) * 255.0) as u8
+                        }
+                    }
+                };
+                let density = if shape != Shape::Cube || material == 0 {
+                    256
+                } else {
+                    -256
+                };
+                Sample {
+                    material,
+                    opacity,
+                    density,
+                    density_material: if density < 0 { material } else { 0 },
+                    children: 0,
+                }
+            })
+            .collect();
+        for x in world_lo[0]..world_hi[0] {
+            for (cell, density) in self
+                .densities
+                .range([x, world_lo[1], i32::MIN]..[x, world_hi[1], i32::MIN])
+            {
+                if !inside(cell) || !self.contains(*cell) {
+                    continue;
+                }
+                let i = index(*cell);
+                if shapes[i] == Shape::Cube {
+                    samples[i].density = *density;
+                    samples[i].density_material = if *density < 0 { blocks[i] } else { 0 };
+                }
+            }
+        }
+        // Halve the box a level at a time, as `lod_sample` reduces.
+        let mut dims = base_n;
+        for l in 1..=level {
+            let next = dims.map(|d| d / 2);
+            let step = 1 << (level - l);
+            let mut reduced = Vec::with_capacity(next.iter().map(|d| *d as usize).product());
+            for z in 0..next[2] {
+                for y in 0..next[1] {
+                    for x in 0..next[0] {
+                        let lattice = [lo[0] * step + x, lo[1] * step + y, lo[2] * step + z];
+                        let s = 1 << l;
+                        if (0..3)
+                            .any(|a| lattice[a] < 0 || lattice[a] >= (self.size[a] + s - 1) / s)
+                        {
+                            reduced.push(Sample {
+                                density: 256 >> l,
+                                ..Sample::AIR
+                            });
+                            continue;
+                        }
+                        let children = std::array::from_fn(|i| {
+                            let c = [
+                                x * 2 + (i & 1) as i32,
+                                y * 2 + ((i >> 1) & 1) as i32,
+                                z * 2 + ((i >> 2) & 1) as i32,
+                            ];
+                            samples[((c[2] * dims[1] + c[1]) * dims[0] + c[0]) as usize]
+                        });
+                        reduced.push(Sample::reduce(children));
+                    }
+                }
+            }
+            samples = reduced;
+            dims = next;
+        }
+        samples
+    }
+
     /// Build only requested samples; full-detail section residency is independent.
+    /// LOD cells count from the world's lowest corner, so they start at zero.
     pub fn lod_sample(&mut self, level: u8, cell: [i32; 3]) -> Result<crate::lod::Sample, String> {
         if level > crate::lod::MAX_LEVEL {
             return Err("voxel LOD level must be between 0 and 4".into());
@@ -136,6 +487,7 @@ impl Grid {
             });
         }
         if level == 0 {
+            let cell = [0, 1, 2].map(|a| cell[a] + self.min[a]);
             return Ok(crate::lod::Sample::base(self, cell));
         }
         let address = crate::lod::Address { level, cell };
@@ -156,14 +508,10 @@ impl Grid {
         Ok(sample)
     }
 
-    /// How many sections intersect the logical bounds on each axis.
-    pub fn section_counts(&self) -> [i32; 3] {
-        self.size.map(|s| (s + SECTION - 1) / SECTION)
-    }
-
+    /// How many section columns the bounds span on x and z.
     pub fn column_counts(&self) -> ColumnAddress {
-        let n = self.section_counts();
-        [n[0], n[2]]
+        let (lo, hi) = self.section_bounds();
+        [hi[0] - lo[0], hi[2] - lo[2]]
     }
 
     pub fn resident_columns(&self) -> usize {
@@ -180,12 +528,14 @@ impl Grid {
     }
 
     pub fn contains(&self, cell: [i32; 3]) -> bool {
-        (0..3).all(|a| (0..self.size[a]).contains(&cell[a]))
+        (0..3).all(|a| (self.min[a]..self.min[a] + self.size[a]).contains(&cell[a]))
     }
 
     fn slot(&self, chunk: [i32; 3]) -> Option<()> {
-        let n = self.section_counts();
-        (0..3).all(|a| (0..n[a]).contains(&chunk[a])).then_some(())
+        let (lo, hi) = self.section_bounds();
+        (0..3)
+            .all(|a| (lo[a]..hi[a]).contains(&chunk[a]))
+            .then_some(())
     }
 
     pub fn section(&self, chunk: [i32; 3]) -> Option<&Cells> {
@@ -209,6 +559,162 @@ impl Grid {
                 |cells| cells.get(local(cell)),
             )
         })
+    }
+
+    /// The blocks of the box from `lo` spanning `size` cells, x fastest:
+    /// what `get` gives each cell, read one section at a time rather than
+    /// with a map lookup per cell.
+    pub fn gather(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        self.gather_with(lo, size, false)
+    }
+
+    /// `gather`, leaving air in any section the box meets only along its
+    /// outer edges and corners. A mesh halo reads its neighbours across
+    /// faces only, so a page beside the tile on a diagonal need not be
+    /// generated just to answer cells nobody reads.
+    fn gather_with(&self, lo: [i32; 3], size: [i32; 3], faces_only: bool) -> Vec<Block> {
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let width = size.map(|n| n.max(0) as usize);
+        let mut out = vec![0 as Block; width.iter().product()];
+        let index = |c: [i32; 3]| {
+            let at = [0, 1, 2].map(|a| (c[a] - lo[a]) as usize);
+            (at[2] * width[1] + at[1]) * width[0] + at[0]
+        };
+        // Only cells inside the bounds hold anything.
+        let clip_lo = [0, 1, 2].map(|a| lo[a].max(self.min[a]));
+        let clip_hi = [0, 1, 2].map(|a| hi[a].min(self.min[a] + self.size[a]));
+        if (0..3).any(|a| clip_lo[a] >= clip_hi[a]) {
+            return out;
+        }
+        let first = clip_lo.map(|c| c.div_euclid(SECTION));
+        let last = clip_hi.map(|c| (c - 1).div_euclid(SECTION));
+        for sz in first[2]..=last[2] {
+            for sy in first[1]..=last[1] {
+                for sx in first[0]..=last[0] {
+                    let chunk = [sx, sy, sz];
+                    let a = [0, 1, 2].map(|i| clip_lo[i].max(chunk[i] * SECTION));
+                    let b = [0, 1, 2].map(|i| clip_hi[i].min(chunk[i] * SECTION + SECTION));
+                    let rims = (0..3)
+                        .filter(|&i| b[i] - a[i] == 1 && (a[i] == lo[i] || b[i] == hi[i]))
+                        .count();
+                    if faces_only && rims >= 2 && (0..3).all(|i| size[i] > 2) {
+                        continue;
+                    }
+                    let cells = self.section(chunk);
+                    if cells.is_none() && self.resident.contains(&chunk) {
+                        continue;
+                    }
+                    // A graph page proven to be air past here needs no
+                    // generating; edits land below either way.
+                    if cells.is_none()
+                        && self
+                            .graph_air_until([a[0], a[2]], [b[0] - 1, b[2] - 1], a[1])
+                            .is_some_and(|air| air >= b[1])
+                    {
+                        continue;
+                    }
+                    if let Some(cells) = cells {
+                        for z in a[2]..b[2] {
+                            for y in a[1]..b[1] {
+                                let row = index([a[0], y, z]);
+                                for x in a[0]..b[0] {
+                                    out[row + (x - a[0]) as usize] = cells.get(local([x, y, z]));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let infinite = self
+                        .generator
+                        .as_ref()
+                        .is_some_and(|(preset, _)| preset == "infinite");
+                    let page = self
+                        .generator
+                        .as_ref()
+                        .is_some_and(|(preset, _)| preset == "graph")
+                        .then(|| self.graph_page(chunk))
+                        .flatten();
+                    for z in a[2]..b[2] {
+                        for x in a[0]..b[0] {
+                            // One column lookup serves every height.
+                            let column = infinite.then(|| self.infinite_column(x, z)).flatten();
+                            for y in a[1]..b[1] {
+                                let cell = [x, y, z];
+                                out[index(cell)] = if let Some(column) = &column {
+                                    column.sample(y)
+                                } else if let Some(page) = &page {
+                                    page.get(local(cell)).copied().unwrap_or(0)
+                                } else if infinite {
+                                    0
+                                } else {
+                                    self.base(cell)
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for x in clip_lo[0]..clip_hi[0] {
+            for (&cell, &block) in self
+                .edits
+                .range([x, clip_lo[1], i32::MIN]..[x, clip_hi[1], i32::MIN])
+            {
+                if (clip_lo[2]..clip_hi[2]).contains(&cell[2]) {
+                    out[index(cell)] = block;
+                }
+            }
+        }
+        out
+    }
+
+    /// `gather`, keeping only cells that draw as whole cubes: each holds its
+    /// block where `get` is solid and `shape_at` is a cube, else air.
+    #[cfg(test)]
+    pub fn gather_cubes(&self, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        self.cubes_of(self.gather(lo, size), lo, size)
+    }
+
+    /// The cube blocks of a tile from `base` spanning `extent`, with a
+    /// one-cell halo read across the tile's faces: the box from `base - 1`
+    /// spanning `extent + 2`, as `gather_cubes` gives it, except that cells
+    /// on the box's edges and corners may read as air.
+    pub fn halo_cubes(&self, base: [i32; 3], extent: [i32; 3]) -> Vec<Block> {
+        let (lo, size) = (base.map(|c| c - 1), extent.map(|n| n + 2));
+        self.cubes_of(self.gather_with(lo, size, true), lo, size)
+    }
+
+    fn cubes_of(&self, mut out: Vec<Block>, lo: [i32; 3], size: [i32; 3]) -> Vec<Block> {
+        if !self.block_shapes.is_empty() {
+            for block in &mut out {
+                if *block != 0
+                    && self.block_shapes.get(block).copied().unwrap_or_default() != Shape::Cube
+                {
+                    *block = 0;
+                }
+            }
+        }
+        let hi = [0, 1, 2].map(|a| lo[a] + size[a]);
+        let width = size.map(|n| n.max(0) as usize);
+        for x in lo[0]..hi[0] {
+            for (&cell, &shape) in self
+                .shapes
+                .range([x, lo[1], i32::MIN]..[x, hi[1], i32::MIN])
+            {
+                if !(lo[2]..hi[2]).contains(&cell[2]) {
+                    continue;
+                }
+                let at = [0, 1, 2].map(|a| (cell[a] - lo[a]) as usize);
+                let i = (at[2] * width[1] + at[1]) * width[0] + at[0];
+                if shape != Shape::Cube {
+                    out[i] = 0;
+                } else if out[i] == 0 && self.contains(cell) {
+                    // A cube shape set on a block whose model is not a cube.
+                    out[i] = self.get(cell);
+                }
+            }
+        }
+        out
     }
 
     /// A loaded tile lies inside one section; air pages have no cell buffer.
@@ -244,6 +750,19 @@ impl Grid {
             .unwrap_or_default()
     }
 
+    /// `shape_at` for a cell whose block is already known.
+    pub fn shape_of(&self, cell: [i32; 3], id: Block) -> Shape {
+        if !self.shapes.is_empty()
+            && let Some(shape) = self.shapes.get(&cell)
+        {
+            return *shape;
+        }
+        if self.block_shapes.is_empty() {
+            return Shape::Cube;
+        }
+        self.block_shapes.get(&id).copied().unwrap_or_default()
+    }
+
     /// Which blocks draw as a shape by their model.
     pub fn set_block_shapes(&mut self, shapes: std::sync::Arc<BTreeMap<Block, Shape>>) {
         self.block_shapes = shapes;
@@ -252,6 +771,7 @@ impl Grid {
 
     pub fn set_passable(&mut self, passable: std::sync::Arc<std::collections::BTreeSet<Block>>) {
         self.passable = passable;
+        self.walk_edits = None;
     }
 
     /// Whether a ray stops at this cell's block.
@@ -330,20 +850,29 @@ impl Grid {
     fn dirty_sample(&mut self, cell: [i32; 3]) {
         self.revision = self.revision.wrapping_add(1);
         self.edited.insert(cell.map(|v| v.div_euclid(SECTION)));
-        self.lod.invalidate(cell);
-        let (lo, hi) = self.lod_changes.get_or_insert((cell, cell));
-        for a in 0..3 {
-            lo[a] = lo[a].min(cell[a]);
-            hi[a] = hi[a].max(cell[a]);
+        if let Some(walks) = &mut self.walk_edits {
+            walks.insert(cell.map(|v| v.div_euclid(crate::walk::CLUSTER)));
         }
-        let lo = cell.map(|v| (v - 2).max(0).div_euclid(SECTION));
-        let hi = cell.map(|v| (v + 1).div_euclid(SECTION));
+        // The LOD tree counts from the lowest corner.
+        let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
+        self.lod.invalidate(at);
+        let (lo, hi) = self.lod_changes.get_or_insert((at, at));
+        for a in 0..3 {
+            lo[a] = lo[a].min(at[a]);
+            hi[a] = hi[a].max(at[a]);
+        }
+        let lo = cell.map(|v| (v - 2).div_euclid(TILE));
+        let hi = cell.map(|v| (v + 1).div_euclid(TILE));
         for z in lo[2]..=hi[2] {
             for y in lo[1]..=hi[1] {
                 for x in lo[0]..=hi[0] {
-                    let chunk = [x, y, z];
+                    let tile = [x, y, z];
+                    let chunk = tile.map(|t| t.div_euclid(SECTION / TILE));
                     if self.slot(chunk).is_some() {
                         self.dirty.insert(chunk);
+                        let [bx, by, bz] = tile.map(|t| t.rem_euclid(SECTION / TILE));
+                        *self.dirty_tiles.entry(chunk).or_default() |=
+                            1 << ((bz * 2 + by) * 2 + bx);
                     }
                 }
             }
@@ -381,6 +910,21 @@ impl Grid {
         if before == material && self.shapes.get(&cell).copied().unwrap_or_default() == shape {
             return density_changed;
         }
+        // Writing over a carved cell replaces the host, so its parts lose
+        // their support and drop, once each. Carving itself goes through
+        // `carve`, never through here.
+        if let Some(contents) = self.contents.remove(&cell) {
+            if let Some(pool) = contents.water {
+                self.spilled.push((cell, pool));
+            }
+            self.dropped
+                .extend(contents.parts.into_iter().map(|part| (cell, part)));
+        }
+        let shape = if shape == Shape::Carved {
+            Shape::Cube
+        } else {
+            shape
+        };
         if self.generator.is_some() {
             if self.base(cell) == material {
                 self.edits.remove(&cell);
@@ -409,6 +953,456 @@ impl Grid {
         true
     }
 
+    /// A carved cell's host subcells and parts.
+    pub fn contents(&self, cell: [i32; 3]) -> Option<&Contents> {
+        self.contents.get(&cell)
+    }
+
+    /// Whether any cell is carved.
+    pub fn has_contents(&self) -> bool {
+        !self.contents.is_empty()
+    }
+
+    /// Parts whose host was replaced or removed since the last call.
+    pub fn take_dropped(&mut self) -> Vec<([i32; 3], Part)> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Water lost when a carved cell holding it was written over, each
+    /// listed once.
+    pub fn take_spilled(&mut self) -> Vec<([i32; 3], Pool)> {
+        std::mem::take(&mut self.spilled)
+    }
+
+    /// How much of the cell is solid, host and parts, 0 to 1.
+    pub fn filled_fraction(&self, cell: [i32; 3]) -> f32 {
+        match self.contents.get(&cell) {
+            Some(contents) => contents.filled().fraction(),
+            None if self.get(cell) == 0 => 0.0,
+            None => Mask::of_shape(self.shape_at(cell)).map_or(0.5, |mask| mask.fraction()),
+        }
+    }
+
+    /// The subcells of a solid cell its block fills, carving included.
+    fn host_mask(&self, cell: [i32; 3]) -> Result<Mask, String> {
+        if self.get(cell) == 0 {
+            return Err("there's no block there to carve".into());
+        }
+        if let Some(contents) = self.contents.get(&cell) {
+            return Ok(contents.host);
+        }
+        Mask::of_shape(self.shape_at(cell))
+            .ok_or_else(|| "a ramp's slope can't be carved; reshape it first".into())
+    }
+
+    fn check(&self, cell: [i32; 3], expected: Option<u64>) -> Result<(), String> {
+        let now = self
+            .contents
+            .get(&cell)
+            .map_or(0, |contents| contents.revision);
+        match expected {
+            Some(expected) if expected != now => {
+                Err("that cell changed since it was picked; pick it again".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes a carved cell's contents, or turns it back into a plain cell
+    /// when nothing is carved and nothing sits in it.
+    fn store_contents(&mut self, cell: [i32; 3], contents: Contents) {
+        self.store_contents_at(cell, contents, true);
+    }
+
+    /// Lays water into a carved cell as it moves between cells. The
+    /// cell's revision stays, so a pick made before still holds: its host
+    /// and parts didn't change.
+    pub fn set_water(&mut self, cell: [i32; 3], water: Option<Pool>) {
+        let Some(mut contents) = self.contents.get(&cell).cloned() else {
+            return;
+        };
+        debug_assert!(water.is_none_or(|pool| !pool.wet.overlaps(&contents.filled())));
+        if contents.water == water {
+            return;
+        }
+        contents.water = water;
+        self.store_contents_at(cell, contents, false);
+    }
+
+    /// How many cells are carved.
+    pub fn carved_cells(&self) -> usize {
+        self.contents.len()
+    }
+
+    fn store_contents_at(&mut self, cell: [i32; 3], mut contents: Contents, bump: bool) {
+        self.dirty_sample(cell);
+        if contents.parts.is_empty()
+            && contents.water.is_none()
+            && let Some(shape) = [Shape::Cube, Shape::Slab, Shape::TopSlab, Shape::Post]
+                .into_iter()
+                .chain(crate::shape::Facing::all().map(Shape::Stair))
+                .find(|&shape| Mask::of_shape(shape) == Some(contents.host))
+        {
+            self.contents.remove(&cell);
+            // Back to what the block draws as by itself, or the shape it
+            // matches.
+            let own = self
+                .block_shapes
+                .get(&self.get(cell))
+                .copied()
+                .unwrap_or_default();
+            if shape == own {
+                self.shapes.remove(&cell);
+            } else {
+                self.shapes.insert(cell, shape);
+            }
+            return;
+        }
+        if bump {
+            contents.revision = self.revision;
+        }
+        self.contents.insert(cell, contents);
+        self.shapes.insert(cell, Shape::Carved);
+    }
+
+    /// Lifts a carved cell's contents out without dropping its parts, for
+    /// a cell that leaves whole, into a fragment.
+    pub fn take_contents(&mut self, cell: [i32; 3]) -> Option<Contents> {
+        self.contents.remove(&cell)
+    }
+
+    /// Sets carved contents taken from another grid into a solid `cell`,
+    /// keeping the parts' ids; later parts here get ids past them.
+    pub fn put_contents(&mut self, cell: [i32; 3], contents: Contents) {
+        if self.get(cell) == 0 {
+            return;
+        }
+        if let Some(last) = contents.parts.iter().map(|part| part.id).max() {
+            self.next_part = self.next_part.max(last + 1);
+        }
+        self.store_contents(cell, contents);
+    }
+
+    fn contents_for(&self, cell: [i32; 3]) -> Result<Contents, String> {
+        Ok(match self.contents.get(&cell) {
+            Some(contents) => contents.clone(),
+            None => Contents {
+                host: self.host_mask(cell)?,
+                parts: Vec::new(),
+                water: None,
+                revision: 0,
+            },
+        })
+    }
+
+    /// A saved or synced carved cell, checked against this grid: the cell
+    /// is solid, masks are disjoint and the parts' blocks exist.
+    fn check_saved(&self, saved: &SavedContents, palette_len: Block) -> Result<Contents, String> {
+        if !self.contains(saved.cell) || self.get(saved.cell) == 0 {
+            return Err("its cell isn't solid".into());
+        }
+        if saved.parts.len() > MAX_PARTS {
+            return Err(format!("more than {MAX_PARTS} parts"));
+        }
+        let contents = Contents {
+            host: Mask(saved.host),
+            parts: saved
+                .parts
+                .iter()
+                .map(|&(id, block, mask)| Part {
+                    id,
+                    block,
+                    mask: Mask(mask),
+                })
+                .collect(),
+            water: saved.water.map(|(family, wet)| Pool {
+                family,
+                wet: Mask(wet),
+            }),
+            revision: 0,
+        };
+        let mut taken = contents.host;
+        let mut ids = BTreeSet::new();
+        for part in &contents.parts {
+            if part.id == 0
+                || !ids.insert(part.id)
+                || part.block == 0
+                || part.block > palette_len
+                || part.mask.is_empty()
+                || part.mask.overlaps(&taken)
+            {
+                return Err("a part is invalid".into());
+            }
+            taken = taken.or(part.mask);
+        }
+        if contents.host.is_empty() || (contents.host.is_full() && contents.parts.is_empty()) {
+            return Err("nothing is carved".into());
+        }
+        if let Some(pool) = contents.water {
+            let mut settled = contents.clone();
+            settled.settle(contents.free())?;
+            if pool.family == 0
+                || pool.family > palette_len
+                || pool.wet.is_empty()
+                || pool.wet.overlaps(&taken)
+                || settled.water != contents.water
+            {
+                return Err("its water is invalid".into());
+            }
+        }
+        Ok(contents)
+    }
+
+    /// Cuts `region` out of a solid cell's block. The block keeps its id and
+    /// whatever sits in the cell stays; cutting away all of it empties the
+    /// cell. Refused where a part sits, or when parts would be left with
+    /// nothing holding them.
+    pub fn carve(
+        &mut self,
+        cell: [i32; 3],
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        let mut contents = self.contents_for(cell)?;
+        if contents
+            .parts
+            .iter()
+            .any(|part| part.mask.overlaps(&region))
+        {
+            return Err("a part sits there; take it out first".into());
+        }
+        let host = contents.host.without(region);
+        if host == contents.host {
+            return Ok(false);
+        }
+        if host.is_empty() {
+            if !contents.parts.is_empty() {
+                return Err("leave some of the block to hold what's set in it".into());
+            }
+            if contents.water.is_some() {
+                return Err("the water in it would spill; drain it first".into());
+            }
+            return Ok(self.set(cell, 0));
+        }
+        let before = contents.free();
+        contents.host = host;
+        contents.settle(before)?;
+        self.store_contents(cell, contents);
+        Ok(true)
+    }
+
+    /// Gives `region` back to a carved cell's block, as undoing a carve
+    /// does. Refused where a part sits.
+    pub fn fill(
+        &mut self,
+        cell: [i32; 3],
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        let Some(mut contents) = self.contents.get(&cell).cloned() else {
+            return Ok(false);
+        };
+        if contents
+            .parts
+            .iter()
+            .any(|part| part.mask.overlaps(&region))
+        {
+            return Err("a part sits there; take it out first".into());
+        }
+        let host = contents.host.or(region);
+        if host == contents.host {
+            return Ok(false);
+        }
+        let before = contents.free();
+        contents.host = host;
+        contents.settle(before)?;
+        self.store_contents(cell, contents);
+        Ok(true)
+    }
+
+    /// Sets a part of `block` into the free subcells `region` of a solid
+    /// cell. Whether that block may sit in this host is the registry's
+    /// rule, checked before this; this checks the fit. The new part's id is
+    /// one the world hasn't used before.
+    pub fn place_part(
+        &mut self,
+        cell: [i32; 3],
+        block: Block,
+        region: Mask,
+        expected: Option<u64>,
+    ) -> Result<PartId, String> {
+        self.check(cell, expected)?;
+        if block == 0 || block == KEEP {
+            return Err("a part needs a block".into());
+        }
+        if region.is_empty() {
+            return Err("a part needs room to fill".into());
+        }
+        let mut contents = self.contents_for(cell)?;
+        if contents.parts.len() >= MAX_PARTS {
+            return Err(format!("a cell holds at most {MAX_PARTS} parts"));
+        }
+        if region.overlaps(&contents.filled()) {
+            return Err("it doesn't fit: carve room for it first".into());
+        }
+        let before = contents.free();
+        contents.parts.push(Part {
+            id: self.next_part,
+            block,
+            mask: region,
+        });
+        contents.settle(before)?;
+        let id = self.next_part;
+        self.next_part += 1;
+        self.store_contents(cell, contents);
+        Ok(id)
+    }
+
+    /// Takes one part out, leaving the host and any other part as they are.
+    pub fn remove_part(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        expected: Option<u64>,
+    ) -> Result<Part, String> {
+        self.check(cell, expected)?;
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("nothing is set in that cell")?;
+        let at = contents
+            .parts
+            .iter()
+            .position(|part| part.id == id)
+            .ok_or("that part isn't there any more; pick it again")?;
+        let before = contents.free();
+        let part = contents.parts.remove(at);
+        contents.settle(before)?;
+        self.store_contents(cell, contents);
+        Ok(part)
+    }
+
+    /// Breaks one part out of its cell: it goes the way a part whose host
+    /// went does, into the dropped list.
+    pub fn break_part(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        expected: Option<u64>,
+    ) -> Result<(), String> {
+        let part = self.remove_part(cell, id, expected)?;
+        self.dropped.push((cell, part));
+        Ok(())
+    }
+
+    /// Pours `amount` subcells of a fluid into the pocket of free room at
+    /// `sub`, where it settles to the bottom. Refused if the pocket can't
+    /// hold it all or holds another fluid. Answers the cell's whole volume.
+    pub fn pour(
+        &mut self,
+        cell: [i32; 3],
+        sub: [u8; 3],
+        family: Block,
+        amount: u32,
+        expected: Option<u64>,
+    ) -> Result<u32, String> {
+        self.check(cell, expected)?;
+        if family == 0 || family == KEEP || amount == 0 {
+            return Err("pour some fluid".into());
+        }
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("carve room for it first")?;
+        let pocket = pocket_at(&contents, sub)?;
+        let wet = contents.water.map_or(Mask::EMPTY, |pool| pool.wet);
+        if contents.water.is_some_and(|pool| pool.family != family) {
+            return Err("another fluid is in it".into());
+        }
+        let held = wet.and(pocket).count();
+        if held + amount > pocket.count() {
+            return Err(format!("that pocket holds {} more", pocket.count() - held));
+        }
+        contents.water = Some(Pool {
+            family,
+            wet: wet.without(pocket).or(pocket.lowest(held + amount)),
+        });
+        let volume = contents.volume();
+        self.store_contents(cell, contents);
+        Ok(volume)
+    }
+
+    /// Takes all the water out of the pocket at `sub`: its fluid and how
+    /// many subcells it filled.
+    pub fn drain(
+        &mut self,
+        cell: [i32; 3],
+        sub: [u8; 3],
+        expected: Option<u64>,
+    ) -> Result<(Block, u32), String> {
+        self.check(cell, expected)?;
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("there's no water in that cell")?;
+        let pocket = pocket_at(&contents, sub)?;
+        let pool = contents.water.ok_or("there's no water in that cell")?;
+        let taken = pool.wet.and(pocket).count();
+        if taken == 0 {
+            return Err("that pocket is dry".into());
+        }
+        let wet = pool.wet.without(pocket);
+        contents.water = (!wet.is_empty()).then_some(Pool { wet, ..pool });
+        self.store_contents(cell, contents);
+        Ok((pool.family, taken))
+    }
+
+    /// The first carved cell from `lo` to `hi` (inclusive) that holds water.
+    pub fn wet_in(&self, lo: [i32; 3], hi: [i32; 3]) -> Option<[i32; 3]> {
+        self.contents
+            .iter()
+            .find(|(cell, contents)| {
+                contents.water.is_some() && (0..3).all(|a| (lo[a]..=hi[a]).contains(&cell[a]))
+            })
+            .map(|(&cell, _)| cell)
+    }
+
+    /// Changes one part's block or state (a lamp switched on), keeping its
+    /// id and room.
+    pub fn set_part_block(
+        &mut self,
+        cell: [i32; 3],
+        id: PartId,
+        block: Block,
+        expected: Option<u64>,
+    ) -> Result<bool, String> {
+        self.check(cell, expected)?;
+        if block == 0 || block == KEEP {
+            return Err("a part needs a block".into());
+        }
+        let mut contents = self
+            .contents
+            .get(&cell)
+            .cloned()
+            .ok_or("nothing is set in that cell")?;
+        let part = contents
+            .parts
+            .iter_mut()
+            .find(|part| part.id == id)
+            .ok_or("that part isn't there any more; pick it again")?;
+        if part.block == block {
+            return Ok(false);
+        }
+        part.block = block;
+        self.store_contents(cell, contents);
+        Ok(true)
+    }
+
     /// Frees a section that has gone back to air.
     pub fn prune(&mut self, chunk: [i32; 3]) {
         if self
@@ -420,52 +1414,73 @@ impl Grid {
         }
     }
 
+    /// The graph's cubic page for a section: section `[x, y, z]` is page
+    /// `[x, y, z]`, below zero as much as above.
+    fn graph_page(&self, chunk: SectionAddress) -> Option<std::sync::Arc<Vec<Block>>> {
+        let graph = self.graph.as_ref()?;
+        let (_, seed) = self.generator.as_ref()?;
+        if let Some(page) = self.graph_pages.lock().unwrap().get(&chunk) {
+            return Some(page.clone());
+        }
+        // A graph that cannot make pages was refused when it was loaded.
+        let blocks = graph
+            .page(crate::worldgen::seed32(*seed), chunk)
+            .map_or_else(|_| Vec::new(), |p| p.blocks);
+        let air = blocks.iter().all(|b| *b == 0);
+        let page = std::sync::Arc::new(if air { Vec::new() } else { blocks });
+        let mut pages = self.graph_pages.lock().unwrap();
+        if pages.len() >= GRAPH_PAGES {
+            pages.pop_first();
+        }
+        pages.insert(chunk, page.clone());
+        Some(page)
+    }
+
+    /// An infinite world's generated column at x and z, from the cache when
+    /// it holds one.
+    fn infinite_column(&self, x: i32, z: i32) -> Option<crate::worldgen::Column> {
+        let (_, seed) = self.generator.as_ref()?;
+        let wg = self.worldgen.as_ref()?;
+        let address = [x, z];
+        if let Some(column) = self.columns.lock().unwrap().get(&address) {
+            return Some(*column);
+        }
+        let seed = crate::worldgen::seed32(*seed);
+        let column = crate::worldgen::column(
+            wg,
+            seed,
+            x,
+            z,
+            &|name| {
+                self.block_ids
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| crate::worldgen::builtin_id(name))
+            },
+            &|x, z| wg.column_height(seed, x, z),
+        );
+        let mut columns = self.columns.lock().unwrap();
+        if columns.len() >= crate::worldgen::COLUMN_CACHE {
+            columns.pop_first();
+        }
+        columns.insert(address, column);
+        Some(column)
+    }
+
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
             if preset == "graph" {
-                let height = self.generator_size.unwrap_or(self.size)[1];
-                return self.graph.as_ref().map_or(0, |g| {
-                    g.column(crate::worldgen::seed32(*seed), cell[0], cell[2], height)
-                        .get(cell[1] as usize)
-                        .copied()
-                        .unwrap_or(0)
-                });
+                return self
+                    .graph_page(cell.map(|c| c.div_euclid(SECTION)))
+                    .and_then(|page| page.get(local(cell)).copied())
+                    .unwrap_or(0);
             }
             if preset == "infinite" {
-                if let Some(wg) = &self.worldgen {
-                    let address = [cell[0], cell[2]];
-                    if let Some(column) = self.columns.lock().unwrap().get(&address) {
-                        return column.sample(cell[1]);
-                    }
-                    let seed = crate::worldgen::seed32(*seed);
-                    let column = crate::worldgen::column(
-                        wg,
-                        seed,
-                        cell[0],
-                        cell[2],
-                        &|name| {
-                            self.block_ids
-                                .get(name)
-                                .copied()
-                                .unwrap_or_else(|| crate::worldgen::builtin_id(name))
-                        },
-                        &|x, z| wg.column_height(seed, x, z),
-                    );
-                    let mut columns = self.columns.lock().unwrap();
-                    if columns.len() == 4096 {
-                        columns.pop_first();
-                    }
-                    columns.insert(address, column);
-                    return column.sample(cell[1]);
-                }
-                return 0;
+                return self
+                    .infinite_column(cell[0], cell[2])
+                    .map_or(0, |column| column.sample(cell[1]));
             }
-            crate::terrain::sample(
-                self.generator_size.unwrap_or(self.size),
-                preset,
-                *seed,
-                cell,
-            )
+            crate::terrain::sample(self.size, preset, *seed, cell)
         })
     }
 
@@ -477,6 +1492,7 @@ impl Grid {
 
     pub fn set_graph(&mut self, graph: std::sync::Arc<crate::graphgen::Graph>) {
         self.graph = Some(graph);
+        self.graph_pages.get_mut().unwrap().clear();
     }
 
     /// Registry names for infinite sampling; built-ins fill the gaps.
@@ -501,7 +1517,19 @@ impl Grid {
             return;
         }
         let mut cells = vec![0 as Block; SECTION_CELLS];
-        if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
+        let cubic = self
+            .generator
+            .as_ref()
+            .is_some_and(|(preset, _)| preset == "graph")
+            .then(|| self.graph_page(chunk))
+            .flatten();
+        if let Some(page) = cubic {
+            if !page.is_empty() {
+                cells.copy_from_slice(&page);
+            }
+            self.graph_pages.get_mut().unwrap().remove(&chunk);
+            self.lay_edits(chunk, &mut cells);
+        } else if let (Some((preset, seed)), Some(wg)) = (&self.generator, &self.worldgen)
             && preset == "infinite"
         {
             // One bulk fill beats 32k canonical samples; sparse edits land
@@ -521,13 +1549,7 @@ impl Grid {
                 (&mut cells[..]).try_into().unwrap(),
                 &mut self.columns.lock().unwrap(),
             );
-            let lo = chunk.map(|c| c * SECTION);
-            let hi = lo.map(|c| c + SECTION);
-            for (cell, material) in &self.edits {
-                if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
-                    cells[local(*cell)] = *material;
-                }
-            }
+            self.lay_edits(chunk, &mut cells);
         } else {
             for z in 0..SECTION {
                 for y in 0..SECTION {
@@ -546,6 +1568,17 @@ impl Grid {
         if cells.iter().any(|m| *m != 0) {
             self.sections
                 .insert(chunk, Box::new(Cells::from_cells(&cells)));
+        }
+    }
+
+    /// Sparse edits over a freshly generated page, exactly as `get` answers them.
+    fn lay_edits(&self, chunk: SectionAddress, cells: &mut [Block]) {
+        let lo = chunk.map(|c| c * SECTION);
+        let hi = lo.map(|c| c + SECTION);
+        for (cell, material) in self.edits.range(lo..[hi[0], hi[1], hi[2]]) {
+            if (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a])) {
+                cells[local(*cell)] = *material;
+            }
         }
     }
 
@@ -585,11 +1618,9 @@ impl Grid {
         }
         Snapshot {
             page_size: SECTION,
+            min: self.min,
             size: self.size,
-            keep: KEEP,
             generator: self.generator.clone(),
-            generator_size: self.generator_size,
-            cells: Vec::new(),
             pages: pages
                 .into_iter()
                 .map(|(chunk, data)| {
@@ -606,47 +1637,49 @@ impl Grid {
                     Page { chunk, runs }
                 })
                 .collect(),
-            shapes: self.shapes.iter().map(|(&c, s)| (c, s.name())).collect(),
+            shapes: self
+                .shapes
+                .iter()
+                .filter(|(_, s)| **s != Shape::Carved)
+                .map(|(&c, s)| (c, s.name()))
+                .collect(),
             densities: self.densities.iter().map(|(&c, &d)| (c, d)).collect(),
+            carved: self
+                .contents
+                .iter()
+                .map(|(&cell, contents)| SavedContents::of(cell, contents))
+                .collect(),
+            next_part: self.next_part,
         }
     }
 
     pub fn restore(snapshot: Snapshot, palette_len: Block) -> Result<Self, String> {
-        let width = snapshot.page_size;
-        if ![LEGACY_PAGE, SECTION].contains(&width) {
+        if snapshot.page_size != SECTION {
             return Err("unsupported voxel checkpoint page size".into());
         }
-        let page_cells = (width * width * width) as usize;
+        let page_cells = SECTION_CELLS;
         if snapshot.size.iter().any(|s| *s <= 0 || *s > 1048576)
-            || snapshot.cells.len() > 4194304
+            || snapshot
+                .min
+                .iter()
+                .any(|m| m.rem_euclid(SECTION) != 0 || m.abs() > MAX_MIN)
             || snapshot.pages.len() > 262144
-            || (!snapshot.pages.is_empty() && !snapshot.cells.is_empty())
             || snapshot.densities.len() > 4194304
         {
             return Err("invalid voxel checkpoint bounds".into());
         }
-        let mut grid = Grid::new(snapshot.size);
+        let mut grid = Grid::with_bounds(snapshot.min, snapshot.size);
         if let Some((preset, seed)) = snapshot.generator {
             if !crate::terrain::PRESETS.contains(&preset.as_str()) {
                 return Err("unknown checkpoint generator".into());
             }
             grid.stream(&preset, seed);
         }
-        if let Some(size) = snapshot.generator_size {
-            if grid.generator.is_none() || size.iter().any(|s| *s <= 0 || *s > 1048576) {
-                return Err("invalid checkpoint generator bounds".into());
-            }
-            grid.generator_size = Some(size);
-        }
-        let keep = snapshot.keep;
-        if ![LEGACY_KEEP, KEEP].contains(&keep) {
-            return Err("unsupported voxel checkpoint keep marker".into());
-        }
+        let keep = KEEP;
         let mut written = 0usize;
         let mut seen = BTreeSet::new();
         for page in snapshot.pages {
-            if !(0..3)
-                .all(|a| page.chunk[a] >= 0 && page.chunk[a] < (grid.size[a] + width - 1) / width)
+            if grid.slot(page.chunk).is_none()
                 || !seen.insert(page.chunk)
                 || page.runs.len() > page_cells
             {
@@ -664,7 +1697,7 @@ impl Grid {
                 }
                 if material != keep {
                     for i in offset..offset + count {
-                        let cell = decoded_cell(page.chunk, i, width);
+                        let cell = decoded_cell(page.chunk, i, SECTION);
                         if !grid.contains(cell) {
                             if material != 0 {
                                 return Err("non-air checkpoint padding".into());
@@ -675,7 +1708,14 @@ impl Grid {
                         if written > 4194304 {
                             return Err("voxel checkpoint edit budget exceeded".into());
                         }
-                        grid.set(cell, material);
+                        if grid.generator.is_some() {
+                            // The generator is attached after restore, so
+                            // `set` can't tell a dug cell from the air it
+                            // would compare against: keep the edit as saved.
+                            grid.edits.insert(cell, material);
+                        } else {
+                            grid.set(cell, material);
+                        }
                     }
                 }
                 offset += count;
@@ -683,12 +1723,6 @@ impl Grid {
             if offset != page_cells {
                 return Err("incomplete checkpoint page".into());
             }
-        }
-        for (cell, m) in snapshot.cells {
-            if !grid.contains(cell) || Block::from(m) > palette_len {
-                return Err("invalid checkpoint cell".into());
-            }
-            grid.set(cell, Block::from(m));
         }
         for (cell, shape) in snapshot.shapes {
             let shape = Shape::from_name(&shape)?;
@@ -710,6 +1744,22 @@ impl Grid {
             }
             grid.set_density(cell, density, grid.get(cell));
         }
+        if snapshot.carved.len() > 1_048_576 {
+            return Err("too many carved cells in the checkpoint".into());
+        }
+        let mut ids = BTreeSet::new();
+        for saved in &snapshot.carved {
+            let contents = grid
+                .check_saved(saved, palette_len)
+                .map_err(|why| format!("invalid checkpoint carving: {why}"))?;
+            for part in &contents.parts {
+                if part.id >= snapshot.next_part || !ids.insert(part.id) {
+                    return Err("invalid checkpoint part ids".into());
+                }
+            }
+            grid.store_contents(saved.cell, contents);
+        }
+        grid.next_part = snapshot.next_part.max(1);
         if grid.generator.is_none() {
             grid.mark_all_dirty();
         }
@@ -810,49 +1860,26 @@ impl Grid {
         Ok(written)
     }
 
-    pub fn clip_legacy(&mut self, size: [i32; 3]) {
-        self.lod = crate::lod::Cache::default();
-        self.revision = self.revision.wrapping_add(1);
-        self.lod_changes = Some(([0; 3], self.size.map(|s| s - 1)));
-        if self.generator.is_some() {
-            self.generator_size = Some(self.size);
-        }
-        self.size = size;
-        self.edits
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.shapes
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.densities
-            .retain(|cell, _| (0..3).all(|a| cell[a] < size[a]));
-        self.sections.retain(|section, data| {
-            for i in 0..SECTION_CELLS {
-                let cell = decoded_cell(*section, i, SECTION);
-                if (0..3).any(|a| cell[a] >= size[a]) {
-                    data.set(i, 0);
-                }
-            }
-            data.compact();
-            !data.is_uniform(0)
-        });
-        self.dirty.clear();
-        if self.generator.is_none() {
-            self.mark_all_dirty();
-        }
-    }
-
     pub fn take_dirty(&mut self) -> Vec<[i32; 3]> {
+        self.dirty_tiles.clear();
         std::mem::take(&mut self.dirty).into_iter().collect()
     }
 
+    /// The dirty sections, each with the mesh tiles that need redrawing.
+    pub fn take_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        let mut tiles = std::mem::take(&mut self.dirty_tiles);
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|c| (c, tiles.remove(&c).unwrap_or(ALL_TILES)))
+            .collect()
+    }
+
     pub fn mark_all_dirty(&mut self) {
-        let n = self.section_counts();
-        for z in 0..n[2] {
-            for y in 0..n[1] {
-                for x in 0..n[0] {
-                    self.dirty.insert([x, y, z]);
-                }
-            }
+        let all: Vec<_> = self.section_addresses().collect();
+        for chunk in &all {
+            self.dirty_tiles.insert(*chunk, ALL_TILES);
         }
+        self.dirty.extend(all);
     }
 
     pub fn clear(&mut self) {
@@ -863,15 +1890,27 @@ impl Grid {
         self.resident.clear();
         self.edits.clear();
         self.generator = None;
-        self.generator_size = None;
         self.worldgen = None;
         self.graph = None;
+        self.graph_pages.get_mut().unwrap().clear();
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
         self.shapes.clear();
+        self.contents.clear();
+        self.dropped.clear();
         self.densities.clear();
         self.dirty.clear();
+        self.dirty_tiles.clear();
         self.edited.clear();
+        self.walk_edits = None;
+    }
+
+    /// The walk clusters written to since the last call, or `None` when
+    /// every walk graph must start over. Notes edits from then on.
+    pub fn take_walk_edits(&mut self) -> Option<BTreeSet<[i32; 3]>> {
+        let taken = self.walk_edits.take();
+        self.walk_edits = Some(BTreeSet::new());
+        taken
     }
 
     /// The sections written to since the last call.
@@ -905,14 +1944,20 @@ impl Grid {
             shapes: self
                 .shapes
                 .range(span.clone())
-                .filter(|(c, _)| inside(c))
+                .filter(|(c, s)| inside(c) && **s != Shape::Carved)
                 .map(|(&c, s)| (c, s.name()))
                 .collect(),
             densities: self
                 .densities
-                .range(span)
+                .range(span.clone())
                 .filter(|(c, _)| inside(c))
                 .map(|(&c, &d)| (c, d))
+                .collect(),
+            carved: self
+                .contents
+                .range(span)
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, contents)| SavedContents::of(c, contents))
                 .collect(),
         }
     }
@@ -925,10 +1970,22 @@ impl Grid {
         palette_len: Block,
     ) -> Result<(), String> {
         let chunk = record.chunk;
-        if !(0..3).all(|a| chunk[a] >= 0 && chunk[a] < (self.size[a] + SECTION - 1) / SECTION) {
+        if self.slot(chunk).is_none() {
             return Err("a synced section is outside the world".into());
         }
         let streamed = self.generator.is_some();
+        // The record says what is carved here; nothing already carved in
+        // this copy drops, since the host dropped it already if it went.
+        let lo = chunk.map(|c| c * SECTION);
+        let mine: Vec<_> = self
+            .contents
+            .range(lo..[lo[0] + SECTION, 0, 0])
+            .map(|(&c, _)| c)
+            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
+            .collect();
+        for cell in mine {
+            self.contents.remove(&cell);
+        }
         let mut shapes = BTreeMap::new();
         for (cell, name) in &record.shapes {
             if cell.map(|v| v.div_euclid(SECTION)) != chunk {
@@ -973,6 +2030,21 @@ impl Grid {
             }
             self.set_density(cell, density, self.get(cell));
         }
+        if record.carved.len() > SECTION_CELLS {
+            return Err("invalid synced carving".into());
+        }
+        for saved in &record.carved {
+            if saved.cell.map(|v| v.div_euclid(SECTION)) != chunk {
+                return Err("a synced carved cell is outside its section".into());
+            }
+            let contents = self
+                .check_saved(saved, palette_len)
+                .map_err(|why| format!("invalid synced carving: {why}"))?;
+            if let Some(last) = contents.parts.iter().map(|p| p.id).max() {
+                self.next_part = self.next_part.max(last + 1);
+            }
+            self.store_contents(saved.cell, contents);
+        }
         Ok(())
     }
 
@@ -985,68 +2057,167 @@ impl Grid {
 
     /// The highest solid cell in a column, if there is one.
     pub fn height_at(&self, x: i32, z: i32) -> Option<i32> {
-        if x < 0 || z < 0 || x >= self.size[0] || z >= self.size[2] {
+        let [lo, hi] = [self.min, self.max()];
+        if x < lo[0] || z < lo[2] || x >= hi[0] || z >= hi[2] {
             return None;
         }
         let top = if let Some((preset, seed)) = &self.generator {
-            let base = if preset == "graph" {
-                // Props may stand above the terrain; a tree is never taller than this.
-                let height = self.generator_size.unwrap_or(self.size)[1];
-                self.graph.as_ref().map_or(-1, |g| {
-                    (g.surface(crate::worldgen::seed32(*seed), x, z, height) + 24).min(height - 1)
-                })
-            } else if preset == "infinite" {
-                self.worldgen.as_ref().map_or(-1, |wg| {
-                    crate::worldgen::height_bound_infinite(wg, *seed, x, z)
-                })
+            if preset == "graph" && self.graph.is_some() {
+                return self.graph_height_at(x, z);
+            }
+            let base = if preset == "infinite" {
+                // The cached column knows its exact top, without the noise
+                // a bound would sample again.
+                self.infinite_column(x, z)
+                    .map_or(-1, |column| column.highest())
             } else {
-                crate::terrain::height_bound(
-                    self.generator_size.unwrap_or(self.size),
-                    preset,
-                    *seed,
-                    x,
-                    z,
-                )
+                crate::terrain::height_bound(self.size, preset, *seed, x, z)
             };
             self.edits
-                .iter()
-                .filter(|(c, m)| c[0] == x && c[2] == z && **m != 0)
+                .range([x, i32::MIN, i32::MIN]..=[x, i32::MAX, i32::MAX])
+                .filter(|(c, m)| c[2] == z && **m != 0)
                 .map(|(c, _)| c[1])
                 .max()
-                .unwrap_or(-1)
+                .unwrap_or(lo[1] - 1)
                 .max(base)
+                .min(hi[1] - 1)
         } else {
-            self.size[1] - 1
+            hi[1] - 1
         };
-        (0..=top).rev().find(|&y| self.get([x, y, z]) != 0)
+        (lo[1]..=top).rev().find(|&y| self.get([x, y, z]) != 0)
     }
 }
 
-fn legacy_page_size() -> i32 {
-    LEGACY_PAGE
-}
+impl Grid {
+    /// For a graph world, the first height from `from` up to the world's top
+    /// where generation or an edit might put a block into columns `lo..=hi`
+    /// (x and z), or one past the top when nothing can. `None` for any other
+    /// world.
+    pub fn graph_air_until(&self, lo: [i32; 2], hi: [i32; 2], from: i32) -> Option<i32> {
+        let graph = self.graph.as_ref()?;
+        if self
+            .generator
+            .as_ref()
+            .is_none_or(|(preset, _)| preset != "graph")
+        {
+            return None;
+        }
+        let top = self.max()[1] - 1;
+        let generated = graph.air_until(lo, hi, i64::from(from), i64::from(top));
+        let edited = self
+            .edits
+            .range([lo[0], i32::MIN, i32::MIN]..=[hi[0], i32::MAX, i32::MAX])
+            .filter(|(c, m)| **m != 0 && (lo[1]..=hi[1]).contains(&c[2]) && c[1] >= from)
+            .map(|(c, _)| i64::from(c[1]))
+            .min()
+            .unwrap_or(i64::MAX);
+        Some(generated.min(edited).min(i64::from(top) + 1) as i32)
+    }
 
-fn legacy_keep() -> u16 {
-    LEGACY_KEEP
+    /// Whether reading `chunk` costs no generating: it is resident, outside
+    /// the bounds, not a graph page, already made, or proven to be air.
+    pub fn page_ready(&self, chunk: SectionAddress) -> bool {
+        if self.slot(chunk).is_none()
+            || self.resident.contains(&chunk)
+            || self.sections.contains_key(&chunk)
+            || self.graph.is_none()
+            || self
+                .generator
+                .as_ref()
+                .is_none_or(|(preset, _)| preset != "graph")
+            || self.graph_pages.lock().unwrap().contains_key(&chunk)
+        {
+            return true;
+        }
+        let lo = chunk.map(|c| c * SECTION);
+        let hi = lo.map(|c| c + SECTION - 1);
+        self.graph_air_until([lo[0], lo[2]], [hi[0], hi[2]], lo[1])
+            .is_some_and(|air| air > hi[1])
+    }
+
+    /// Generates a graph page now, so a later read finds it made.
+    pub fn prefetch(&self, chunk: SectionAddress) {
+        if !self.page_ready(chunk) {
+            self.graph_page(chunk);
+        }
+    }
+
+    /// Graph pages made and kept so far, for tests that count them.
+    #[cfg(test)]
+    pub(crate) fn cached_graph_pages(&self) -> Vec<SectionAddress> {
+        self.graph_pages.lock().unwrap().keys().copied().collect()
+    }
+
+    /// `height_at` for a graph world: a page at a time down from the top,
+    /// looking no further than `GROUND_SEARCH` cells under it.
+    fn graph_height_at(&self, x: i32, z: i32) -> Option<i32> {
+        let top = self.max()[1] - 1;
+        let lowest = (top + 1 - GROUND_SEARCH).max(self.min[1]);
+        let mut y = top;
+        while y >= lowest {
+            let page_low = (y.div_euclid(SECTION) * SECTION).max(lowest);
+            if let Some(found) = (page_low..=y).rev().find(|&y| self.get([x, y, z]) != 0) {
+                return Some(found);
+            }
+            y = page_low - 1;
+        }
+        // Below the search, only an edit is cheap enough to find.
+        self.edits
+            .iter()
+            .filter(|(c, m)| c[0] == x && c[2] == z && c[1] < lowest && **m != 0)
+            .map(|(c, _)| c[1])
+            .max()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Snapshot {
-    #[serde(default = "legacy_page_size")]
     pub page_size: i32,
+    /// The lowest cell on each axis.
+    pub min: [i32; 3],
     pub size: [i32; 3],
-    /// What a page run says for "keep the generated cell".
-    #[serde(default = "legacy_keep")]
-    pub keep: u16,
     pub generator: Option<(String, i64)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generator_size: Option<[i32; 3]>,
-    #[serde(default)]
-    pub cells: Vec<([i32; 3], u8)>,
-    #[serde(default)]
+    /// Page runs, where `KEEP` keeps the generated cell.
     pub pages: Vec<Page>,
     pub shapes: Vec<([i32; 3], String)>,
     pub densities: Vec<([i32; 3], i16)>,
+    /// Carved cells: the host's subcells and each part with its id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carved: Vec<SavedContents>,
+    /// The next part id, so ids stay unique across a reload.
+    #[serde(default = "first_part")]
+    pub next_part: PartId,
+}
+
+fn first_part() -> PartId {
+    1
+}
+
+/// One carved cell as a checkpoint keeps it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SavedContents {
+    pub cell: [i32; 3],
+    pub host: [u64; 8],
+    /// `(id, block, mask)` per part.
+    pub parts: Vec<(PartId, Block, [u64; 8])>,
+    /// `(fluid, wet subcells)` for water held in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<(Block, [u64; 8])>,
+}
+
+impl SavedContents {
+    fn of(cell: [i32; 3], contents: &Contents) -> Self {
+        SavedContents {
+            cell,
+            host: contents.host.0,
+            parts: contents
+                .parts
+                .iter()
+                .map(|part| (part.id, part.block, part.mask.0))
+                .collect(),
+            water: contents.water.map(|pool| (pool.family, pool.wet.0)),
+        }
+    }
 }
 
 /// One section's whole state, as multiplayer sync carries it.
@@ -1058,6 +2229,8 @@ pub struct SectionRecord {
     pub shapes: Vec<([i32; 3], String)>,
     #[serde(default)]
     pub densities: Vec<([i32; 3], i16)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carved: Vec<SavedContents>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1071,29 +2244,227 @@ mod tests {
     use super::*;
 
     #[test]
-    fn block_ids_past_255_store_and_restore_and_old_checkpoints_still_read() {
+    fn block_ids_past_255_store_and_restore() {
         let mut grid = Grid::new([40, 8, 8]);
         grid.set([1, 1, 1], 300);
         grid.set([33, 2, 2], 65_000);
         assert_eq!(grid.get([1, 1, 1]), 300);
         let restored = Grid::restore(grid.snapshot(), 65_000).unwrap();
         assert_eq!(restored.solid_cells(), grid.solid_cells());
-        // Runs written before 16-bit ids said 256 for "keep".
+    }
+
+    #[test]
+    fn cells_below_zero_read_write_and_save() {
+        let mut grid = Grid::with_bounds([-32, -64, 0], [64, 96, 32]);
+        assert_eq!(grid.min(), [-32, -64, 0]);
+        assert_eq!(grid.max(), [32, 32, 32]);
+        assert_eq!(grid.section_bounds(), ([-1, -2, 0], [1, 1, 1]));
+        assert_eq!(grid.section_addresses().count(), 6);
+        assert!(grid.set([-20, -50, 3], 4));
+        assert!(!grid.set([-33, 0, 0], 4), "west of the box");
+        assert!(!grid.set([0, -65, 0], 4), "under the box");
+        assert_eq!(grid.get([-20, -50, 3]), 4);
+        assert_eq!(grid.take_dirty(), [[-1, -2, 0]]);
+        assert_eq!(grid.height_at(-20, 3), Some(-50));
+        assert_eq!(grid.height_at(-33, 3), None);
+        // LOD cells count from the lowest corner.
+        assert_eq!(grid.lod_sample(0, [12, 14, 3]).unwrap().material, 4);
+        assert_eq!(grid.take_lod_changes(), Some(([12, 14, 3], [12, 14, 3])));
+        let restored = Grid::restore(grid.snapshot(), 4).unwrap();
+        assert_eq!(restored.min(), [-32, -64, 0]);
+        assert_eq!(restored.solid_cells(), [([-20, -50, 3], 4)]);
+        let mut bad = grid.snapshot();
+        bad.min = [-16, 0, 0];
+        assert!(
+            Grid::restore(bad, 4).is_err(),
+            "a corner off the section grid"
+        );
+    }
+
+    #[test]
+    fn gather_reads_what_get_and_shape_at_read() {
+        let mut grid = Grid::with_bounds([-32, 0, -32], [80, 64, 96]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        // Resident pages, one of them likely all air; the rest stay generated.
+        for chunk in [[-1, 0, -1], [0, 0, 0], [0, 1, 0], [1, 0, 1]] {
+            grid.load_page(chunk);
+        }
+        let solid = (0..64)
+            .map(|y| [3, y, 3])
+            .find(|&c| grid.get(c) != 0)
+            .expect("solid ground");
+        let stair = grid.get(solid);
+        assert!(grid.set([5, 10, 5], 9), "an edit in a resident page");
+        assert!(grid.set([40, 20, 40], 9), "an edit in a generated page");
+        assert!(grid.set_shaped([6, 10, 5], 9, Shape::Slab));
+        grid.set_block_shapes(std::sync::Arc::new(BTreeMap::from([(stair, Shape::Slab)])));
+        let lo = [-40, -2, -36];
+        let size = [130, 70, 99];
+        let blocks = grid.gather(lo, size);
+        let cubes = grid.gather_cubes(lo, size);
+        let mut i = 0;
+        for z in lo[2]..lo[2] + size[2] {
+            for y in lo[1]..lo[1] + size[1] {
+                for x in lo[0]..lo[0] + size[0] {
+                    let cell = [x, y, z];
+                    let block = grid.get(cell);
+                    assert_eq!(blocks[i], block, "block at {cell:?}");
+                    let cube = if block != 0 && grid.shape_at(cell) == Shape::Cube {
+                        block
+                    } else {
+                        0
+                    };
+                    assert_eq!(cubes[i], cube, "cube at {cell:?}");
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_mesh_halo_reads_face_neighbours_and_skips_diagonal_pages() {
+        let mut grid = Grid::with_bounds([-64, 0, -64], [128, 64, 128]);
+        grid.stream("infinite", 7);
+        grid.set_worldgen(crate::worldgen::Worldgen::default());
+        grid.load_page([0, 0, 0]);
+        for (base, extent) in [
+            ([0, 0, 0], [16; 3]),
+            ([16, 16, 16], [16; 3]),
+            ([0, 8, 0], [32; 3]),
+        ] {
+            let halo = grid.halo_cubes(base, extent);
+            let lo = base.map(|c| c - 1);
+            let size = extent.map(|n| n + 2);
+            let full = grid.gather_cubes(lo, size);
+            let mut i = 0;
+            for z in 0..size[2] {
+                for y in 0..size[1] {
+                    for x in 0..size[0] {
+                        let outside = [x, y, z]
+                            .iter()
+                            .zip(size)
+                            .filter(|(c, n)| **c == 0 || **c == n - 1)
+                            .count();
+                        if outside <= 1 {
+                            assert_eq!(halo[i], full[i], "cell {:?}", [x, y, z]);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        }
+        // The tile at the page's corner reads three neighbour pages across its
+        // faces; the four on its diagonals stay ungenerated.
+        let before = grid.columns.lock().unwrap().len();
+        grid.columns.lock().unwrap().clear();
+        let _ = grid.halo_cubes([0, 0, 0], [16; 3]);
+        let columns = grid.columns.lock().unwrap();
+        assert!(
+            columns.keys().all(|[x, z]| *x >= 0 || *z >= 0),
+            "no column at -x -z"
+        );
+        // One 17-cell row per face page: the face and its far edge.
+        assert_eq!(columns.len(), 2 * 17, "of {before} columns before");
+    }
+
+    #[test]
+    fn a_mesh_halo_never_generates_a_graph_page_proven_to_be_air() {
+        const LAND: &str = r#"{"version": 2, "domains": [{"name": "ground",
+          "priority": 0, "transition": 0, "climate": {"temperature": 0, "moisture": 0},
+          "biomes": [{"name": "flat",
+            "terrain": {"type": "less", "inputs": [{"type": "y"}, 56]},
+            "materials": {"type": "solidity", "solid": "stone"}}]}]}"#;
+        let graph = crate::graphgen::parse(LAND, 5, &|_| Ok(1)).expect("the graph parses");
+        let mut grid = Grid::with_bounds([-256, 0, -256], [512, 256, 512]);
+        grid.stream("graph", 5);
+        grid.set_graph(std::sync::Arc::new(graph));
+        grid.load_page([0, 1, 0]);
+        // The tile's top face looks into the page above, which is all sky.
+        let (base, extent) = ([0, 48, 0], [16; 3]);
+        let halo = grid.halo_cubes(base, extent);
+        let pages = grid.cached_graph_pages();
+        assert!(
+            !pages.contains(&[0, 2, 0]),
+            "the sky page is never made: {pages:?}"
+        );
+        assert!(
+            pages.contains(&[-1, 1, 0]),
+            "the ground beside it is: {pages:?}"
+        );
+        let full = grid.gather_cubes(base.map(|c| c - 1), extent.map(|n| n + 2));
+        let w = 18;
+        for z in 1..17 {
+            for x in 1..17 {
+                let top = (z * w + 17) * w + x;
+                assert_eq!(halo[top], full[top]);
+            }
+        }
+        for y in 1..17 {
+            for z in 1..17 {
+                let side = (z * w + y) * w;
+                assert_eq!(halo[side], full[side]);
+            }
+        }
+    }
+
+    #[test]
+    fn lod_box_reduces_exactly_as_lod_sample() {
+        let mut streamed = Grid::with_bounds([-32, 0, -32], [100, 70, 90]);
+        streamed.stream("infinite", 7);
+        streamed.set_worldgen(crate::worldgen::Worldgen::default());
+        streamed.load_page([0, 0, 0]);
+        let mut small = Grid::new([37, 20, 29]);
+        for x in 0..37 {
+            for z in 0..29 {
+                for y in 0..(x + z) % 9 {
+                    small.set([x, y, z], 1 + (x % 3) as Block);
+                }
+            }
+        }
+        for grid in [&mut streamed, &mut small] {
+            let block = grid.get([3, 2, 3]).max(1);
+            grid.set([3, 40, 3], block);
+            grid.set([5, 1, 6], 0);
+            grid.set_shaped([6, 7, 5], block, Shape::Slab);
+            grid.set_shaped([2, 3, 2], block, Shape::Post);
+            grid.set_density([4, 2, 4], -100, block);
+            grid.set_density([12, 4, 2], 90, block);
+            grid.set([1, 2, 1], block);
+            grid.carve([1, 2, 1], Mask::block([0, 0, 0], [4, 8, 8]), None)
+                .unwrap();
+            grid.set_block_shapes(std::sync::Arc::new(BTreeMap::from([(3, Shape::Slab)])));
+            for level in 0..=crate::lod::MAX_LEVEL {
+                let (lo, hi) = ([-2, -1, -2], [7, 5, 6]);
+                let bulk = grid.lod_box(level, lo, hi);
+                let mut i = 0;
+                for z in lo[2]..hi[2] {
+                    for y in lo[1]..hi[1] {
+                        for x in lo[0]..hi[0] {
+                            let one = grid.lod_sample(level, [x, y, z]).unwrap();
+                            assert_eq!(bulk[i], one, "level {level} at {:?}", [x, y, z]);
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generated_cells_keep_through_a_save() {
         let mut generated = Grid::new([32, 8, 32]);
         generated.stream("flat", 1);
         let flat = generated.get([0, 0, 0]);
-        let mut old = Snapshot {
-            keep: 256,
-            ..generated.snapshot()
-        };
-        let runs = vec![(1u16, 5u16), (SECTION_CELLS as u16 - 1, 256)];
-        old.pages = vec![Page {
+        let mut saved = generated.snapshot();
+        let runs = vec![(1u16, 5u16), (SECTION_CELLS as u16 - 1, KEEP)];
+        saved.pages = vec![Page {
             chunk: [0, 0, 0],
             runs,
         }];
-        let old = Grid::restore(old, 7).unwrap();
-        assert_eq!(old.get([0, 0, 0]), 5);
-        assert_eq!(old.get([0, 0, 1]), generated.get([0, 0, 1]));
+        let saved = Grid::restore(saved, 7).unwrap();
+        assert_eq!(saved.get([0, 0, 0]), 5);
+        assert_eq!(saved.get([0, 0, 1]), generated.get([0, 0, 1]));
         assert_ne!(flat, 5);
     }
 
@@ -1102,7 +2473,7 @@ mod tests {
         for height in [1, 31, 33, 100] {
             let mut grid = Grid::new([33, height, 31]);
             assert_eq!(grid.column_counts(), [2, 1]);
-            assert_eq!(grid.section_counts(), [2, (height + 31) / 32, 1]);
+            assert_eq!(grid.section_bounds(), ([0; 3], [2, (height + 31) / 32, 1]));
             assert!(grid.set([32, height - 1, 30], 1));
             assert!(!grid.set([32, height, 30], 1));
             assert!(!grid.set([33, height - 1, 30], 1));
@@ -1111,18 +2482,6 @@ mod tests {
             assert_eq!(restored.size(), [33, height, 31]);
             assert_eq!(restored.solid_cells(), grid.solid_cells());
         }
-    }
-
-    #[test]
-    fn legacy_procedural_bounds_survive_clipping_and_resaving() {
-        let mut grid = Grid::new([48, 112, 48]);
-        grid.stream("island", 42);
-        let before = grid.get([20, 30, 20]);
-        grid.clip_legacy([33, 100, 33]);
-        assert_eq!(grid.get([20, 30, 20]), before);
-        let restored = Grid::restore(grid.snapshot(), 7).unwrap();
-        assert_eq!(restored.get([20, 30, 20]), before);
-        assert_eq!(restored.get([33, 30, 20]), 0);
     }
 
     #[test]
@@ -1141,7 +2500,7 @@ mod tests {
     fn sizes_keep_exact_bounds() {
         let grid = Grid::new([17, 1, 32]);
         assert_eq!(grid.size(), [17, 1, 32]);
-        assert_eq!(grid.section_counts(), [1, 1, 1]);
+        assert_eq!(grid.section_bounds(), ([0; 3], [1, 1, 1]));
     }
 
     #[test]
@@ -1199,5 +2558,373 @@ mod tests {
         assert!(grid.section([0, 0, 0]).is_some());
         grid.prune([0, 0, 0]);
         assert!(grid.section([0, 0, 0]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod carving_tests {
+    use super::*;
+
+    const STONE: Block = 1;
+    const COPPER: Block = 2;
+    const LAMP_OFF: Block = 3;
+    const LAMP_ON: Block = 4;
+
+    /// The 2x2x2 hole in the middle of the top face, in eighths.
+    fn hole() -> Mask {
+        Mask::block([3, 6, 3], [5, 8, 5])
+    }
+
+    fn wall() -> Grid {
+        let mut grid = Grid::new([4, 4, 4]);
+        grid.set([1, 1, 1], STONE);
+        grid
+    }
+
+    #[test]
+    fn carving_a_hole_and_fitting_a_lamp_keeps_both() {
+        let mut grid = wall();
+        assert!(grid.carve([1, 1, 1], hole(), None).unwrap());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Carved);
+        assert_eq!(grid.get([1, 1, 1]), STONE);
+        let revision = grid.contents([1, 1, 1]).unwrap().revision;
+        let lamp = grid
+            .place_part([1, 1, 1], LAMP_OFF, hole(), Some(revision))
+            .unwrap();
+        let contents = grid.contents([1, 1, 1]).unwrap();
+        assert_eq!(contents.parts.len(), 1);
+        assert!(contents.filled().is_full());
+        assert_eq!(grid.filled_fraction([1, 1, 1]), 1.0);
+        // Switching it on keeps the part and its room.
+        let revision = contents.revision;
+        assert!(
+            grid.set_part_block([1, 1, 1], lamp, LAMP_ON, Some(revision))
+                .unwrap()
+        );
+        assert_eq!(
+            grid.contents([1, 1, 1]).unwrap().part(lamp).unwrap().block,
+            LAMP_ON
+        );
+    }
+
+    #[test]
+    fn a_part_has_to_fit_and_cannot_be_carved_through() {
+        let mut grid = wall();
+        assert_eq!(
+            grid.place_part([1, 1, 1], COPPER, hole(), None),
+            Err("it doesn't fit: carve room for it first".into())
+        );
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        assert!(grid.carve([1, 1, 1], hole(), None).is_err());
+        // Air can't hold a part, and neither can a ramp until reshaped.
+        assert!(grid.place_part([0, 0, 0], COPPER, hole(), None).is_err());
+        grid.set_shaped([2, 2, 2], STONE, Shape::Ramp(crate::shape::Facing::North));
+        assert!(grid.carve([2, 2, 2], hole(), None).is_err());
+    }
+
+    #[test]
+    fn a_stale_pick_is_refused() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let picked = grid.contents([1, 1, 1]).unwrap().revision;
+        grid.place_part([1, 1, 1], COPPER, hole(), Some(picked))
+            .unwrap();
+        assert_eq!(
+            grid.carve([1, 1, 1], Mask::block([0; 3], [1; 3]), Some(picked)),
+            Err("that cell changed since it was picked; pick it again".into())
+        );
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let first = grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        let removed = grid.remove_part([1, 1, 1], first, None).unwrap();
+        assert_eq!(removed.block, COPPER);
+        let second = grid.place_part([1, 1, 1], COPPER, hole(), None).unwrap();
+        assert!(second > first);
+        assert_eq!(
+            grid.remove_part([1, 1, 1], first, None).unwrap_err(),
+            "that part isn't there any more; pick it again"
+        );
+    }
+
+    #[test]
+    fn filling_the_hole_again_gives_back_a_plain_cube() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        assert!(grid.fill([1, 1, 1], hole(), None).unwrap());
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
+        // Carving the top half away leaves an ordinary slab.
+        grid.carve([1, 1, 1], Mask::block([0, 4, 0], [8; 3]), None)
+            .unwrap();
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Slab);
+        // And carving all of it leaves air.
+        grid.carve([1, 1, 1], Mask::FULL, None).unwrap();
+        assert_eq!(grid.get([1, 1, 1]), 0);
+    }
+
+    #[test]
+    fn breaking_the_host_drops_what_was_set_in_it_once() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let lamp = grid.place_part([1, 1, 1], LAMP_OFF, hole(), None).unwrap();
+        assert!(
+            grid.carve([1, 1, 1], Mask::FULL.without(hole()), None)
+                .is_err()
+        );
+        grid.set([1, 1, 1], 0);
+        let dropped = grid.take_dropped();
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(dropped[0].0, [1, 1, 1]);
+        assert_eq!(dropped[0].1.id, lamp);
+        assert!(grid.take_dropped().is_empty());
+        assert!(grid.contents([1, 1, 1]).is_none());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
+    }
+
+    #[test]
+    fn carved_cells_and_the_next_id_survive_a_checkpoint() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let lamp = grid.place_part([1, 1, 1], LAMP_ON, hole(), None).unwrap();
+        let restored = Grid::restore(grid.snapshot(), LAMP_ON).unwrap();
+        let contents = restored.contents([1, 1, 1]).unwrap();
+        assert_eq!(contents.host, Mask::FULL.without(hole()));
+        assert_eq!(contents.part(lamp).unwrap().block, LAMP_ON);
+        assert_eq!(restored.shape_at([1, 1, 1]), Shape::Carved);
+        let mut restored = restored;
+        let next = restored
+            .place_part([1, 1, 1], COPPER, Mask::block([0; 3], [1; 3]), None)
+            .unwrap_err();
+        assert_eq!(next, "it doesn't fit: carve room for it first");
+        restored
+            .carve([1, 1, 1], Mask::block([0; 3], [1; 3]), None)
+            .unwrap();
+        let next = restored
+            .place_part([1, 1, 1], COPPER, Mask::block([0; 3], [1; 3]), None)
+            .unwrap();
+        assert!(next > lamp);
+        // A block past the palette is refused.
+        assert!(Grid::restore(grid.snapshot(), LAMP_OFF).is_err());
+    }
+
+    #[test]
+    fn carved_cells_outlive_their_pages_in_a_streamed_world() {
+        let mut grid = Grid::new([64, 64, 64]);
+        grid.stream("flat", 1);
+        // A generated cell nobody has set: the floor's top layer.
+        let cell = (0..64)
+            .rev()
+            .map(|y| [20, y, 20])
+            .find(|&c| grid.get(c) != 0)
+            .unwrap();
+        let block = grid.get(cell);
+        let page = cell.map(|c| c.div_euclid(SECTION));
+        grid.load_page(page);
+        grid.carve(cell, hole(), None).unwrap();
+        let lamp = grid.place_part(cell, LAMP_OFF, hole(), None).unwrap();
+        let before = grid.contents(cell).unwrap().clone();
+
+        // Walking away drops the page; the carving and the lamp stay.
+        grid.retain_pages(&BTreeSet::new());
+        assert_eq!(grid.resident_pages(), 0);
+        assert_eq!(grid.contents(cell), Some(&before));
+        assert_eq!(grid.get(cell), block);
+        assert_eq!(grid.shape_at(cell), Shape::Carved);
+
+        // Coming back loads the same block under them.
+        grid.load_page(page);
+        assert_eq!(grid.get(cell), block);
+        assert_eq!(grid.contents(cell), Some(&before));
+        let revision = before.revision;
+        assert!(
+            grid.set_part_block(cell, lamp, LAMP_ON, Some(revision))
+                .unwrap()
+        );
+
+        // A streamed checkpoint keeps it though the cell was never set.
+        grid.retain_pages(&BTreeSet::new());
+        let restored = Grid::restore(grid.snapshot(), LAMP_ON).unwrap();
+        assert_eq!(restored.get(cell), block);
+        let contents = restored.contents(cell).unwrap();
+        assert_eq!(contents.host, before.host);
+        assert_eq!(contents.part(lamp).unwrap().block, LAMP_ON);
+    }
+
+    #[test]
+    fn a_restored_grid_turns_away_picks_from_before_it() {
+        let mut grid = wall();
+        grid.carve([1, 1, 1], hole(), None).unwrap();
+        let mut picks = vec![grid.contents([1, 1, 1]).unwrap().revision];
+        let lamp = grid.place_part([1, 1, 1], LAMP_OFF, hole(), None).unwrap();
+        let saved = grid.snapshot();
+        picks.push(grid.contents([1, 1, 1]).unwrap().revision);
+        for _ in 0..4 {
+            let revision = grid.contents([1, 1, 1]).unwrap().revision;
+            let block = if grid.contents([1, 1, 1]).unwrap().part(lamp).unwrap().block == LAMP_ON {
+                LAMP_OFF
+            } else {
+                LAMP_ON
+            };
+            grid.set_part_block([1, 1, 1], lamp, block, Some(revision))
+                .unwrap();
+            picks.push(grid.contents([1, 1, 1]).unwrap().revision);
+        }
+
+        // Undo to the checkpoint: no pick made before it still lands.
+        let mut restored = Grid::restore(saved, LAMP_ON).unwrap();
+        restored.resume_after(grid.revision());
+        let now = restored.contents([1, 1, 1]).unwrap().revision;
+        assert!(picks.iter().all(|&pick| pick != now));
+        for pick in picks {
+            assert!(
+                restored
+                    .set_part_block([1, 1, 1], lamp, LAMP_ON, Some(pick))
+                    .is_err()
+            );
+        }
+        assert!(
+            restored
+                .set_part_block([1, 1, 1], lamp, LAMP_ON, Some(now))
+                .unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod pocket_tests {
+    use super::*;
+
+    const STONE: Block = 1;
+    const LAMP: Block = 2;
+    const WATER: Block = 20;
+
+    /// A channel cut inside a stone cell: 6 eighths long, 4 deep, 2 wide.
+    fn channel() -> Mask {
+        Mask::block([1, 1, 3], [7, 5, 5])
+    }
+
+    /// A wall across the middle of the channel.
+    fn dam() -> Mask {
+        Mask::block([3, 1, 3], [5, 5, 5])
+    }
+
+    fn cut() -> Grid {
+        let mut grid = Grid::new([4, 4, 4]);
+        grid.set([1, 1, 1], STONE);
+        grid.carve([1, 1, 1], channel(), None).unwrap();
+        grid
+    }
+
+    fn water(grid: &Grid) -> Mask {
+        grid.contents([1, 1, 1])
+            .and_then(|c| c.water)
+            .map_or(Mask::EMPTY, |pool| pool.wet)
+    }
+
+    fn pockets(grid: &Grid) -> Vec<(u32, u32)> {
+        let contents = grid.contents([1, 1, 1]).unwrap();
+        contents
+            .free()
+            .pieces()
+            .iter()
+            .map(|p| (p.count(), water(grid).and(*p).count()))
+            .collect()
+    }
+
+    #[test]
+    fn poured_water_rests_on_the_floor_of_its_pocket() {
+        let mut grid = cut();
+        assert_eq!(grid.pour([1, 1, 1], [4, 4, 3], WATER, 24, None), Ok(24));
+        // Two full layers along the bottom of the channel.
+        assert_eq!(water(&grid), Mask::block([1, 1, 3], [7, 3, 5]));
+        assert_eq!(
+            grid.pour([1, 1, 1], [1, 1, 3], WATER, 25, None),
+            Err("that pocket holds 24 more".into())
+        );
+        assert!(
+            grid.pour([1, 1, 1], [0, 0, 0], WATER, 1, None).is_err(),
+            "solid"
+        );
+        assert!(
+            grid.pour([1, 1, 1], [2, 2, 3], 21, 1, None).is_err(),
+            "another fluid"
+        );
+        assert_eq!(grid.drain([1, 1, 1], [5, 1, 4], None), Ok((WATER, 24)));
+        assert!(grid.contents([1, 1, 1]).unwrap().water.is_none());
+    }
+
+    #[test]
+    fn a_dam_splits_the_water_and_opening_it_joins_it_again_with_none_lost() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let level = water(&grid);
+        // The dam fills over 8 subcells of water; they move to the room
+        // left in the pocket they were in, and every subcell is kept.
+        grid.fill([1, 1, 1], dam(), None).unwrap();
+        assert_eq!(pockets(&grid), [(16, 16), (16, 8)]);
+        assert_eq!(water(&grid).count(), 24);
+        // The pockets are separate now: draining one leaves the other.
+        assert_eq!(grid.drain([1, 1, 1], [6, 1, 3], None), Ok((WATER, 8)));
+        assert_eq!(pockets(&grid), [(16, 16), (16, 0)]);
+        grid.pour([1, 1, 1], [6, 1, 3], WATER, 8, None).unwrap();
+        // Opening the dam pools both and the water settles back level.
+        grid.carve([1, 1, 1], dam(), None).unwrap();
+        assert_eq!(pockets(&grid), [(48, 24)]);
+        assert_eq!(water(&grid), level);
+    }
+
+    #[test]
+    fn a_part_pushes_water_up_or_is_refused_when_it_has_nowhere_to_go() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let level = water(&grid);
+        // A block on the channel floor lifts the water above it.
+        let floor = Mask::block([1, 1, 3], [7, 2, 5]);
+        let id = grid.place_part([1, 1, 1], LAMP, floor, None).unwrap();
+        assert_eq!(water(&grid), Mask::block([1, 2, 3], [7, 4, 5]));
+        // Taking it out lets the water fall back.
+        grid.remove_part([1, 1, 1], id, None).unwrap();
+        assert_eq!(water(&grid), level);
+        // A part that leaves less room than the water needs is refused and
+        // nothing changes.
+        let revision = grid.contents([1, 1, 1]).unwrap().revision;
+        let big = Mask::block([1, 1, 3], [7, 4, 5]);
+        assert_eq!(
+            grid.place_part([1, 1, 1], LAMP, big, None),
+            Err("there's no room for the water there".into())
+        );
+        assert_eq!(grid.contents([1, 1, 1]).unwrap().revision, revision);
+        assert_eq!(water(&grid), level);
+        assert!(grid.fill([1, 1, 1], big, None).is_err());
+        // Nor may the whole block be cut away from under it.
+        assert_eq!(
+            grid.carve([1, 1, 1], Mask::FULL, None),
+            Err("the water in it would spill; drain it first".into())
+        );
+    }
+
+    #[test]
+    fn pocket_water_survives_a_checkpoint_and_writing_over_it_reports_the_spill() {
+        let mut grid = cut();
+        grid.pour([1, 1, 1], [1, 1, 3], WATER, 24, None).unwrap();
+        let restored = Grid::restore(grid.snapshot(), WATER).unwrap();
+        assert_eq!(water(&restored), water(&grid));
+        // Saved water that isn't resting on the floor is refused.
+        let mut snapshot = grid.snapshot();
+        snapshot.carved[0].water = Some((WATER, Mask::block([1, 3, 3], [7, 5, 5]).0));
+        assert!(Grid::restore(snapshot, WATER).is_err());
+        assert_eq!(grid.wet_in([0; 3], [3; 3]), Some([1, 1, 1]));
+        grid.set([1, 1, 1], 0);
+        let spilled = grid.take_spilled();
+        assert_eq!(spilled.len(), 1);
+        assert_eq!(spilled[0].1.wet.count(), 24);
+        assert!(grid.take_spilled().is_empty());
+        assert_eq!(grid.wet_in([0; 3], [3; 3]), None);
     }
 }

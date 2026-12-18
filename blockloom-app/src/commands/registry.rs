@@ -181,7 +181,7 @@ pub(crate) fn set_property(
                     .clone();
                 registry::set_component_property(&component, &path, value)?
             };
-            super::set_actor_component(state, app, actor, name, next)
+            super::set_actor_component(state, app, actor, name, next, false)
         }
     }
 }

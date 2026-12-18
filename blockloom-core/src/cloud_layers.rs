@@ -372,6 +372,17 @@ impl Default for Brush {
 /// Paints a stroke through `points` (0-1 across the tile, wrapping) into a
 /// square grayscale coverage buffer.
 pub fn paint(coverage: &mut [u8], size: u32, brush: &Brush, points: &[[f32; 2]]) {
+    extend_paint(coverage, size, brush, None, points);
+}
+
+/// Continue a live stroke without applying its previous dab a second time.
+pub fn extend_paint(
+    coverage: &mut [u8],
+    size: u32,
+    brush: &Brush,
+    from: Option<[f32; 2]>,
+    points: &[[f32; 2]],
+) {
     let side = size as i32;
     if side <= 0 || coverage.len() != (side * side) as usize || points.is_empty() {
         return;
@@ -384,7 +395,7 @@ pub fn paint(coverage: &mut [u8], size: u32, brush: &Brush, points: &[[f32; 2]])
     };
     // Dabs half a radius apart, so a fast stroke stays continuous.
     let mut dabs: Vec<([f32; 2], [f32; 2])> = Vec::new();
-    let mut previous: Option<[f32; 2]> = None;
+    let mut previous = from.map(|p| p.map(|v| v * side as f32));
     for p in points.iter().map(|p| p.map(|v| v * side as f32)) {
         let Some(from) = previous else {
             dabs.push((p, [0.0; 2]));
@@ -406,8 +417,14 @@ pub fn paint(coverage: &mut [u8], size: u32, brush: &Brush, points: &[[f32; 2]])
         previous = Some(p);
     }
     let reach = radius.ceil() as i32;
+    let mut source = match brush.tool {
+        PaintTool::Cloud | PaintTool::Eraser => Vec::new(),
+        PaintTool::Blur | PaintTool::Advect => vec![0; coverage.len()],
+    };
     for (centre, dir) in dabs {
-        let source = coverage.to_vec();
+        if !source.is_empty() {
+            source.copy_from_slice(coverage);
+        }
         let (cx, cy) = (centre[0].floor() as i32, centre[1].floor() as i32);
         for y in cy - reach..=cy + reach {
             for x in cx - reach..=cx + reach {
@@ -423,7 +440,7 @@ pub fn paint(coverage: &mut [u8], size: u32, brush: &Brush, points: &[[f32; 2]])
                     1.0 - t * t * (3.0 - 2.0 * t)
                 };
                 let w = soft * strength;
-                let old = at(&source, x, y);
+                let old = at(coverage, x, y);
                 let target = match brush.tool {
                     PaintTool::Cloud => 1.0,
                     PaintTool::Eraser => 0.0,
@@ -465,6 +482,19 @@ pub fn coverage_from_image(image: &image::DynamicImage, size: u32) -> Vec<u8> {
     image::imageops::resize(&luma, size, size, image::imageops::FilterType::Triangle).into_raw()
 }
 
+// An existing painted asset follows its layer when an earlier slot is removed.
+fn painted_stem(layer: &CloudLayer) -> Option<&str> {
+    let stem = layer
+        .coverage_texture
+        .strip_prefix("assets/clouds/")?
+        .strip_suffix(".png")?;
+    let suffix = stem.strip_prefix("layer-")?;
+    (layer.revision != 0
+        && !suffix.is_empty()
+        && suffix.split(' ').all(|part| part.parse::<u32>().is_ok()))
+    .then_some(stem)
+}
+
 /// Paints a stroke into layer `index`'s coverage file under the project
 /// folder `dir`, and returns its asset path. A layer without its own painted
 /// file gets one, started from what it drew before (its image or its baked
@@ -476,7 +506,15 @@ pub fn paint_file(
     brush: &Brush,
     points: &[[f32; 2]],
 ) -> Result<String, String> {
-    let path = CloudLayer::paint_path(index);
+    let stem = match painted_stem(layer) {
+        Some(name) => name.to_owned(),
+        None => {
+            let name = format!("layer-{}.png", index + 1);
+            let file = crate::assets::unused_name(dir, "assets/clouds", &name);
+            file.trim_end_matches(".png").to_owned()
+        }
+    };
+    let path = format!("assets/clouds/{stem}.png");
     let full = crate::assets::resolve(dir, &path)
         .ok_or_else(|| format!("\"{path}\" isn't a path in this project"))?;
     let mut coverage = if layer.coverage_texture.trim().is_empty() {
@@ -492,26 +530,26 @@ pub fn paint_file(
         coverage_from_image(&image, COVERAGE_SIZE)
     };
     // What undo returns to, if the layer already drew from this file.
-    let before = snapshot_path(dir, index, layer.revision);
+    let before = snapshot_path(dir, &stem, layer.revision);
     if layer.coverage_texture == path && !before.exists() {
         save_gray(&before, coverage.clone())?;
     }
     paint(&mut coverage, COVERAGE_SIZE, brush, points);
     let revision = layer.revision.wrapping_add(1);
-    save_gray(&full, coverage.clone())?;
-    save_gray(&snapshot_path(dir, index, revision), coverage)?;
-    prune_snapshots(dir, index, revision);
+    save_gray(&snapshot_path(dir, &stem, revision), coverage.clone())?;
+    save_gray(&full, coverage)?;
+    prune_snapshots(dir, &stem, revision);
     Ok(path)
 }
 
 /// How many strokes back a layer's painting can be undone.
 pub const PAINT_HISTORY: u32 = 64;
 
-/// Where the coverage layer `index` held at `revision` is kept for undo.
-fn snapshot_path(dir: &std::path::Path, index: usize, revision: u32) -> std::path::PathBuf {
+/// Key history by file stem so reordering the layer preserves undo.
+fn snapshot_path(dir: &std::path::Path, stem: &str, revision: u32) -> std::path::PathBuf {
     dir.join(".blockloom")
         .join("cloud-paint")
-        .join(format!("layer-{}-r{revision}.png", index + 1))
+        .join(format!("{stem}-r{revision}.png"))
 }
 
 fn save_gray(path: &std::path::Path, coverage: Vec<u8>) -> Result<(), String> {
@@ -524,9 +562,9 @@ fn save_gray(path: &std::path::Path, coverage: Vec<u8>) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn prune_snapshots(dir: &std::path::Path, index: usize, revision: u32) {
-    if let Some(old) = revision.checked_sub(PAINT_HISTORY) {
-        let _ = std::fs::remove_file(snapshot_path(dir, index, old));
+fn prune_snapshots(dir: &std::path::Path, stem: &str, revision: u32) {
+    if let Some(old) = revision.checked_sub(PAINT_HISTORY + 1) {
+        let _ = std::fs::remove_file(snapshot_path(dir, stem, old));
     }
 }
 
@@ -534,13 +572,13 @@ fn prune_snapshots(dir: &std::path::Path, index: usize, revision: u32) {
 /// had, so painting undoes like any other edit. Layers drawing from anything
 /// else, or whose revision has no snapshot, are left alone.
 pub fn restore_painted(dir: &std::path::Path, layers: &[CloudLayer]) {
-    for (index, layer) in layers.iter().enumerate() {
-        let path = CloudLayer::paint_path(index);
-        if layer.coverage_texture != path {
+    for layer in layers {
+        let Some(stem) = painted_stem(layer) else {
             continue;
-        }
-        let snapshot = snapshot_path(dir, index, layer.revision);
-        if let Some(full) = crate::assets::resolve(dir, &path)
+        };
+        let path = &layer.coverage_texture;
+        let snapshot = snapshot_path(dir, stem, layer.revision);
+        if let Some(full) = crate::assets::resolve(dir, path)
             && snapshot.exists()
             && std::fs::read(&snapshot).ok() != std::fs::read(&full).ok()
         {
@@ -672,6 +710,32 @@ mod tests {
         // The noise wraps, so the first and last columns meet.
         let edge = gradient([0.0, 0.37], 4, 9);
         assert!((edge - gradient([1.0, 0.37], 4, 9)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn live_segments_match_saved_strokes_at_the_tile_edge() {
+        let points = [[0.01, 0.04], [0.08, 0.1], [0.42, 0.77], [0.99, 0.8]];
+        for tool in [
+            PaintTool::Cloud,
+            PaintTool::Eraser,
+            PaintTool::Blur,
+            PaintTool::Advect,
+        ] {
+            let brush = Brush {
+                tool,
+                radius: 0.14,
+                ..Default::default()
+            };
+            let mut saved: Vec<u8> = (0..64 * 64).map(|n| (n * 17) as u8).collect();
+            let mut live = saved.clone();
+            paint(&mut saved, 64, &brush, &points);
+            let mut last = None;
+            for p in points {
+                extend_paint(&mut live, 64, &brush, last, &[p]);
+                last = Some(p);
+            }
+            assert_eq!(live, saved, "{tool:?}");
+        }
     }
 
     #[test]

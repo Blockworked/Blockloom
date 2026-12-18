@@ -576,7 +576,13 @@ pub(crate) fn apply_prefab(
         .ok_or("That actor isn't a prefab instance")?;
     let index = ResourceIndex::load(&dir);
     let path = source_path(&index, &link);
-    let old = prefab::read_members(&dir, &path).ok();
+    // Allow recreating a missing root, but never replace an unreadable prefab.
+    let file = assets::resolve(&dir, &path).ok_or("Invalid prefab path: choose a project file")?;
+    let old = if file.try_exists().map_err(|e| format!("{path}: {e}"))? {
+        Some(prefab::read_members(&dir, &path)?)
+    } else {
+        None
+    };
     // The instance's actors: its members plus anything hung off them since.
     let mut actors = subtree(&scene, &root_id);
     for id in instance_ids(&scene, &root_id) {
@@ -694,14 +700,13 @@ pub(crate) fn revert_prefab(
     let mut s = lock(state)?;
     let dir = project_dir(&s)?;
     let index = ResourceIndex::load(&dir);
-    push_undo(&mut s);
-    let project = s
-        .project_mut()
-        .ok_or("No project is open: open or create one on the Dashboard")?;
-    let actor = project
-        .actor_mut(&actor_id)
-        .ok_or("That actor isn't in this scene: pick one from the actor list")?;
-    let link = prefab::link_mut(actor).ok_or("That actor isn't a prefab instance")?;
+    // Resolve and rebuild before changing the live overrides or undo history.
+    let mut actor = s
+        .project()
+        .and_then(|p| p.actor(&actor_id))
+        .ok_or("That actor isn't in this scene: pick one from the actor list")?
+        .clone();
+    let link = prefab::link_mut(&mut actor).ok_or("That actor isn't a prefab instance")?;
     match path.filter(|p| !p.is_empty()) {
         Some(path) => link.overrides.retain(|o| *o != path),
         None => link.overrides.clear(),
@@ -709,9 +714,11 @@ pub(crate) fn revert_prefab(
     let is_root = link.member.is_empty() && link.instance.is_empty();
     let source_at = source_path(&index, link);
     let members = prefab::read_members(&dir, &source_at)?;
-    let link = link.clone();
-    let source = member_of(&members, &link).ok_or("The prefab no longer has this actor")?;
-    *actor = prefab::rebuild(actor, source)?;
+    let source = member_of(&members, link).ok_or("The prefab no longer has this actor")?;
+    let rebuilt = prefab::rebuild(&actor, source)?;
+    push_undo(&mut s);
+    let project = s.project_mut().unwrap();
+    *project.actor_mut(&actor_id).unwrap() = rebuilt;
     // A root's revert may bring back a member it deleted.
     if is_root {
         let scene = project.active_scene_mut();

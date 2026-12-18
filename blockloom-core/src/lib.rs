@@ -36,11 +36,14 @@
 
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
 
+pub mod agent;
 pub mod ai;
 pub mod android;
 pub mod animation;
 pub mod assets;
+pub mod audibility;
 pub mod blocks;
+pub mod bounce;
 pub mod build;
 pub mod build_control;
 pub mod camera2d;
@@ -49,6 +52,7 @@ pub mod codegen;
 pub mod components;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+pub mod creature_motion;
 pub mod decals;
 pub mod destruction;
 mod distribution;
@@ -57,6 +61,7 @@ pub mod fields;
 pub mod figure;
 pub mod files;
 pub mod fog;
+pub mod foot_plant;
 pub mod hub;
 pub mod human;
 pub mod input;
@@ -66,6 +71,7 @@ pub mod lightning;
 pub mod linked;
 pub mod material;
 pub mod material_asset;
+pub mod material_flow;
 pub mod movers;
 pub mod nav;
 pub mod normalmap;
@@ -80,6 +86,7 @@ pub mod probe;
 pub mod process;
 pub mod project;
 pub mod quality;
+pub mod radiance2d;
 pub mod reference;
 pub mod registry;
 pub mod resources;
@@ -96,6 +103,7 @@ pub mod sound;
 pub mod soundscape;
 pub mod sprite2d;
 pub mod sync;
+pub mod systems;
 pub mod terrain;
 pub mod tilemap;
 pub mod trash;
