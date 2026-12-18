@@ -1554,6 +1554,197 @@ mod tests {
         assert!(app.world().resource::<PluginMeshes>().is_empty());
     }
 
+    /// A native VOXEL slab at a nonzero origin collides with the level's
+    /// queries and holds a character capsule, unlike solid:false; an ordinary
+    /// static floor is the positive control for the same orbit.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_native_voxel_floor_hits_rays_and_holds_a_capsule() {
+        use bevy::ecs::system::RunSystemOnce;
+        use blockloom_core::physics::controller::CharacterControllerSpec;
+        use blockloom_core::physics::motor::CharacterMotorSpec;
+        use blockloom_core::physics::query::{QueryFilter, QueryRequest, QueryService};
+        use blockloom_core::physics::{ColliderShape, ColliderSpec};
+        use blockloom_core::project::{Actor, Project};
+        use blockloom_core::scene::Visual;
+        use blockloom_plugin_api::loadout::{CodeRuntime, LinkedModule, Loadout, LoadoutPlugin};
+        use blockloom_plugin_api::record::PluginRecord;
+
+        const ID: &str = "com.blockworked.voxel";
+        const FLOOR_Y: f32 = 21.0;
+        const LANDED_Y: f32 = 21.98;
+
+        #[derive(Clone, Copy)]
+        enum Floor {
+            Voxel(bool),
+            Static,
+        }
+
+        fn project(floor: Floor) -> Project {
+            let mut project = Project::starter("voxel floor", Mode::ThreeD);
+            project.active_scene_mut().actors.clear();
+            let player = project.add_actor(Actor::new(
+                "Player",
+                Visual::Capsule {
+                    color: "#ffffff".into(),
+                    radius: 0.4,
+                    height: 1.8,
+                },
+            ));
+            let library = project.physics.materials.clone();
+            let scene = project.active_scene_mut();
+            let actor = scene.actors.iter_mut().find(|a| a.id == player).unwrap();
+            actor.components.placement_mut().position = [108.0, 23.3, 208.0];
+            let mut controller = CharacterControllerSpec::default();
+            controller.radius = 0.4;
+            controller.height = 1.8;
+            scene
+                .set_character_controller(&player, controller, &library)
+                .unwrap();
+            scene
+                .set_character_motor(
+                    &player,
+                    CharacterMotorSpec::for_mode(Mode::ThreeD),
+                    &library,
+                )
+                .unwrap();
+            match floor {
+                Floor::Voxel(solid) => project.plugin_resources.push(PluginRecord::new(
+                    ID,
+                    "world",
+                    1,
+                    json!({
+                        "preset": "empty",
+                        "size": [16, 8, 16],
+                        "min_cell": [0, 0, 0],
+                        "seed": 73491,
+                        "voxel_size": 1.0,
+                        "origin": [100.0, 20.0, 200.0],
+                        "solid": solid,
+                        "streamed": false,
+                        "lighting": false,
+                        "ticks": false,
+                        "edits": ["fill 4 0 4 11 0 11 stone"],
+                    }),
+                )),
+                Floor::Static => {
+                    let floor = project.add_actor(Actor::new(
+                        "Static floor",
+                        Visual::Cuboid {
+                            color: "#808080".into(),
+                            size: [8.0, 1.0, 8.0],
+                        },
+                    ));
+                    let library = project.physics.materials.clone();
+                    let scene = project.active_scene_mut();
+                    let actor = scene.actors.iter_mut().find(|a| a.id == floor).unwrap();
+                    actor.components.placement_mut().position = [108.0, 20.5, 208.0];
+                    scene
+                        .add_collider(
+                            &floor,
+                            ColliderSpec::new(ColliderShape::Box {
+                                size: [8.0, 1.0, 8.0],
+                            }),
+                            &library,
+                        )
+                        .unwrap();
+                }
+            }
+            project
+        }
+
+        fn play(floor: Floor) -> (App, Entity) {
+            let project = project(floor);
+            let player = project
+                .actors
+                .iter()
+                .find(|a| a.name == "Player")
+                .unwrap()
+                .id
+                .clone();
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let mut engine = Engine::new(rx, Mode::ThreeD);
+            engine.project = project;
+            if matches!(floor, Floor::Voxel(_)) {
+                crate::api::link_plugin(ID, blockloom_voxel::blockloom_plugin_entry_v1);
+                engine.plugins.loadout = Loadout {
+                    plugins: vec![LoadoutPlugin {
+                        id: ID.to_string(),
+                        runtime: CodeRuntime::Linked(LinkedModule {
+                            plugin: ID.to_string(),
+                            hash: "test".into(),
+                            capabilities: Default::default(),
+                        }),
+                        hooks: vec![],
+                        blocks: vec![],
+                        preview: false,
+                        nodes: vec![],
+                    }],
+                    ..Loadout::default()
+                };
+            }
+            let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
+            app.init_resource::<crate::plugin_meshes::PluginMeshes>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .add_systems(Update, crate::plugin_meshes::sync);
+            for _ in 0..180 {
+                app.update();
+            }
+            let entity = app.world().non_send::<Engine>().entities[&player];
+            (app, entity)
+        }
+
+        fn ray(app: &mut App) -> blockloom_core::physics::query::QueryOutcome {
+            let request = QueryRequest::Ray {
+                from: [105.0, 25.0, 208.0],
+                to: [105.0, 15.0, 208.0],
+                all: false,
+            };
+            app.world_mut()
+                .run_system_once(move |world: crate::queries::d3::World3| {
+                    world.service().run(&request, &QueryFilter::default(), 8)
+                })
+                .unwrap()
+        }
+
+        let (mut app, entity) = play(Floor::Voxel(true));
+        let hit = ray(&mut app);
+        assert!(hit.error.is_none(), "{:?}", hit.error);
+        assert_eq!(hit.hits.len(), 1, "{hit:?}");
+        assert!((hit.hits[0].point[1] - FLOOR_Y).abs() < 1e-3, "{hit:?}");
+        assert!(hit.hits[0].normal[1] > 0.99, "{hit:?}");
+        let y = app.world().get::<Transform>(entity).unwrap().translation.y;
+        assert!((y - LANDED_Y).abs() < 0.03, "capsule landed at {y}");
+        for _ in 0..120 {
+            app.update();
+        }
+        let stayed = app.world().get::<Transform>(entity).unwrap().translation.y;
+        assert!((stayed - y).abs() < 0.02, "capsule drifted {y} -> {stayed}");
+
+        let (mut control, control_entity) = play(Floor::Static);
+        let hit = ray(&mut control);
+        assert_eq!(hit.hits.len(), 1, "{hit:?}");
+        assert!((hit.hits[0].point[1] - FLOOR_Y).abs() < 1e-3, "{hit:?}");
+        let y = control
+            .world()
+            .get::<Transform>(control_entity)
+            .unwrap()
+            .translation
+            .y;
+        assert!((y - LANDED_Y).abs() < 0.03, "control landed at {y}");
+
+        let (mut open, open_entity) = play(Floor::Voxel(false));
+        let hit = ray(&mut open);
+        assert!(hit.hits.is_empty(), "solid:false blocked a ray: {hit:?}");
+        let y = open
+            .world()
+            .get::<Transform>(open_entity)
+            .unwrap()
+            .translation
+            .y;
+        assert!(y < 15.0, "solid:false held the capsule at {y}");
+    }
+
     #[cfg(feature = "plugins")]
     #[test]
     fn a_menu_scene_switch_republishes_voxel_terrain() {
