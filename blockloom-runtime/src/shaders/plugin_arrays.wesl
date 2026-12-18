@@ -6,11 +6,14 @@ import bevy_pbr::render::{
 };
 @if(PREPASS_PIPELINE)
 import bevy_pbr::{
-    prepass::{io::{VertexOutput, FragmentOutput}, bindings as prepass_bindings},
+    prepass::{io::VertexOutput, bindings as prepass_bindings},
     deferred::functions::deferred_output,
     render::mesh_view_bindings::view,
 };
-@else
+// A depth-only prepass writes no color target, so it has no output struct.
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
+import bevy_pbr::prepass::io::FragmentOutput;
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -27,6 +30,22 @@ fn texel(in: VertexOutput) -> vec4<f32> {
     return color;
 }
 
+// The depth-only prepass, with shadows: a cutout still cuts its holes.
+@if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    var alpha = texel(in).a;
+    @if(VERTEX_COLORS) {
+        alpha *= in.color.a;
+    }
+    @if(MAY_DISCARD) {
+        if alpha < 0.5 {
+            discard;
+        }
+    }
+}
+
+@if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     // The depth and normal prepass only needs the cutout's holes.

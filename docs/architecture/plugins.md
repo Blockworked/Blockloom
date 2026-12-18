@@ -286,7 +286,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   picks the alpha mode, and `texture_layers` plus a `layers` index per vertex
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
   `UV_1`, the array is filled once every source image settles, at the
-  largest one's size, a missing one white; its shader has run on no GPU here).
+  largest one's size, a missing one white; filling it touches every
+  `ArrayMaterial` on that array so each is prepared again, since a material
+  made while the array was white would keep drawing flat vertex colors; the
+  shader has its own depth-only prepass entry for cutout holes and shadows;
+  `opaque_and_cutout_faces_show_the_filled_array` renders both on lavapipe).
   `plugins::apply` queues a `MeshOp` on `engine.plugins.meshes` (a 2D game
   reports that only 3D can show one) and `plugin_meshes::sync` (Update, 3D)
   carries them out: one entity per (plugin, name) with `Mesh3d`, a standard
