@@ -14,9 +14,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSocket};
 use blockloom_protocol::RuntimeMessage;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(feature = "plugins")]
 use crate::plugin_compute::ComputeLink;
@@ -32,13 +32,43 @@ impl ComputeLink {
     }
 }
 
+/// Marks the fixed-step solver readback that post-physics plugin hooks read.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PluginReadbackSet;
+
 /// Marks the entity a plugin's mesh became.
 #[derive(Component)]
 pub struct PluginMesh;
 
-/// A plugin's kinematic mesh, named the way a rider's support names it.
+/// A plugin's movable mesh body, named the way a rider's support names it.
+/// Kinematic and solver-owned dynamic bodies both carry it; fixed meshes do not.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct PluginBody(pub String);
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginMemberTag {
+    pub incarnation: u64,
+    pub shape_revision: u64,
+    pub collider_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberAuthority {
+    Fixed,
+    Kinematic,
+    Dynamic,
+}
+
+/// Stable member state the native joint layer resolves endpoints against.
+#[derive(Clone, Debug)]
+pub(crate) struct PluginMember {
+    pub entity: Entity,
+    pub incarnation: u64,
+    pub shape_revision: u64,
+    pub sockets: BTreeMap<String, MeshSocket>,
+    pub authority: MemberAuthority,
+    pub collider_generation: u64,
+}
 
 impl PluginBody {
     pub fn new(plugin: &str, name: &str) -> Self {
@@ -125,6 +155,8 @@ pub struct PluginMeshes {
             bevy::camera::primitives::Aabb,
         ),
     >,
+    pub(crate) members: HashMap<(String, String), PluginMember>,
+    pub(crate) tick: u64,
 }
 
 #[cfg(test)]
@@ -212,6 +244,38 @@ pub(crate) fn alpha_mode(blend: MeshBlend) -> AlphaMode {
     }
 }
 
+/// A dynamic member's mass, optionally with an explicit centre of mass in the
+/// body frame. The inertia is shifted to the requested centre so the solver
+/// uses the plugin's authored balance point rather than the compound's centroid.
+fn collider_mass(
+    shape: &rp::Collider,
+    mass: f32,
+    center_of_mass: Option<[f32; 3]>,
+) -> rp::ColliderMassProperties {
+    let Some(center) = center_of_mass else {
+        return rp::ColliderMassProperties::Mass(mass);
+    };
+    let mut props = shape.mass_properties(1.0).into_rapier();
+    let volume_mass = props.mass();
+    if !(volume_mass.is_finite() && volume_mass > 0.0) {
+        return rp::ColliderMassProperties::Mass(mass);
+    }
+    props.set_mass(mass, true);
+    let target = Vec3::from_array(center);
+    let offset = props.local_com - target;
+    let inertia = if offset.length_squared() > 1e-12 {
+        let parallel = (Mat3::from_diagonal(Vec3::splat(offset.length_squared()))
+            - Mat3::from_cols(offset * offset.x, offset * offset.y, offset * offset.z))
+            * mass;
+        props.reconstruct_inertia_matrix() + parallel
+    } else {
+        props.reconstruct_inertia_matrix()
+    };
+    let shifted =
+        bevy_rapier3d::rapier::dynamics::MassProperties::with_inertia_matrix(target, mass, inertia);
+    rp::ColliderMassProperties::MassProperties(rp::MassProperties::from_rapier(shifted))
+}
+
 fn collider(data: &MeshData) -> Option<rp::Collider> {
     let vertices: Vec<Vec3> = data
         .positions
@@ -249,6 +313,25 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
                 rp::Collider::cuboid(half.x.max(1e-4), half.y.max(1e-4), half.z.max(1e-4)),
             )]))
         }
+        ColliderKind::Compound => {
+            let parts: Vec<_> = data
+                .collider_boxes
+                .iter()
+                .filter(|b| b.half_extents.iter().all(|h| *h > 0.0))
+                .map(|b| {
+                    (
+                        Vec3::from(b.center),
+                        Quat::IDENTITY,
+                        rp::Collider::cuboid(
+                            b.half_extents[0],
+                            b.half_extents[1],
+                            b.half_extents[2],
+                        ),
+                    )
+                })
+                .collect();
+            (!parts.is_empty()).then(|| rp::Collider::compound(parts))
+        }
     }
 }
 
@@ -257,7 +340,12 @@ fn collider(data: &MeshData) -> Option<rp::Collider> {
 /// Other operations, and poses for bodies not spawned yet, wait for [`sync`].
 pub fn apply_poses(
     mut engine: NonSendMut<Engine>,
-    mut bodies: Query<(&PluginBody, &mut Transform, Option<&mut rp::Velocity>)>,
+    mut bodies: Query<(
+        &PluginBody,
+        &mut Transform,
+        Option<&mut rp::Velocity>,
+        Option<&rp::RigidBody>,
+    )>,
 ) {
     if !engine
         .plugins
@@ -275,10 +363,14 @@ pub fn apply_poses(
             continue;
         };
         let key = PluginBody::new(&plugin, &pose.name);
-        let Some((_, mut at, velocity)) = bodies.iter_mut().find(|(body, ..)| **body == key) else {
+        let Some((_, mut at, velocity, body)) = bodies.iter_mut().find(|(body, ..)| **body == key)
+        else {
             rest.push(MeshOp::Pose { plugin, pose });
             continue;
         };
+        if body.is_some_and(|b| *b != rp::RigidBody::KinematicPositionBased) {
+            continue;
+        }
         at.translation = Vec3::from(pose.position);
         at.rotation = Quat::from_array(pose.rotation).normalize();
         if let Some(mut v) = velocity {
@@ -305,11 +397,15 @@ pub fn sync(
     mut array_materials: Option<ResMut<Assets<crate::plugin_arrays::ArrayMaterial>>>,
     mut array_images: Option<ResMut<Assets<Image>>>,
     mut caves: Option<ResMut<crate::culling::CaveCulling>>,
+    mut joints: Option<ResMut<crate::plugin_joints::PluginJoints>>,
 ) {
     if engine.plugins.meshes.is_empty() {
         return;
     }
     let operations = std::mem::take(&mut engine.plugins.meshes);
+    // Intermediate mesh updates in one batch are not member replacements: a
+    // joint waiting for a brand-new member may still bind after this sync.
+    let existing_before: HashSet<_> = state.members.keys().cloned().collect();
     let incoming: HashSet<_> = operations
         .iter()
         .filter_map(|op| match op {
@@ -341,20 +437,64 @@ pub fn sync(
     for op in operations {
         match op {
             MeshOp::Put { plugin, mesh } => {
-                if let Some(old) = state.live.remove(&(plugin.clone(), mesh.name.clone())) {
-                    if transitioning.contains(&plugin) && mesh.transition_ms > 0 {
-                        commands.entity(old).insert(Crossfade {
-                            elapsed: 0.0,
-                            duration: mesh.transition_ms as f32 / 1000.0,
-                            retire: true,
-                        });
-                        state.retired.push(old);
+                let key = (plugin.clone(), mesh.name.clone());
+                let authority = mesh.body.as_ref().map_or(MemberAuthority::Fixed, |b| {
+                    if b.kinematic {
+                        MemberAuthority::Kinematic
                     } else {
-                        commands.entity(old).despawn();
+                        MemberAuthority::Dynamic
+                    }
+                });
+                let old_member = state.members.get(&key).cloned();
+                let mut reuse = None;
+                if let (Some(old), Some(member)) = (&old_member, &mesh.member)
+                    && state
+                        .live
+                        .get(&key)
+                        .is_some_and(|entity| *entity == old.entity)
+                    && old.authority == authority
+                {
+                    if member.shape_revision < old.shape_revision {
+                        // A stale shape job never overwrites a newer member.
+                        continue;
+                    }
+                    if member.incarnation == old.incarnation {
+                        reuse = Some(old.entity);
+                    }
+                }
+                let shape_changed = match (&reuse, &old_member, &mesh.member) {
+                    (Some(_), Some(old), Some(new)) => old.shape_revision != new.shape_revision,
+                    _ => true,
+                };
+                if reuse.is_none() {
+                    if let Some(old) = state.live.remove(&key) {
+                        if transitioning.contains(&plugin) && mesh.transition_ms > 0 {
+                            commands.entity(old).insert(Crossfade {
+                                elapsed: 0.0,
+                                duration: mesh.transition_ms as f32 / 1000.0,
+                                retire: true,
+                            });
+                            state.retired.push(old);
+                        } else {
+                            commands.entity(old).despawn();
+                        }
+                    }
+                    state.members.remove(&key);
+                    // A brand-new member may satisfy a queued joint; only a
+                    // removed or replaced existing member invalidates waits.
+                    if existing_before.contains(&key)
+                        && let Some(joints) = joints.as_deref_mut()
+                    {
+                        crate::plugin_joints::drop_for_body(
+                            joints,
+                            &plugin,
+                            &mesh.name,
+                            &mut commands,
+                        );
                     }
                 }
                 let emission = mesh.emission.unwrap_or([0.0; 3]);
-                let key = (
+                let material_key = (
                     [
                         mesh.roughness.to_bits(),
                         emission[0].to_bits(),
@@ -379,10 +519,10 @@ pub fn sync(
                             })
                     })
                 });
-                let bits = key.0;
+                let bits = material_key.0;
                 let material = state
                     .materials
-                    .entry(key)
+                    .entry(material_key)
                     .or_insert_with(|| {
                         materials.add(StandardMaterial {
                             base_color: Color::WHITE,
@@ -443,17 +583,12 @@ pub fn sync(
                     (plugin.clone(), mesh.name.clone()),
                     (handle.clone(), material.clone()),
                 );
-                let mut entity = commands.spawn((
-                    PluginMesh,
-                    if state.hidden.contains(&(plugin.clone(), mesh.name.clone())) {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    },
-                    Mesh3d(handle),
-                    MeshMaterial3d(material),
-                    Transform::from_translation(Vec3::from(mesh.origin)),
-                ));
+                let previous_generation = old_member.as_ref().map_or(0, |m| m.collider_generation);
+                let collider_generation = if reuse.is_some() {
+                    previous_generation + u64::from(shape_changed)
+                } else {
+                    1
+                };
                 let array = (!mesh.texture_layers.is_empty())
                     .then_some(())
                     .and(arrays.as_mut())
@@ -488,70 +623,163 @@ pub fn sync(
                             })
                             .clone()
                     });
-                if let Some(material) = array {
-                    entity
-                        .remove::<MeshMaterial3d<StandardMaterial>>()
-                        .insert(MeshMaterial3d(material));
-                }
-                if let Some((_, material, bounds)) = quad {
-                    entity
-                        .remove::<MeshMaterial3d<StandardMaterial>>()
-                        .insert((MeshMaterial3d(material.clone()), bounds));
-                    state
-                        .quads
-                        .insert((plugin.clone(), mesh.name.clone()), (material, bounds));
-                }
-                if let Some(body) = &mesh.body {
-                    entity.insert(Transform {
-                        translation: Vec3::from(mesh.origin),
-                        rotation: Quat::from_array(body.rotation),
-                        ..default()
-                    });
-                }
-                if mesh.collider
-                    && let Some(shape) = collider(&mesh)
-                {
-                    if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
-                        entity.insert((
-                            rp::RigidBody::KinematicPositionBased,
-                            shape,
-                            PluginBody::new(&plugin, &mesh.name),
-                            rp::Velocity {
-                                linear: Vec3::from(body.velocity),
-                                angular: Vec3::from(body.angular_velocity),
-                            },
-                        ));
-                    } else if let Some(body) = &mesh.body {
-                        entity.insert((
-                            rp::RigidBody::Dynamic,
-                            shape,
-                            rp::ColliderMassProperties::Mass(body.mass),
-                            rp::Velocity {
-                                linear: Vec3::from(body.velocity),
-                                angular: Vec3::from(body.angular_velocity),
-                            },
-                        ));
+                let quad = if let Some((_, material, bounds)) = quad {
+                    state.quads.insert(key.clone(), (material.clone(), bounds));
+                    Some((material, bounds))
+                } else {
+                    None
+                };
+                let entity = if let Some(existing) = reuse {
+                    commands
+                        .entity(existing)
+                        .remove::<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>()
+                        .remove::<MeshMaterial3d<crate::plugin_quads::QuadMaterial>>()
+                        .remove::<bevy::camera::primitives::Aabb>()
+                        .insert(Mesh3d(handle.clone()));
+                    if let Some(array) = array.clone() {
+                        commands.entity(existing).insert(MeshMaterial3d(array));
+                    } else if let Some((material, bounds)) = quad.clone() {
+                        commands
+                            .entity(existing)
+                            .insert((MeshMaterial3d(material), bounds));
                     } else {
-                        entity.insert((rp::RigidBody::Fixed, shape));
+                        commands
+                            .entity(existing)
+                            .insert(MeshMaterial3d(material.clone()));
+                    }
+                    existing
+                } else {
+                    let mut ec = commands.spawn((
+                        PluginMesh,
+                        if state.hidden.contains(&key) {
+                            Visibility::Hidden
+                        } else {
+                            Visibility::Inherited
+                        },
+                        Mesh3d(handle),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_translation(Vec3::from(mesh.origin)),
+                    ));
+                    if let Some(array) = array {
+                        ec.remove::<MeshMaterial3d<StandardMaterial>>()
+                            .insert(MeshMaterial3d(array));
+                    }
+                    if let Some((material, bounds)) = quad {
+                        ec.remove::<MeshMaterial3d<StandardMaterial>>()
+                            .insert((MeshMaterial3d(material), bounds));
+                    }
+                    ec.id()
+                };
+                if reuse.is_some() {
+                    if authority != MemberAuthority::Dynamic
+                        && let Some(body) = &mesh.body
+                    {
+                        commands.entity(entity).insert((
+                            Transform {
+                                translation: Vec3::from(mesh.origin),
+                                rotation: Quat::from_array(body.rotation).normalize(),
+                                ..default()
+                            },
+                            rp::Velocity {
+                                linear: Vec3::from(body.velocity),
+                                angular: Vec3::from(body.angular_velocity),
+                            },
+                        ));
+                    }
+                    if mesh.collider
+                        && shape_changed
+                        && let Some(shape) = collider(&mesh)
+                    {
+                        if let Some(body) = mesh.body.as_ref().filter(|b| !b.kinematic) {
+                            let mass = collider_mass(
+                                &shape,
+                                body.mass,
+                                mesh.member.as_ref().and_then(|m| m.center_of_mass),
+                            );
+                            commands.entity(entity).insert((shape, mass));
+                        } else {
+                            commands.entity(entity).insert(shape);
+                        }
+                    }
+                } else {
+                    if let Some(body) = &mesh.body {
+                        commands.entity(entity).insert(Transform {
+                            translation: Vec3::from(mesh.origin),
+                            rotation: Quat::from_array(body.rotation).normalize(),
+                            ..default()
+                        });
+                    }
+                    if mesh.collider
+                        && let Some(shape) = collider(&mesh)
+                    {
+                        if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
+                            commands.entity(entity).insert((
+                                rp::RigidBody::KinematicPositionBased,
+                                shape,
+                                PluginBody::new(&plugin, &mesh.name),
+                                rp::Velocity {
+                                    linear: Vec3::from(body.velocity),
+                                    angular: Vec3::from(body.angular_velocity),
+                                },
+                            ));
+                        } else if let Some(body) = &mesh.body {
+                            let mass = collider_mass(
+                                &shape,
+                                body.mass,
+                                mesh.member.as_ref().and_then(|m| m.center_of_mass),
+                            );
+                            commands.entity(entity).insert((
+                                rp::RigidBody::Dynamic,
+                                shape,
+                                mass,
+                                rp::Velocity {
+                                    linear: Vec3::from(body.velocity),
+                                    angular: Vec3::from(body.angular_velocity),
+                                },
+                                PluginBody::new(&plugin, &mesh.name),
+                            ));
+                        } else {
+                            commands
+                                .entity(entity)
+                                .insert((rp::RigidBody::Fixed, shape));
+                        }
+                    }
+                    if transitioning.contains(&plugin) && mesh.transition_ms > 0 {
+                        commands.entity(entity).insert(Crossfade {
+                            elapsed: 0.0,
+                            duration: mesh.transition_ms as f32 / 1000.0,
+                            retire: false,
+                        });
+                    }
+                    if let (Some(tile), Some(caves)) = (mesh.cull_cell, caves.as_mut()) {
+                        commands.entity(entity).insert(crate::culling::CullTile {
+                            map: caves.index(&plugin),
+                            tile,
+                        });
                     }
                 }
-                if transitioning.contains(&plugin) && mesh.transition_ms > 0 {
-                    entity.insert(Crossfade {
-                        elapsed: 0.0,
-                        duration: mesh.transition_ms as f32 / 1000.0,
-                        retire: false,
+                if let Some(member) = &mesh.member {
+                    commands.entity(entity).insert(PluginMemberTag {
+                        incarnation: member.incarnation,
+                        shape_revision: member.shape_revision,
+                        collider_generation,
                     });
+                    state.members.insert(
+                        key.clone(),
+                        PluginMember {
+                            entity,
+                            incarnation: member.incarnation,
+                            shape_revision: member.shape_revision,
+                            sockets: member.sockets.clone(),
+                            authority,
+                            collider_generation,
+                        },
+                    );
+                } else {
+                    state.members.remove(&key);
                 }
-                if let (Some(tile), Some(caves)) = (mesh.cull_cell, caves.as_mut()) {
-                    entity.insert(crate::culling::CullTile {
-                        map: caves.index(&plugin),
-                        tile,
-                    });
-                }
-                state
-                    .transitions
-                    .insert((plugin.clone(), mesh.name.clone()), mesh.transition_ms);
-                state.live.insert((plugin, mesh.name), entity.id());
+                state.transitions.insert(key.clone(), mesh.transition_ms);
+                state.live.insert(key, entity);
             }
             MeshOp::Visibility {
                 plugin,
@@ -577,7 +805,11 @@ pub fn sync(
                     commands
                         .entity(entity)
                         .queue(move |mut entity: EntityWorldMut| {
-                            if !entity.contains::<PluginBody>() {
+                            if !entity.contains::<PluginBody>()
+                                || entity
+                                    .get::<rp::RigidBody>()
+                                    .is_some_and(|b| *b != rp::RigidBody::KinematicPositionBased)
+                            {
                                 return;
                             }
                             if let Some(mut at) = entity.get_mut::<Transform>() {
@@ -599,7 +831,11 @@ pub fn sync(
                 {
                     link.unbind_mesh(old.id());
                 }
-                let key = (plugin.clone(), name);
+                let key = (plugin.clone(), name.clone());
+                state.members.remove(&key);
+                if let Some(joints) = joints.as_deref_mut() {
+                    crate::plugin_joints::drop_for_body(joints, &plugin, &name, &mut commands);
+                }
                 let duration = state.transitions.remove(&key).unwrap_or(0);
                 if let Some(old) = state.live.remove(&key) {
                     if transitioning.contains(&plugin) && duration > 0 {
@@ -701,20 +937,58 @@ pub fn sync(
                 state.materials.clear();
                 state.arrays.clear();
                 state.quads.clear();
+                state.members.clear();
+                if let Some(joints) = joints.as_deref_mut() {
+                    crate::plugin_joints::clear(joints, &mut commands);
+                }
             }
         }
     }
 }
 
+fn pose_map(
+    state: &PluginMeshes,
+    query: &Query<(&Transform, Option<&rp::Velocity>)>,
+    tick: u64,
+) -> std::collections::BTreeMap<(String, String), serde_json::Value> {
+    state
+        .live
+        .iter()
+        .filter_map(|(key, entity)| {
+            let (pose, velocity) = query.get(*entity).ok()?;
+            let mut value = serde_json::json!({
+                "position": pose.translation.to_array(),
+                "rotation": pose.rotation.to_array(),
+                "velocity": velocity.map_or([0.0; 3], |v| v.linear.to_array()),
+                "angular_velocity": velocity.map_or([0.0; 3], |v| v.angular.to_array()),
+                "tick": tick,
+            });
+            if let Some(member) = state.members.get(key) {
+                value["incarnation"] = serde_json::json!(member.incarnation);
+                value["shape_revision"] = serde_json::json!(member.shape_revision);
+                value["collider_generation"] = serde_json::json!(member.collider_generation);
+            }
+            Some((key.clone(), value))
+        })
+        .collect()
+}
+
 /// Publish moving plugin mesh poses for checkpoints and continued editing.
 #[cfg(feature = "plugins")]
 pub fn publish_poses(state: Res<PluginMeshes>, query: Query<(&Transform, Option<&rp::Velocity>)>) {
-    let poses = state.live.iter().filter_map(|(key, entity)| {
-        let (pose, velocity) = query.get(*entity).ok()?;
-        Some((key.clone(), serde_json::json!({"position":pose.translation.to_array(), "rotation":pose.rotation.to_array(),
-            "velocity":velocity.map_or([0.0;3], |v| v.linear.to_array()),
-            "angular_velocity":velocity.map_or([0.0;3], |v| v.angular.to_array())})))
-    }).collect();
+    let poses = pose_map(&state, &query, state.tick);
+    crate::plugin_services::publish_mesh_poses(poses);
+}
+
+/// Fixed-step readback after Rapier writeback, before post-physics hooks ask.
+#[cfg(feature = "plugins")]
+pub fn publish_fixed_poses(
+    _engine: NonSend<Engine>,
+    mut state: ResMut<PluginMeshes>,
+    query: Query<(&Transform, Option<&rp::Velocity>)>,
+) {
+    state.tick = state.tick.wrapping_add(1);
+    let poses = pose_map(&state, &query, state.tick);
     crate::plugin_services::publish_mesh_poses(poses);
 }
 
@@ -723,6 +997,7 @@ mod tests {
     use super::*;
     use crate::engine::InsertEngine;
     use blockloom_core::scene::Mode;
+    use blockloom_plugin_api::mesh::ColliderBox;
     use blockloom_plugin_api::rendering::InstanceData;
 
     fn cube(name: &str, origin: [f32; 3], collider: bool) -> MeshData {
@@ -739,6 +1014,8 @@ mod tests {
             transition_ms: 0,
             collider,
             collider_kind: ColliderKind::Trimesh,
+            collider_boxes: Vec::new(),
+            member: None,
             blend: Default::default(),
             texture_layers: Vec::new(),
             layers: Vec::new(),
@@ -782,6 +1059,67 @@ mod tests {
             .query_filtered::<(), F>()
             .iter(app.world())
             .count()
+    }
+
+    #[test]
+    fn a_member_center_of_mass_sets_the_solver_balance_point() {
+        let mut app = app();
+        let mut body = cube("balanced", [0.0; 3], true);
+        body.collider_kind = ColliderKind::Compound;
+        body.collider_boxes = vec![
+            ColliderBox {
+                center: [-1.0, 0.0, 0.0],
+                half_extents: [1.0, 1.0, 1.0],
+            },
+            ColliderBox {
+                center: [1.0, 0.0, 0.0],
+                half_extents: [0.5, 1.0, 1.0],
+            },
+        ];
+        let mut sockets = std::collections::BTreeMap::new();
+        sockets.insert(
+            "tip".into(),
+            MeshSocket {
+                anchor: [0.5, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        );
+        body.member = Some(blockloom_plugin_api::mesh::MeshMember {
+            incarnation: 1,
+            shape_revision: 1,
+            grid_origin: [0.0; 3],
+            sockets,
+            center_of_mass: Some([0.25, 0.0, 0.0]),
+        });
+        body.body = Some(blockloom_plugin_api::mesh::MeshBody {
+            mass: 50.0,
+            velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            kinematic: false,
+        });
+        body.check().unwrap();
+        push(&mut app, vec![put(body)]);
+        let props = app
+            .world_mut()
+            .query::<&rp::ColliderMassProperties>()
+            .single(app.world())
+            .unwrap();
+        let rp::ColliderMassProperties::MassProperties(props) = props else {
+            panic!("expected explicit mass properties");
+        };
+        assert!((props.mass - 50.0).abs() < 1e-3, "{props:?}");
+        assert!(
+            (props.local_center_of_mass.x - 0.25).abs() < 1e-4,
+            "{props:?}"
+        );
+        assert!(
+            props
+                .principal_inertia
+                .to_array()
+                .iter()
+                .all(|v| v.is_finite() && *v > 0.0)
+        );
     }
 
     #[test]

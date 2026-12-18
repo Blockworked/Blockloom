@@ -14,10 +14,19 @@
 //! - `physics.overlap_point {point, mask?}` and `physics.overlap_sphere
 //!   {center, radius, skip?, mask?}` answer `{actors: [...]}`, nearest first,
 //!   and `hits` with each collider's identity.
+//! - `physics.cast {shape, from, to, skip?, mask?, triggers?}` sweeps a ball,
+//!   box or capsule (`radius`, `half_height`, `rotation?` or `up?`) and answers
+//!   the nearest hit like `physics.ray`; triggers are ignored unless asked.
+//! - `world.actor {actor}` answers `{found, position?, rotation?, clone?,
+//!   controller?}` from the sensed actor snapshot.
+//! - `world.mesh_pose {name}` answers the fixed latest pose and member
+//!   identity of one of the plugin's mesh bodies.
+//! - `world.mesh_joint {name}` answers the latest measured state of one of
+//!   the plugin's native joints.
 //! - `nav.available {}` answers `{available}`; `nav.path {from, to, layer?}`
 //!   answers `{found, points?}` in the navigation plane's coordinates.
 
-use bevy::math::Vec3;
+use bevy::math::{Quat, Vec3};
 use blockloom_core::physics::query::{self, QueryFilter, QueryRequest, QueryShape, TriggerPolicy};
 use blockloom_core::physics_query::{overlap_circle, overlap_point, ray_hit, segment_contact};
 use blockloom_core::scene::Mode;
@@ -36,6 +45,7 @@ struct NavSnapshot {
 
 thread_local! {
     static MESH_POSES: RefCell<std::collections::BTreeMap<(String,String),Value>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+    static MESH_JOINTS: RefCell<std::collections::BTreeMap<(String,String),Value>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     static NAV: RefCell<Option<Rc<NavSnapshot>>> = const { RefCell::new(None) };
 }
 
@@ -53,6 +63,10 @@ pub fn publish_nav(navmesh: &crate::world::NavMesh) {
 
 pub fn publish_mesh_poses(poses: std::collections::BTreeMap<(String, String), Value>) {
     MESH_POSES.with(|slot| *slot.borrow_mut() = poses);
+}
+
+pub fn publish_mesh_joints(joints: std::collections::BTreeMap<(String, String), Value>) {
+    MESH_JOINTS.with(|slot| *slot.borrow_mut() = joints);
 }
 
 pub struct WorldQueries;
@@ -176,6 +190,131 @@ fn ray(input: &Value) -> Result<Value, String> {
     }))
 }
 
+fn rotation(input: &Value, key: &str) -> Result<[f32; 4], String> {
+    let Some(list) = input.get(key) else {
+        return Ok([0.0, 0.0, 0.0, 1.0]);
+    };
+    let list = list
+        .as_array()
+        .filter(|l| l.len() == 4)
+        .ok_or_else(|| format!("`{key}` is [x, y, z, w]"))?;
+    let mut out = [0.0f32; 4];
+    for (slot, v) in out.iter_mut().zip(list) {
+        let n = v.as_f64().ok_or_else(|| format!("`{key}` holds numbers"))?;
+        if !n.is_finite() {
+            return Err(format!("`{key}` holds a number that is not finite"));
+        }
+        *slot = n as f32;
+    }
+    let q = Quat::from_array(out);
+    if q.length_squared() < 1e-12 {
+        Ok([0.0, 0.0, 0.0, 1.0])
+    } else {
+        Ok(q.normalize().to_array())
+    }
+}
+
+fn positive(input: &Value, key: &str) -> Result<f32, String> {
+    let value = input
+        .get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("`{key}` is a number"))?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!("`{key}` must be above zero"));
+    }
+    Ok(value as f32)
+}
+
+fn cast_shape(input: &Value) -> Result<QueryShape, String> {
+    match input.get("shape").and_then(Value::as_str).unwrap_or("ball") {
+        "ball" | "circle" => Ok(QueryShape::Ball {
+            radius: positive(input, "radius")?,
+        }),
+        "box" | "rectangle" => {
+            let half = vec3(input, "half")?;
+            if half.iter().any(|v| *v <= 0.0) {
+                return Err("a cast box needs half extents above zero".to_string());
+            }
+            Ok(QueryShape::Box {
+                half,
+                rotation: rotation(input, "rotation")?,
+            })
+        }
+        "capsule" => {
+            let radius = positive(input, "radius")?;
+            let half_height = input
+                .get("half_height")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            if !half_height.is_finite() || half_height < 0.0 {
+                return Err("`half_height` must be finite and non-negative".to_string());
+            }
+            let rotation = if input.get("rotation").is_some() {
+                rotation(input, "rotation")?
+            } else if input.get("up").is_some() {
+                let up = Vec3::from(vec3(input, "up")?);
+                let up = up
+                    .try_normalize()
+                    .ok_or_else(|| "`up` has no direction".to_string())?;
+                Quat::from_rotation_arc(Vec3::Y, up).to_array()
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            };
+            Ok(QueryShape::Capsule {
+                radius,
+                half_height,
+                rotation,
+            })
+        }
+        other => Err(format!(
+            "a cast shape is ball, box or capsule, not `{other}`"
+        )),
+    }
+}
+
+fn cast(input: &Value) -> Result<Value, String> {
+    let from = vec3(input, "from")?;
+    let to = vec3(input, "to")?;
+    let skip = input.get("skip").and_then(Value::as_str);
+    let shape = cast_shape(input)?;
+    if query::available() {
+        let mut filter = authoritative(input, skip);
+        filter.triggers = match input.get("triggers").and_then(Value::as_str) {
+            Some(words) => TriggerPolicy::parse(words),
+            None => TriggerPolicy::Ignore,
+        };
+        let request = QueryRequest::Cast { shape, from, to };
+        let outcome = query::dispatch(&request, &filter, 1);
+        if let Some(why) = outcome.error {
+            return Err(why);
+        }
+        return Ok(match outcome.hits.first() {
+            None => json!({"hit": false}),
+            Some(hit) => {
+                let mut found = hit_json(hit);
+                found["hit"] = json!(true);
+                found
+            }
+        });
+    }
+    let m = mask(input, skip);
+    Ok(sense::read(|s| match ray_hit(s, from, to, skip, m) {
+        None => json!({"hit": false}),
+        Some((actor, distance)) => {
+            let span = Vec3::from(to) - Vec3::from(from);
+            let length = span.length();
+            let point = (Vec3::from(from) + span.normalize_or_zero() * distance).to_array();
+            json!({
+                "hit": true,
+                "actor": actor,
+                "distance": distance,
+                "fraction": if length > 0.0 { distance / length } else { 0.0 },
+                "point": point,
+            })
+        }
+    }))
+}
+
 fn path(input: &Value) -> Result<Value, String> {
     let from = vec3(input, "from")?;
     let to = vec3(input, "to")?;
@@ -203,16 +342,41 @@ impl ServiceProvider for WorldQueries {
                     .and_then(|name| slot.borrow().get(&(plugin.into(), name.into())).cloned())
                     .unwrap_or(Value::Null)
             })),
+            "world.mesh_joint" => Ok(MESH_JOINTS.with(|slot| {
+                input["name"]
+                    .as_str()
+                    .and_then(|name| slot.borrow().get(&(plugin.into(), name.into())).cloned())
+                    .unwrap_or(Value::Null)
+            })),
             "world.actor" => Ok(sense::read(|s| {
                 input["actor"]
                     .as_str()
                     .and_then(|id| s.actors.get(id))
-                    .map_or(
-                        json!({"found":false}),
-                        |actor| json!({"found":true,"position":actor.position}),
-                    )
+                    .map_or(json!({"found":false}), |actor| {
+                        let controller = actor
+                            .spec
+                            .as_ref()
+                            .and_then(|spec| spec.components.character_controller())
+                            .map(|controller| {
+                                json!({
+                                    "enabled": controller.enabled,
+                                    "radius": controller.radius,
+                                    "height": controller.height,
+                                    "center": controller.center,
+                                    "up": controller.up,
+                                })
+                            });
+                        json!({
+                            "found": true,
+                            "position": actor.position,
+                            "rotation": actor.rotation,
+                            "clone": actor.is_clone,
+                            "controller": controller,
+                        })
+                    })
             })),
             "physics.ray" => ray(input),
+            "physics.cast" => cast(input),
             "physics.overlap_point" => vec3(input, "point").and_then(|point| {
                 if query::available() {
                     let request = QueryRequest::Ray {

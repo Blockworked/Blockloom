@@ -75,6 +75,12 @@ pub enum Effect {
     MeshVisibility { name: String, visible: bool },
     /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
     MeshPose(blockloom_plugin_api::mesh::MeshPose),
+    /// Installs or updates a native joint between two plugin member sockets.
+    MeshJoint(blockloom_plugin_api::mesh::MeshJoint),
+    /// Removes the plugin's joint of that name.
+    RemoveMeshJoint { name: String },
+    /// Seats or stands up a host-owned player on a plugin member seat.
+    Pilot(blockloom_plugin_api::pilot::PilotEffect),
     /// Draws many copies of one of the plugin's meshes in one batch,
     /// replacing the plugin's set of the same name.
     Instances(InstanceData),
@@ -1096,6 +1102,14 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", pose.check().unwrap_err()),
                 },
+                Ok(Effect::MeshJoint(joint)) if joint.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", joint.check().unwrap_err()),
+                },
+                Ok(Effect::Pilot(effect)) if effect.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", effect.check().unwrap_err()),
+                },
                 Ok(Effect::LodTiles(set)) if set.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", set.check().unwrap_err()),
@@ -1700,6 +1714,56 @@ mod tests {
             Outcome::Effect { effect: Effect::MeshPose(pose), .. } if pose.velocity == [4.0, 0.0, 0.0]
         ));
         assert!(matches!(outcomes[1], Outcome::Error { .. }));
+    }
+
+    #[test]
+    fn mesh_joint_effects_are_read_and_checked() {
+        let joint = json!({
+            "effect":"mesh_joint","name":"lift","kind":"hinge",
+            "a":{"body":"assembly/2","socket":"bearing","incarnation":2,"shape_revision":3},
+            "b":{"body":"assembly/1","socket":"base","incarnation":1,"shape_revision":1},
+            "limit":{"enabled":true,"min":-10.0,"max":70.0},
+            "motor":{"mode":"velocity","target":20.0,"max_force":500.0}
+        });
+        let mut bad = joint.clone();
+        bad["motor"]["max_force"] = json!(-1.0);
+        let outcomes = effects_of(
+            "p",
+            "lift",
+            &json!({"effects":[joint, bad, {"effect":"remove_mesh_joint","name":"lift"}]}),
+            false,
+        );
+        assert!(matches!(
+            &outcomes[0],
+            Outcome::Effect { effect: Effect::MeshJoint(j), .. } if j.kind == blockloom_plugin_api::mesh::MeshJointKind::Hinge
+        ));
+        assert!(errors(&outcomes[1..2])[0].contains("non-negative"));
+        assert_eq!(
+            outcomes[2],
+            Outcome::Effect {
+                plugin: "p".to_string(),
+                effect: Effect::RemoveMeshJoint {
+                    name: "lift".to_string()
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn pilot_effects_are_read_and_checked() {
+        let mount = json!({
+            "effect":"pilot","action":"mount","body":"assembly/1","incarnation":1,
+            "seat":"driver","actor":"a1","lease":2,"anchor":[0.0,1.0,0.0],"exit":[1.5,0.0,0.0]
+        });
+        let mut bad = mount.clone();
+        bad["lease"] = json!(0);
+        let outcomes = effects_of("p", "seat", &json!({"effects":[mount, bad]}), false);
+        assert!(matches!(
+            &outcomes[0],
+            Outcome::Effect { effect: Effect::Pilot(effect), .. }
+                if effect.action == blockloom_plugin_api::pilot::PilotAction::Mount
+        ));
+        assert!(errors(&outcomes[1..2])[0].contains("lease"));
     }
 
     #[test]

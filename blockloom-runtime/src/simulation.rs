@@ -67,6 +67,10 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         .init_resource::<crate::server::SeatViews>()
         .init_resource::<physics_install::PhysicsLayers>()
         .insert_engine(engine);
+    #[cfg(feature = "plugins")]
+    app.init_resource::<crate::plugin_meshes::PluginMeshes>()
+        .init_resource::<crate::plugin_joints::PluginJoints>()
+        .init_resource::<crate::pilot::PluginPilots>();
     crate::module::register(app);
     atmosphere::register(app);
     crate::lan::register(app);
@@ -188,6 +192,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .chain()
                 .in_set(SimStep::Lifetimes),
             (
+                crate::pilot::apply_ops.run_if(is_authority),
                 motor::latch_tick_input.run_if(is_authority),
                 motor::drive_motors.run_if(is_authority),
                 controller::apply_motion.run_if(is_authority),
@@ -229,7 +234,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     .add_systems(
         FixedPostUpdate,
         (
-            plugins::stage(Stage::PostPhysics).run_if(is_authority),
+            plugins::stage(Stage::PostPhysics)
+                .run_if(is_authority)
+                .after(crate::plugin_meshes::PluginReadbackSet),
             world::apply_parenting,
             dim2::record_poses,
             dim3::record_poses,
@@ -272,6 +279,24 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             .after(bevy_rapier2d::prelude::PhysicsSet::Writeback)
             .after(bevy_rapier3d::prelude::PhysicsSet::Writeback),
     );
+    #[cfg(feature = "plugins")]
+    {
+        app.add_systems(
+            FixedUpdate,
+            crate::plugin_joints::apply_ops.in_set(SimStep::Joints),
+        );
+        app.add_systems(
+            FixedPostUpdate,
+            (
+                crate::plugin_meshes::publish_fixed_poses,
+                crate::plugin_joints::publish_fixed_joints,
+            )
+                .chain()
+                .in_set(crate::plugin_meshes::PluginReadbackSet)
+                .after(bevy_rapier3d::prelude::PhysicsSet::Writeback),
+        );
+        crate::pilot::register(app);
+    }
 }
 
 /// Whether this world runs its own gameplay, rather than following a server.

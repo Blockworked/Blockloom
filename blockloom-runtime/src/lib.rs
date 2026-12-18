@@ -88,12 +88,14 @@ mod pbr_patch;
 mod performance;
 mod physics_debug;
 mod physics_install;
+mod pilot;
 pub mod player;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod playtest;
 mod plugin_arrays;
 #[cfg(feature = "plugins")]
 mod plugin_compute;
+mod plugin_joints;
 #[cfg(feature = "plugins")]
 mod plugin_lod;
 mod plugin_meshes;

@@ -6,6 +6,7 @@
 //! remove it by that name.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The most vertices one submitted mesh may hold.
 pub const MAX_VERTICES: usize = 262_144;
@@ -27,6 +28,215 @@ pub enum ColliderKind {
     ConvexHull,
     /// The mesh's axis-aligned bounding box.
     Aabb,
+    /// A compound of boxes from `MeshData::collider_boxes` in the body frame.
+    /// Keeps hollow interiors and openings that one convex hull would close.
+    Compound,
+}
+
+/// One box of a compound collider, in the mesh/body frame.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ColliderBox {
+    #[serde(default)]
+    pub center: [f32; 3],
+    #[serde(default)]
+    pub half_extents: [f32; 3],
+}
+
+/// A stable attachment frame on a plugin member.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MeshSocket {
+    /// Point in the member's body frame.
+    pub anchor: [f32; 3],
+    /// Unit frame rotation in the member's body frame. Its X axis is the
+    /// hinge/slide axis.
+    #[serde(default = "identity_rotation")]
+    pub rotation: [f32; 4],
+}
+
+/// Stable identity and editable attachment frames for a plugin mesh member.
+/// Shape-only revisions keep the same `incarnation` so the solver body and
+/// its joints survive edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshMember {
+    pub incarnation: u64,
+    pub shape_revision: u64,
+    /// Low corner of the authored grid in the body frame.
+    #[serde(default)]
+    pub grid_origin: [f32; 3],
+    #[serde(default)]
+    pub sockets: BTreeMap<String, MeshSocket>,
+    /// Explicit centre of mass in the body frame, when the plugin sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_of_mass: Option<[f32; 3]>,
+}
+
+/// One endpoint of a plugin joint: a member incarnation and stable socket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshJointEnd {
+    pub body: String,
+    pub socket: String,
+    pub incarnation: u64,
+    pub shape_revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshJointKind {
+    #[default]
+    Fixed,
+    Hinge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MeshJointLimit {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub min: f32,
+    #[serde(default)]
+    pub max: f32,
+}
+
+impl Default for MeshJointLimit {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min: 0.0,
+            max: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeshJointMotorMode {
+    #[default]
+    Off,
+    Velocity,
+    Position,
+}
+
+fn default_stiffness() -> f32 {
+    100.0
+}
+
+fn default_damping() -> f32 {
+    10.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MeshJointMotor {
+    #[serde(default)]
+    pub mode: MeshJointMotorMode,
+    #[serde(default)]
+    pub target: f32,
+    #[serde(default)]
+    pub max_force: f32,
+    #[serde(default = "default_stiffness")]
+    pub stiffness: f32,
+    #[serde(default = "default_damping")]
+    pub damping: f32,
+}
+
+impl Default for MeshJointMotor {
+    fn default() -> Self {
+        Self {
+            mode: MeshJointMotorMode::Off,
+            target: 0.0,
+            max_force: 0.0,
+            stiffness: default_stiffness(),
+            damping: default_damping(),
+        }
+    }
+}
+
+/// A native joint between two stable plugin member sockets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshJoint {
+    pub name: String,
+    pub a: MeshJointEnd,
+    pub b: MeshJointEnd,
+    #[serde(default)]
+    pub kind: MeshJointKind,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub limit: MeshJointLimit,
+    #[serde(default)]
+    pub motor: MeshJointMotor,
+    #[serde(default)]
+    pub break_force: Option<f32>,
+    #[serde(default)]
+    pub break_torque: Option<f32>,
+    #[serde(default)]
+    pub enable_collision: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl MeshJoint {
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() || name.len() > 128 {
+            return Err("a plugin joint needs a name of 1 to 128 characters".to_string());
+        }
+        for end in [&self.a, &self.b] {
+            if end.body.is_empty() || end.socket.is_empty() {
+                return Err(format!(
+                    "plugin joint {name}: an endpoint needs a body and socket"
+                ));
+            }
+            if end.incarnation == 0 {
+                return Err(format!(
+                    "plugin joint {name}: endpoint incarnations start at 1"
+                ));
+            }
+        }
+        if self.a.body == self.b.body && self.a.socket == self.b.socket {
+            return Err(format!(
+                "plugin joint {name}: both endpoints are the same body socket"
+            ));
+        }
+        if self.enabled && self.motor.mode != MeshJointMotorMode::Off {
+            if self.kind != MeshJointKind::Hinge {
+                return Err(format!("plugin joint {name}: only a hinge has a motor"));
+            }
+        }
+        let finite = self.motor.target.is_finite()
+            && self.motor.max_force.is_finite()
+            && self.motor.stiffness.is_finite()
+            && self.motor.damping.is_finite()
+            && self.limit.min.is_finite()
+            && self.limit.max.is_finite();
+        if !finite
+            || self.motor.max_force < 0.0
+            || self.motor.stiffness < 0.0
+            || self.motor.damping < 0.0
+        {
+            return Err(format!(
+                "plugin joint {name}: motor values must be finite and non-negative"
+            ));
+        }
+        if self.limit.enabled
+            && (self.limit.min > self.limit.max
+                || self.limit.min < -180.0
+                || self.limit.max > 180.0)
+        {
+            return Err(format!(
+                "plugin joint {name}: a turn limit is ordered within -180 to 180 degrees"
+            ));
+        }
+        for value in [self.break_force, self.break_torque].into_iter().flatten() {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(format!(
+                    "plugin joint {name}: a break threshold is above zero or omitted"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How a mesh's vertex alpha draws: opaque ignores it, cutout drops texels
@@ -84,6 +294,12 @@ pub struct MeshData {
     /// The shape of that collider; a trimesh unless the plugin says otherwise.
     #[serde(default)]
     pub collider_kind: ColliderKind,
+    /// Boxes of a compound collider, in the mesh/body frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collider_boxes: Vec<ColliderBox>,
+    /// Stable member identity, revision and sockets for editable physics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MeshMember>,
     /// How the surface treats alpha; opaque unless the plugin says otherwise.
     #[serde(default, skip_serializing_if = "MeshBlend::is_opaque")]
     pub blend: MeshBlend,
@@ -275,8 +491,62 @@ impl MeshData {
                 || !self.collider)
         {
             return Err(format!(
-                "mesh {name}: a moving mesh needs a collider, and a dynamic one positive mass and a convex shape"
+                "mesh {name}: a moving mesh needs a collider, and a dynamic one positive mass and a convex or compound shape"
             ));
+        }
+        if self.collider_kind == ColliderKind::Compound
+            && self.collider
+            && self.collider_boxes.is_empty()
+        {
+            return Err(format!(
+                "mesh {name}: a compound collider needs at least one box"
+            ));
+        }
+        if self.collider_kind != ColliderKind::Compound && !self.collider_boxes.is_empty() {
+            return Err(format!(
+                "mesh {name}: collider_boxes are only for a compound collider"
+            ));
+        }
+        for part in &self.collider_boxes {
+            if part
+                .center
+                .iter()
+                .chain(&part.half_extents)
+                .any(|v| !v.is_finite())
+                || part.half_extents.iter().any(|v| *v <= 0.0)
+            {
+                return Err(format!(
+                    "mesh {name}: compound collider boxes need finite centres and positive half extents"
+                ));
+            }
+        }
+        if let Some(member) = &self.member {
+            if member.incarnation == 0 {
+                return Err(format!("mesh {name}: a member incarnation starts at 1"));
+            }
+            if member
+                .grid_origin
+                .iter()
+                .chain(member.center_of_mass.iter().flatten())
+                .any(|v| !v.is_finite())
+            {
+                return Err(format!(
+                    "mesh {name}: member origins and centres must be finite"
+                ));
+            }
+            for (socket_name, socket) in &member.sockets {
+                if socket_name.is_empty() || socket_name.len() > 64 {
+                    return Err(format!("mesh {name}: socket names are 1 to 64 characters"));
+                }
+                if socket.anchor.iter().any(|v| !v.is_finite())
+                    || socket.rotation.iter().any(|v| !v.is_finite())
+                    || (socket.rotation.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() > 1e-3
+                {
+                    return Err(format!(
+                        "mesh {name}: socket {socket_name} needs a finite anchor and unit rotation"
+                    ));
+                }
+            }
         }
         let count = self.vertex_count();
         if !self.positions.len().is_multiple_of(3) {
@@ -368,6 +638,8 @@ mod tests {
             transition_ms: 0,
             collider: false,
             collider_kind: ColliderKind::Trimesh,
+            collider_boxes: Vec::new(),
+            member: None,
             blend: Default::default(),
             texture_layers: Vec::new(),
             layers: Vec::new(),

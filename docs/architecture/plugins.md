@@ -332,7 +332,42 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `PluginBody` (`plugin:<plugin>/<name>`), which `queries.rs` reports as the
   collider's body, so a character standing on it takes it as its support and
   `motor.rs` carries it by the motion of the contact point, turning and all
-  (`carry_through`).
+  (`carry_through`). Dynamic bodies also carry `PluginBody`, and only
+  kinematic bodies accept `mesh_pose`.
+
+  A mesh with `member: {incarnation, shape_revision, grid_origin?, sockets?,
+  center_of_mass?}` is a stable plugin member. A later mesh with the same name
+  and incarnation keeps the solver entity, collider attachment and joints; a
+  higher `shape_revision` replaces its collider in place, a lower revision is
+  ignored, and a new incarnation replaces the body and drops old joints.
+  An explicit `center_of_mass` is applied to the dynamic body's mass
+  properties, shifting the principal inertia to that body-frame point.
+  `collider_kind: "compound"` builds one body from `collider_boxes` (centres
+  and positive half extents in the body frame), keeping hollow interiors open.
+  `mesh_joint` installs or updates a fixed or hinge joint between two member
+  sockets (`a`/`b` carry `body`, `socket`, `incarnation`, `shape_revision`;
+  optional angle limits and a bounded `motor`), and `remove_mesh_joint` drops
+  it. `plugin_joints` applies joint effects at the fixed boundary, updates a
+  joint in place for motor changes, preserves it across shape-only edits and
+  after `PhysicsSet::Writeback` publishes `{position, speed, force, torque}`
+  and endpoint revisions to `world.mesh_joint`. A missing member waits up to
+  600 fixed ticks; a newer set, removal, replacement or expiry cancels the
+  old job so a stale endpoint cannot bind a late or reused member identity.
+  `publish_fixed_poses`
+  publishes `world.mesh_pose` with the fixed tick, incarnation, shape revision
+  and collider generation before post-physics hooks run. Pilot seats use
+  `PilotEffect` (`blockloom-plugin-api/src/pilot.rs`): the host runtime queues
+  `PilotOp` effects and `PluginPilots` (`blockloom-runtime/src/pilot.rs`)
+  applies mount, dismount and eject at the fixed control boundary before motors
+  and the character controller. Mount requires a non-clone host actor with a
+  CharacterController, reserves the single active pilot, suspends the
+  controller and stops its motor, and follows the member pose in
+  `FixedPostUpdate` after solver writeback. Dismount and eject sweep the actor
+  capsule through the authoritative query layer (`PhysicsAccess`); a blocked
+  voluntary dismount is refused, and a forced eject tries upward fallbacks
+  before keeping the last valid pose with its controller restored.
+  `world.actor` and `physics.cast` expose the sensed actor fields and
+  capsule/box/ball sweeps those checks use.
 - **Voxel plugin** (`plugins/voxel`, `com.blockworked.voxel`, phase 3's first
   slice): a finite world of cubes, SDK-built. Since 0.4.0 it is engine-tier
   only (adapter, no portable module, so desktop builds only): the workspace
@@ -381,9 +416,49 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   up, integrated in `hook.tick` with its `dt`, each step a `mesh_pose`),
   `assembly_place`, `assembly_set` (local cells, one just outside grows the
   grid), `assembly_cast`, `assemblies`, and `dock`, which snaps to the
-  nearest quarter turn and writes every block back or none (it refuses when
-  any would land on a solid block or outside the world). Checkpoints keep
-  assemblies; at most 16 at once, 128 cells a side. See the voxel milestone in
+  nearest quarter turn and writes every block, carved cell, part, fluid and
+  block entity back or none (it refuses when any would land on a solid or
+  carved cell or outside the world). Extraction, growth and docking keep
+  carved masks, parts and settled fluid, turn subcell masks with the dock
+  rotation, keep plain densities, and respect signed grid bounds.
+  `assemble` moves only ticks in selected cells, leaving unselected ticks
+  inside the box in place. Docking remaps any part ID that collides with an
+  existing part in the world grid to a fresh world ID before the first
+  write, so merging two grids keeps part IDs unique. Assemblies can be
+  switched with `assembly_authority` between kinematic motion and a dynamic
+  Rapier body (`compound` cell-box collider, stable incarnation and shape
+  revision). `assembly_split` cuts an assembly along a local cell plane into
+  a low piece that keeps the original id and a new high piece; cells, carved
+  contents, parts, fluid, densities, entities, ticks and sockets follow their
+  bearing cells, with socket anchors staying in the same body frame. Both
+  pieces get fresh incarnations and bodies; every joint touching the split
+  assembly is removed with `remove_mesh_joint`, so old anchors never rebind
+  and the moved sockets can be reconnected explicitly. A dynamic piece
+  inherits the old rigid velocity field at its own centre of mass, using the
+  member's explicit `center_of_mass` channel. `assembly_socket` marks stable
+  socket frames on solid bearing
+  cells, `assembly_join` creates a native hinge or fixed joint, and
+  `assembly_joint_motor`/`assembly_joint_remove` drive or detach it. A bearing
+  cell cannot be edited while its socket exists, and jointed assemblies cannot
+  be docked. `assembly_seat` binds a named pilot seat to a solid bearing cell
+  and a hinge joint, carrying a body-frame anchor, exit offset, joint id and
+  clamped speed; growth shifts the bearing cell with its cells, split carries
+  each seat to the piece owning its cell and leaves it unbound (`joint` zero),
+  and checkpoints validate seat names, cells, numbers and joint bindings.
+  `assembly_mount` seats one host-owned actor and issues a fresh lease tied to
+  the member incarnation; `assembly_pilot_input` accepts sequenced input only
+  for the current actor, lease and increasing sequence, clamps velocity to the
+  seat speed and position to joint limits, and drives the bound motor while the
+  standing controller is suspended. Twelve ticks without input switch the motor
+  off without changing body velocity, and a stalled driven motor reports
+  `blocked` from the solver joint state. `assembly_dismount` refuses a blocked
+  exit sweep, `assembly_split` and checkpoint restore eject a seated pilot, and
+  direct motor changes, joint removal, authority changes, docking and seat
+  removal are refused while a pilot owns them. `pilot_status` and
+  `pilot_blocked` report the active lease, state and reason. `hook.poses` copies
+  solver poses, fixed ticks and joint state back from
+  `world.mesh_pose`/`world.mesh_joint`. Checkpoints keep assemblies and
+  joints; at most 16 assemblies at once, 128 cells a side. See the voxel milestone in
   `docs/plugin-adr-0001.md` for settings, limits and validation. Render jobs stay
   in bounded 16-cell tiles; checkpoint v2 migrates v1 pages by cell coordinate.
   `lod.rs` caches derived samples at levels 1 through 4, bounded to 8192 records,

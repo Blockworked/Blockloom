@@ -412,6 +412,8 @@ impl Publisher {
                     transition_ms: 150,
                     collider: false,
                     collider_kind: ColliderKind::Trimesh,
+                    collider_boxes: Vec::new(),
+                    member: None,
                     blend: Default::default(),
                     texture_layers: Vec::new(),
                     layers: Vec::new(),

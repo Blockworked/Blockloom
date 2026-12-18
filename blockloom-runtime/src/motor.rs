@@ -131,7 +131,37 @@ pub fn latch_player_input(
 }
 
 /// Where the platform an actor stands on was when it last looked.
-type Carried = HashMap<String, (String, Vec3, Quat)>;
+#[derive(Clone, Debug)]
+pub(crate) struct CarriedPose {
+    support: String,
+    entity: Option<Entity>,
+    position: Vec3,
+    rotation: Quat,
+    tick: u64,
+    episode: u64,
+}
+
+type Carried = HashMap<String, CarriedPose>;
+
+/// One support pose sample this fixed tick.
+struct PoseSample {
+    entity: Option<Entity>,
+    position: Vec3,
+    rotation: Quat,
+    linear: Option<Vec3>,
+    angular: Option<Vec3>,
+    /// The solver integrates this body; its velocity is the next step, not
+    /// the step that moved its pose, so it lacks the plugin pose check.
+    solver_owned: bool,
+}
+
+/// What this rider gets from its support this tick.
+#[derive(Default)]
+struct CarryInfo {
+    carry: [f32; 3],
+    yaw: f32,
+    sample: Option<blockloom_core::physics::motor::SupportSample>,
+}
 
 /// Steps every motor one fixed tick.
 pub fn drive_motors(
@@ -142,11 +172,18 @@ pub fn drive_motors(
     facing: Res<crate::player_camera::BodyFacing>,
     views: Option<Res<crate::server::SeatViews>>,
     transforms: Query<(&Transform, &GlobalTransform)>,
-    decks: Query<(&crate::plugin_meshes::PluginBody, &Transform)>,
+    decks: Query<(
+        &crate::plugin_meshes::PluginBody,
+        &Transform,
+        Option<&bevy_rapier3d::prelude::Velocity>,
+        Option<&bevy_rapier3d::prelude::RigidBody>,
+        Entity,
+    )>,
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut carried: Local<Carried>,
     mut safe: Local<Invulnerable>,
+    mut sample_clock: Local<u64>,
 ) {
     if !engine.running || engine.paused {
         return;
@@ -159,6 +196,8 @@ pub fn drive_motors(
         carried.clear();
         return;
     }
+    let sample_tick = *sample_clock;
+    *sample_clock = sample_tick.wrapping_add(1);
     let camera_yaw = cameras.iter().next().map(|camera| {
         let forward = camera.forward();
         (-forward.x).atan2(-forward.z)
@@ -185,16 +224,31 @@ pub fn drive_motors(
             MoveSpace::Actor => own_yaw,
             MoveSpace::Camera => seat_yaw.or(camera_yaw).unwrap_or(own_yaw),
         };
-        let (carry, carry_yaw) = carry_of(
+        let before_support = motor::support_of(&actor);
+        let info = carry_of(
             &actor,
             global.translation(),
             &engine,
             &transforms,
             &decks,
             &mut carried,
+            sample_tick,
             dt,
         );
-        let driven = access.scope(tick, || motor::drive(&actor, yaw, carry));
+        let driven = access.scope(tick, || motor::drive(&actor, yaw, info.carry, info.sample));
+        let after_support = motor::support_of(&actor);
+        if after_support != before_support {
+            remember_support(
+                &actor,
+                after_support,
+                &engine,
+                &transforms,
+                &decks,
+                &mut carried,
+                sample_tick,
+            );
+        }
+        let carry_yaw = info.yaw;
         match driven {
             Ok(driven) => {
                 // A camera that turns the body wins over the motor's own facing.
@@ -246,58 +300,225 @@ pub fn drive_motors(
     }
 }
 
+fn support_pose(
+    support: &str,
+    engine: &Engine,
+    transforms: &Query<(&Transform, &GlobalTransform)>,
+    decks: &Query<(
+        &crate::plugin_meshes::PluginBody,
+        &Transform,
+        Option<&bevy_rapier3d::prelude::Velocity>,
+        Option<&bevy_rapier3d::prelude::RigidBody>,
+        Entity,
+    )>,
+) -> Option<PoseSample> {
+    if support.starts_with(crate::plugin_meshes::PluginBody::PREFIX) {
+        decks
+            .iter()
+            .find(|(body, ..)| body.0 == support)
+            .map(|(_, at, velocity, body, entity)| PoseSample {
+                entity: Some(entity),
+                position: at.translation,
+                rotation: at.rotation.normalize(),
+                linear: velocity.map(|v| v.linear),
+                angular: velocity.map(|v| v.angular),
+                solver_owned: matches!(body, Some(bevy_rapier3d::prelude::RigidBody::Dynamic)),
+            })
+    } else {
+        let entity = engine.entities.get(support).copied()?;
+        let (_, global) = transforms.get(entity).ok()?;
+        let (position, rotation, _) = global.to_scale_rotation_translation();
+        Some(PoseSample {
+            entity: Some(entity),
+            position,
+            rotation: rotation.normalize(),
+            linear: None,
+            angular: None,
+            solver_owned: false,
+        })
+    }
+}
+
 /// How far the point an actor stands on moved since last tick, turning
-/// included, and how far the support turned about up. A jump past a few
-/// metres is a teleport, not a ride.
+/// included, and the support point velocity at the carried anchor. A jump,
+/// replacement or aliased turn is a discontinuity, not a ride.
 fn carry_of(
     actor: &str,
     at: Vec3,
     engine: &Engine,
     transforms: &Query<(&Transform, &GlobalTransform)>,
-    decks: &Query<(&crate::plugin_meshes::PluginBody, &Transform)>,
+    decks: &Query<(
+        &crate::plugin_meshes::PluginBody,
+        &Transform,
+        Option<&bevy_rapier3d::prelude::Velocity>,
+        Option<&bevy_rapier3d::prelude::RigidBody>,
+        Entity,
+    )>,
     carried: &mut Carried,
+    tick: u64,
     dt: f32,
-) -> ([f32; 3], f32) {
+) -> CarryInfo {
     const TELEPORT: f32 = 5.0;
     let Some(support) = motor::support_of(actor) else {
         carried.remove(actor);
-        return ([0.0; 3], 0.0);
+        return CarryInfo::default();
     };
-    let entity = engine.entities.get(&support).copied();
-    let pose = if support.starts_with(crate::plugin_meshes::PluginBody::PREFIX) {
-        decks
-            .iter()
-            .find(|(body, _)| body.0 == support)
-            .map(|(_, t)| (t.scale, t.rotation, t.translation))
-    } else {
-        entity
-            .and_then(|e| transforms.get(e).ok())
-            .map(|(_, global)| global.to_scale_rotation_translation())
-    };
-    let Some((_, rotation, now)) = pose else {
+    let Some(now_pose) = support_pose(&support, engine, transforms, decks) else {
         carried.remove(actor);
-        return ([0.0; 3], 0.0);
+        return CarryInfo::default();
     };
-    let (mut delta, yaw) = match carried.get(actor) {
-        Some((was, before, turned)) if *was == support => {
-            carry_through((*before, *turned), (now, rotation), at)
+    let previous = carried.get(actor).cloned();
+    let same = previous.as_ref().is_some_and(|was| {
+        was.support == support && was.entity == now_pose.entity && was.tick.wrapping_add(1) == tick
+    });
+    let mut episode = previous.as_ref().map_or(1, |was| was.episode);
+    let mut info = CarryInfo::default();
+    let mut delta = Vec3::ZERO;
+    if same {
+        let before = previous.as_ref().unwrap();
+        let (step, yaw) = carry_through(
+            (before.position, before.rotation),
+            (now_pose.position, now_pose.rotation),
+            at,
+        );
+        let turn = now_pose.rotation * before.rotation.inverse();
+        let (omega, angle) = turn_twist(turn, dt);
+        let mut discontinuous = step.length() > TELEPORT || angle >= std::f32::consts::PI - 1.0e-4;
+        if !now_pose.solver_owned
+            && let (Some(linear), Some(angular)) = (now_pose.linear, now_pose.angular)
+        {
+            let expected = linear * dt;
+            if ((now_pose.position - before.position) - expected).length()
+                > 1.0e-3 + expected.length() * 0.05
+            {
+                discontinuous = true;
+            }
+            let expected_turn = Quat::from_scaled_axis(angular * dt);
+            let drift = (turn * expected_turn.inverse()).normalize();
+            let drift_angle = 2.0 * drift.w.abs().min(1.0).acos();
+            if drift_angle > 2.0e-3 + angular.length() * dt * 0.05 {
+                discontinuous = true;
+            }
         }
-        _ => (Vec3::ZERO, 0.0),
-    };
-    carried.insert(actor.to_string(), (support.clone(), now, rotation));
-    if delta.length() > TELEPORT {
-        return ([0.0; 3], 0.0);
+        if discontinuous {
+            episode = episode.wrapping_add(1).max(1);
+            info.sample = Some(blockloom_core::physics::motor::SupportSample {
+                episode,
+                tick,
+                velocity: [0.0; 3],
+            });
+        } else {
+            delta = step;
+            info.yaw = yaw;
+            let step_dt = dt.max(1.0e-4);
+            let pivot_velocity = (now_pose.position - before.position) / step_dt;
+            let moved = at + step;
+            let point_velocity = pivot_velocity + omega.cross(moved - now_pose.position);
+            info.sample = Some(blockloom_core::physics::motor::SupportSample {
+                episode,
+                tick,
+                velocity: point_velocity.to_array(),
+            });
+        }
+    } else {
+        if previous.is_some() {
+            episode = episode.wrapping_add(1).max(1);
+        }
+        info.sample = Some(blockloom_core::physics::motor::SupportSample {
+            episode,
+            tick,
+            velocity: [0.0; 3],
+        });
     }
-    if let Some(entity) = entity
+    if let Some(entity) = now_pose.entity
         && let Some(belt) = engine.actor(&support).and_then(|a| a.components.conveyor())
     {
         let yaw = transforms
             .get(entity)
             .map_or(0.0, |(t, _)| t.rotation.to_euler(EulerRot::ZYX).0);
         let [x, y] = belt.velocity(yaw);
-        delta += Vec3::new(x, y, 0.0) * dt;
+        let belt_velocity = Vec3::new(x, y, 0.0);
+        delta += belt_velocity * dt;
+        if let Some(sample) = info.sample.as_mut() {
+            let v = Vec3::from(sample.velocity) + belt_velocity;
+            sample.velocity = v.to_array();
+        }
     }
-    (delta.to_array(), yaw)
+    carried.insert(
+        actor.to_string(),
+        CarriedPose {
+            support,
+            entity: now_pose.entity,
+            position: now_pose.position,
+            rotation: now_pose.rotation,
+            tick,
+            episode,
+        },
+    );
+    info.carry = delta.to_array();
+    info
+}
+
+/// Keeps a support the motor just landed on or swapped to, so the next tick
+/// has a continuous pair for that support.
+fn remember_support(
+    actor: &str,
+    support: Option<String>,
+    engine: &Engine,
+    transforms: &Query<(&Transform, &GlobalTransform)>,
+    decks: &Query<(
+        &crate::plugin_meshes::PluginBody,
+        &Transform,
+        Option<&bevy_rapier3d::prelude::Velocity>,
+        Option<&bevy_rapier3d::prelude::RigidBody>,
+        Entity,
+    )>,
+    carried: &mut Carried,
+    tick: u64,
+) {
+    let Some(support) = support else {
+        carried.remove(actor);
+        return;
+    };
+    if carried.get(actor).is_some_and(|was| was.support == support) {
+        return;
+    }
+    let Some(pose) = support_pose(&support, engine, transforms, decks) else {
+        carried.remove(actor);
+        return;
+    };
+    let episode = match carried.get(actor) {
+        Some(was) => was.episode.wrapping_add(1).max(1),
+        None => 1,
+    };
+    carried.insert(
+        actor.to_string(),
+        CarriedPose {
+            support,
+            entity: pose.entity,
+            position: pose.position,
+            rotation: pose.rotation,
+            tick,
+            episode,
+        },
+    );
+}
+
+fn turn_twist(turn: Quat, dt: f32) -> (Vec3, f32) {
+    let turn = turn.normalize();
+    let turn = if turn.w < 0.0 {
+        Quat::from_xyzw(-turn.x, -turn.y, -turn.z, -turn.w)
+    } else {
+        turn
+    };
+    let axis = Vec3::new(turn.x, turn.y, turn.z);
+    let sin_half = axis.length();
+    let angle = 2.0 * sin_half.atan2(turn.w);
+    if sin_half < 1.0e-7 || dt <= 1.0e-6 {
+        (Vec3::ZERO, angle)
+    } else {
+        (axis / sin_half * (angle / dt), angle)
+    }
 }
 
 /// How a point riding a support moves when the support goes from `before`

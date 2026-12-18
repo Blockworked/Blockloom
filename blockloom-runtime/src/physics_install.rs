@@ -4089,7 +4089,7 @@ mod deck_ride_tests {
     use crate::plugin_meshes::PluginBody;
     use bevy_rapier3d::prelude as rp;
     use blockloom_core::physics::controller::CharacterControllerSpec;
-    use blockloom_core::physics::motor::{CharacterMotorSpec, MotorOwner, support_of};
+    use blockloom_core::physics::motor::{CharacterMotorSpec, MotorOwner, MoveSpace, support_of};
     use std::time::Duration;
 
     const PLUGIN: &str = "com.blockworked.voxel";
@@ -4097,8 +4097,22 @@ mod deck_ride_tests {
     const SPEED: f32 = 4.0;
     const TURN: f32 = 30.0;
 
-    #[derive(Resource, Default)]
-    struct Sailing(bool);
+    #[derive(Resource)]
+    struct DeckDrive {
+        active: bool,
+        velocity: Vec3,
+        turn: f32,
+    }
+
+    impl Default for DeckDrive {
+        fn default() -> Self {
+            Self {
+                active: false,
+                velocity: Vec3::new(SPEED, 0.0, 0.0),
+                turn: TURN.to_radians(),
+            }
+        }
+    }
 
     /// Where the deck is, as the plugin's own tick keeps it.
     #[derive(Resource, Default)]
@@ -4108,29 +4122,49 @@ mod deck_ride_tests {
     /// VOXEL's `hook.tick` does.
     fn sail(
         time: Res<Time>,
-        sailing: Res<Sailing>,
+        drive: Res<DeckDrive>,
         mut course: ResMut<Course>,
         mut engine: NonSendMut<crate::engine::Engine>,
     ) {
-        if !sailing.0 {
+        if !drive.active {
             return;
         }
         let dt = time.delta_secs();
-        course.0.x += SPEED * dt;
-        course.1 = Quat::from_rotation_y(TURN.to_radians() * dt) * course.1;
+        course.0 += drive.velocity * dt;
+        if drive.turn != 0.0 {
+            course.1 = Quat::from_rotation_y(drive.turn * dt) * course.1;
+        }
         engine.plugins.meshes.push(crate::plugins::MeshOp::Pose {
             plugin: PLUGIN.into(),
             pose: blockloom_plugin_api::mesh::MeshPose {
                 name: NAME.into(),
                 position: course.0.to_array(),
                 rotation: course.1.to_array(),
-                velocity: [SPEED, 0.0, 0.0],
-                angular_velocity: [0.0, TURN.to_radians(), 0.0],
+                velocity: drive.velocity.to_array(),
+                angular_velocity: [0.0, drive.turn, 0.0],
             },
         });
     }
 
+    fn rider(project: &mut Project, at: [f32; 3]) -> String {
+        let id = add(project, "Player", at);
+        let library = project.physics.materials.clone();
+        let scene = project.active_scene_mut();
+        scene
+            .set_character_controller(&id, CharacterControllerSpec::default(), &library)
+            .unwrap();
+        let mut spec = CharacterMotorSpec::for_mode(Mode::ThreeD);
+        spec.owner = MotorOwner::Script;
+        spec.space = MoveSpace::World;
+        scene.set_character_motor(&id, spec, &library).unwrap();
+        id
+    }
+
     fn start(project: &Project) -> (App, String, Entity, Entity) {
+        start_deck(project, [8.0, 0.5, 4.0])
+    }
+
+    fn start_deck(project: &Project, half: [f32; 3]) -> (App, String, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.add_plugins(TransformPlugin);
@@ -4140,16 +4174,15 @@ mod deck_ride_tests {
         ));
         app.insert_resource(Time::<Fixed>::from_hz(60.0));
         app.init_resource::<PhysicsLayers>();
-        app.init_resource::<Sailing>();
+        app.init_resource::<DeckDrive>();
         app.insert_resource(Course(Vec3::ZERO, Quat::IDENTITY));
         app.add_plugins(rp::RapierPhysicsPlugin::<d3::Hooks3>::default().in_fixed_schedule());
-        // A 16 by 8 deck whose top is at y 0.5, as an assembly mesh spawns.
         let deck = app
             .world_mut()
             .spawn((
                 Transform::default(),
                 rp::RigidBody::KinematicPositionBased,
-                rp::Collider::cuboid(8.0, 0.5, 4.0),
+                rp::Collider::cuboid(half[0], half[1], half[2]),
                 PluginBody::new(PLUGIN, NAME),
                 rp::Velocity::default(),
             ))
@@ -4207,15 +4240,7 @@ mod deck_ride_tests {
     #[test]
     fn a_rider_off_centre_stays_put_on_a_sliding_turning_deck() {
         let mut p = project();
-        let id = add(&mut p, "Player", [3.0, 1.6, 1.5]);
-        let library = p.physics.materials.clone();
-        let scene = p.active_scene_mut();
-        scene
-            .set_character_controller(&id, CharacterControllerSpec::default(), &library)
-            .unwrap();
-        let mut spec = CharacterMotorSpec::for_mode(Mode::ThreeD);
-        spec.owner = MotorOwner::Script;
-        scene.set_character_motor(&id, spec, &library).unwrap();
+        let _ = rider(&mut p, [3.0, 1.6, 1.5]);
         let (mut app, actor, rider, deck) = start(&p);
         run(&mut app, 60);
         assert_eq!(
@@ -4224,7 +4249,7 @@ mod deck_ride_tests {
             "stands on the deck"
         );
         let before = local(&app, rider, deck);
-        app.world_mut().resource_mut::<Sailing>().0 = true;
+        app.world_mut().resource_mut::<DeckDrive>().active = true;
         let mut lowest = f32::MAX;
         for _ in 0..300 {
             run(&mut app, 1);
@@ -4242,6 +4267,130 @@ mod deck_ride_tests {
             lowest >= before.y - 0.05,
             "sank into the deck: {} -> {lowest}",
             before.y
+        );
+    }
+
+    #[test]
+    fn a_jump_off_a_moving_deck_keeps_its_world_velocity() {
+        let mut p = project();
+        let _ = rider(&mut p, [0.0, 1.6, 0.0]);
+        let (mut app, actor, rider, deck) = start(&p);
+        run(&mut app, 60);
+        assert_eq!(
+            support_of(&actor).as_deref(),
+            Some(PluginBody::new(PLUGIN, NAME).0.as_str()),
+            "stands on the deck"
+        );
+        {
+            let mut drive = app.world_mut().resource_mut::<DeckDrive>();
+            drive.active = true;
+            drive.velocity = Vec3::new(SPEED, 0.0, 0.0);
+            drive.turn = 0.0;
+        }
+        run(&mut app, 60);
+        blockloom_core::physics::motor::run_op(&actor, "jump", [0.0; 3]).unwrap();
+        run(&mut app, 1);
+        assert_eq!(support_of(&actor), None, "left the deck");
+        let rider_x = app.world().get::<Transform>(rider).unwrap().translation.x;
+        let deck_x = app.world().get::<Transform>(deck).unwrap().translation.x;
+        // Brake and reverse the deck after takeoff: the rider keeps the old velocity.
+        app.world_mut().resource_mut::<DeckDrive>().velocity = Vec3::new(-SPEED, 0.0, 0.0);
+        run(&mut app, 30);
+        let dx = app.world().get::<Transform>(rider).unwrap().translation.x - rider_x;
+        let expected = SPEED * 0.5;
+        assert!(
+            (dx - expected).abs() <= 0.05,
+            "jump kept {dx} m over 0.5 s, expected {expected}"
+        );
+        let deck_dx = app.world().get::<Transform>(deck).unwrap().translation.x - deck_x;
+        assert!(deck_dx < -1.0, "the deck braked instead: {deck_dx}");
+    }
+
+    #[test]
+    fn a_jump_off_a_turning_deck_keeps_the_tangent() {
+        let mut p = project();
+        let _ = rider(&mut p, [3.0, 1.6, 1.5]);
+        let (mut app, actor, rider, deck) = start(&p);
+        run(&mut app, 60);
+        {
+            let mut drive = app.world_mut().resource_mut::<DeckDrive>();
+            drive.active = true;
+            drive.velocity = Vec3::new(SPEED, 0.0, 0.0);
+            drive.turn = 180.0f32.to_radians();
+        }
+        run(&mut app, 15);
+        assert_eq!(
+            support_of(&actor).as_deref(),
+            Some(PluginBody::new(PLUGIN, NAME).0.as_str()),
+            "still on the turning deck"
+        );
+        blockloom_core::physics::motor::run_op(&actor, "jump", [0.0; 3]).unwrap();
+        run(&mut app, 1);
+        assert_eq!(support_of(&actor), None, "left the turning deck");
+        let deck_at = app.world().get::<Transform>(deck).unwrap();
+        let rider_at = app.world().get::<Transform>(rider).unwrap().translation;
+        let omega = Vec3::new(0.0, 180.0f32.to_radians(), 0.0);
+        let tangent = Vec3::new(SPEED, 0.0, 0.0) + omega.cross(rider_at - deck_at.translation);
+        let start_x = rider_at.x;
+        let start_z = rider_at.z;
+        run(&mut app, 30);
+        let after = app.world().get::<Transform>(rider).unwrap().translation;
+        let dx = after.x - start_x;
+        let dz = after.z - start_z;
+        let want_x = tangent.x * 0.5;
+        let want_z = tangent.z * 0.5;
+        let error = (dx - want_x).hypot(dz - want_z);
+        assert!(
+            error <= 0.05,
+            "tangent drift {error} m: got ({dx}, {dz}), expected ({want_x}, {want_z})"
+        );
+    }
+
+    #[test]
+    fn walking_off_a_moving_deck_seeds_the_carrier_once() {
+        let mut p = project();
+        let _ = rider(&mut p, [0.5, 1.6, 0.0]);
+        let (mut app, actor, rider, deck) = start_deck(&p, [1.2, 0.5, 4.0]);
+        run(&mut app, 60);
+        assert_eq!(
+            support_of(&actor).as_deref(),
+            Some(PluginBody::new(PLUGIN, NAME).0.as_str()),
+            "stands near the edge"
+        );
+        {
+            let mut drive = app.world_mut().resource_mut::<DeckDrive>();
+            drive.active = true;
+            drive.velocity = Vec3::new(SPEED, 0.0, 0.0);
+            drive.turn = 0.0;
+        }
+        run(&mut app, 1);
+        blockloom_core::physics::motor::run_op(&actor, "intent", [1.0, 0.0, 0.0]).unwrap();
+        let dt = 1.0 / 60.0;
+        let mut self_vx = 0.0;
+        let mut separated = false;
+        for _ in 0..120 {
+            let rider_x = app.world().get::<Transform>(rider).unwrap().translation.x;
+            let deck_x = app.world().get::<Transform>(deck).unwrap().translation.x;
+            run(&mut app, 1);
+            let airborne = blockloom_core::physics::motor::read_number(&actor, "grounded") == 0.0;
+            if support_of(&actor).is_none() && airborne {
+                let rider_dx = app.world().get::<Transform>(rider).unwrap().translation.x - rider_x;
+                let deck_dx = app.world().get::<Transform>(deck).unwrap().translation.x - deck_x;
+                self_vx = (rider_dx - deck_dx) / dt;
+                separated = true;
+                break;
+            }
+        }
+        assert!(separated, "walked off the moving deck");
+        blockloom_core::physics::motor::run_op(&actor, "intent", [0.0; 3]).unwrap();
+        app.world_mut().resource_mut::<DeckDrive>().active = false;
+        let x0 = app.world().get::<Transform>(rider).unwrap().translation.x;
+        run(&mut app, 1);
+        let dx = app.world().get::<Transform>(rider).unwrap().translation.x - x0;
+        let expected = (self_vx + SPEED) * dt;
+        assert!(
+            (dx - expected).abs() <= 0.02,
+            "walk-off air step {dx}, expected {expected} (self {self_vx})"
         );
     }
 }

@@ -118,6 +118,29 @@ impl Lookups<'_, '_> {
     }
 }
 
+/// Read-only physics query access without the controller service's transform
+/// query, so a system may also hold a mutable transform query for its actors.
+#[derive(SystemParam)]
+pub struct PhysicsAccess<'w, 's> {
+    two: d2::World2<'w, 's>,
+    three: d3::World3<'w, 's>,
+    layers: Option<Res<'w, PhysicsLayers>>,
+}
+
+impl PhysicsAccess<'_, '_> {
+    /// Runs `f` with authoritative physics queries for the world as it stood
+    /// after `tick`.
+    pub fn scope<R>(&self, tick: u64, f: impl FnOnce() -> R) -> R {
+        use blockloom_core::physics::query::with_service;
+        use blockloom_core::scene::Mode;
+        match self.layers.as_ref().and_then(|layers| layers.mode) {
+            Some(Mode::TwoD) => with_service(&self.two.service(), tick, f),
+            Some(Mode::ThreeD) => with_service(&self.three.service(), tick, f),
+            _ => f(),
+        }
+    }
+}
+
 /// Both dimensions' query access in one system parameter, so a system that
 /// runs blocks, scripts or plugin hooks can open a query scope without being
 /// generic over the live dimension.

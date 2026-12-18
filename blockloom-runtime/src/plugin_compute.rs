@@ -410,6 +410,8 @@ mod tests {
                 transition_ms: 0,
                 collider: false,
                 collider_kind: ColliderKind::Trimesh,
+                collider_boxes: Vec::new(),
+                member: None,
                 blend: Default::default(),
                 texture_layers: Vec::new(),
                 layers: Vec::new(),

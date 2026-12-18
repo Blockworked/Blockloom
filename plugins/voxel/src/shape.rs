@@ -158,6 +158,36 @@ impl Shape {
             .collect()
     }
 
+    /// Boxes that approximate the filled part of a cell, for dynamic compound
+    /// colliders. They are `(low, high)` corners in cell units. Ramps and
+    /// carved cells keep their full cell box in the first slice.
+    pub(crate) fn collision_boxes(self) -> Vec<([f32; 3], [f32; 3])> {
+        let (boxes, facing): (Vec<([f32; 3], [f32; 3])>, Facing) = match self {
+            Shape::Cube => (vec![([0.0; 3], [1.0; 3])], Facing::South),
+            Shape::Slab => (vec![([0.0; 3], [1.0, 0.5, 1.0])], Facing::South),
+            Shape::TopSlab => (vec![([0.0, 0.5, 0.0], [1.0; 3])], Facing::South),
+            Shape::Post => (vec![([0.25, 0.0, 0.25], [0.75, 1.0, 0.75])], Facing::South),
+            Shape::Stair(f) => (
+                vec![([0.0; 3], [1.0, 0.5, 0.5]), ([0.0, 0.0, 0.5], [1.0; 3])],
+                f,
+            ),
+            Shape::Ramp(f) => (vec![([0.0; 3], [1.0; 3])], f),
+            Shape::Carved => (vec![([0.0; 3], [1.0; 3])], Facing::South),
+        };
+        boxes
+            .into_iter()
+            .map(|(mut lo, mut hi)| {
+                for _ in 0..facing.turns() {
+                    let next_lo = [1.0 - hi[2], lo[1], lo[0]];
+                    let next_hi = [1.0 - lo[2], hi[1], hi[0]];
+                    lo = next_lo;
+                    hi = next_hi;
+                }
+                (lo, hi)
+            })
+            .collect()
+    }
+
     /// The faces to draw, before any neighbour hides one.
     pub fn faces(self) -> Vec<Face> {
         let (faces, facing) = match self {

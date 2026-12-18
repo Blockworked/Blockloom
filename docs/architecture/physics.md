@@ -259,18 +259,33 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   sliding, support). `motor::drive` is the glue that calls the controller service
   (`probe_move` for crouch headroom, `move_call(Move)` for the displacement, a second
   call for ground snap). It lives in core so the runtime stays thin.
+- **Moving support**: while grounded, `env.carry` moves the rider by the support's
+  rigid pose delta. `env.support_sample` carries the support episode, fixed tick and
+  point velocity for that same interval. The first resolved ground-to-air transition
+  seeds `MotorState::carrier` once; air steering stays relative to it, gravity and
+  sweeps see total motion, and walls clip the carrier with the other velocity channels
+  so blocked motion cannot reappear. Landing rebases the preserved velocity onto the
+  new floor once. A ground snap that re-grounds the capsule takes its floor support from
+  the snap hit (or keeps the held support when the solver reports grounded without a
+  hit), so the next true separation still has a continuous episode. Stale samples,
+  support swaps, teleports and replacement start a new episode and do not seed a
+  departure.
 - **Runtime** (`blockloom-runtime/src/motor.rs`): `latch_player_input` (Update, after
   `publish_sensors`) copies the Move/Jump/Sprint/Crouch actions (`Move P2` for the
   second player) into the intent of every player-owned motor; `drive_motors` runs first
   in the fixed chain, before `controller::apply_motion`, with the camera's yaw, the
-  actor's facing, platform carry (the support actor's movement since last tick, ignored
-  past 5 m as a teleport) and turning towards the move at `turn_speed`. The carry is
-  the only one: the sweep in `controller.rs` sees colliders but not body velocities, so
-  Rapier's own platform following never adds a second. A plugin's kinematic body
-  (`PluginBody`) carries by its `Transform`, which `plugin_meshes::apply_poses` sets in
-  the fixed step, between the plugin stage and the motor. A grounded motor with no
-  support yet pushes into the floor until the sweep names one; once it has one it
-  moves flat, since a push held the capsule inside the skin and stalled flat sweeps.
+  actor's facing, platform carry and point velocity (the support actor's movement since
+  last tick, ignored as a discontinuity past 5 m, on a skipped tick, changed entity,
+  aliased turn or mismatch with a kinematic plugin body's declared velocity) and
+  turning towards the move at `turn_speed`. The carry is the only one: the sweep in
+  `controller.rs` sees colliders but not body velocities, so Rapier's own platform
+  following never adds a second. A plugin's kinematic body (`PluginBody`) carries by
+  its `Transform`, which `plugin_meshes::apply_poses` sets in the fixed step, between
+  the plugin stage and the motor. A solver-owned dynamic `PluginBody` carries by its
+  solved pose; its velocity is the next step, not the step just integrated, so it is
+  not treated as a stale declared sample. A grounded motor with no support yet pushes
+  into the floor until the sweep names one; once it has one it moves flat, since a push
+  held the capsule inside the skin and stalled flat sweeps.
 - **Blocks**: `MotorAct` (steer, jump, let go of jump, sprint/crouch on and off, push,
   stop) and `SetMotor` ride the controller op channel (`"motor <op>"` through
   `controller::run_op`, so no ABI change); `MotorNumber`/`MotorText` read the motor
@@ -290,7 +305,12 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
 - Tests: `cargo test -p blockloom-core motor input`, `cargo test -p blockloom-runtime
   --lib controller_tests_2d` (a headless 2D motor walking, braking and jumping),
   `deck_ride_tests` (study 037: a rider on a deck sliding at 4 m/s and turning
-  30 degrees/s drifts under 0.1 m in 300 ticks).
+  30 degrees/s drifts under 0.1 m in 300 ticks; study 219: jumping and walking off a
+  moving VOXEL deck keep its point velocity, survive later deck braking, and follow
+  the tangent off a turning deck). `plugin_joints::voxel_integration_tests` holds the
+  220 gate 1B regressions on the real dynamic VOXEL lift: named support, carry, jump
+  and walk-off inheritance, blocked-wall sweep, and loaded stall/resume after removing
+  the stop.
 
 ## Player camera, presets and profiles (Phase 6)
 
@@ -361,6 +381,17 @@ ExtOperator over `joints::read_number`. A name is the constraint's `name` or its
 1-based place. Scripts: `Actor::joint`, `joint_number`. Commands (dispatch,
 shell, MCP): `add-constraint`, `set-constraint`, `remove-constraint`,
 `list-constraints`. QML: `ConstraintForm.qml`, "Constraint" in Add component.
+
+Plugin members (`blockloom-runtime/src/plugin_joints.rs`) use the same Rapier
+recipe without becoming project actors. A `mesh_joint` effect names two
+`(plugin, member, socket, incarnation, shape_revision)` endpoints; the native
+joint resolves them at `SimStep::Joints`, refuses stale or missing endpoints,
+updates motor/limit changes in place, and keeps the joint entity and member body
+through shape-only mesh updates. `publish_fixed_joints` runs after
+`PhysicsSet::Writeback` and publishes measured angle, speed, force and torque to
+`world.mesh_joint`; `publish_fixed_poses` publishes the fixed pose and collider
+generation to `world.mesh_pose` before post-physics plugin hooks. Removing or
+replacing a member drops its installed joints, and old endpoints never rebind.
 
 Integration: a buoyant body is sized by its colliders (`water/buoy.rs`
 `collider_extents`), falling back to its Look, so it needs no Look. Fracture

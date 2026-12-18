@@ -98,6 +98,8 @@ impl Fragment {
             transition_ms: 0,
             collider: true,
             collider_kind: ColliderKind::ConvexHull,
+            collider_boxes: Vec::new(),
+            member: None,
             blend: Default::default(),
             texture_layers: Vec::new(),
             layers: Vec::new(),

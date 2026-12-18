@@ -2625,6 +2625,11 @@
           "name": "label",
           "type": "text",
           "default": ""
+        },
+        {
+          "name": "authority",
+          "type": "text",
+          "default": "kinematic"
         }
       ],
       "action": {
@@ -2795,7 +2800,7 @@
     },
     {
       "name": "dock_voxel_assembly",
-      "summary": "Write an assembly back into the world at the nearest quarter turn, all or nothing.",
+      "summary": "Write an assembly back into the world at the nearest quarter turn, all or nothing, including carved cells, parts, fluid and block entities.",
       "args": [
         {
           "name": "id",
@@ -2810,12 +2815,348 @@
       }
     },
     {
+      "name": "split_voxel_assembly",
+      "summary": "Split an assembly along a local cell plane into two assemblies, carrying its cells, sockets, parts, entities and ticks; joints touching it are removed.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "axis",
+          "type": "choice",
+          "options": [
+            "x",
+            "y",
+            "z"
+          ],
+          "default": "x"
+        },
+        {
+          "name": "at",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_split"
+      }
+    },
+    {
       "name": "voxel_assemblies",
       "summary": "List assemblies: ids, poses, speeds and sizes.",
       "args": [],
       "action": {
         "do": "module",
         "op": "assemblies"
+      }
+    },
+        {
+      "name": "set_voxel_assembly_authority",
+      "summary": "Choose whether an assembly is plugin-driven kinematic or a native dynamic body.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "authority",
+          "type": "text",
+          "default": "dynamic"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_authority"
+      }
+    },
+        {
+      "name": "add_voxel_assembly_socket",
+      "summary": "Mark a labeled attachment socket on a solid assembly cell.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "socket"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "ax",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "ay",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "az",
+          "type": "number",
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_socket"
+      }
+    },
+        {
+      "name": "join_voxel_assembly",
+      "summary": "Join two assembly sockets with a native hinge or fixed joint.",
+      "args": [
+        {
+          "name": "a",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "socket_a",
+          "type": "text",
+          "default": "a"
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "min": 1,
+          "default": 2
+        },
+        {
+          "name": "socket_b",
+          "type": "text",
+          "default": "b"
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "joint"
+        },
+        {
+          "name": "kind",
+          "type": "text",
+          "default": "hinge"
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "default": -180
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "default": 180
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_join"
+      }
+    },
+        {
+      "name": "drive_voxel_joint",
+      "summary": "Set a native assembly joint's bounded motor and enabled state.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "mode",
+          "type": "choice",
+          "options": [
+            "off",
+            "velocity",
+            "position"
+          ],
+          "default": "velocity"
+        },
+        {
+          "name": "target",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "max_force",
+          "type": "number",
+          "default": 0,
+          "min": 0
+        },
+        {
+          "name": "stiffness",
+          "type": "number",
+          "default": 100,
+          "min": 0
+        },
+        {
+          "name": "damping",
+          "type": "number",
+          "default": 10,
+          "min": 0
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "default": true
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_joint_motor"
+      }
+    },
+        {
+      "name": "remove_voxel_joint",
+      "summary": "Disconnect and remove a native assembly joint.",
+      "args": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_joint_remove"
+      }
+    },
+        {
+      "name": "voxel_assembly_joints",
+      "summary": "List assembly joints with their latest solver state.",
+      "args": [],
+      "action": {
+        "do": "module",
+        "op": "assembly_joints"
+      }
+    },
+    {
+      "name": "set_voxel_assembly_seat",
+      "summary": "Bind a named pilot seat to a solid assembly cell and hinge joint.",
+      "args": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "speed", "type": "number", "min": 1, "max": 720, "default": 90},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0},
+        {"name": "px", "type": "number", "default": 0.5},
+        {"name": "py", "type": "number", "default": 1.9},
+        {"name": "pz", "type": "number", "default": 0.5}
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_seat"
+      }
+    },
+    {
+      "name": "remove_voxel_assembly_seat",
+      "summary": "Remove an unoccupied pilot seat from an assembly.",
+      "args": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"}
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_seat_remove"
+      }
+    },
+    {
+      "name": "mount_voxel_pilot",
+      "summary": "Seat the running actor on an assembly pilot seat and bind a lease.",
+      "args": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "seat", "type": "text", "default": "seat"},
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_mount"
+      }
+    },
+    {
+      "name": "drive_voxel_pilot",
+      "summary": "Send sequenced pilot input to the seated player's bound joint motor.",
+      "args": [
+        {"name": "actor", "type": "actor"},
+        {"name": "lease", "type": "int", "min": 0, "default": 0},
+        {"name": "seq", "type": "int", "min": 0, "default": 0},
+        {"name": "mode", "type": "choice", "options": ["off", "velocity", "position"], "default": "velocity"},
+        {"name": "target", "type": "number", "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_pilot_input"
+      }
+    },
+    {
+      "name": "dismount_voxel_pilot",
+      "summary": "Stand the seated actor up at its seat exit, refusing a blocked sweep.",
+      "args": [
+        {"name": "actor", "type": "actor"},
+        {"name": "lease", "type": "int", "min": 0, "default": 0}
+      ],
+      "action": {
+        "do": "module",
+        "op": "assembly_dismount"
+      }
+    },
+    {
+      "name": "voxel_pilot_status",
+      "summary": "Report the active pilot state, lease and blocked reason.",
+      "args": [
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {
+        "do": "module",
+        "op": "pilot_status"
+      }
+    },
+    {
+      "name": "voxel_pilot_blocked",
+      "summary": "Report whether the active pilot's driven joint is stalled.",
+      "args": [
+        {"name": "actor", "type": "actor"}
+      ],
+      "action": {
+        "do": "module",
+        "op": "pilot_blocked"
       }
     },
     {
@@ -3984,7 +4325,7 @@
       "type_id": "assemble_voxels",
       "kind": "statement",
       "category": "Voxels",
-      "label": "assemble voxels from {x1} {y1} {z1} to {x2} {y2} {z2} as {label}",
+      "label": "assemble voxels from {x1} {y1} {z1} to {x2} {y2} {z2} as {label} {authority}",
       "command": "assemble_voxels",
       "slots": [
         {
@@ -4021,6 +4362,11 @@
           "name": "label",
           "type": "text",
           "default": ""
+        },
+        {
+          "name": "authority",
+          "type": "text",
+          "default": "kinematic"
         }
       ]
     },
@@ -4198,6 +4544,314 @@
           "default": 1
         }
       ]
+    },
+    {
+      "type_id": "split_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "split assembly {id} on {axis} at {at} as {label}",
+      "command": "split_voxel_assembly",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "axis",
+          "type": "choice",
+          "options": [
+            "x",
+            "y",
+            "z"
+          ],
+          "default": "x"
+        },
+        {
+          "name": "at",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "label",
+          "type": "text",
+          "default": ""
+        }
+      ]
+    },
+        {
+      "type_id": "set_voxel_assembly_authority",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "make assembly {id} {authority}",
+      "command": "set_voxel_assembly_authority",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "authority",
+          "type": "text",
+          "default": "dynamic"
+        }
+      ]
+    },
+        {
+      "type_id": "add_voxel_assembly_socket",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "mark assembly {id} socket {name} at {x} {y} {z} axis {ax} {ay} {az}",
+      "command": "add_voxel_assembly_socket",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "socket"
+        },
+        {
+          "name": "x",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "y",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "ax",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "ay",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "az",
+          "type": "number",
+          "default": 1
+        }
+      ]
+    },
+        {
+      "type_id": "join_voxel_assembly",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "join assembly {a} socket {socket_a} to {b} socket {socket_b} as {kind} {name} from {min} to {max}",
+      "command": "join_voxel_assembly",
+      "slots": [
+        {
+          "name": "a",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "socket_a",
+          "type": "text",
+          "default": "a"
+        },
+        {
+          "name": "b",
+          "type": "int",
+          "min": 1,
+          "default": 2
+        },
+        {
+          "name": "socket_b",
+          "type": "text",
+          "default": "b"
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "default": "joint"
+        },
+        {
+          "name": "kind",
+          "type": "text",
+          "default": "hinge"
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "default": -180
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "default": 180
+        }
+      ]
+    },
+        {
+      "type_id": "drive_voxel_joint",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "drive joint {id} {mode} target {target} force {max_force} stiffness {stiffness} damping {damping} enabled {enabled}",
+      "command": "drive_voxel_joint",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        },
+        {
+          "name": "mode",
+          "type": "choice",
+          "options": [
+            "off",
+            "velocity",
+            "position"
+          ],
+          "default": "velocity"
+        },
+        {
+          "name": "target",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "max_force",
+          "type": "number",
+          "default": 0,
+          "min": 0
+        },
+        {
+          "name": "stiffness",
+          "type": "number",
+          "default": 100,
+          "min": 0
+        },
+        {
+          "name": "damping",
+          "type": "number",
+          "default": 10,
+          "min": 0
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "default": true
+        }
+      ]
+    },
+        {
+      "type_id": "remove_voxel_joint",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "remove joint {id}",
+      "command": "remove_voxel_joint",
+      "slots": [
+        {
+          "name": "id",
+          "type": "int",
+          "min": 1,
+          "default": 1
+        }
+      ]
+    },
+    {
+      "type_id": "add_voxel_assembly_seat",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "put seat {name} on assembly {id} cell {x} {y} {z} for joint {joint} speed {speed} exit {ex} {ey} {ez}",
+      "command": "set_voxel_assembly_seat",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"},
+        {"name": "x", "type": "int", "default": 0},
+        {"name": "y", "type": "int", "default": 0},
+        {"name": "z", "type": "int", "default": 0},
+        {"name": "joint", "type": "int", "min": 1, "default": 1},
+        {"name": "speed", "type": "number", "min": 1, "max": 720, "default": 90},
+        {"name": "ex", "type": "number", "default": 0},
+        {"name": "ey", "type": "number", "default": 0},
+        {"name": "ez", "type": "number", "default": 0}
+      ],
+      "help": "Anchor defaults to the seat-bearing cell's top center for a player capsule."
+    },
+    {
+      "type_id": "remove_voxel_assembly_seat",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "remove seat {name} from assembly {id}",
+      "command": "remove_voxel_assembly_seat",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "name", "type": "text", "default": "seat"}
+      ]
+    },
+    {
+      "type_id": "mount_voxel_pilot",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "sit on assembly {id} seat {seat}",
+      "command": "mount_voxel_pilot",
+      "slots": [
+        {"name": "id", "type": "int", "min": 1, "default": 1},
+        {"name": "seat", "type": "text", "default": "seat"}
+      ],
+      "help": "Seats the block's running actor and suspends its CharacterController until dismount."
+    },
+    {
+      "type_id": "drive_voxel_pilot",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "drive pilot {mode} at {target}",
+      "command": "drive_voxel_pilot",
+      "slots": [
+        {"name": "mode", "type": "choice", "options": ["off", "velocity", "position"], "default": "velocity"},
+        {"name": "target", "type": "number", "default": 0}
+      ],
+      "help": "Velocity targets are clamped to the seat speed; input stops driving after twelve idle fixed ticks."
+    },
+    {
+      "type_id": "dismount_voxel_pilot",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "dismount pilot",
+      "command": "dismount_voxel_pilot",
+      "slots": [],
+      "help": "Stands the running actor up through a clear swept exit; a blocked exit refuses."
+    },
+    {
+      "type_id": "voxel_pilot_status",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pilot state",
+      "command": "voxel_pilot_status",
+      "slots": [],
+      "returns": {"type": "text"},
+      "help": "none, seated, driving or blocked for the running actor's pilot seat."
+    },
+    {
+      "type_id": "voxel_pilot_blocked",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "pilot blocked?",
+      "command": "voxel_pilot_blocked",
+      "slots": [],
+      "returns": {"type": "bool"},
+      "help": "True while the seated actor's driven motor is stalled against an obstruction or joint limit."
     },
     {
       "type_id": "stream_voxels",

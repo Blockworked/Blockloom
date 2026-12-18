@@ -383,6 +383,17 @@ impl MotorEvent {
     }
 }
 
+/// One continuous sample of the support a rider stands on this fixed tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SupportSample {
+    /// Episode token; changes on support change, replacement, teleport or stale poses.
+    pub episode: u64,
+    /// Fixed tick this sample ends on.
+    pub tick: u64,
+    /// World velocity of the carried point, units a second.
+    pub velocity: [f32; 3],
+}
+
 /// What the world gives the motor each tick.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotorEnv {
@@ -396,6 +407,8 @@ pub struct MotorEnv {
     pub yaw: f32,
     /// How far the support moved since the last tick (platform carry).
     pub carry: [f32; 3],
+    /// Continuous support point velocity for this tick, when known.
+    pub support_sample: Option<SupportSample>,
     /// Whether standing up would clear what is overhead.
     pub headroom: bool,
     pub slope_limit: f32,
@@ -406,6 +419,8 @@ pub struct MotorEnv {
 pub struct MotorState {
     /// Velocity the motor controls, world units a second.
     pub velocity: [f32; 3],
+    /// Inherited support velocity while airborne, separate from steering.
+    pub carrier: [f32; 3],
     /// The part of it along up, last tick.
     pub vertical: f32,
     /// Knockback and impulses, fading by the spec's drag.
@@ -422,6 +437,12 @@ pub struct MotorState {
     pub desired_speed: f32,
     pub slope: f32,
     pub support: Option<String>,
+    /// Continuous support episode seen while grounded, zero when none.
+    pub support_episode: u64,
+    /// Last accepted fixed tick of that episode.
+    pub support_tick: Option<u64>,
+    /// Whether this tick's sample can seed a departure.
+    pub support_continuous: bool,
     pub ground_normal: [f32; 3],
     /// Set the tick it landed, for reporters.
     pub landed: bool,
@@ -497,6 +518,59 @@ impl MotorState {
         let mut plan = MotorPlan::default();
         self.landed = false;
         self.warning = None;
+        let started_grounded = self.grounded;
+        let mut support_velocity = None;
+        self.support_continuous = false;
+        if self.grounded {
+            match env.support_sample {
+                Some(sample)
+                    if sample.episode != 0 && sample.velocity.iter().all(|v| v.is_finite()) =>
+                {
+                    let continuous = if self.support_episode == 0 {
+                        self.support_episode = sample.episode;
+                        self.support_tick = Some(sample.tick);
+                        true
+                    } else if sample.episode != self.support_episode {
+                        // A replacement or teleport starts a new episode and
+                        // cannot seed a departure on the tick it happens.
+                        self.support_episode = sample.episode;
+                        self.support_tick = Some(sample.tick);
+                        false
+                    } else if self
+                        .support_tick
+                        .is_none_or(|last| sample.tick == last.wrapping_add(1))
+                    {
+                        self.support_tick = Some(sample.tick);
+                        true
+                    } else {
+                        self.support_episode = 0;
+                        self.support_tick = None;
+                        false
+                    };
+                    self.support_continuous = continuous;
+                    if continuous {
+                        support_velocity = Some(sample.velocity);
+                    }
+                }
+                _ => {
+                    self.support_episode = 0;
+                    self.support_tick = None;
+                }
+            }
+            if self.carrier != [0.0; 3] {
+                // Landing rebases the preserved world velocity onto the new floor.
+                let floor = support_velocity.unwrap_or([0.0; 3]);
+                self.velocity = add(self.velocity, sub(self.carrier, floor));
+                self.carrier = [0.0; 3];
+                let down = dot(self.velocity, up);
+                if down < 0.0 {
+                    self.velocity = sub(self.velocity, scale(up, down));
+                }
+            }
+        } else {
+            self.support_episode = 0;
+            self.support_tick = None;
+        }
 
         // Clocks run in simulation time: coyote while it recently stood,
         // the buffer after a press.
@@ -612,6 +686,13 @@ impl MotorState {
                         self.coyote = 0.0;
                         self.buffer = 0.0;
                         jumped = true;
+                        if started_grounded {
+                            // Spend the continuous support episode once.
+                            self.carrier = support_velocity.unwrap_or([0.0; 3]);
+                            self.support_episode = 0;
+                            self.support_tick = None;
+                            self.support_continuous = false;
+                        }
                         plan.events.push(MotorEvent::Jump);
                     }
                     None => {
@@ -641,7 +722,8 @@ impl MotorState {
             if vertical <= 0.0 {
                 self.jumping = false;
             }
-            vertical = vertical.max(-spec.terminal_fall_speed);
+            let carrier_up = dot(self.carrier, up);
+            vertical = vertical.max(-spec.terminal_fall_speed - carrier_up);
         }
 
         self.vertical = vertical;
@@ -649,7 +731,14 @@ impl MotorState {
         // Knockback fades; it never carries the motor's own velocity.
         let drag = spec.external_drag * dt;
         self.external = approach(self.external, [0.0; 3], drag);
-        let total = add(self.velocity, self.external);
+        // A freshly seeded carrier starts on the next interval; this one was
+        // already carried by env.carry.
+        let active_carrier = if started_grounded {
+            [0.0; 3]
+        } else {
+            self.carrier
+        };
+        let total = add(add(self.velocity, active_carrier), self.external);
         let mut step = scale(total, dt);
         step = add(step, env.carry);
         plan.displacement = step;
@@ -672,9 +761,10 @@ impl MotorState {
         let top_down = spec.top_down && env.mode == Mode::TwoD;
         let mut events = Vec::new();
         let was_grounded = self.grounded;
+        let previous_support = self.support.clone();
         self.steep = None;
         self.wall = None;
-        let rising = dot(self.velocity, up);
+        let rising = dot(add(add(self.velocity, self.carrier), self.external), up);
         let mut floor: Option<(&controller::ControllerHit, f32)> = None;
         for hit in &result.hits {
             // The normal points at the controller: moving into the surface
@@ -683,7 +773,7 @@ impl MotorState {
             // A floor only stops the fall (below); walking up a slope keeps
             // its speed, since the controller already slid along it.
             if surface != Surface::Floor {
-                for velocity in [&mut self.velocity, &mut self.external] {
+                for velocity in [&mut self.velocity, &mut self.carrier, &mut self.external] {
                     let into = dot(*velocity, hit.normal);
                     if into < 0.0 {
                         *velocity = sub(*velocity, scale(hit.normal, into));
@@ -711,9 +801,11 @@ impl MotorState {
         }
         if result.flags.above && !top_down {
             if rising > 0.0 {
-                let now = dot(self.velocity, up);
-                if now > 0.0 {
-                    self.velocity = sub(self.velocity, scale(up, now));
+                for channel in [&mut self.velocity, &mut self.carrier, &mut self.external] {
+                    let now = dot(*channel, up);
+                    if now > 0.0 {
+                        *channel = sub(*channel, scale(up, now));
+                    }
                 }
                 events.push(MotorEvent::HeadHit);
             }
@@ -733,6 +825,11 @@ impl MotorState {
             }
             None => {}
         }
+        if grounded && (!was_grounded || self.support != previous_support) {
+            self.support_episode = 0;
+            self.support_tick = None;
+            self.support_continuous = false;
+        }
         let fall = -dot(self.velocity, up);
         if grounded {
             if !was_grounded {
@@ -748,6 +845,18 @@ impl MotorState {
             self.jumping = false;
             self.jumps_used = 0;
         } else if was_grounded {
+            if !self.jumping {
+                // Final separation after snapping: spend the episode once.
+                self.carrier = if self.support_continuous {
+                    env.support_sample
+                        .map_or([0.0; 3], |sample| sample.velocity)
+                } else {
+                    [0.0; 3]
+                };
+            }
+            self.support_episode = 0;
+            self.support_tick = None;
+            self.support_continuous = false;
             events.push(MotorEvent::LeftGround);
         }
         self.grounded = grounded;
@@ -872,6 +981,7 @@ pub fn run_op(actor: &str, op: &str, vector: [f32; 3]) -> Result<(), String> {
             "stop" => {
                 t.intent = MovementIntent::default();
                 t.state.velocity = [0.0; 3];
+                t.state.carrier = [0.0; 3];
                 t.state.external = [0.0; 3];
             }
             other => {
@@ -1085,7 +1195,12 @@ pub struct Driven {
 
 /// Runs one fixed tick of `actor`'s motor through its controller. Needs the
 /// controller service in scope. `yaw` and `carry` come from the world.
-pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
+pub fn drive(
+    actor: &str,
+    yaw: f32,
+    carry: [f32; 3],
+    support_sample: Option<SupportSample>,
+) -> Result<Driven, String> {
     let Some((gravity, dt, mode, _)) = controller::service_info() else {
         return Err("a motor only moves while the game is running".to_string());
     };
@@ -1118,6 +1233,7 @@ pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
             dt,
             yaw,
             carry,
+            support_sample,
             headroom,
             slope_limit: controller_spec.slope_limit,
         };
@@ -1138,6 +1254,11 @@ pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
             );
         }
         let mut events = std::mem::take(&mut plan.events);
+        let held_support = (
+            t.state.support.clone(),
+            t.state.slope,
+            t.state.ground_normal,
+        );
         let result = controller::move_call(actor, MoveMode::Move, plan.displacement);
         if result.error.is_none() {
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
@@ -1147,11 +1268,37 @@ pub fn drive(actor: &str, yaw: f32, carry: [f32; 3]) -> Result<Driven, String> {
                 if down.grounded && down.error.is_none() {
                     t.state.grounded = true;
                     t.state.jumps_used = 0;
+                    t.state.carrier = [0.0; 3];
+                    t.state.support_episode = 0;
+                    t.state.support_tick = None;
+                    t.state.support_continuous = false;
                     // The snap was not a fall: the leave-ground event is retracted.
                     events.retain(|e| *e != MotorEvent::LeftGround);
                     let into = dot(t.state.velocity, up);
                     if into < 0.0 {
                         t.state.velocity = sub(t.state.velocity, scale(up, into));
+                    }
+                    if let Some((hit, cosine)) = down
+                        .hits
+                        .iter()
+                        .filter_map(|hit| {
+                            let surface = CollisionFlags::classify(
+                                hit.normal,
+                                up,
+                                controller_spec.slope_limit,
+                            );
+                            (surface == Surface::Floor)
+                                .then(|| (hit, dot(hit.normal, up).clamp(-1.0, 1.0)))
+                        })
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                    {
+                        t.state.slope = cosine.acos().to_degrees();
+                        t.state.support = Some(hit.actor.clone());
+                        t.state.ground_normal = hit.normal;
+                    } else if let (Some(support), slope, normal) = held_support.clone() {
+                        t.state.support = Some(support);
+                        t.state.slope = slope;
+                        t.state.ground_normal = normal;
                     }
                 }
             }
@@ -1188,6 +1335,7 @@ mod tests {
             dt: 0.1,
             yaw: 0.0,
             carry: [0.0; 3],
+            support_sample: None,
             headroom: true,
             slope_limit: 45.0,
         }
@@ -1753,5 +1901,376 @@ mod tests {
             assert_eq!(MotorEvent::parse(event.name()), Some(event));
         }
         assert_eq!(MotorEvent::parse("fly"), None);
+    }
+
+    fn sample(episode: u64, tick: u64, velocity: [f32; 3]) -> Option<SupportSample> {
+        Some(SupportSample {
+            episode,
+            tick,
+            velocity,
+        })
+    }
+
+    #[test]
+    fn jumping_off_a_moving_deck_seeds_the_carrier_once() {
+        let mut s = spec();
+        s.jump_height = 1.0;
+        let dt = 1.0 / 60.0;
+        let mut m = standing();
+        m.support = Some("deck".into());
+        let mut e = env();
+        e.dt = dt;
+        e.gravity = [0.0, -9.81, 0.0];
+        e.carry = [4.0 * dt, 0.0, 0.0];
+        e.support_sample = sample(7, 1, [4.0, 0.0, 0.0]);
+        let jump = MovementIntent {
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let takeoff = m.plan(&s, &jump, &e);
+        assert!((takeoff.displacement[0] - 4.0 * dt).abs() < 1e-5);
+        m.settle(
+            &s,
+            &MoveResult {
+                effective: takeoff.displacement,
+                ..MoveResult::default()
+            },
+            &e,
+            dt,
+        );
+        assert!(!m.grounded);
+        assert_eq!(m.carrier, [4.0, 0.0, 0.0]);
+        e.carry = [0.0; 3];
+        e.support_sample = None;
+        let idle = MovementIntent {
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let first = m.plan(&s, &idle, &e);
+        assert!(
+            (first.displacement[0] - 4.0 * dt).abs() < 1e-4,
+            "{:?}",
+            first.displacement
+        );
+        s.max_jumps = 2;
+        let press = MovementIntent {
+            direction: [-1.0, 0.0, 0.0],
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let second = m.plan(&s, &press, &e);
+        assert!(second.events.contains(&MotorEvent::Jump));
+        assert_eq!(m.carrier, [4.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn walking_off_a_deck_seeds_after_final_separation_once() {
+        let s = spec();
+        let dt = 1.0 / 60.0;
+        let mut m = standing();
+        m.support = Some("deck".into());
+        let mut e = env();
+        e.dt = dt;
+        e.carry = [4.0 * dt, 0.0, 0.0];
+        e.support_sample = sample(2, 4, [4.0, 0.0, 0.0]);
+        let _ = m.plan(&s, &MovementIntent::default(), &e);
+        let (events, snap) = m.settle(&s, &MoveResult::default(), &e, dt);
+        assert!(events.contains(&MotorEvent::LeftGround));
+        assert_eq!(snap, Some(s.ground_snap_distance));
+        assert_eq!(m.carrier, [4.0, 0.0, 0.0]);
+        assert!(m.support.is_none());
+        e.carry = [0.0; 3];
+        e.support_sample = None;
+        let press = MovementIntent {
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let coyote = m.plan(&s, &press, &e);
+        assert!(coyote.events.contains(&MotorEvent::Jump));
+        assert_eq!(m.carrier, [4.0, 0.0, 0.0]);
+        assert!((coyote.displacement[0] - 4.0 * dt).abs() < 1e-4);
+    }
+
+    fn steering_displacement(boat: f32) -> [f32; 2] {
+        let dt = 1.0 / 60.0;
+        let spec = CharacterMotorSpec::for_mode(Mode::ThreeD);
+        let mut m = MotorState {
+            grounded: true,
+            support: Some("deck".into()),
+            velocity: [0.0, 0.0, -3.1],
+            ..MotorState::default()
+        };
+        let mut e = MotorEnv {
+            mode: Mode::ThreeD,
+            up: [0.0, 1.0, 0.0],
+            gravity: [0.0, -9.81, 0.0],
+            dt,
+            yaw: 0.0,
+            carry: [boat * dt, 0.0, 0.0],
+            support_sample: sample(1, 1, [boat, 0.0, 0.0]),
+            headroom: true,
+            slope_limit: 45.0,
+        };
+        let mut input = MovementIntent {
+            direction: [0.70710677, 0.0, -0.70710677],
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let takeoff = m.plan(&spec, &input, &e);
+        m.settle(
+            &spec,
+            &MoveResult {
+                effective: takeoff.displacement,
+                ..MoveResult::default()
+            },
+            &e,
+            dt,
+        );
+        input.jump_pressed = false;
+        e.carry = [0.0; 3];
+        e.support_sample = None;
+        let mut d = [0.0; 2];
+        for _ in 0..30 {
+            let step = m.plan(&spec, &input, &e).displacement;
+            m.settle(
+                &spec,
+                &MoveResult {
+                    effective: step,
+                    ..MoveResult::default()
+                },
+                &e,
+                dt,
+            );
+            d[0] += step[0];
+            d[1] += step[2];
+        }
+        d
+    }
+
+    #[test]
+    fn air_steering_stays_relative_to_the_carrier() {
+        let stationary = steering_displacement(0.0);
+        let moving = steering_displacement(4.0);
+        let error = [moving[0] - stationary[0] - 2.0, moving[1] - stationary[1]];
+        let distance = (error[0] * error[0] + error[1] * error[1]).sqrt();
+        assert!(distance < 1e-4, "Galilean error {distance} m");
+    }
+
+    #[test]
+    fn jump_cut_preserves_the_lifted_deck_component() {
+        let mut s = spec();
+        s.jump_cut = 0.5;
+        let dt = 1.0 / 60.0;
+        let mut m = standing();
+        m.support = Some("lift".into());
+        let mut e = env();
+        e.dt = dt;
+        e.gravity = [0.0, -10.0, 0.0];
+        e.carry = [0.0, 3.0 * dt, 0.0];
+        e.support_sample = sample(1, 1, [0.0, 3.0, 0.0]);
+        let jump = MovementIntent {
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let takeoff = m.plan(&s, &jump, &e);
+        let authored = m.velocity[1];
+        assert_eq!(m.carrier, [0.0, 3.0, 0.0]);
+        m.settle(
+            &s,
+            &MoveResult {
+                effective: takeoff.displacement,
+                ..MoveResult::default()
+            },
+            &e,
+            dt,
+        );
+        e.carry = [0.0; 3];
+        e.support_sample = None;
+        let next = m.plan(
+            &s,
+            &MovementIntent {
+                jump_held: false,
+                ..MovementIntent::default()
+            },
+            &e,
+        );
+        let cut = (authored - 10.0 * dt) * 0.5;
+        assert!((m.velocity[1] - cut).abs() < 1e-4);
+        let total = next.displacement[1] / dt;
+        assert!((total - (cut + 3.0)).abs() < 1e-4, "{total} vs {cut}");
+    }
+
+    #[test]
+    fn a_wall_clips_the_carrier_without_resurrection() {
+        let s = spec();
+        let mut m = MotorState {
+            carrier: [4.0, 0.0, 0.0],
+            ..MotorState::default()
+        };
+        let e = env();
+        let result = MoveResult {
+            flags: CollisionFlags {
+                sides: true,
+                ..Default::default()
+            },
+            hits: vec![hit([-1.0, 0.0, 0.0])],
+            ..MoveResult::default()
+        };
+        m.settle(&s, &result, &e, 0.1);
+        assert_eq!(m.carrier, [0.0; 3]);
+        let plan = m.plan(&s, &MovementIntent::default(), &e);
+        assert!(plan.displacement[0].abs() < 1e-6, "{:?}", plan.displacement);
+    }
+
+    #[test]
+    fn landing_rebases_world_velocity_onto_the_new_floor() {
+        let mut s = spec();
+        s.ground_acceleration = 0.0;
+        s.ground_braking = 0.0;
+        let dt = 1.0 / 60.0;
+        let mut m = MotorState {
+            carrier: [4.0, 0.0, 0.0],
+            ..MotorState::default()
+        };
+        let mut e = env();
+        e.dt = dt;
+        let floor = MoveResult {
+            grounded: true,
+            flags: CollisionFlags {
+                below: true,
+                ..Default::default()
+            },
+            hits: vec![hit([0.0, 1.0, 0.0])],
+            ..MoveResult::default()
+        };
+        let (events, _) = m.settle(&s, &floor, &e, dt);
+        assert!(events.contains(&MotorEvent::Land));
+        assert_eq!(m.support.as_deref(), Some("floor"));
+        e.carry = [-2.0 * dt, 0.0, 0.0];
+        e.support_sample = sample(9, 1, [-2.0, 0.0, 0.0]);
+        let plan = m.plan(&s, &MovementIntent::default(), &e);
+        assert_eq!(m.carrier, [0.0; 3]);
+        assert!((m.velocity[0] - 6.0).abs() < 1e-4);
+        assert!(
+            (plan.displacement[0] - 4.0 * dt).abs() < 1e-5,
+            "{:?}",
+            plan.displacement
+        );
+    }
+
+    fn departure_travel(hz: u32, walk: bool) -> (f32, f32) {
+        let dt = 1.0 / hz as f32;
+        let spec = CharacterMotorSpec::for_mode(Mode::ThreeD);
+        let mut m = MotorState {
+            grounded: true,
+            support: Some("deck".into()),
+            ..MotorState::default()
+        };
+        let mut e = MotorEnv {
+            mode: Mode::ThreeD,
+            up: [0.0, 1.0, 0.0],
+            gravity: [0.0, -9.81, 0.0],
+            dt,
+            yaw: 0.0,
+            carry: [4.0 * dt, 0.0, 0.0],
+            support_sample: sample(1, 1, [4.0, 0.0, 0.0]),
+            headroom: true,
+            slope_limit: 45.0,
+        };
+        let mut input = MovementIntent {
+            jump_pressed: !walk,
+            jump_held: !walk,
+            ..MovementIntent::default()
+        };
+        let first = m.plan(&spec, &input, &e).displacement;
+        m.settle(
+            &spec,
+            &MoveResult {
+                effective: first,
+                ..MoveResult::default()
+            },
+            &e,
+            dt,
+        );
+        e.carry = [0.0; 3];
+        e.support_sample = None;
+        input.jump_pressed = false;
+        let mut first_air = 0.0;
+        let mut travel = 0.0;
+        for i in 0..hz / 2 {
+            let step = m.plan(&spec, &input, &e).displacement;
+            if i == 0 {
+                first_air = step[0] / dt;
+            }
+            travel += step[0];
+            m.settle(
+                &spec,
+                &MoveResult {
+                    effective: step,
+                    ..MoveResult::default()
+                },
+                &e,
+                dt,
+            );
+        }
+        (first_air, travel)
+    }
+
+    #[test]
+    fn jump_and_walk_off_keep_velocity_at_every_fixed_rate() {
+        for hz in [30, 60, 120] {
+            for walk in [false, true] {
+                let (velocity, travel) = departure_travel(hz, walk);
+                assert!(
+                    (velocity - 4.0).abs() < 1e-4,
+                    "{hz} Hz walk {walk}: first airborne {velocity}"
+                );
+                assert!(
+                    (travel - 2.0).abs() < 1e-4,
+                    "{hz} Hz walk {walk}: half-second drift {travel}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stale_or_repeated_support_samples_do_not_seed() {
+        let s = spec();
+        let dt = 1.0 / 60.0;
+        let mut m = standing();
+        m.support = Some("deck".into());
+        let mut e = env();
+        e.dt = dt;
+        e.carry = [4.0 * dt, 0.0, 0.0];
+        e.support_sample = sample(3, 10, [4.0, 0.0, 0.0]);
+        let _ = m.plan(&s, &MovementIntent::default(), &e);
+        let been_there = MoveResult {
+            grounded: true,
+            flags: CollisionFlags {
+                below: true,
+                ..Default::default()
+            },
+            hits: vec![controller::ControllerHit {
+                actor: "deck".into(),
+                ..hit([0.0, 1.0, 0.0])
+            }],
+            ..MoveResult::default()
+        };
+        m.settle(&s, &been_there, &e, dt);
+        e.carry = [9.0 * dt, 0.0, 0.0];
+        e.support_sample = sample(3, 10, [9.0, 0.0, 0.0]);
+        let jump = MovementIntent {
+            jump_pressed: true,
+            jump_held: true,
+            ..MovementIntent::default()
+        };
+        let plan = m.plan(&s, &jump, &e);
+        assert!(plan.events.contains(&MotorEvent::Jump));
+        assert_eq!(m.carrier, [0.0; 3]);
     }
 }

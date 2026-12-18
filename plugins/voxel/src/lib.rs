@@ -14,6 +14,7 @@ pub use engine::blockloom_module;
 mod assembly;
 mod blockworld;
 mod entities;
+mod pilot;
 
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
@@ -274,6 +275,14 @@ struct World {
     next_fragment: u64,
     assemblies: BTreeMap<u64, assembly::Assembly>,
     next_assembly: u64,
+    joints: BTreeMap<u64, assembly::AssemblyJoint>,
+    next_joint: u64,
+    joint_status: BTreeMap<u64, Value>,
+    /// The one seated pilot and its lease, when a seat is occupied.
+    pilot: Option<pilot::ActivePilot>,
+    next_lease: u64,
+    /// Fixed simulation ticks seen by `hook.tick`, for input timeouts.
+    pilot_tick: u64,
     /// GPU allocations by section, each with the mesh tile it draws.
     gpu_buffers: BTreeMap<[i32; 3], Vec<GpuBuffer>>,
     /// The mesh names each chunk has drawn, so a remesh can retire the ones
@@ -401,6 +410,7 @@ impl World {
     fn checkpoint(&self) -> Value {
         json!({"version":CHECKPOINT_VERSION,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
+            "joints":self.joints.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
     }
 
@@ -418,13 +428,14 @@ impl World {
 }
 
 /// Grid, fragments, active seed, pending ticks and block entities, then
-/// assemblies.
+/// assemblies and their joint graph.
 type Checkpoint = (
     Grid,
     BTreeMap<u64, fracture::Fragment>,
     i64,
     (ticks::Ticks, entities::Entities),
     BTreeMap<u64, assembly::Assembly>,
+    BTreeMap<u64, assembly::AssemblyJoint>,
 );
 
 fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
@@ -491,6 +502,8 @@ fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
     if entities.len() > entities::MAX_ENTITIES {
         return Err(Error::new("voxel checkpoint holds too many block entities"));
     }
+    let assemblies = assembly::decode(world, &value)?;
+    let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
     Ok((
         grid,
         table,
@@ -499,7 +512,8 @@ fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
             .and_then(Value::as_i64)
             .unwrap_or(settings.seed),
         (ticks, entities),
-        assembly::decode(world, &value)?,
+        assemblies,
+        joints,
     ))
 }
 
@@ -735,6 +749,12 @@ impl World {
             next_fragment: 1,
             assemblies: BTreeMap::new(),
             next_assembly: 1,
+            joints: BTreeMap::new(),
+            next_joint: 1,
+            joint_status: BTreeMap::new(),
+            pilot: None,
+            next_lease: 1,
+            pilot_tick: 0,
             gpu_buffers: BTreeMap::new(),
             visible: BTreeSet::new(),
             invocation: None,
@@ -1934,6 +1954,8 @@ impl World {
                                 // Smoothed seams, so things slide across section and
                                 // quad edges (research study 087).
                                 collider_kind: ColliderKind::Terrain,
+                                collider_boxes: Vec::new(),
+                                member: None,
                                 blend,
                                 texture_layers: if arrayed {
                                     array.clone().unwrap_or_default()
@@ -2041,7 +2063,7 @@ impl World {
 /// each way instead of a decimal written and parsed per number.
 fn serde_value(mesh: &MeshData) -> Value {
     use blockloom_plugin_api::packed::{f32s_to_string, u32s_to_string};
-    json!({
+    let mut value = json!({
         "name": mesh.name,
         "positions": f32s_to_string(&mesh.positions),
         "normals": f32s_to_string(&mesh.normals),
@@ -2060,7 +2082,14 @@ fn serde_value(mesh: &MeshData) -> Value {
         "layers": u32s_to_string(&mesh.layers),
         "gpu": mesh.gpu,
         "body": mesh.body,
-    })
+    });
+    if !mesh.collider_boxes.is_empty() {
+        value["collider_boxes"] = json!(mesh.collider_boxes);
+    }
+    if let Some(member) = &mesh.member {
+        value["member"] = json!(member);
+    }
+    value
 }
 
 /// A mesh effect read back the way a host reads it.
@@ -2152,6 +2181,15 @@ fn fragment_id(args: &Value) -> Result<u64, Error> {
         ));
     }
     Ok(id as u64)
+}
+
+fn assembly_joint_id(args: &Value) -> Result<u64, Error> {
+    match args.get("id").and_then(Value::as_i64) {
+        Some(id) if id > 0 => Ok(id as u64),
+        _ => Err(Error::bad_argument(
+            "joint id must be a positive integer: assembly_join returns one",
+        )),
+    }
 }
 
 fn assembly_id(args: &Value) -> Result<u64, Error> {
@@ -2252,7 +2290,7 @@ impl Voxel {
             .unwrap_or_default();
         if settings.persistent && !world.preview {
             match read_checkpoint(host, &world, &settings.save_slot) {
-                Ok(Some((grid, fragments, seed, (ticks, entities), assemblies))) => {
+                Ok(Some((grid, fragments, seed, (ticks, entities), assemblies, joints))) => {
                     world.seed = seed;
                     // A restored grid replaces what guests hold.
                     world.sync.reset();
@@ -2267,6 +2305,8 @@ impl Voxel {
                         world.fragments.keys().next_back().copied().unwrap_or(0) + 1;
                     world.next_assembly = assemblies.keys().next_back().copied().unwrap_or(0) + 1;
                     world.assemblies = assemblies;
+                    world.next_joint = joints.keys().next_back().copied().unwrap_or(0) + 1;
+                    world.joints = joints;
                 }
                 Ok(None) => {}
                 Err(why) => {
@@ -2294,6 +2334,9 @@ impl Voxel {
             }
             for assembly in world.assemblies.values() {
                 effects.push(assembly.mesh(&world)?);
+            }
+            for joint in world.joints.values() {
+                effects.push(assembly::joint_effect(&world, joint)?);
             }
         }
         effects.extend(problems);
@@ -2989,9 +3032,13 @@ impl Plugin for Voxel {
                 | "fragment_cast"
                 | "hook.poses"
                 | "fragments"
+                | "assemblies"
+                | "assembly_joints"
+                | "assembly_split"
         ) && let Some(world) = &mut self.world
         {
             fracture::poses(world, host);
+            assembly::poses(world, host);
         }
         let mut answer = match op {
             "fracture" => {
@@ -3062,7 +3109,166 @@ impl Plugin for Voxel {
                 let a = [int(&args, "x1")?, int(&args, "y1")?, int(&args, "z1")?];
                 let b = [int(&args, "x2")?, int(&args, "y2")?, int(&args, "z2")?];
                 let label = args["label"].as_str().unwrap_or("").to_string();
-                assembly::assemble(self.world()?, a, b, &label)
+                let authority =
+                    assembly::Authority::parse(args["authority"].as_str().unwrap_or("kinematic"))?;
+                assembly::assemble(self.world()?, a, b, &label, authority)
+            }
+            "assembly_authority" => {
+                let id = assembly_id(&args)?;
+                let authority = assembly::Authority::parse(
+                    args["authority"]
+                        .as_str()
+                        .or_else(|| args["mode"].as_str())
+                        .unwrap_or("kinematic"),
+                )?;
+                assembly::authority(self.world()?, id, authority)
+            }
+            "assembly_socket" => {
+                let id = assembly_id(&args)?;
+                let name = args["name"].as_str().unwrap_or("");
+                let cell = cell(&args)?;
+                let point = [
+                    args["px"].as_f64().unwrap_or(cell[0] as f64 + 0.5),
+                    args["py"].as_f64().unwrap_or(cell[1] as f64 + 0.5),
+                    args["pz"].as_f64().unwrap_or(cell[2] as f64 + 0.5),
+                ]
+                .map(|v| v as f32);
+                if point.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::bad_argument("socket point must be finite"));
+                }
+                let axis = [
+                    args["ax"].as_f64().unwrap_or(0.0) as f32,
+                    args["ay"].as_f64().unwrap_or(0.0) as f32,
+                    args["az"].as_f64().unwrap_or(1.0) as f32,
+                ];
+                assembly::socket(self.world()?, id, name, cell, point, axis)
+            }
+            "assembly_socket_remove" => {
+                let id = assembly_id(&args)?;
+                let name = args["name"].as_str().unwrap_or("");
+                assembly::remove_socket(self.world()?, id, name)
+            }
+            "assembly_join" => {
+                let a = int(&args, "a")? as u64;
+                let b = int(&args, "b")? as u64;
+                let socket_a = args["socket_a"].as_str().unwrap_or("");
+                let socket_b = args["socket_b"].as_str().unwrap_or("");
+                let name = args["name"].as_str().unwrap_or("");
+                let kind = assembly::JointKind::parse(args["kind"].as_str().unwrap_or("hinge"))?;
+                let limit = if args.get("min").is_some() || args.get("max").is_some() {
+                    let min = args["min"].as_f64().unwrap_or(0.0) as f32;
+                    let max = args["max"].as_f64().unwrap_or(0.0) as f32;
+                    Some((min, max))
+                } else {
+                    None
+                };
+                assembly::join(self.world()?, a, socket_a, b, socket_b, name, kind, limit)
+            }
+            "assembly_joint_motor" => {
+                let id = assembly_joint_id(&args)?;
+                let mode = args["mode"]
+                    .as_str()
+                    .map(assembly::JointMotorMode::parse)
+                    .transpose()?;
+                let number_arg = |key: &str| -> Result<Option<f32>, Error> {
+                    match args.get(key).and_then(Value::as_f64) {
+                        Some(v) if v.is_finite() => Ok(Some(v as f32)),
+                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
+                        None => Ok(None),
+                    }
+                };
+                let target = number_arg("target")?;
+                let max_force = number_arg("max_force")?;
+                let stiffness = number_arg("stiffness")?;
+                let damping = number_arg("damping")?;
+                let enabled = args.get("enabled").and_then(Value::as_bool);
+                assembly::configure_joint(
+                    self.world()?,
+                    id,
+                    mode,
+                    target,
+                    max_force,
+                    stiffness,
+                    damping,
+                    enabled,
+                )
+            }
+            "assembly_joint_remove" => {
+                let id = assembly_joint_id(&args)?;
+                assembly::remove_joint(self.world()?, id)
+            }
+            "assembly_joints" => Ok(assembly::joints(self.world()?)),
+            "assembly_seat" => {
+                let id = assembly_id(&args)?;
+                let name = args["name"].as_str().unwrap_or("");
+                let cell = cell(&args)?;
+                let number_or = |key: &str, default: f64| -> Result<f32, Error> {
+                    match args.get(key).and_then(Value::as_f64) {
+                        Some(v) if v.is_finite() => Ok(v as f32),
+                        Some(_) => Err(Error::bad_argument(format!("{key} must be finite"))),
+                        None => Ok(default as f32),
+                    }
+                };
+                let offset = [
+                    number_or("px", 0.5)?,
+                    number_or("py", 1.9)?,
+                    number_or("pz", 0.5)?,
+                ];
+                let exit = [
+                    number_or("ex", 0.0)?,
+                    number_or("ey", 0.0)?,
+                    number_or("ez", 0.0)?,
+                ];
+                let joint = match args.get("joint").and_then(Value::as_i64) {
+                    Some(id) if id > 0 => id as u64,
+                    _ => {
+                        return Err(Error::bad_argument(
+                            "seat joint must be a positive integer: assembly_join returns one",
+                        ));
+                    }
+                };
+                let speed = number_or("speed", 90.0)?;
+                pilot::define_seat(self.world()?, id, name, cell, offset, exit, joint, speed)
+            }
+            "assembly_seat_remove" => {
+                let id = assembly_id(&args)?;
+                let name = args["name"].as_str().unwrap_or("");
+                pilot::remove_seat(self.world()?, id, name)
+            }
+            "assembly_mount" => {
+                let id = assembly_id(&args)?;
+                let seat = args["seat"].as_str().unwrap_or("");
+                let actor = args["actor"].as_str().unwrap_or("");
+                pilot::mount(self.world()?, host, id, seat, actor)
+            }
+            "assembly_pilot_input" => {
+                let actor = args["actor"].as_str().unwrap_or("");
+                let lease = args.get("lease").and_then(Value::as_u64);
+                let seq = args.get("seq").and_then(Value::as_u64);
+                let mode = args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(assembly::JointMotorMode::parse)
+                    .transpose()?;
+                let target = match args.get("target").and_then(Value::as_f64) {
+                    Some(v) if v.is_finite() => Some(v as f32),
+                    Some(_) => return Err(Error::bad_argument("target must be finite")),
+                    None => None,
+                };
+                pilot::input(self.world()?, actor, lease, seq, mode, target)
+            }
+            "assembly_dismount" => {
+                let actor = args["actor"].as_str().unwrap_or("");
+                let lease = args.get("lease").and_then(Value::as_u64);
+                pilot::dismount(self.world()?, host, actor, lease)
+            }
+            "pilot_status" => {
+                let actor = args.get("actor").and_then(Value::as_str);
+                Ok(pilot::status(self.world()?, actor))
+            }
+            "pilot_blocked" => {
+                let actor = args.get("actor").and_then(Value::as_str);
+                Ok(pilot::blocked_status(self.world()?, actor))
             }
             "assembly_motion" => {
                 let id = assembly_id(&args)?;
@@ -3105,6 +3311,32 @@ impl Plugin for Voxel {
                 let id = assembly_id(&args)?;
                 assembly::dock(self.world()?, id)
             }
+            "assembly_split" => {
+                let id = assembly_id(&args)?;
+                let axis = match args["axis"]
+                    .as_str()
+                    .unwrap_or("x")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "x" => 0usize,
+                    "y" => 1,
+                    "z" => 2,
+                    other => {
+                        return Err(Error::bad_argument(format!(
+                            "A split axis is x, y or z, not \"{other}\": choose an axis"
+                        )));
+                    }
+                };
+                let plane = if args.get("at").is_some() {
+                    int(&args, "at")?
+                } else {
+                    int(&args, "plane")?
+                };
+                let label = args["label"].as_str().unwrap_or("");
+                assembly::split(self.world()?, id, axis, plane, label)
+            }
             "assemblies" => Ok(assembly::list(self.world()?)),
             "fragments" => {
                 let world = self.world()?;
@@ -3133,10 +3365,12 @@ impl Plugin for Voxel {
             "world.save" => Ok(json!({"state":self.world()?.checkpoint()})),
             "world.restore" => {
                 let world = self.world()?;
-                let (mut grid, fragments, seed, (ticks, entities), assemblies) =
+                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
                     decode_checkpoint(world, args["state"].clone())?;
                 let mut effects = world.replace_fragments(fragments)?;
                 effects.extend(world.replace_assemblies(assemblies)?);
+                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
+                effects.extend(world.replace_joints(joints, next)?);
                 grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
@@ -3167,11 +3401,13 @@ impl Plugin for Voxel {
                 if world.preview {
                     return Err(Error::new("player saves are unavailable in preview"));
                 }
-                let (mut grid, fragments, seed, (ticks, entities), assemblies) =
+                let (mut grid, fragments, seed, (ticks, entities), assemblies, joints) =
                     read_checkpoint(host, world, slot)?
                         .ok_or_else(|| Error::new("no voxel save in this slot"))?;
                 let mut effects = world.replace_fragments(fragments)?;
                 effects.extend(world.replace_assemblies(assemblies)?);
+                let next = joints.keys().next_back().copied().unwrap_or(0) + 1;
+                effects.extend(world.replace_joints(joints, next)?);
                 grid.resume_after(world.grid.revision());
                 world.grid = grid;
                 world.ticks = ticks;
@@ -3520,6 +3756,8 @@ impl Plugin for Voxel {
                         transition_ms: 0,
                         collider: false,
                         collider_kind: ColliderKind::Trimesh,
+                        collider_boxes: Vec::new(),
+                        member: None,
                         blend: Default::default(),
                         texture_layers: Vec::new(),
                         layers: Vec::new(),
@@ -3753,6 +3991,8 @@ impl Plugin for Voxel {
                 | "fragment_sphere"
                 | "assemble"
                 | "assembly_set"
+                | "assembly_seat"
+                | "assembly_seat_remove"
                 | "dock"
         ) && let Some(world) = &self.world
             && world.settings.persistent
@@ -4214,7 +4454,7 @@ mod tick_tests {
         world.grid.set([20, 1, 20], 20);
         world.touch([20, 1, 20], [20, 1, 20]);
         let state = world.checkpoint();
-        let (_, _, _, (ticks, entities), _) = decode_checkpoint(&world, state).unwrap();
+        let (_, _, _, (ticks, entities), _, _) = decode_checkpoint(&world, state).unwrap();
         assert_eq!(ticks.len(), 1);
         assert_eq!(entities.len(), 2);
         world.grid.set([3, 1, 3], 0);

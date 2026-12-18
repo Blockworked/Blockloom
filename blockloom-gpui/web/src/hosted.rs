@@ -289,6 +289,32 @@ fn solid(mesh: &MeshData) -> Option<Collider> {
             let half = ((hi - lo) / 2.).max(Vector::splat(1e-4));
             ColliderBuilder::cuboid(half.x, half.y, half.z).translation((lo + hi) / 2.)
         }
+        ColliderKind::Compound => {
+            use rapier3d::prelude::{Pose, SharedShape};
+            let parts: Vec<_> = mesh
+                .collider_boxes
+                .iter()
+                .filter(|b| b.half_extents.iter().all(|h| *h > 0.0))
+                .map(|b| {
+                    (
+                        Pose::translation(
+                            at.x + b.center[0],
+                            at.y + b.center[1],
+                            at.z + b.center[2],
+                        ),
+                        SharedShape::cuboid(
+                            b.half_extents[0],
+                            b.half_extents[1],
+                            b.half_extents[2],
+                        ),
+                    )
+                })
+                .collect();
+            if parts.is_empty() {
+                return None;
+            }
+            ColliderBuilder::compound(parts)
+        }
     };
     Some(shape.user_data(TERRAIN).build())
 }

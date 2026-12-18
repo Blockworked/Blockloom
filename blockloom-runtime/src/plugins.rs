@@ -125,11 +125,38 @@ pub enum MeshOp {
     Clear,
 }
 
+/// A native plugin-joint change waiting for the fixed solver boundary.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+#[allow(clippy::large_enum_variant)]
+pub enum JointOp {
+    Set {
+        plugin: String,
+        joint: blockloom_plugin_api::mesh::MeshJoint,
+    },
+    Remove {
+        plugin: String,
+        name: String,
+    },
+    Clear,
+}
+
+/// A plugin pilot-seat change waiting for a fixed simulation boundary.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub enum PilotOp {
+    Apply {
+        plugin: String,
+        effect: blockloom_plugin_api::pilot::PilotEffect,
+    },
+    Clear,
+}
+
 /// The loadout the editor sent, and the modules a run has open.
 #[derive(Default)]
 pub struct PluginHost {
     pub loadout: Loadout,
     pub meshes: Vec<MeshOp>,
+    pub joints: Vec<JointOp>,
+    pub pilots: Vec<PilotOp>,
     /// How many times a preview module has been started, so what was cast
     /// against an older one can be told from what is in the scene now.
     pub previews: u64,
@@ -207,6 +234,18 @@ enum Applied {
         plugin: String,
         pose: blockloom_plugin_api::mesh::MeshPose,
     },
+    MeshJoint {
+        plugin: String,
+        joint: blockloom_plugin_api::mesh::MeshJoint,
+    },
+    RemoveMeshJoint {
+        plugin: String,
+        name: String,
+    },
+    Pilot {
+        plugin: String,
+        effect: blockloom_plugin_api::pilot::PilotEffect,
+    },
     MeshVisibility {
         plugin: String,
         name: String,
@@ -263,6 +302,9 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
+                Effect::MeshJoint(joint) => Applied::MeshJoint { plugin, joint },
+                Effect::RemoveMeshJoint { name } => Applied::RemoveMeshJoint { plugin, name },
+                Effect::Pilot(effect) => Applied::Pilot { plugin, effect },
                 Effect::MeshVisibility { name, visible } => Applied::MeshVisibility {
                     plugin,
                     name,
@@ -314,6 +356,9 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
             | Applied::MeshPose { .. }
+            | Applied::MeshJoint { .. }
+            | Applied::RemoveMeshJoint { .. }
+            | Applied::Pilot { .. }
             | Applied::Instances { .. }
             | Applied::RemoveInstances { .. }
                 if !engine.project.active_scene().world.mode.is_3d() =>
@@ -341,6 +386,16 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             Applied::MeshPose { plugin, pose } => {
                 engine.plugins.meshes.push(MeshOp::Pose { plugin, pose })
             }
+            Applied::MeshJoint { plugin, joint } => {
+                engine.plugins.joints.push(JointOp::Set { plugin, joint })
+            }
+            Applied::RemoveMeshJoint { plugin, name } => {
+                engine.plugins.joints.push(JointOp::Remove { plugin, name })
+            }
+            Applied::Pilot { plugin, effect } => engine
+                .plugins
+                .pilots
+                .push(PilotOp::Apply { plugin, effect }),
             Applied::Instances { plugin, set } => engine
                 .plugins
                 .meshes
@@ -558,6 +613,8 @@ pub fn scene_changed(engine: &mut Engine) {
             .borrow_mut()
             .restart_scene(&|plugin| records_for(engine, plugin, false));
         engine.plugins.meshes.push(MeshOp::Clear);
+        engine.plugins.joints.push(JointOp::Clear);
+        engine.plugins.pilots.push(PilotOp::Clear);
         engine.plugins.gpu.clear();
         engine.plugins.gpu_clear = true;
         apply(engine, applied(outcomes));
@@ -608,6 +665,48 @@ pub(crate) fn query_for_test(engine: &Engine, plugin: &str, op: &str, args: &Val
     let world = engine.plugins.world.as_ref().expect("plugins hosted");
     let answer = world.borrow_mut().query(plugin, op, args);
     answer.unwrap_or_else(|e| panic!("{op}: {e}"))
+}
+
+/// Acts through a hosted module and applies its effects, for tests that drive
+/// one without a block canvas.
+#[cfg(all(test, feature = "plugins"))]
+pub(crate) fn act_for_test(
+    engine: &mut Engine,
+    plugin: &str,
+    op: &str,
+    args: Value,
+) -> Vec<Outcome> {
+    let world = engine.plugins.world.as_ref().expect("plugins hosted");
+    let outcomes = world.borrow_mut().act(plugin, op, &args);
+    apply(engine, applied(outcomes.clone()));
+    outcomes
+}
+
+/// `act_for_test`, inside the authoritative physics query scope so a plugin
+/// op that sweeps colliders sees the Rapier world.
+#[cfg(all(test, feature = "plugins"))]
+pub(crate) fn act_for_test_scoped(
+    app: &mut App,
+    plugin: &str,
+    op: &str,
+    args: Value,
+) -> Vec<Outcome> {
+    use bevy::ecs::system::RunSystemOnce;
+    let input = (plugin.to_string(), op.to_string(), args);
+    app.world_mut()
+        .run_system_once_with(
+            |In((plugin, op, args)): In<(String, String, Value)>,
+             mut engine: NonSendMut<Engine>,
+             queries: crate::queries::PhysicsAccess| {
+                let world = engine.plugins.world.clone().expect("plugins hosted");
+                let tick = engine.contact_ticks;
+                let outcomes = queries.scope(tick, || world.borrow_mut().act(&plugin, &op, &args));
+                apply(&mut engine, applied(outcomes.clone()));
+                outcomes
+            },
+            input,
+        )
+        .expect("scoped plugin action system")
 }
 
 #[cfg(not(feature = "plugins"))]
@@ -829,6 +928,8 @@ pub fn end(engine: &mut Engine) {
         engine.plugins.previewing = None;
         apply(engine, applied(stopped));
         engine.plugins.meshes.push(MeshOp::Clear);
+        engine.plugins.joints.push(JointOp::Clear);
+        engine.plugins.pilots.push(PilotOp::Clear);
         engine.plugins.gpu.clear();
         engine.plugins.gpu_clear = true;
     }

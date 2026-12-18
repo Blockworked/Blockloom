@@ -34,6 +34,7 @@ pub mod lod;
 pub mod manifest;
 pub mod mesh;
 pub mod packed;
+pub mod pilot;
 pub mod record;
 pub mod rendering;
 pub mod schema;

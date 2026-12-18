@@ -149,6 +149,44 @@ impl Contents {
         Ok(())
     }
 
+    /// The cell's contents after `quarters` quarter turns of positive yaw,
+    /// keeping part ids and fluid volume. Water is settled again in each
+    /// turned pocket so the rotated cell stays valid.
+    pub fn yawed(&self, quarters: i32) -> Contents {
+        let quarters = quarters.rem_euclid(4);
+        if quarters == 0 {
+            return self.clone();
+        }
+        let mut out = Contents {
+            host: self.host.yawed(quarters),
+            parts: self
+                .parts
+                .iter()
+                .map(|part| Part {
+                    id: part.id,
+                    block: part.block,
+                    mask: part.mask.yawed(quarters),
+                })
+                .collect(),
+            water: self.water.map(|pool| Pool {
+                family: pool.family,
+                wet: pool.wet.yawed(quarters),
+            }),
+            revision: self.revision,
+        };
+        if let Some(pool) = out.water {
+            let wet = out.free().pieces().iter().fold(Mask::EMPTY, |wet, pocket| {
+                wet.or(pocket.lowest(pool.wet.and(*pocket).count()))
+            });
+            debug_assert_eq!(pool.wet.count(), wet.count());
+            out.water = (!wet.is_empty()).then_some(Pool {
+                family: pool.family,
+                wet,
+            });
+        }
+        out
+    }
+
     #[cfg(test)]
     pub fn part(&self, id: PartId) -> Option<&Part> {
         self.parts.iter().find(|part| part.id == id)
@@ -956,6 +994,25 @@ impl Grid {
     /// A carved cell's host subcells and parts.
     pub fn contents(&self, cell: [i32; 3]) -> Option<&Contents> {
         self.contents.get(&cell)
+    }
+
+    /// Every carved cell's contents, in cell order.
+    pub fn contents_iter(&self) -> impl Iterator<Item = ([i32; 3], &Contents)> {
+        self.contents
+            .iter()
+            .map(|(&cell, contents)| (cell, contents))
+    }
+
+    /// The next fresh part id this grid will hand out.
+    pub fn next_part_id(&self) -> PartId {
+        self.next_part
+    }
+
+    /// Whether any carved cell in this grid holds a part with `id`.
+    pub fn contains_part(&self, id: PartId) -> bool {
+        self.contents
+            .values()
+            .any(|contents| contents.parts.iter().any(|part| part.id == id))
     }
 
     /// Whether any cell is carved.
@@ -2685,6 +2742,54 @@ mod carving_tests {
         assert!(grid.take_dropped().is_empty());
         assert!(grid.contents([1, 1, 1]).is_none());
         assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
+    }
+
+    #[test]
+    fn turned_contents_keep_their_masks_part_and_settled_water() {
+        let mut grid = Grid::new([4, 4, 4]);
+        grid.set([1, 1, 1], STONE);
+        let room = Mask::block([0, 4, 0], [8, 8, 8]);
+        grid.carve([1, 1, 1], room, None).unwrap();
+        let id = grid
+            .place_part([1, 1, 1], LAMP_OFF, Mask::block([0, 4, 0], [2, 6, 2]), None)
+            .unwrap();
+        grid.pour([1, 1, 1], [7, 7, 7], COPPER, 9, None).unwrap();
+        let original = grid.contents([1, 1, 1]).unwrap().clone();
+
+        for quarters in 1..=4 {
+            let turned = original.yawed(quarters);
+            assert_eq!(turned.host, original.host.yawed(quarters));
+            assert_eq!(turned.parts.len(), 1);
+            assert_eq!(turned.parts[0].id, id);
+            assert_eq!(turned.parts[0].block, LAMP_OFF);
+            assert_eq!(turned.parts[0].mask, original.parts[0].mask.yawed(quarters));
+            assert_eq!(turned.volume(), original.volume());
+            let pocket_volumes = |contents: &Contents| {
+                contents
+                    .free()
+                    .pieces()
+                    .iter()
+                    .map(|pocket| {
+                        (
+                            pocket.count(),
+                            contents
+                                .water
+                                .map_or(0, |pool| pool.wet.and(*pocket).count()),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(pocket_volumes(&turned), pocket_volumes(&original));
+
+            let mut other = Grid::new([4, 4, 4]);
+            other.set([0, 0, 0], STONE);
+            other.put_contents([0, 0, 0], turned);
+            let restored = Grid::restore(other.snapshot(), LAMP_OFF).unwrap();
+            assert_eq!(
+                restored.contents([0, 0, 0]).unwrap().water,
+                other.contents([0, 0, 0]).unwrap().water
+            );
+        }
     }
 
     #[test]

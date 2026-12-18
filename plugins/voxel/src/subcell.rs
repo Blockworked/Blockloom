@@ -172,6 +172,24 @@ impl Mask {
         Mask::block(lo, hi)
     }
 
+    /// Turned `quarters` quarter turns of positive yaw about the cell's up
+    /// axis: `(x, z)` goes to `(z, N - 1 - x)` each step.
+    pub fn yawed(&self, quarters: i32) -> Mask {
+        let quarters = quarters.rem_euclid(4);
+        if quarters == 0 {
+            return *self;
+        }
+        let mut out = Mask::EMPTY;
+        for [x, y, z] in self.cells() {
+            let (mut px, mut pz) = (x, z);
+            for _ in 0..quarters {
+                (px, pz) = (pz, N - 1 - px);
+            }
+            out.insert(px, y, pz);
+        }
+        out
+    }
+
     /// Mirrored along `axis`, so a cell's face layer lands where the
     /// neighbour across that face keeps its own.
     pub fn flipped(&self, axis: usize) -> Mask {
@@ -329,6 +347,31 @@ mod tests {
         assert_eq!(faces.len(), 6);
         assert!(faces.iter().all(|f| f.edge.is_some()));
         assert!((area(&faces) - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_mask_turns_with_its_shape_and_returns_after_four_quarters() {
+        let single = Mask::block([0, 2, 0], [1, 3, 1]);
+        assert_eq!(single.yawed(1), Mask::block([0, 2, 7], [1, 3, 8]));
+        assert_eq!(single.yawed(4), single);
+        assert_eq!(single.yawed(-1), single.yawed(3));
+        for shape in [
+            Shape::Cube,
+            Shape::Slab,
+            Shape::TopSlab,
+            Shape::Post,
+            Shape::Stair(crate::shape::Facing::South),
+            Shape::Stair(crate::shape::Facing::West),
+        ] {
+            let mask = Mask::of_shape(shape).unwrap();
+            for quarters in 0..4 {
+                assert_eq!(
+                    mask.yawed(quarters),
+                    Mask::of_shape(shape.yawed(quarters)).unwrap(),
+                    "{shape:?} turned {quarters}"
+                );
+            }
+        }
     }
 
     #[test]

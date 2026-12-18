@@ -30,7 +30,7 @@ pub(super) struct Controllers {
     tick: u64,
     motors: Vec<usize>,
     jump_held: HashMap<usize, bool>,
-    supports: HashMap<usize, (String, Vector)>,
+    supports: HashMap<usize, (String, Vector, u64, u64)>,
     specs: HashMap<usize, CharacterControllerSpec>,
     pub(super) contacts: BTreeMap<(usize, usize), f32>,
 }
@@ -177,24 +177,57 @@ impl Simulation {
                 MoveSpace::Actor => own_yaw,
                 MoveSpace::Camera => camera_yaw,
             };
+            let tick = self.controllers.tick;
             let mut carry = Vector::ZERO;
+            let mut sample = None;
             if let Some(support) = motor::support_of(&actor.id).and_then(|id| project.actor(&id)) {
                 let now = vector(support.placement().position);
-                if let Some((id, before)) = self
-                    .controllers
-                    .supports
-                    .insert(i, (support.id.clone(), now))
-                    && id == support.id
-                    && now.distance(before) <= 5. * MODE.units_per_metre()
-                {
-                    carry = now - before;
+                let previous = self.controllers.supports.get(&i).cloned();
+                let same = previous.as_ref().is_some_and(|(id, _, was, _)| {
+                    id == &support.id && was.wrapping_add(1) == tick
+                });
+                let mut episode = previous.as_ref().map_or(1, |(_, _, _, episode)| *episode);
+                if same {
+                    let (_, before, _, _) = previous.unwrap();
+                    let step = now - before;
+                    if step.length() > 5. * MODE.units_per_metre() {
+                        episode = episode.wrapping_add(1).max(1);
+                        sample = Some(blockloom_core::physics::motor::SupportSample {
+                            episode,
+                            tick,
+                            velocity: [0.; 3],
+                        });
+                    } else {
+                        carry = step;
+                        sample = Some(blockloom_core::physics::motor::SupportSample {
+                            episode,
+                            tick,
+                            velocity: xyz(step / dt.max(1e-4)),
+                        });
+                    }
+                } else {
+                    if previous.is_some() {
+                        episode = episode.wrapping_add(1).max(1);
+                    }
+                    sample = Some(blockloom_core::physics::motor::SupportSample {
+                        episode,
+                        tick,
+                        velocity: [0.; 3],
+                    });
                 }
                 if !MODE.is_3d()
                     && let Some(belt) = support.components.conveyor()
                 {
                     let [x, y] = belt.velocity(support.placement().rotation[2].to_radians());
                     carry += vector([x, y, 0.]) * dt;
+                    if let Some(sample) = sample.as_mut() {
+                        sample.velocity[0] += x;
+                        sample.velocity[1] += y;
+                    }
                 }
+                self.controllers
+                    .supports
+                    .insert(i, (support.id.clone(), now, tick, episode));
             } else {
                 self.controllers.supports.remove(&i);
             }
@@ -204,8 +237,8 @@ impl Simulation {
                 dt,
                 remaining: Cell::new(3),
             };
-            let driven = core::with_service(&service, self.controllers.tick, || {
-                motor::drive(&actor.id, yaw, xyz(carry))
+            let driven = core::with_service(&service, tick, || {
+                motor::drive(&actor.id, yaw, xyz(carry), sample)
             });
             if let Ok(m) = driven
                 && let Some(face) = m.face
