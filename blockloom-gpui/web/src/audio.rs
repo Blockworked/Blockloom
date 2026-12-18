@@ -148,6 +148,7 @@ impl Mixer {
             looping: false,
             bus: SoundBus::Sfx,
             at: None,
+            heard: None,
         });
     }
 
