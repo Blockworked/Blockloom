@@ -637,6 +637,35 @@ so the march gets up to double its steps there and `density` takes a footprint
 what it resolves, the shape's edges soften and erosion settles to its mean
 (`lost`), rather than aliasing into per-pixel speckle. The ground shadow map
 passes a footprint of 0. Sun and moon have separate shadow switches.
+Style dials sit on top of the shape. `blockiness` snaps density lookups
+toward a lattice of `step_size` metres that rides the cloud drift
+(`stepped` in `clouds.wesl`), so steps move with the clouds instead of
+swimming over them. `edge_softness` is the share of each cell spent ramping
+to the next. The lattice fades by what one pixel covers (`cone`, passed
+apart from the march step through `styled_density`), so it looks the same at
+every quality. Where a step would shrink under about six pixels the lattice
+doubles, up to 16x, cross-fading between octaves; past that it fades back to
+smooth instead of aliasing. Stepped cells are pushed towards full or empty
+(the end of `styled_density`), since thin cells at a bank's edge otherwise
+stack through the slab and blur the steps. The march takes about one sample
+per cell where the lattice is strong at the slab entry (`step_cell`), up to
+4x its usual budget, so near-binary cells don't turn to grain. The ground
+shadow map takes the full snap.
+`top_tint` and `underside_tint` replace
+the fixed sky-light gradient from the slab's top to its base (the defaults
+are the old constants) and `sun_light` scales direct sun on the clouds only.
+`Clouds::soft_stepped_bank` is study 044's starting preset. The GPUI Clouds
+settings page drafts only the dials it changes (`model::soft_stepped_bank`),
+so authored noise volumes stay; the Qt page's Style button writes the same
+values.
+With `reuse` on and a valid history, the march fills one pixel of each 2x2
+per frame, visiting opposite corners first, and marks the rest (`depths.z`
+of -1). The resolve then gathers the nine nearest marched pixels at stride 2
+for its clip box, rebuilds unmarched pixels from clipped history, and falls
+back to their marched neighbours where history is missing. Any reset (edit,
+resize, skipped frame, fast motion) marches every pixel for that frame.
+History tolerates about 0.1 degree of sun or moon turn and 2% of light or
+exposure change per frame, so a running day cycle keeps it.
 The 2048² ground transmittance map is a screen-space approximation over the
 combined surface lighting; it does not isolate the PBR direct-light term.
 Profiler readback reports primary steps and contributing samples per pixel;

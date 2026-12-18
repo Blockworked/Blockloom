@@ -464,6 +464,28 @@ impl Render for Settings {
             if page.group == "environment" {
                 body = self.environment_view(body, cx);
             }
+            if page.group == "world" && page.fields.iter().any(|f| f.key == "clouds.blockiness") {
+                body = body.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(frame::button(kit, "Soft stepped bank", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                if model::soft_stepped_bank(&mut this.pages[this.page]) {
+                                    this.select(this.page, window, cx);
+                                }
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(dim)
+                                .child("Fills in the stepped look. Apply to keep it."),
+                        ),
+                );
+            }
             if matches!(page.group, "director" | "weather")
                 && let Some(panel) = &self.director
             {
