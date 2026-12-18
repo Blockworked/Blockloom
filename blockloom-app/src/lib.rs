@@ -171,6 +171,7 @@ impl Backend {
                         break;
                     }
                     commands::save_if_due(&backend.state, &backend.app);
+                    commands::coedit::poll_edit(&backend.state, &backend.app);
                 }
             });
     }

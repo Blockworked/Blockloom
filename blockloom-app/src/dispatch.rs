@@ -1237,6 +1237,18 @@ impl Backend {
                 blockloom_protocol::EditorMessage::CloseLan,
             )?),
             "session_status" => to_json(commands::session_status(state)?),
+            "share_edit" => to_json(commands::coedit::share_edit(
+                state,
+                app,
+                arg(&args, "bind").unwrap_or_default(),
+            )?),
+            "join_edit" => to_json(commands::coedit::join_edit(
+                state,
+                app,
+                arg(&args, "invite")?,
+            )?),
+            "stop_edit" => to_json(commands::coedit::stop_edit(state, app)?),
+            "coedit_status" => to_json(commands::coedit::coedit_status(state)?),
             "kick_guest" => to_json(commands::lan_command(
                 state,
                 blockloom_protocol::EditorMessage::KickGuest {

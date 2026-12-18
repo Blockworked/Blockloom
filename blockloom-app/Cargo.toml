@@ -17,6 +17,7 @@ path = "src/bin/mcp.rs"
 
 [dependencies]
 blockloom-core = { path = "../blockloom-core" }
+blockloom-collab = { path = "../blockloom-collab" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 blockloom-plugin-host = { path = "../blockloom-plugin-host" }

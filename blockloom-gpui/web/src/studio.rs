@@ -25,6 +25,19 @@ thread_local! {
     static ROOT: RefCell<Option<(AsyncApp, WeakEntity<Editor>)>> = const { RefCell::new(None) };
 }
 
+/// Runs `f` on the mounted editor.
+pub(super) fn with_editor<R>(
+    f: impl FnOnce(&mut Editor, &mut Context<Editor>) -> Result<R, String>,
+) -> Result<R, String> {
+    ROOT.with_borrow(|root| {
+        let (app, editor) = root.as_ref().ok_or("Editor is still loading")?;
+        app.update(|cx| {
+            let editor = editor.upgrade().ok_or("Editor closed")?;
+            editor.update(cx, f)
+        })
+    })
+}
+
 // Game commits through the same Session as GPUI. There is no second undo stack.
 #[wasm_bindgen]
 pub fn studio(command: &str, data: &str) -> Result<Option<String>, JsValue> {
@@ -148,8 +161,8 @@ impl Editor {
         }
         let actors = self.actors.as_ref().unwrap().clone();
         let state = (
-            self.session.can_undo(),
-            self.session.can_redo(),
+            self.can_step(true),
+            self.can_step(false),
             self.modal.is_some() || actors.read(cx).menu_open(),
         );
         if self.reported != Some(state) {

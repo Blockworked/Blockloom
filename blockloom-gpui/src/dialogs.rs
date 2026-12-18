@@ -22,6 +22,10 @@ pub enum Action {
     DeleteVariable(String),
     DeleteActor(String, String),
     RenameActor(String, String),
+    /// Paste a teammate's invite to edit their project together.
+    JoinEdit,
+    /// The invite to send, once shared.
+    Invite(String),
 }
 
 impl Action {
@@ -39,6 +43,8 @@ impl Action {
             Self::DeleteVariable(old) => ("delete_variable", json!({"name":old})),
             Self::DeleteActor(id, _) => ("remove_actor", json!({"actorId":id})),
             Self::RenameActor(id, _) => ("rename_actor", json!({"actorId":id,"name":name})),
+            Self::JoinEdit => ("join_edit", json!({"invite":name})),
+            Self::Invite(_) => ("coedit_status", json!({})),
         }
     }
 }
@@ -161,6 +167,22 @@ impl Editor {
                 None,
                 Some(format!("Delete “{name}” from the project?")),
             ),
+            Action::JoinEdit => (
+                "Join a shared project".into(),
+                "Join",
+                Some(""),
+                Some("Your open project becomes the shared one.".into()),
+            ),
+            Action::Invite(invite) => (
+                "Share for editing".into(),
+                "Copy invite",
+                Some(invite.as_str()),
+                Some("Anyone with this invite can edit this project.".into()),
+            ),
+        };
+        let placeholder = match &action {
+            Action::JoinEdit => "Invite",
+            _ => "Name",
         };
         let shared = matches!(action, Action::Create(_));
         let field = initial.map(|text| {
@@ -168,7 +190,7 @@ impl Editor {
                 let mut field = StitchControl::new(
                     Control::Field(Field {
                         text: text.to_owned(),
-                        placeholder_text: "Name".into(),
+                        placeholder_text: placeholder.into(),
                         enabled: true,
                         ..Default::default()
                     }),
@@ -177,7 +199,7 @@ impl Editor {
                     cx,
                 );
                 field.size = Some((336., 32.));
-                field.set_accessible_name(Some("Name".into()), cx);
+                field.set_accessible_name(Some(placeholder.into()), cx);
                 field
             })
         });
@@ -199,7 +221,11 @@ impl Editor {
             title,
             show_close: true,
             width: 380.,
-            content_height: if shared { 70. } else { 34. },
+            content_height: if shared || matches!(action, Action::JoinEdit | Action::Invite(_)) {
+                70.
+            } else {
+                34.
+            },
             buttons: vec![("Cancel".into(), false), (ok.into(), initial.is_some())],
         };
         let body = cx.new(|_| Body {
@@ -317,6 +343,11 @@ impl Editor {
             .share
             .as_ref()
             .is_some_and(|f| matches!(&f.read(cx).control,Control::Check(c) if c.checked));
+        if let Action::Invite(invite) = action {
+            cx.write_to_clipboard(ClipboardItem::new_string(invite.clone()));
+            self.dismiss_dialog(window, cx);
+            return;
+        }
         let (cmd, args) = action.submit(name.trim(), shared);
         self.dismiss_dialog(window, cx);
         self.request(cmd, args, cx);

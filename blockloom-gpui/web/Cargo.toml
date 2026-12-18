@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+members = [".", "collab"]
 exclude = [".patched-deps"]
 
 [package]
@@ -34,6 +35,8 @@ serde_json = "1"
 wasm-bindgen = "=0.2.128"
 web-time = "1"
 web-sys = { version = "0.3", features = ["Window", "Storage"] }
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
 blockstitch-gpui = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
 blockstitch-view = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
 blockstitch-core = { git = "https://github.com/Blockworked/blockstitch", rev = "2ff4442bab889937df673ffd20b2e5aca239c0c8" }
@@ -46,6 +49,16 @@ strip = "symbols"
 
 [patch."https://github.com/zed-industries/gpui"]
 gpui_renderer_wgpu = { path = ".patched-deps/gpui/crates/gpui_renderer_wgpu" }
+
+# Co-editing is its own module: built for size, fetched only when sharing.
+[profile.release.package.blockloom-collab-web]
+opt-level = "z"
+[profile.release.package.blockloom-collab]
+opt-level = "z"
+[profile.release.package.loro]
+opt-level = "z"
+[profile.release.package.loro-internal]
+opt-level = "z"
 
 [profile.release.package.blockstitch-view]
 opt-level = 3

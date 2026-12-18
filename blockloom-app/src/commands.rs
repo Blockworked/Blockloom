@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
+pub(crate) mod coedit;
 pub(crate) mod environments;
 pub(crate) mod materials;
 pub(crate) mod physics;
