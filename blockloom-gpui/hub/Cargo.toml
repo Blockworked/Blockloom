@@ -24,4 +24,5 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 winres = "0.1"

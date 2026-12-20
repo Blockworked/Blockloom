@@ -27,6 +27,21 @@ catalogs = load("release-catalog")
 
 
 class PackageTests(unittest.TestCase):
+    def test_packaging_prepares_patches_before_invoking_the_engine_kit(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(packaging.subprocess, "check_call") as run, \
+                patch.dict(os.environ, {"BLOCKLOOM_PATCHED_DEPS_DIR": "another-build"}):
+            packaging.build_engine_kit(Path(temporary))
+            prepare, kit = run.call_args_list
+            self.assertIn("scripts/prepare-patched-deps.sh", prepare.args[0])
+            self.assertNotIn("BLOCKLOOM_PATCHED_DEPS_DIR", prepare.kwargs["env"])
+            self.assertTrue(kit.args[0][-1].startswith("engine-kit "))
+            run.reset_mock()
+            run.side_effect = packaging.subprocess.CalledProcessError(1, "prepare")
+            with self.assertRaises(packaging.subprocess.CalledProcessError):
+                packaging.build_engine_kit(Path(temporary))
+            run.assert_called_once()
+
     def test_archive_integrity_and_no_directory_prefix(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

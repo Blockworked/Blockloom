@@ -7,7 +7,7 @@
 
 use crate::project_runtime::{self, EngineCrate};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -162,6 +162,19 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
     Ok(kit)
 }
 
+// Cargo 1.100 gives each crate its own directory. The engine's direct
+// dependencies become transitive dependencies of plugins that import it.
+fn plugin_args(kit: &Kit) -> Vec<String> {
+    let mut args = kit.lib_args.clone();
+    let mut paths: BTreeSet<_> = kit.lib_args.iter().map(String::as_str).collect();
+    for pair in kit.bin_args.windows(2) {
+        if pair[0] == "-L" && pair[1].starts_with("dependency=") && paths.insert(&pair[1]) {
+            args.extend_from_slice(pair);
+        }
+    }
+    args
+}
+
 /// Compiles each plugin crate against the kit and links the runtime, in
 /// `build` (writable, one build at a time). Returns the binary.
 pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf, String> {
@@ -177,15 +190,17 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             .map(|a| a.replace(ROOT, &root.to_string_lossy()))
             .collect()
     };
+    let lib_args = expand(&plugin_args(&kit));
     let mut plugins = Vec::new();
     for engine_crate in crates {
         blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
-        let manifest = Manifest::read(&engine_crate.dir)?;
+        let manifest = Manifest::read(&engine_crate.dir)
+            .map_err(|e| format!("{}: {e}", engine_crate.plugin))?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
         let mut command = Command::new(&rustc);
         command
             .current_dir(&engine_crate.dir)
-            .args(expand(&kit.lib_args))
+            .args(&lib_args)
             .arg("--crate-name")
             .arg(&engine_crate.lib)
             .arg(format!("--edition={}", manifest.edition))
@@ -202,6 +217,9 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             .env("CARGO_PKG_NAME", &manifest.name)
             .env("CARGO_PKG_VERSION", &manifest.version)
             .env("CARGO_CRATE_NAME", &engine_crate.lib);
+        for feature in &manifest.features {
+            command.arg("--cfg").arg(format!("feature={feature:?}"));
+        }
         for dep in &manifest.deps {
             let found = pick(&kit, dep).ok_or_else(|| {
                 format!(
@@ -607,6 +625,7 @@ struct Manifest {
     edition: String,
     lib: PathBuf,
     deps: Vec<Dep>,
+    features: BTreeSet<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -623,8 +642,8 @@ impl Manifest {
         let path = dir.join("Cargo.toml");
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut manifest = Self::parse(&text);
-        if dir.join("build.rs").exists() || text.lines().any(|l| l.trim().starts_with("build =")) {
+        let mut manifest = Self::parse(&text)?;
+        if dir.join("build.rs").exists() {
             return Err(format!(
                 "{}: engine plugin crates can't have a build script",
                 dir.display()
@@ -637,88 +656,89 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// A line reader over the few tables that matter, not a TOML parser.
-    fn parse(text: &str) -> Self {
-        let mut manifest = Manifest {
-            name: String::new(),
-            version: "0.0.0".into(),
-            edition: "2015".into(),
-            lib: PathBuf::from("src/lib.rs"),
-            deps: Vec::new(),
-        };
-        let mut section = String::new();
-        let mut table_dep: Option<Dep> = None;
-        let string = |rest: &str| -> Option<String> {
-            let value = rest.trim_start().strip_prefix('=')?.trim();
-            value
-                .starts_with('"')
-                .then(|| value.trim_matches('"').to_string())
-        };
-        for line in text.lines().map(str::trim) {
-            if line.starts_with('[') {
-                manifest.deps.extend(table_dep.take());
-                section = line.trim_matches(['[', ']']).trim().to_string();
-                if let Some(name) = section.strip_prefix("dependencies.") {
-                    table_dep = Some(Dep {
-                        name: name.replace('-', "_"),
-                        package: name.to_string(),
-                        version: String::new(),
-                    });
-                }
-                continue;
-            }
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let Some((key, rest)) = line.split_once('=') else {
-                continue;
-            };
-            let key = key.trim();
-            let rest = format!("={rest}");
-            match section.as_str() {
-                "package" => match key {
-                    "name" => manifest.name = string(&rest).unwrap_or_default(),
-                    "version" => manifest.version = string(&rest).unwrap_or_default(),
-                    "edition" => manifest.edition = string(&rest).unwrap_or_default(),
-                    _ => {}
-                },
-                "lib" if key == "path" => {
-                    if let Some(path) = string(&rest) {
-                        manifest.lib = PathBuf::from(path);
-                    }
-                }
-                "dependencies" => {
-                    let name = key.split('.').next().unwrap_or(key).trim();
-                    let inline = |field: &str| {
-                        let at = rest.find(&format!("{field} = \""))? + field.len() + 4;
-                        Some(rest[at..].split('"').next()?.to_string())
-                    };
-                    if rest.contains("optional = true") {
-                        continue;
-                    }
-                    manifest.deps.push(Dep {
-                        name: name.replace('-', "_"),
-                        package: inline("package").unwrap_or_else(|| name.to_string()),
-                        version: string(&rest)
-                            .or_else(|| inline("version"))
-                            .unwrap_or_default(),
-                    });
-                }
-                _ => {
-                    if let Some(dep) = table_dep.as_mut() {
-                        match key {
-                            "package" => dep.package = string(&rest).unwrap_or_default(),
-                            "version" => dep.version = string(&rest).unwrap_or_default(),
-                            "optional" if rest.contains("true") => dep.package.clear(),
-                            _ => {}
-                        }
-                    }
-                }
-            }
+    fn parse(text: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Cargo {
+            package: Package,
+            lib: Option<Lib>,
+            #[serde(default)]
+            dependencies: BTreeMap<String, toml::Value>,
+            #[serde(default)]
+            features: BTreeMap<String, Vec<String>>,
         }
-        manifest.deps.extend(table_dep.take());
-        manifest.deps.retain(|d| !d.package.is_empty());
-        manifest
+        #[derive(Deserialize)]
+        struct Package {
+            name: String,
+            version: Option<String>,
+            edition: Option<String>,
+            build: Option<toml::Value>,
+        }
+        #[derive(Deserialize)]
+        struct Lib {
+            path: Option<PathBuf>,
+        }
+        let cargo: Cargo =
+            toml::from_str(text).map_err(|e| format!("Invalid plugin manifest: {e}"))?;
+        if cargo
+            .package
+            .build
+            .is_some_and(|b| b.as_bool() != Some(false))
+        {
+            return Err("Engine plugins cannot run build scripts: remove package.build".into());
+        }
+        let mut deps = Vec::new();
+        let mut optional = BTreeSet::new();
+        for (key, value) in cargo.dependencies {
+            if value.get("optional").and_then(|v| v.as_bool()) == Some(true) {
+                optional.insert(key);
+                continue;
+            }
+            deps.push(Dep {
+                name: key.replace('-', "_"),
+                package: value
+                    .get("package")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&key)
+                    .into(),
+                version: value
+                    .as_str()
+                    .or_else(|| value.get("version")?.as_str())
+                    .unwrap_or_default()
+                    .into(),
+            });
+        }
+        // A kit can set local cfgs, but its dependency artifacts are already built.
+        let mut features = BTreeSet::new();
+        let mut pending = Vec::new();
+        if cargo.features.contains_key("default") || optional.contains("default") {
+            pending.push("default");
+        }
+        while let Some(name) = pending.pop() {
+            if !features.insert(name.to_owned()) {
+                continue;
+            }
+            let Some(children) = cargo
+                .features
+                .get(name)
+                .filter(|_| !name.contains(['/', ':']))
+            else {
+                return Err(format!(
+                    "Unsupported engine plugin feature {name:?}: use only local features in the default set"
+                ));
+            };
+            pending.extend(children.iter().map(String::as_str));
+        }
+        Ok(Self {
+            name: cargo.package.name,
+            version: cargo.package.version.unwrap_or_else(|| "0.0.0".into()),
+            edition: cargo.package.edition.unwrap_or_else(|| "2015".into()),
+            lib: cargo
+                .lib
+                .and_then(|lib| lib.path)
+                .unwrap_or_else(|| "src/lib.rs".into()),
+            deps,
+            features,
+        })
     }
 }
 
@@ -763,7 +783,8 @@ portable = []
         .unwrap();
         std::fs::write(
             engine.join("src/lib.rs"),
-            "pub fn run(f: impl FnOnce()) { f() }",
+            r#"pub fn run(f: impl FnOnce()) { f() }
+               pub fn add_engine_module(marker: u32) { assert_eq!(marker, 42); }"#,
         )
         .unwrap();
         let kit = capture(&root).unwrap();
@@ -772,6 +793,64 @@ portable = []
         std::fs::rename(root, &moved).unwrap();
         let runtime = link(&moved, &temp.path().join("check"), &[]).unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
+        let dir = temp.path().join("local plugin");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            r#"[package]
+name = "marker"
+version = "0.1.0"
+edition = "2024"
+[features]
+default = ["engine"]
+engine = ["register"]
+register = []
+dormant = []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            r#"
+            #[cfg(all(feature="default",feature="engine",feature="register"))]
+            pub fn blockloom_module() -> u32 { 42 }
+            #[cfg(feature="dormant")]
+            compile_error!("only reachable features should be enabled");
+        "#,
+        )
+        .unwrap();
+        let plugin = EngineCrate {
+            plugin: "marker".into(),
+            dir,
+            lib: "marker".into(),
+            hash: "abcd1234".into(),
+            local: true,
+        };
+        let runtime = link(&moved, &temp.path().join("with plugin"), &[plugin]).unwrap();
+        assert!(Command::new(runtime).status().unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "requires a packaged BLOCKLOOM_ENGINE_KIT"]
+    fn packaged_kit_links_stock_voxel() {
+        let root = PathBuf::from(
+            std::env::var_os("BLOCKLOOM_ENGINE_KIT")
+                .expect("set BLOCKLOOM_ENGINE_KIT to the packaged engine directory"),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("voxel");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/voxel");
+        project_runtime::copy_keeping_times(&source.join("package/engine"), &dir).unwrap();
+        project_runtime::copy_keeping_times(&source.join("src"), &dir.join("src")).unwrap();
+        let plugin = EngineCrate {
+            plugin: "com.blockworked.voxel".into(),
+            dir,
+            lib: "blockloom_voxel".into(),
+            hash: "1234abcd".into(),
+            local: true,
+        };
+        let binary = link(&root, &temp.path().join("runtime"), &[plugin]).unwrap();
+        assert!(binary.is_file());
     }
 
     #[test]
@@ -833,7 +912,9 @@ portable = []
              rng = { package = \"rand\", version = \"0.9\" }\n\
              extra = { version = \"1\", optional = true }\n\n\
              [dependencies.serde]\nversion = \"1\"\n\n[dev-dependencies]\ntempfile = \"3\"\n",
-        );
+        )
+        .unwrap();
+        assert!(manifest.features.is_empty());
         assert_eq!(manifest.name, "my-plugin");
         assert_eq!(manifest.edition, "2024");
         assert_eq!(manifest.lib, PathBuf::from("lib.rs"));
@@ -845,11 +926,64 @@ portable = []
         assert_eq!(
             deps,
             [
-                ("blockloom_engine", "blockloom-engine", "0.1"),
                 ("bevy", "bevy", "0.20.1"),
+                ("blockloom_engine", "blockloom-engine", "0.1"),
                 ("rng", "rand", "0.9"),
                 ("serde", "serde", "1"),
             ]
+        );
+    }
+
+    #[test]
+    fn default_features_follow_local_cycles_and_reject_dependency_changes() {
+        let src = r#"[package]
+name = "test"
+[dependencies]
+extra = { version="1", optional=true }
+[features]
+default = [
+    "a", "b",
+]
+a = ["b"]
+b = ["a"]
+unused = ["dep:extra"]
+"#;
+        let manifest = Manifest::parse(src).unwrap();
+        assert_eq!(
+            manifest.features,
+            BTreeSet::from(["a".into(), "b".into(), "default".into()])
+        );
+        for edge in ["dep:extra", "extra", "extra/derive", "extra?/derive"] {
+            let err = Manifest::parse(&src.replace("a = [\"b\"]", &format!("a = [{edge:?}]")))
+                .unwrap_err();
+            assert!(err.contains(edge), "{err}");
+        }
+    }
+
+    #[test]
+    fn plugins_see_the_engines_dependencies_without_inheriting_binary_externs() {
+        let kit = Kit {
+            engine_build: String::new(),
+            rustc: String::new(),
+            profile: "debug".into(),
+            lib_args: ["-L", "dependency=shared"].map(String::from).to_vec(),
+            bin_args: [
+                "-L",
+                "dependency=shared",
+                "-L",
+                "dependency=engine-runtime",
+                "-L",
+                "native=lib",
+                "--extern",
+                "binary_only=path",
+            ]
+            .map(String::from)
+            .to_vec(),
+            externs: BTreeMap::new(),
+        };
+        assert_eq!(
+            plugin_args(&kit),
+            ["-L", "dependency=shared", "-L", "dependency=engine-runtime"]
         );
     }
 
