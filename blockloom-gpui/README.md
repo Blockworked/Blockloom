@@ -59,6 +59,36 @@ New project opens the creation form in that editor. Editor and backups lets
 you change the assigned editor or restore a backup. Installations manages
 release bundles, development repositories and optional tools.
 
+## Version control
+
+Open a project, press Ctrl+K (Cmd+K on macOS) and search for **Git**.
+**Version control (Git)** checks the saved files. Save your edits first.
+Use **Set up Git** to start a local repository on `main` in the game folder.
+Git must be on PATH. The editor creates `.gitignore` and `.gitattributes`
+only in a project outside an existing repository with neither file present.
+It leaves staging, commits, branches and remotes to your Git client.
+
+Commit `project.blockloom`, `assets/`, `assets.index`, `plugins.json`,
+`plugins.lock` and `terrain/` when present. Keep asset moves together with
+their index changes. Include custom `.blockloom/pipeline.json` settings,
+plugin data and required probe bakes. Review the files for private data,
+signing keys and exports before staging. Keep generated builds outside
+the project. Large binary assets can use Git LFS. Keep scene and index
+files as text.
+
+Close the editor before switching branches or merging. In a fresh clone,
+fetch any LFS objects, then check the folder before opening it.
+
+```sh
+blockloom-shell --no-state --eval 'validate-project path="/path/to/game"'
+```
+
+For automation, check both `ok` and `result.valid`. The first says the
+command ran. The second says the saved files passed the checks. Read
+`result.issues` for errors and warnings. A clean report cannot tell whether
+every file is tracked, whether a plugin will run, or which edit you intended
+to keep. Reopen the project, check the startup scene and test Play and Build.
+
 ## Editor
 
 Switch between Code, Game, Interface and Devices with Ctrl+1 through

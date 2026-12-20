@@ -33,6 +33,25 @@ MCP and the attach socket still read whole `state_dto` snapshots. Instruction
 `==` ignores ids, so the diff hashes them as well (`same_actor`). A document
 read off disk (live reload) is committed with nothing owed to the disk.
 
+## Checking a checkout
+
+`blockloom_core::checkout::validate` reads the saved folder without calling
+the normal project loader. It checks the split index and scene IDs before
+the loader can substitute IDs, choose another startup scene or prune parent
+links. The scan checks duplicate JSON keys, path case collisions, Git LFS
+pointers, resource claims, prefab and terrain files, actor and block IDs,
+parent and joint targets, file links and literal scene switches. It only
+opens files discovered in the project inventory and skips symbolic links.
+Dynamic block values and plugin-defined references still need a playtest.
+
+The app's `validate_project` dispatch runs before the owner heartbeat and
+live reload. It accepts a folder without opening it and adds plugin lock
+checks and local cache warnings without installing dependencies. The command
+does not run Git. Repository detection looks for a `.git` entry in the
+project or an ancestor. The separate `init_project_git` command requires the
+open owner's folder and creates a local repository and two policy files.
+There is no automatic staging, merge driver or remote operation.
+
 ## Resource database
 
 `blockloom-core/src/resources.rs`. Every file under `assets/` (not scenes,
@@ -41,9 +60,11 @@ which carry their own ids, nor `*.imported` output) has a stable id in `assets.i
 move, delete, create and import keep it current, `open_project` reconciles
 it with the folder (a file moved outside the editor keeps its id when its
 name is unique among what vanished), and `ResourceRef { id, path }` repairs
-its path from the id. The authored import choices (role, exposure bias) live
-on the entry too; `.blockloom/pipeline.json` keeps only fingerprints and
-reads older manifests' roles for migration. `resources::uses` walks the whole
+its path only when the id has a single claimant. New projects get an index
+before the first open, including projects with no resources. Authored roles
+and exposure bias live on the entry too. `.blockloom/pipeline.json` keeps
+import settings and fingerprints. The loader also reads roles from older
+manifests for migration. `resources::uses` walks the whole
 document's JSON for strings naming an indexed path or id, which is "used by"
 (`asset-used-by`, `list_assets`'s `uses`, the tray's delete dialog), and
 `Project::repoint_asset` follows a rename by the same walk. The plugin import

@@ -65,6 +65,12 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.lighting", "Lighting…", "Scene", "sun"),
     action("editor.plugins", "Plugins…", "Project", "plug-zap"),
     action("editor.runLog", "Run log", "View", "scroll"),
+    action(
+        "editor.versionControl",
+        "Version control (Git)",
+        "Project",
+        "folder",
+    ),
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),
     action("run_project", "Play", "Run", "play"),
@@ -144,6 +150,7 @@ impl Editor {
             "editor.runLog" => self.toggle_log(window, cx),
             "editor.profiler" => self.toggle_profiler(window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
+            "editor.versionControl" => self.open_problems(true, window, cx),
             "editor.showCode" => self.show_tab(Tab::Code, window, cx),
             "editor.showGame" => self.show_tab(Tab::Game, window, cx),
             "editor.showInterface" => self.show_tab(Tab::Interface, window, cx),
@@ -647,6 +654,7 @@ mod tests {
             assert!(enabled("editor.publish", &json!({"running": false}), false));
         }
         assert!(!enabled("editor.publish", &json!({"running": true}), false));
+        assert_eq!(ids("git", false), ["editor.versionControl"]);
         assert_eq!(ids("SETT project", false), ["editor.projectSettings"]);
         assert_eq!(ids("ctrl+alt+p", false), ["editor.profiler"]);
         assert_eq!(ids("ctrl+alt+,", false), ["editor.appSettings"]);

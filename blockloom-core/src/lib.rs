@@ -48,6 +48,8 @@ pub mod build;
 pub mod build_control;
 pub mod camera2d;
 pub mod change;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod checkout;
 pub mod codegen;
 pub mod components;
 #[cfg(not(target_arch = "wasm32"))]

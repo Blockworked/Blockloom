@@ -1896,6 +1896,28 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "validate-project",
+        cmd: "validate_project",
+        aliases: &["validate_project"],
+        summary: "Check a saved project folder for Git without opening or repairing it. Defaults to the open project. Inspect result.valid and result.issues.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "init-project-git",
+        cmd: "init_project_git",
+        aliases: &["init_project_git"],
+        summary: "Initialize local Git on main with Blockloom rules. Supply the open project folder. Nothing is staged or uploaded.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "problems",
         cmd: "problems",
         aliases: &[],

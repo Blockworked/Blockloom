@@ -134,7 +134,7 @@ impl Editor {
                         let project_path = this.state["project_path"].clone();
                         let mut refresh =
                             reply.error.is_some() || this.can_paste != reply.can_paste;
-                        let check_project = this.problems.is_some()
+                        let check_project = this.problems.as_ref().is_some_and(|p| !p.read(cx).git)
                             && reply.messages.iter().any(|m| {
                                 matches!(m, updates::Message::Full(_) | updates::Message::Patch(_))
                             });
@@ -529,22 +529,35 @@ impl Editor {
     }
 
     fn refresh_problems(&mut self, cx: &mut Context<Self>) {
-        if self.problems.is_some() {
+        if let Some(panel) = &self.problems {
             self.problems_query += 1;
-            self.request("read_problems", self.problems_query.into(), cx);
+            if panel.read(cx).git {
+                self.request("validate_project", json!({"token":self.problems_query}), cx);
+            } else {
+                self.request("read_problems", self.problems_query.into(), cx);
+            }
         }
     }
 
     fn toggle_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_problems(false, window, cx);
+    }
+
+    fn open_problems(&mut self, git: bool, window: &mut Window, cx: &mut Context<Self>) {
         use problems::{Action, Problems};
-        if self.problems.is_some() {
+        self.problems_refresh = None;
+        if self
+            .problems
+            .as_ref()
+            .is_some_and(|p| p.read(cx).git == git)
+        {
             self.close_problems();
             self.focus.focus(window, cx);
         } else {
             self.assets = None;
             self.run_log = None;
             self.profiler = None;
-            let panel = cx.new(|cx| Problems::new(self.kit.clone(), window, cx));
+            let panel = cx.new(|cx| Problems::new(self.kit.clone(), git, window, cx));
             cx.subscribe_in(
                 &panel,
                 window,
@@ -553,7 +566,22 @@ impl Editor {
                         return;
                     }
                     match event {
-                        Action::Close => this.toggle_problems(window, cx),
+                        Action::Close => {
+                            this.close_problems();
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        }
+                        Action::Initialize => {
+                            this.problems_query += 1;
+                            this.request(
+                                "init_project_git",
+                                json!({
+                                    "token": this.problems_query,
+                                    "path": this.state["project_path"]
+                                }),
+                                cx,
+                            );
+                        }
                         Action::Refresh => {
                             this.problems_refresh = None;
                             this.refresh_problems(cx);
@@ -687,8 +715,8 @@ impl Render for Editor {
                 self.toggle_log(window, cx);
             } else if self.profiler.take().is_some() {
                 self.toggle_profiler(window, cx);
-            } else if self.problems.take().is_some() {
-                self.toggle_problems(window, cx);
+            } else if let Some(panel) = self.problems.take() {
+                self.open_problems(panel.read(cx).git, window, cx);
             }
         }
         self.sync_plugin_tray(window, cx);

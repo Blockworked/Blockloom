@@ -59,6 +59,7 @@ pub(crate) mod prefabs;
 pub(crate) mod problems;
 pub(crate) mod registry;
 pub(crate) mod screens;
+pub(crate) mod version_control;
 
 type Guard<'a> = MutexGuard<'a, AppState>;
 
@@ -657,6 +658,7 @@ pub(crate) fn create_project(
             std::fs::write(&file, bytes).map_err(|e| format!("{relative}: {e}"))?;
         }
     }
+    reindex(&dir);
     blockloom_core::hub::bind_new_project(&dir);
     let session = s.session_id.clone();
     library::remember(&dir);

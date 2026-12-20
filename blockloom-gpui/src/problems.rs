@@ -9,6 +9,7 @@ use std::rc::Rc;
 pub(super) enum Action {
     Close,
     Refresh,
+    Initialize,
     Reveal(String),
 }
 
@@ -24,6 +25,7 @@ struct Problem {
 impl Problem {
     fn source(&self) -> &str {
         match self.source.as_str() {
+            "project" => "Project",
             "plugins" => "Plugins",
             "scripts" => "Script",
             "imports" => "Import",
@@ -64,6 +66,9 @@ fn counts(rows: &[Problem]) -> String {
 }
 
 pub(super) struct Problems {
+    pub(super) git: bool,
+    repository: String,
+    confirming: bool,
     kit: Rc<Kit>,
     rows: Vec<Problem>,
     summary: String,
@@ -74,9 +79,12 @@ pub(super) struct Problems {
 impl EventEmitter<Action> for Problems {}
 
 impl Problems {
-    pub(super) fn new(kit: Rc<Kit>, _: &mut Window, _: &mut Context<Self>) -> Self {
+    pub(super) fn new(kit: Rc<Kit>, git: bool, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
             kit,
+            git,
+            repository: String::new(),
+            confirming: false,
             rows: vec![],
             summary: String::new(),
             error: None,
@@ -85,19 +93,39 @@ impl Problems {
     }
 
     pub(super) fn receive(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
-        match result.and_then(|value| {
-            serde_json::from_value::<Vec<Problem>>(value).map_err(|e| e.to_string())
+        match result.and_then(|mut value| {
+            let repo = value["repository"].as_str().unwrap_or_default().to_string();
+            if self.git {
+                value = value["issues"].take();
+            }
+            serde_json::from_value::<Vec<Problem>>(value)
+                .map(|rows| (repo, rows))
+                .map_err(|e| e.to_string())
         }) {
-            Ok(rows) if !self.summary.is_empty() && self.rows == rows => return,
-            Ok(rows) => {
+            Ok((repo, rows))
+                if !self.summary.is_empty() && self.rows == rows && self.repository == repo =>
+            {
+                return;
+            }
+            Ok((repo, rows)) => {
+                self.repository = repo;
                 self.error = None;
                 self.summary = counts(&rows);
+                if self.git {
+                    let status = match self.repository.as_str() {
+                        "project" => "Git in project folder",
+                        "parent" => "Git in parent folder",
+                        _ => "No Git repository",
+                    };
+                    self.summary = format!("{status}   ·   {}", self.summary);
+                }
                 if self.rows != rows {
                     self.scroll.reset(rows.len());
                     self.rows = rows;
                 }
             }
             Err(error) => {
+                self.repository.clear();
                 self.summary.clear();
                 self.error = Some(error);
             }
@@ -179,32 +207,77 @@ impl Problems {
 impl Render for Problems {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
-        let bar = div()
-            .flex()
-            .items_center()
-            .h(px(36.))
-            .flex_none()
-            .px_2()
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Problems"))
-            .child(
-                div()
-                    .flex_1()
-                    .text_color(kit.c("textDim"))
-                    .child(self.summary.clone()),
-            )
-            .child(
-                self.button("Refresh")
-                    .child("Refresh")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Refresh))),
-            )
-            .child(
-                self.button("Close problems")
-                    .child(frame::icon(kit, "x", 15., "text"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
-            );
+        let bar =
+            div()
+                .flex()
+                .items_center()
+                .h(px(36.))
+                .flex_none()
+                .px_2()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.git {
+                    "Version control"
+                } else {
+                    "Problems"
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(kit.c("textDim"))
+                        .truncate()
+                        .child(self.summary.clone()),
+                )
+                .when(
+                    self.git && self.repository == "none" && !self.confirming,
+                    |bar| {
+                        bar.child(self.button("Set up Git").child("Set up Git…").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.confirming = true;
+                                cx.notify();
+                            }),
+                        ))
+                    },
+                )
+                .child(
+                    self.button("Refresh")
+                        .child(if self.git {
+                            "Check saved files"
+                        } else {
+                            "Refresh"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming = false;
+                            cx.emit(Action::Refresh);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    self.button("Close problems")
+                        .child(frame::icon(kit, "x", 15., "text"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
+                );
         let body = div().flex_1().min_h_0().overflow_hidden();
-        let body = if let Some(error) = &self.error {
+        let body = if self.confirming {
+            body.flex().flex_col().justify_center().items_center().gap_2().px_3()
+                .child("Create a local Git repository on main?")
+                .child(div().whitespace_normal().text_color(kit.c("textDim")).child(
+                    "Blockloom will add .gitignore and .gitattributes. Nothing will be staged, committed or uploaded."
+                ))
+                .child(div().flex().gap_2()
+                    .child(self.button("Cancel").child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                        this.confirming = false;
+                        cx.notify();
+                    })))
+                    .child(self.button("Create repository").bg(kit.c("panelRaised")).child("Create repository")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming = false;
+                            this.repository.clear();
+                            this.summary = "Setting up Git…".into();
+                            cx.emit(Action::Initialize);
+                            cx.notify();
+                        }))))
+                .into_any_element()
+        } else if let Some(error) = &self.error {
             body.id("problems-error")
                 .px_3()
                 .list_scroll_y(window, cx)
@@ -218,6 +291,8 @@ impl Render for Problems {
                 .text_color(kit.c("textDim"))
                 .child(if self.summary.is_empty() {
                     "Checking project…"
+                } else if self.git {
+                    "No problems found in saved files. Review changes in your Git client before committing."
                 } else {
                     "No problems found."
                 })

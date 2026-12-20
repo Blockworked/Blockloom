@@ -9,7 +9,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub(crate) struct Problem {
-    /// `plugins`, `scripts`, `imports`, `assets` or `screens`.
+    /// `plugins`, `scripts`, `imports`, `assets`, `project` or `screens`.
     pub source: &'static str,
     /// `error` stops Play or Build, `warning` doesn't.
     pub severity: &'static str,
@@ -20,7 +20,7 @@ pub(crate) struct Problem {
 }
 
 impl Problem {
-    fn new(source: &'static str, severity: &'static str, message: String) -> Self {
+    pub(super) fn new(source: &'static str, severity: &'static str, message: String) -> Self {
         Self {
             source,
             severity,
@@ -29,7 +29,7 @@ impl Problem {
             line: None,
         }
     }
-    fn at(mut self, path: &str, line: Option<u32>) -> Self {
+    pub(super) fn at(mut self, path: &str, line: Option<u32>) -> Self {
         self.path = Some(path.to_string());
         self.line = line;
         self

@@ -66,6 +66,19 @@ impl Backend {
     pub fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, String> {
         // Job controls must stay responsive while any other command holds state.
         match cmd {
+            // A checkout check must not heartbeat, attach, reload or save.
+            "validate_project" => {
+                return to_json(commands::version_control::validate(
+                    &self.state,
+                    arg(&args, "path")?,
+                )?);
+            }
+            "init_project_git" => {
+                return to_json(commands::version_control::initialize(
+                    &self.state,
+                    arg(&args, "path")?,
+                )?);
+            }
             "build_job_status" => return to_json(self.builds.status(arg(&args, "id")?)?),
             "cancel_build_job" => return to_json(self.builds.cancel(arg(&args, "id")?)?),
             "project_runtime_build_status" => {

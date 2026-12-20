@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 pub const INDEX_FILE: &str = "assets.index";
-const INDEX_FORMAT: u32 = 1;
+pub(crate) const INDEX_FORMAT: u32 = 1;
 const ASSETS: &str = "assets";
 
 /// One file the index knows.
@@ -69,7 +69,7 @@ fn under(path: &str, root: &str) -> bool {
 
 /// Whether a file belongs in the index: under `assets/`, not a scene
 /// (scenes carry their own ids) and not generated import output.
-fn indexable(relative: &str) -> bool {
+pub(crate) fn indexable(relative: &str) -> bool {
     if !relative.starts_with(&format!("{ASSETS}/")) {
         return false;
     }
@@ -143,10 +143,9 @@ impl ResourceIndex {
     }
 
     pub fn path_of(&self, id: &str) -> Option<&str> {
-        self.resources
-            .iter()
-            .find(|(_, entry)| entry.id == id)
-            .map(|(path, _)| path.as_str())
+        let mut claims = self.resources.iter().filter(|(_, entry)| entry.id == id);
+        let (path, _) = claims.next()?;
+        (!id.is_empty() && claims.next().is_none()).then_some(path.as_str())
     }
 
     /// The entry for `path`, made with a fresh id if the index lacks it.

@@ -17,21 +17,21 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const EXTENSION: &str = "blockprefab";
-const FORMAT: u32 = 2;
+pub(crate) const FORMAT: u32 = 2;
 
 /// What an instance knows about its prefab.
 pub type PrefabLink = crate::linked::AssetLink;
 
 #[derive(Serialize, Deserialize)]
-struct PrefabFile {
+pub(crate) struct PrefabFile {
     #[serde(default)]
-    format: u32,
+    pub(crate) format: u32,
     #[serde(rename = "type", default)]
     kind: String,
-    actor: Actor,
+    pub(crate) actor: Actor,
     /// Actors hanging off the root (by `Parent`, ids local to the file).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    children: Vec<Actor>,
+    pub(crate) children: Vec<Actor>,
 }
 
 /// Nested prefabs deeper than this are refused, which also stops a cycle.

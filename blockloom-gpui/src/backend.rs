@@ -316,6 +316,10 @@ pub fn start(
                     let result = mcp.request(&args);
                     panel = Some(PanelReply::Mcp(token, result));
                 }
+                Ok((cmd @ ("validate_project" | "init_project_git"), args)) => {
+                    let token = args["token"].as_u64().unwrap_or_default();
+                    problems = Some((token, backend.dispatch(cmd, args)));
+                }
                 Ok(("read_problems", token)) => {
                     problems = Some((
                         token.as_u64().unwrap_or_default(),
