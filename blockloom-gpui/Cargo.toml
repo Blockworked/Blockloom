@@ -56,4 +56,5 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 winres = "0.1"

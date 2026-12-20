@@ -107,6 +107,18 @@ all:
   `BLOCKLOOM_WINDOWS_CERT_PASSWORD` Authenticode-sign every `.exe` and
   `.dll` outside the bundled toolchain with `signtool`, timestamped.
 
+Component jobs transfer binaries and players to a clean packaging checkout.
+Before creating the engine kit, `package-release.py` prepares the pinned
+patches in that checkout so Cargo can vendor the staged engine sources.
+On Windows the editor and Hub each link their own icon and version directly
+into the executable. The shared GPUI library carries neither resource.
+
+The installed linker enables each plugin's default features and their local
+dependencies. Features that require a different set of dependency artifacts
+need a source build. To check the packaged kit against the stock VOXEL adapter,
+set `BLOCKLOOM_ENGINE_KIT` to its extracted `engine` directory and run
+`cargo test -p blockloom-app --lib packaged_kit_links_stock_voxel -- --ignored`.
+
 Linux builds aren't signed; the catalog's SHA-256 is what the Hub checks.
 
 ## The web player

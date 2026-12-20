@@ -233,7 +233,7 @@ fn kit_dir() -> Option<PathBuf> {
         .find(|dir| dir.join(engine_kit::KIT_FILE).is_file())
 }
 
-fn copy_keeping_times(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy_keeping_times(from: &Path, to: &Path) -> Result<(), String> {
     let fail = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     std::fs::create_dir_all(to).map_err(|e| fail(to, e))?;
     for entry in std::fs::read_dir(from).map_err(|e| fail(from, e))? {

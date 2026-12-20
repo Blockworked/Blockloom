@@ -268,6 +268,16 @@ def archive(directory, destination):
     return {"size": destination.stat().st_size, "unpacked_size": size, "sha256": checksum.hexdigest(), "format": "zip"}
 
 
+def build_engine_kit(directory):
+    # The packaging runner gets compiled components without their generated Cargo patches.
+    env = os.environ.copy()
+    env.pop("BLOCKLOOM_PATCHED_DEPS_DIR", None)
+    subprocess.check_call([sys.executable, "scripts/run-bash.py", "scripts/prepare-patched-deps.sh"], env=env)
+    shell = Path("target/release") / ("blockloom-shell" + (".exe" if os.name == "nt" else ""))
+    subprocess.check_call([str(shell), "--no-state", "--eval",
+                           f'engine-kit out="{directory / "engine"}" source="{Path.cwd()}"'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("artifacts"))
@@ -288,10 +298,7 @@ def main():
         rust = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
         channel = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
         bundle_rust(rust, directory / "tools/rust", channel)
-        # Engine plugins link against this kit: sources, vendored crates, the compiled engine.
-        shell = Path("target/release") / ("blockloom-shell" + (".exe" if os.name == "nt" else ""))
-        subprocess.check_call([str(shell), "--no-state", "--eval",
-                               f'engine-kit out="{directory / "engine"}" source="{Path.cwd()}"'])
+        build_engine_kit(directory)
         manifest = {"kind": "release", "version": version, "target": target,
                     "tools": {"rust": {"channel": channel}, "android-rust-targets": list(hub.ANDROID_TARGETS)},
                     "android_versions": hub_download.android_versions(Path(__file__).resolve().parent.parent)}
