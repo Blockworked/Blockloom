@@ -63,14 +63,19 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-impl Selector {
-    pub fn select(
-        &mut self,
-        size: [i32; 3],
-        origin: [f32; 3],
-        voxel: f32,
-        view: View,
-    ) -> Result<Selection, String> {
+pub struct Camera {
+    pub position: [f64; 3],
+    pub forward: [f64; 3],
+    pub up: [f64; 3],
+    right: [f64; 3],
+    tx: f64,
+    ty: f64,
+    focal: f64,
+    pub distance: f64,
+}
+
+impl Camera {
+    pub fn new(view: &View) -> Result<Self, String> {
         let finite = view
             .position
             .iter()
@@ -102,6 +107,53 @@ impl Selector {
         let ty = (view.fov_y.to_radians() * 0.5).tan();
         let tx = ty * view.viewport_width / view.viewport_height;
         let focal = view.viewport_height / (2.0 * ty);
+        Ok(Self {
+            position: view.position,
+            forward,
+            up,
+            right,
+            tx,
+            ty,
+            focal,
+            distance: view.render_distance,
+        })
+    }
+
+    pub fn project(&self, lo: [f64; 3], hi: [f64; 3], voxel: f32) -> Option<(f64, f64)> {
+        let (tx, ty) = (self.tx, self.ty);
+        let distance_squared: f64 = (0..3)
+            .map(|a| (self.position[a] - self.position[a].clamp(lo[a], hi[a])).powi(2))
+            .sum();
+        if distance_squared > self.distance.powi(2) {
+            return None;
+        }
+        let centre = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5 - self.position[a]);
+        let radius = (0..3)
+            .map(|a| ((hi[a] - lo[a]) * 0.5).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let depth = dot(centre, self.forward);
+        if depth + radius < 0.0
+            || dot(centre, self.right).abs() - depth * tx > radius * (1.0 + tx * tx).sqrt()
+            || dot(centre, self.up).abs() - depth * ty > radius * (1.0 + ty * ty).sqrt()
+        {
+            return None;
+        }
+        let diameter = 2.0 * radius * self.focal / (depth - radius).max(f64::from(voxel) * 1e-6);
+        let area = diameter * diameter;
+        Some((distance_squared, area))
+    }
+}
+
+impl Selector {
+    pub fn select(
+        &mut self,
+        size: [i32; 3],
+        origin: [f32; 3],
+        voxel: f32,
+        view: View,
+    ) -> Result<Selection, String> {
+        let camera = Camera::new(&view)?;
         let root_width = TILE << MAX_LEVEL;
         let bounds = [0, 1, 2].map(|a| {
             let count = (size[a] + root_width - 1) / root_width;
@@ -149,26 +201,9 @@ impl Selector {
             let lo =
                 [0, 1, 2].map(|a| f64::from(origin[a]) + f64::from(base[a]) * f64::from(voxel));
             let hi = [0, 1, 2].map(|a| lo[a] + f64::from(extent[a]) * f64::from(voxel));
-            let distance_squared: f64 = (0..3)
-                .map(|a| (view.position[a] - view.position[a].clamp(lo[a], hi[a])).powi(2))
-                .sum();
-            if distance_squared > view.render_distance.powi(2) {
+            let Some((_, area)) = camera.project(lo, hi, voxel) else {
                 continue;
-            }
-            let centre = [0, 1, 2].map(|a| (lo[a] + hi[a]) * 0.5 - view.position[a]);
-            let radius = (0..3)
-                .map(|a| ((hi[a] - lo[a]) * 0.5).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            let depth = dot(centre, forward);
-            if depth + radius < 0.0
-                || dot(centre, right).abs() - depth * tx > radius * (1.0 + tx * tx).sqrt()
-                || dot(centre, up).abs() - depth * ty > radius * (1.0 + ty * ty).sqrt()
-            {
-                continue;
-            }
-            let diameter = 2.0 * radius * focal / (depth - radius).max(f64::from(voxel) * 1e-6);
-            let area = diameter * diameter;
+            };
             let threshold = if self.split.contains(&key) {
                 view.merge_pixels
             } else {

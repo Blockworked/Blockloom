@@ -470,8 +470,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   have no collision and do not replace full-detail renderer meshes yet.
   `voxel_lod_select` previews bounded perspective tile selection with frustum
   and distance checks and split/merge hysteresis. Camera inputs are explicit;
-  selection does not publish meshes or change gameplay residency. Optional
-  `visual_lod` uses presentation camera snapshots to stage a complete visual cut
+  selection does not publish meshes or change gameplay residency.
+  Streamed cubes use `lod_far.rs` on presentation frames. Each edited section
+  keeps its actual blocks, textures, shapes and openings through eviction.
+  Unedited terrain draws progressively at one, two or four cells per sample.
+  Section borders stay exact. The near stream owns all terrain collision and
+  replaces each distant mesh when its near tiles finish. The visual budget is
+  4096 sections and 32 MiB of geometry arrays. See `docs/voxel-distant-terrain.md`.
+  Smooth worlds and finite worlds with explicit `visual_lod` stage a complete visual cut
   before replacing the previous one. Fine meshes are hidden through
   `mesh_visibility`, retaining their colliders; distant visuals have no collider.
   Pending cuts have a 2 MiB geometry budget and advance one tile job per frame.
@@ -544,7 +550,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `ray::water` stops at the surface or a submerged side before any solid, and
   the `water_cast`, `water_at` and `submerged` ops (`water_distance`,
   `water_depth`, `submerged_fraction`) answer a ray, a point's depth and how
-  much of a box is under. LOD tiles still draw fluids as full cubes.
+  much of a box is under. Streamed cube LODs draw fluid levels. The complete-cut path draws fluids as cubes.
   `entities.rs` keeps block entities (`entity: {kind, slots, stack}`): made on
   first use, dropped when their block changes with an `entity_broken` event
   (`when a {kind} block is broken`); slots, data and pending ticks ride the
@@ -660,7 +666,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   page work per call; portable infinite cube worlds process at most one
   8-cell mesh tile, skipping empty tiles.
   `chunk_workers` does not launch concurrent workers yet. Terrain features are
-  computed per column with a bounded 4096-column derived cache. Checkpoint
+  computed per column with a bounded 65536-column derived cache. Checkpoint
   loads reattach the generator configuration before sampling unloaded cells.
   The `blocks` list is the block registry: one JSON object per line, after the
   `.blockdef` files a `block_set` asset (`.blockset`, `{"blocks": [...]}`) lists,

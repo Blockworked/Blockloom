@@ -27,6 +27,7 @@ mod graphgen;
 mod grid;
 mod light;
 mod lod;
+mod lod_far;
 mod lod_mesh;
 mod lod_publish;
 mod lod_seam;
@@ -241,6 +242,7 @@ struct World {
     lod_meshes: lod_mesh::Cache,
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
+    distant: lod_far::Far,
     visual_selector: lod_select::Selector,
     lod_generation: u64,
     palette: Palette,
@@ -725,6 +727,7 @@ impl World {
             lod_meshes: lod_mesh::Cache::default(),
             lod_selector: lod_select::Selector::default(),
             lod_publisher: lod_publish::Publisher::default(),
+            distant: lod_far::Far::default(),
             visual_selector: lod_select::Selector::default(),
             lod_generation: 0,
             palette: Palette::new(&colors, &emission)?,
@@ -1227,6 +1230,7 @@ impl World {
         }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
+            self.distant.dirty(*gone);
             for (_, buffer, _) in self.gpu_buffers.remove(gone).unwrap_or_default() {
                 if let Some(buffer) = buffer {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
@@ -1412,6 +1416,32 @@ impl World {
     }
 
     fn visual_frame(&mut self, view: &Value, feedback: &Value) -> Vec<Value> {
+        if self.settings.streamed && self.surface == Surface::Cubes {
+            if view.is_null() || self.settings.distant_chunks == 0 {
+                let effects = if self.distant.active() || self.settings.distant_chunks == 0 {
+                    self.distant.clear()
+                } else {
+                    Vec::new()
+                };
+                if self.settings.pregen_distant && self.settings.distant_chunks > 0 {
+                    self.distant
+                        .warm(&self.grid, self.centre, self.lod_generation);
+                }
+                return effects;
+            }
+            let mut input = Value::Object(view.as_object().cloned().unwrap_or_default());
+            input["render_distance"] =
+                json!(self.settings.distant_chunks as f64 * SECTION as f64 * f64::from(self.voxel));
+            input["split_pixels"] = json!(self.settings.lod_split_pixels);
+            input["merge_pixels"] = json!(self.settings.lod_merge_pixels);
+            let mut distant = std::mem::take(&mut self.distant);
+            let result =
+                serde_json_from::<lod_select::View>(input).and_then(|v| distant.advance(self, v));
+            self.distant = distant;
+            return result.unwrap_or_else(|why| {
+                vec![json!({"effect":"error","message":format!("Distant terrain: {why}")})]
+            });
+        }
         let mut publisher = std::mem::take(&mut self.lod_publisher);
         let feedback =
             serde_json_from::<Vec<blockloom_plugin_api::lod::Feedback>>(feedback.clone())
@@ -1420,7 +1450,8 @@ impl World {
         // Distant chunks drive the LOD reach: 128 chunks is 4096 blocks.
         let lod_distance = worldgen::lod_distance_for(self.settings.distant_chunks)
             .unwrap_or(self.settings.lod_distance);
-        let want_lod = self.settings.visual_lod || self.settings.distant_chunks > 0;
+        let want_lod = self.settings.visual_lod
+            || (self.surface == Surface::Smooth && self.settings.distant_chunks > 0);
         let effects = if !want_lod || view.is_null() {
             // Pre-gen still warms the coarse cache in budgeted slices even
             // before the camera view arrives.
@@ -1538,6 +1569,7 @@ impl World {
     /// already queued whole stays whole.
     fn queue_tiles(&mut self, dirty: Vec<([i32; 3], u8)>) {
         for (chunk, tiles) in dirty {
+            self.distant.dirty(chunk);
             if tiles == grid::ALL_TILES {
                 self.pending.insert(chunk);
                 self.partial.remove(&chunk);
@@ -1800,6 +1832,8 @@ impl World {
                 looks: looks.as_ref(),
                 sun: tint.as_ref(),
                 water: (!levels.is_empty()).then_some(&levels),
+                candidates: None,
+                ambient: None,
             };
             // Free the buffers of the tiles about to be redrawn; the rest
             // still draw.
@@ -1992,6 +2026,7 @@ impl World {
                 continue;
             }
             self.pending.remove(&chunk);
+            self.distant.retire(chunk, &mut effects);
             self.collision_ready.insert(chunk, self.stream_frame);
             let before = self.published.remove(&chunk).unwrap_or_default();
             for gone in before.difference(&names) {
@@ -3474,7 +3509,9 @@ impl Plugin for Voxel {
                     world.settings.pregen_distant = pregen;
                 }
                 let mut effects = world.flush();
-                effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                if chunks == 0 || !args["view"].is_null() || !world.distant.active() {
+                    effects.extend(world.visual_frame(&args["view"], &args["lod_feedback"]));
+                }
                 Ok(
                     json!({"effects":effects,"distant_chunks":chunks,"pregen_distant":world.settings.pregen_distant}),
                 )
@@ -3509,6 +3546,7 @@ impl Plugin for Voxel {
                 let mut effects = Vec::new();
                 if let Some(mut world) = self.world.take() {
                     let mut publisher = std::mem::take(&mut world.lod_publisher);
+                    effects.extend(world.distant.clear());
                     publisher.reset_jobs();
                     if let Some(request) = publisher.request_effect(&world) {
                         effects.push(request);
@@ -3557,6 +3595,7 @@ impl Plugin for Voxel {
                 // stream hook takes one tile a frame.
                 if relight {
                     if world.settings.streamed {
+                        world.distant.relight();
                         world.relight.extend(&world.visible);
                     } else {
                         world.relight.extend(world.grid.section_addresses());
@@ -3582,6 +3621,7 @@ impl Plugin for Voxel {
                 world.settings.sun_direction = dir;
                 if relight {
                     if world.settings.streamed {
+                        world.distant.relight();
                         world.relight.extend(&world.visible);
                     } else {
                         world.relight.extend(world.grid.section_addresses());
@@ -3831,13 +3871,13 @@ impl Plugin for Voxel {
                     "lod_nodes": world.grid.lod_nodes(),
                     "lod_samples": world.grid.lod_samples(),
                     "lod_sample_limit": lod::MAX_SAMPLES,
-                    "visual_lod_active":world.lod_publisher.active,
-                    "visual_lod_tiles":world.lod_publisher.tiles,
-                    "visual_lod_pending":world.lod_publisher.pending(),
+                    "visual_lod_active":world.lod_publisher.active || world.distant.active(),
+                    "visual_lod_tiles":world.lod_publisher.tiles + world.distant.tiles(),
+                    "visual_lod_pending":world.lod_publisher.pending() + world.distant.pending(),
                     "relighting":world.relighting(),
-                    "visual_lod_revision":world.lod_publisher.revision,
-                    "visual_lod_generation":world.lod_publisher.generation,
-                    "visual_lod_word_limit":lod_publish::MAX_CUT_WORDS,
+                    "visual_lod_revision":if world.distant.active() { world.distant.revision } else { world.lod_publisher.revision },
+                    "visual_lod_generation":if world.distant.active() { world.lod_generation } else { world.lod_publisher.generation },
+                    "visual_lod_word_limit":if world.distant.active() { lod_far::MAX_WORDS } else { lod_publish::MAX_CUT_WORDS },
                     "lod_mesh_tiles": world.lod_meshes.len(),
                     "lod_mesh_tile_limit": lod_mesh::MAX_TILES,
                     "lod_generation": world.lod_generation,

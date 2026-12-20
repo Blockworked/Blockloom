@@ -225,6 +225,8 @@ pub struct Grid {
     block_ids: BTreeMap<String, Block>,
     columns: Mutex<BTreeMap<ColumnAddress, crate::worldgen::Column>>,
     edits: BTreeMap<[i32; 3], Block>,
+    // Counts overrides by section even after the stream drops its cell buffer.
+    authored: BTreeMap<(ColumnAddress, i32), usize>,
     /// The cells that are not whole cubes.
     shapes: BTreeMap<[i32; 3], Shape>,
     /// Carved cells' host subcells and parts (their shape is `Carved`).
@@ -292,6 +294,7 @@ impl Grid {
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
+            authored: BTreeMap::new(),
             shapes: BTreeMap::new(),
             contents: BTreeMap::new(),
             next_part: 1,
@@ -339,6 +342,52 @@ impl Grid {
         (lo[2]..hi[2]).flat_map(move |z| {
             (lo[1]..hi[1]).flat_map(move |y| (lo[0]..hi[0]).map(move |x| [x, y, z]))
         })
+    }
+
+    pub fn authored_pages(&self) -> impl Iterator<Item = SectionAddress> + '_ {
+        self.authored.keys().map(|&([x, z], y)| [x, y, z])
+    }
+
+    pub fn authored(&self, page: SectionAddress) -> bool {
+        let [x, y, z] = page;
+        self.authored.contains_key(&([x, z], y))
+    }
+
+    pub fn authored_above(&self, [x, y, z]: SectionAddress) -> bool {
+        self.authored
+            .range(([x, z], y + 1)..=([x, z], i32::MAX))
+            .next()
+            .is_some()
+    }
+
+    pub fn empty_generator(&self) -> bool {
+        self.generator
+            .as_ref()
+            .is_some_and(|(name, _)| name == "empty")
+    }
+
+    fn override_count(&mut self, cell: [i32; 3], before: bool, after: bool) {
+        if before == after || self.generator.is_none() {
+            return;
+        }
+        let [x, y, z] = cell.map(|v| v.div_euclid(SECTION));
+        let page = ([x, z], y);
+        if after {
+            *self.authored.entry(page).or_default() += 1;
+        } else if let Some(count) = self.authored.get_mut(&page) {
+            *count -= 1;
+            if *count == 0 {
+                self.authored.remove(&page);
+            }
+        }
+    }
+
+    fn write_shape(&mut self, cell: [i32; 3], shape: Option<Shape>) {
+        let old = match shape {
+            Some(shape) => self.shapes.insert(cell, shape),
+            None => self.shapes.remove(&cell),
+        };
+        self.override_count(cell, old.is_some(), shape.is_some());
     }
 
     pub fn procedural_infinite(&self) -> bool {
@@ -965,9 +1014,11 @@ impl Grid {
         };
         if self.generator.is_some() {
             if self.base(cell) == material {
-                self.edits.remove(&cell);
+                let old = self.edits.remove(&cell);
+                self.override_count(cell, old.is_some(), false);
             } else {
-                self.edits.insert(cell, material);
+                let old = self.edits.insert(cell, material);
+                self.override_count(cell, old.is_some(), true);
             }
         } else {
             self.sections
@@ -982,11 +1033,7 @@ impl Grid {
         if let Some(cells) = self.sections.get_mut(&chunk) {
             cells.set(local(cell), material);
         }
-        if shape == Shape::Cube {
-            self.shapes.remove(&cell);
-        } else {
-            self.shapes.insert(cell, shape);
-        }
+        self.write_shape(cell, (shape != Shape::Cube).then_some(shape));
         self.dirty_sample(cell);
         true
     }
@@ -1108,18 +1155,14 @@ impl Grid {
                 .get(&self.get(cell))
                 .copied()
                 .unwrap_or_default();
-            if shape == own {
-                self.shapes.remove(&cell);
-            } else {
-                self.shapes.insert(cell, shape);
-            }
+            self.write_shape(cell, (shape != own).then_some(shape));
             return;
         }
         if bump {
             contents.revision = self.revision;
         }
         self.contents.insert(cell, contents);
-        self.shapes.insert(cell, Shape::Carved);
+        self.write_shape(cell, Some(Shape::Carved));
     }
 
     /// Lifts a carved cell's contents out without dropping its parts, for
@@ -1487,7 +1530,12 @@ impl Grid {
         let page = std::sync::Arc::new(if air { Vec::new() } else { blocks });
         let mut pages = self.graph_pages.lock().unwrap();
         if pages.len() >= GRAPH_PAGES {
-            pages.pop_first();
+            // Evict away from the active face halo, even on the negative frontier.
+            let victim = *pages
+                .keys()
+                .find(|p| (0..3).any(|a| p[a].abs_diff(chunk[a]) > 2))
+                .unwrap();
+            pages.remove(&victim);
         }
         pages.insert(chunk, page.clone());
         Some(page)
@@ -1495,7 +1543,7 @@ impl Grid {
 
     /// An infinite world's generated column at x and z, from the cache when
     /// it holds one.
-    fn infinite_column(&self, x: i32, z: i32) -> Option<crate::worldgen::Column> {
+    pub(crate) fn infinite_column(&self, x: i32, z: i32) -> Option<crate::worldgen::Column> {
         let (_, seed) = self.generator.as_ref()?;
         let wg = self.worldgen.as_ref()?;
         let address = [x, z];
@@ -1770,6 +1818,7 @@ impl Grid {
                             // `set` can't tell a dug cell from the air it
                             // would compare against: keep the edit as saved.
                             grid.edits.insert(cell, material);
+                            grid.override_count(cell, false, true);
                         } else {
                             grid.set(cell, material);
                         }
@@ -1946,6 +1995,7 @@ impl Grid {
         self.sections.clear();
         self.resident.clear();
         self.edits.clear();
+        self.authored.clear();
         self.generator = None;
         self.worldgen = None;
         self.graph = None;
