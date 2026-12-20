@@ -658,14 +658,14 @@ pub fn take_pending() -> Vec<(String, [f32; 3])> {
     })
 }
 
-/// How far `actor`'s controller has moved this step so far, without taking it.
-pub fn pending_of(actor: &str) -> [f32; 3] {
+/// Finishes one motor tick when several run before the world applies motion.
+pub fn take_pending_of(actor: &str) -> [f32; 3] {
     REGISTRY.with(|registry| {
         registry
-            .borrow()
+            .borrow_mut()
             .controllers
-            .get(actor)
-            .map_or([0.0; 3], |t| t.pending)
+            .get_mut(actor)
+            .map_or([0.0; 3], |t| std::mem::take(&mut t.pending))
     })
 }
 

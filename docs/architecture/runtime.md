@@ -287,6 +287,13 @@ offset that fades (`predict::show_offset`). `pose_from_server` leaves that
 player's place alone. A guest's physics never steps, so `predict::refresh`
 updates the broad phase after each tick for the sweeps to see the level.
 
+For a batch of input ticks, each motor sweep starts at the position reached
+by the previous tick. The host and guest add each tick's displacement to the
+position separately so floating-point rounding matches direct play. When the
+guest rewinds across a change of stance, the controller capsule takes the
+acknowledged height before the first sweep. The headless test in
+`lan/remote/oracle.rs` compares all three trajectories by input tick.
+
 For other actors, the guest link keeps the last 12 samples per actor from
 snapshots and per-tick pose datagrams (LAN schema 6). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks

@@ -323,6 +323,36 @@ runs, the largest horizontal error at the playback tick was 0.584 pixels
 and the largest step was 4.205 pixels (direct peak 4 pixels). These are
 guest link transforms in the 2D co-op template, before rendering.
 
+### Guest movement oracle (study 092, slice 5)
+
+Run the headless loopback test with
+`CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib guest_prediction_oracle_matrix -- --ignored --nocapture`.
+It uses the same nine network conditions as the remote motion test in each
+of 2D and 3D. A direct run locates the ledge and first landing in each mode.
+The 20-second recording at 60 Hz includes a reversal, a stop, a jump pressed
+three ticks after leaving the ledge, another pressed four ticks before landing
+and a crouch released under a low beam.
+
+The test replays the recording through a seated guest. It compares positions,
+ground contact, jump events and stance on the same input tick. With no loss
+every host tick must match direct play, including both ticks in a catch-up
+update. On the guest, every tick without a correction must match. The test
+reports the largest step between drawn transforms, corrections before visual
+smoothing and QUIC bytes per simulated second in each direction. It excludes
+connection setup and runs without a renderer.
+
+At 100 ms RTT and 1 percent loss the player must move on the first frame and
+jump on both reference ticks. During the first four seconds of walking the
+guest may correct at most twice, by at most 0.1 world units each time.
+
+On Linux loopback on 2026-12-20, all 18 cases moved on the first frame,
+matched both jumps and had zero corrections. The largest step between drawn
+frames was 12.019 pixels in 2D and 0.122 metres in 3D. At 100 ms RTT and
+1 percent loss the host received about 5.4 kB/s from the guest and sent
+14.2 kB/s in 2D or 14.4 kB/s in 3D. These figures cover one seated guest
+on the static course. Moving platforms and other players can still cause
+corrections.
+
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest
 count at run start; opening LAN cannot exceed that limit.

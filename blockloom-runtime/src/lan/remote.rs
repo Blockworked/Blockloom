@@ -3,6 +3,8 @@
 //! actions back.
 
 mod motion;
+#[cfg(test)]
+mod oracle;
 
 use crate::server::{ActorPose, ClientInput, Roster, SeatAck, SeatView, ServerLink, ServerTick};
 use bevy::prelude::*;
@@ -394,18 +396,17 @@ mod tests {
         open_host_with(project, Default::default())
     }
 
-    fn open_host_with(
+    pub(super) fn open_host_with(
         project: &blockloom_core::project::Project,
         impairment: blockloom_net::Impairment,
     ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
         use crate::engine::Engine;
-        use blockloom_core::scene::Mode;
         use std::time::{Duration, Instant};
         blockloom_core::value::register_blockloom_operators();
         let (editor, incoming) = std::sync::mpsc::channel();
         let mut host = crate::simulation::headless_server(
-            Engine::new(incoming, Mode::TwoD),
-            Mode::TwoD,
+            Engine::new(incoming, project.world.mode),
+            project.world.mode,
             60.0,
             |_| {},
         );

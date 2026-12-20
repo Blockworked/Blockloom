@@ -107,13 +107,41 @@ pub struct ControllerAccess<'w, 's> {
 impl ControllerAccess<'_, '_> {
     /// Runs `f` with controllers moving through the world as it stands.
     pub fn scope<R>(&self, tick: u64, f: impl FnOnce() -> R) -> R {
+        self.scope_at(tick, None, f)
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.layers
+            .as_ref()
+            .and_then(|layers| layers.mode)
+            .unwrap_or(Mode::ThreeD)
+    }
+
+    /// During replay, sweep from the end of the previous input tick.
+    pub fn scope_at<R>(&self, tick: u64, at: Option<Vec3>, f: impl FnOnce() -> R) -> R {
         use blockloom_core::physics::controller::with_service;
         match self.layers.as_ref().and_then(|layers| layers.mode) {
-            Some(Mode::TwoD) => with_service(&self.two.service(), tick, f),
-            Some(Mode::ThreeD) => with_service(&self.three.service(), tick, f),
+            Some(Mode::TwoD) => with_service(&self.two.service(at), tick, f),
+            Some(Mode::ThreeD) => with_service(&self.three.service(at), tick, f),
             None => f(),
         }
     }
+}
+
+/// Commit earlier ticks before apply_motion adds the last displacement.
+pub fn commit_replay(commands: &mut Commands, entity: Entity, position: Vec3) {
+    commands
+        .entity(entity)
+        .queue(move |mut entity: EntityWorldMut| {
+            let Some(mut transform) = entity.get_mut::<Transform>() else {
+                return;
+            };
+            transform.translation = position;
+            let global = GlobalTransform::from(*transform);
+            if let Some(mut current) = entity.get_mut::<GlobalTransform>() {
+                *current = global;
+            }
+        });
 }
 
 /// Writes each controller's displacement for the step to its transform and
@@ -321,12 +349,12 @@ pub mod d3 {
     }
 
     impl Access3<'_, '_> {
-        pub fn service(&self) -> View3<'_, '_, '_> {
-            View3(self)
+        pub(super) fn service(&self, at: Option<Vec3>) -> View3<'_, '_, '_> {
+            View3(self, at)
         }
     }
 
-    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>);
+    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>);
 
     /// Rapier's controller configured the way the spec asks.
     pub(super) fn configured(
@@ -372,7 +400,7 @@ pub mod d3 {
             let shape = Capsule::new_y(spec.half_segment(), spec.radius);
             let tilt = Quat::from_rotation_arc(Vec3::Y, up);
             let centre = transform.rotation * Vec3::from(spec.center);
-            let start = transform.translation + Vec3::from(r.pending) + centre;
+            let start = self.1.unwrap_or(transform.translation) + Vec3::from(r.pending) + centre;
             if spec.detect_collisions
                 && !streamed_collision_ready(r.actor, start, Vec3::from(r.displacement), spec)
             {
@@ -560,12 +588,12 @@ pub mod d2 {
     }
 
     impl Access2<'_, '_> {
-        pub fn service(&self) -> View2<'_, '_, '_> {
-            View2(self)
+        pub(super) fn service(&self, at: Option<Vec3>) -> View2<'_, '_, '_> {
+            View2(self, at)
         }
     }
 
-    pub struct View2<'a, 'w, 's>(&'a Access2<'w, 's>);
+    pub struct View2<'a, 'w, 's>(&'a Access2<'w, 's>, Option<Vec3>);
 
     fn planar(v: [f32; 3]) -> Vec2 {
         Vec2::new(v[0], v[1])
@@ -617,7 +645,9 @@ pub mod d2 {
             let shape = Capsule::new_y(spec.half_segment(), spec.radius);
             let angle = (-up.x).atan2(up.y);
             let turn = transform.rotation * Vec3::from(spec.center);
-            let start = transform.translation.truncate() + planar(r.pending) + turn.truncate();
+            let start = self.1.unwrap_or(transform.translation).truncate()
+                + planar(r.pending)
+                + turn.truncate();
             let controller = configured(spec, up);
             let dt = r.dt.max(1.0e-4);
 

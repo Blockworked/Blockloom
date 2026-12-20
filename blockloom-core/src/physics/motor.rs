@@ -1483,13 +1483,24 @@ pub fn save_state(actor: &str) -> Option<Vec<u8>> {
 
 /// Puts `actor`'s motor back as `bytes` say, for a client to replay its
 /// own input from what the server last applied. Drops a latched intent.
-pub fn restore_state(actor: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn restore_state(actor: &str, bytes: &[u8], mode: Mode) -> Result<(), String> {
     let (state, standing) = MotorState::decode(bytes)?;
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
         let Some(t) = registry.motors.get_mut(actor) else {
             return Err("this actor has no CharacterMotor".to_string());
         };
+        // The first replayed sweep needs the acknowledged stance, including headroom.
+        if t.state.crouching != state.crouching
+            && let Some(height) = standing
+        {
+            let height = if state.crouching {
+                t.spec.crouch_height.min(height)
+            } else {
+                height
+            };
+            controller::set_property(actor, ControllerProperty::Height, f64::from(height), mode)?;
+        }
         t.state = state;
         t.standing_height = standing;
         t.intent = MovementIntent::default();
@@ -2568,6 +2579,28 @@ mod tests {
     }
 
     #[test]
+    fn rewinding_a_stance_restores_the_capsule_before_the_next_sweep() {
+        controller::reset();
+        reset();
+        let mode = Mode::ThreeD;
+        let body = controller::CharacterControllerSpec::for_mode(mode);
+        controller::register("hero", body.clone());
+        register("hero", CharacterMotorSpec::for_mode(mode));
+        for crouching in [true, false] {
+            let mut bytes = Vec::new();
+            MotorState {
+                crouching,
+                ..Default::default()
+            }
+            .encode(Some(body.height), &mut bytes);
+            restore_state("hero", &bytes, mode).unwrap();
+            let capsule = controller::spec_of("hero").unwrap();
+            assert_eq!(capsule.height, if crouching { 1.0 } else { body.height });
+            assert_eq!(capsule.center[1] - capsule.height * 0.5, -body.height * 0.5);
+        }
+    }
+
+    #[test]
     fn a_restored_state_replays_the_same_ticks_the_same_way() {
         controller::reset();
         reset();
@@ -2610,7 +2643,7 @@ mod tests {
         // Something else happened in between: a stray jump press, a push.
         submit_input("hero", [0.0; 3], true, true, false, false);
         run_op("hero", "push", [3.0, 0.0, 0.0]).unwrap();
-        restore_state("hero", &bytes).unwrap();
+        restore_state("hero", &bytes, Mode::ThreeD).unwrap();
         ground.at.set(at);
         for n in 13..40 {
             let (at, mut state) = tick(n);
@@ -2621,7 +2654,7 @@ mod tests {
         }
         assert!(first[39].0[0] < first[30].0[0], "it turned back");
         assert!(first[18].0[1] > 0.5, "it jumped");
-        assert!(restore_state("nobody", &bytes).is_err());
-        assert!(restore_state("hero", &bytes[1..]).is_err());
+        assert!(restore_state("nobody", &bytes, Mode::ThreeD).is_err());
+        assert!(restore_state("hero", &bytes[1..], Mode::ThreeD).is_err());
     }
 }

@@ -823,6 +823,10 @@ impl LanHost {
             .map(|(id, _)| id.0)
             .collect()
     }
+    /// QUIC counters for a connected guest, from the host's side.
+    pub fn peer_stats(&self, id: u64) -> Option<crate::TransportStats> {
+        self.server.peer_stats(PeerId(id))
+    }
     /// Each seated guest's id and seat.
     pub fn seats(&self) -> Vec<(u64, u8)> {
         self.guests

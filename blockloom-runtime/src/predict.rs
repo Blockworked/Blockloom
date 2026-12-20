@@ -17,7 +17,6 @@ use crate::server::{Following, SeatAck};
 use bevy::prelude::*;
 use blockloom_core::physics::controller as core_controller;
 use blockloom_core::physics::motor::{self, MotorOwner, MoveSpace};
-use blockloom_core::scene::Mode;
 use blockloom_core::sense::Sensors;
 use std::collections::VecDeque;
 
@@ -51,9 +50,16 @@ pub struct Prediction {
     offset: Vec3,
     /// A snapshot the host sent with no motor for this seat.
     unpredictable: bool,
+    #[cfg(test)]
+    pub(crate) correction: Option<f32>,
 }
 
 impl Prediction {
+    #[cfg(test)]
+    pub(crate) fn latest_tick(&self) -> u64 {
+        self.steps.back().map_or(0, |s| s.tick)
+    }
+
     /// Keeps tick `tick` of this world's input, which its link just sent.
     pub fn record(&mut self, tick: u64, sensors: &Sensors, yaw: Option<f32>) {
         let find = |base: &str| {
@@ -116,6 +122,10 @@ pub fn rewind(
     let poses = &following.poses;
     let p = &mut following.prediction;
     p.rewound_from = None;
+    #[cfg(test)]
+    {
+        p.correction = None;
+    }
     let actor = (engine.running && !engine.paused && seat > 0 && !p.unpredictable)
         .then(|| own_motor(seat))
         .flatten()
@@ -128,7 +138,7 @@ pub fn rewind(
         if let (Some(entity), Some(server)) = (entity, server)
             && let Ok((mut transform, mut physics)) = posed.get_mut(entity)
         {
-            match motor::restore_state(&actor, &ack.motor) {
+            match motor::restore_state(&actor, &ack.motor, engine.project.world.mode) {
                 Ok(()) => {
                     p.rewound_from = Some(transform.translation);
                     transform.translation = server.transform.translation;
@@ -151,7 +161,7 @@ pub fn drive(
     mut following: ResMut<Following>,
     engine: NonSend<Engine>,
     access: ControllerAccess,
-    layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    mut commands: Commands,
     transforms: Query<&Transform>,
 ) {
     let p = &mut following.prediction;
@@ -164,12 +174,9 @@ pub fn drive(
     let Ok(transform) = transforms.get(entity) else {
         return;
     };
-    let mode = layers
-        .as_ref()
-        .and_then(|layers| layers.mode)
-        .unwrap_or(Mode::ThreeD);
+    let mode = access.mode();
     let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
-    let run = |step: &Step| {
+    let run = |step: &Step, position: Vec3| {
         let input = &step.input;
         motor::submit_input(
             &actor,
@@ -185,25 +192,35 @@ pub fn drive(
             MoveSpace::Camera => input.yaw.unwrap_or(own_yaw),
         };
         // Platforms the player stands on are the host's: no carry here.
-        let _ = access.scope(step.tick, || motor::drive(&actor, yaw, [0.0; 3], None));
+        let _ = access.scope_at(step.tick, Some(position), || {
+            motor::drive(&actor, yaw, [0.0; 3], None)
+        });
     };
     let Some((newest, earlier)) = p.steps.make_contiguous().split_last() else {
         return;
     };
+    let mut replayed = transform.translation;
     if let Some(before) = p.rewound_from {
         for step in earlier {
-            run(step);
+            run(step, replayed);
+            replayed += Vec3::from(core_controller::take_pending_of(&actor));
         }
         // Where the replay puts last tick's player, against where it was drawn.
-        let replayed = transform.translation + Vec3::from(core_controller::pending_of(&actor));
+        if !earlier.is_empty() {
+            crate::controller::commit_replay(&mut commands, entity, replayed);
+        }
         let error = before - replayed;
+        #[cfg(test)]
+        {
+            p.correction = Some(error.length());
+        }
         p.offset = if (p.offset + error).length() < SNAP {
             p.offset + error
         } else {
             Vec3::ZERO
         };
     }
-    run(newest);
+    run(newest, replayed);
     // The host announces what the motor met and did.
     let _ = motor::take_events();
     let _ = core_controller::take_hits();

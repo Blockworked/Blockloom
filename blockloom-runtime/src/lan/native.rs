@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct Session {
     settings: blockloom_core::multiplayer::MultiplayerSettings,
-    host: Option<LanHost>,
+    pub(super) host: Option<LanHost>,
     draining: Vec<(LanHost, Instant)>,
     requested: Option<(std::net::SocketAddr, [u8; 32], usize)>,
     scene: String,

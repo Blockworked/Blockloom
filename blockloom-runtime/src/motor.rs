@@ -211,6 +211,11 @@ struct CarryInfo {
     sample: Option<blockloom_core::physics::motor::SupportSample>,
 }
 
+/// Intermediate positions when a seated player catches up in one host tick.
+#[cfg(test)]
+#[derive(Resource, Default)]
+pub struct SeatTrace(pub Vec<(Vec3, motor::MotorState)>);
+
 /// Steps every motor one fixed tick.
 pub fn drive_motors(
     // Core keeps motors in thread-local state: stay on the main thread.
@@ -233,7 +238,7 @@ pub fn drive_motors(
     mut safe: Local<Invulnerable>,
     mut sample_clock: Local<u64>,
     seats: Option<Res<SeatSteps>>,
-    layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    #[cfg(test)] mut trace: Option<ResMut<SeatTrace>>,
     mut seat_jump: Local<HashMap<String, bool>>,
 ) {
     if !engine.running || engine.paused {
@@ -255,9 +260,7 @@ pub fn drive_motors(
     });
     let dt = time.timestep().as_secs_f32();
     let tick = engine.contact_ticks;
-    let mode = layers
-        .and_then(|layers| layers.mode)
-        .unwrap_or(Mode::ThreeD);
+    let mode = access.mode();
     for actor in actors {
         let Some(spec) = motor::spec_of(&actor) else {
             continue;
@@ -299,7 +302,8 @@ pub fn drive_motors(
                 let mut last = None;
                 let mut carry = info.carry;
                 let mut sample = info.sample;
-                for step in steps {
+                let mut position = transform.translation;
+                for (i, step) in steps.iter().enumerate() {
                     let was = seat_jump
                         .insert(actor.clone(), step.jump_held)
                         .unwrap_or(false);
@@ -317,11 +321,23 @@ pub fn drive_motors(
                         }
                         _ => yaw,
                     };
-                    last = Some(
-                        access.scope(tick, || motor::drive(&actor, yaw, carry, sample.take())),
-                    );
+                    last = Some(access.scope_at(tick, Some(position), || {
+                        motor::drive(&actor, yaw, carry, sample.take())
+                    }));
+                    if i + 1 < steps.len() {
+                        position += Vec3::from(
+                            blockloom_core::physics::controller::take_pending_of(&actor),
+                        );
+                        #[cfg(test)]
+                        if let Some(trace) = trace.as_mut() {
+                            trace.0.push((position, motor::state_of(&actor).unwrap()));
+                        }
+                    }
                     // The platform moved once this host tick.
                     carry = [0.0; 3];
+                }
+                if steps.len() > 1 {
+                    crate::controller::commit_replay(&mut commands, entity, position);
                 }
                 // No guest tick came: the guest's player waits for it.
                 let Some(last) = last else {
@@ -618,6 +634,10 @@ fn turn_twist(turn: Quat, dt: f32) -> (Vec3, f32) {
 /// How a point riding a support moves when the support goes from `before`
 /// to `now`, and the support's turn about up over that step.
 fn carry_through(before: (Vec3, Quat), now: (Vec3, Quat), at: Vec3) -> (Vec3, f32) {
+    // A trip through deck space can round a stationary rider away from its pose.
+    if before.1 == now.1 {
+        return (now.0 - before.0, 0.0);
+    }
     let turn = now.1 * before.1.inverse();
     let moved = now.0 + turn * (at - before.0);
     let (yaw, _, _) = turn.to_euler(EulerRot::YXZ);
@@ -691,6 +711,13 @@ mod carry_tests {
             "{delta}"
         );
         assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_stationary_floor_never_carries_a_rider() {
+        let floor = (Vec3::new(-1000.0, -50.0, 0.0), Quat::IDENTITY);
+        let at = Vec3::new(-1.388889, 92.997635, 0.0);
+        assert_eq!(carry_through(floor, floor, at), (Vec3::ZERO, 0.0));
     }
 
     #[test]

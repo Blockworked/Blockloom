@@ -270,6 +270,11 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   hit), so the next true separation still has a continuous episode. Stale samples,
   support swaps, teleports and replacement start a new episode and do not seed a
   departure.
+- **LAN replay**. When a host catches up or a guest replays unacknowledged input,
+  `controller::take_pending_of` consumes only that motor's displacement between
+  ticks. `ControllerAccess::scope_at` starts the next sweep there. The normal
+  motion pass applies the final tick. Restoring the motor's stance also adjusts
+  capsule height around its feet so a low ceiling still blocks standing up.
 - **Runtime** (`blockloom-runtime/src/motor.rs`): `latch_player_input` (Update, after
   `publish_sensors`) copies the Move/Jump/Sprint/Crouch actions (`Move P2` for the
   second player) into the intent of every player-owned motor; `drive_motors` runs first
@@ -277,7 +282,9 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   actor's facing, platform carry and point velocity (the support actor's movement since
   last tick, ignored as a discontinuity past 5 m, on a skipped tick, changed entity,
   aliased turn or mismatch with a kinematic plugin body's declared velocity) and
-  turning towards the move at `turn_speed`. The carry is the only one: the sweep in
+  turning towards the move at `turn_speed`. Without rotation, carry is the
+  difference of the two platform positions. This keeps a stationary floor's
+  carry exactly zero even far from its origin. The carry is the only one: the sweep in
   `controller.rs` sees colliders but not body velocities, so Rapier's own platform
   following never adds a second. A plugin's kinematic body (`PluginBody`) carries by
   its `Transform`, which `plugin_meshes::apply_poses` sets in the fixed step, between
