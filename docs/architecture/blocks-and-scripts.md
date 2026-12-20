@@ -136,7 +136,9 @@ code after a block's `end`), so only code that runs is charged, and the
 module traps below zero. The web player fills it with the same budget the
 sandbox uses (10 ms of work for `tick`/`frame`/`ui`, 50 ms otherwise, and
 `BOOT_CALL_FACTOR` times that for a component's first call, where a managed
-runtime finishes booting) and reports a spent budget like the sandbox does. Play builds
+runtime finishes booting) and reports a spent budget like the sandbox does.
+The C# host initializes Mono's UTF-8 reader during startup so the first
+event that reads text stays within its normal budget. Play builds
 the wasm beside the native library when the machine has the target's std;
 `ScriptBackend` (`engine.rs`) loads native first and falls back to wasm
 (`BLOCKLOOM_SCRIPT_BACKEND=wasm` flips it); wasm32 and Android only have the
@@ -202,7 +204,8 @@ build: Play partitions the actors' scripts, hands the guests to
 `lang::build_guest`, and that runs the language's own toolchain through the
 guest kit's `build.sh` (C is one direct `clang --target=wasm32`) into
 `.blockloom/build/guest/<name>.wasm`. A stamp beside the module (ABI, language,
-source hash) reuses the last build. `Language::available` checks each
+source hash and, for C#, the managed bindings) reuses the last build.
+`Language::available` checks each
 toolchain's programs on PATH and says how to get a missing one
 (`install_hint`), reported once per language in the run log rather than once per
 script, and Play carries on: blocks still run. Blockloom Hub downloads every

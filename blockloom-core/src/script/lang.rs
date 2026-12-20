@@ -394,12 +394,13 @@ pub fn build_guest(project_dir: &Path, relative: &str) -> Result<PathBuf, String
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     let stamp = out.with_extension("stamp");
-    let wanted = guest_stamp(language, &source);
+    let kit = guest_kit();
+    let wanted = guest_stamp(language, &source, kit.as_deref());
     if out.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|held| held == wanted) {
         return Ok(out);
     }
     let _ = std::fs::remove_file(&stamp);
-    let kit = guest_kit().ok_or_else(|| {
+    let kit = kit.ok_or_else(|| {
         format!(
             "{} scripts need Blockloom's script guest kit, which isn't beside the editor: set BLOCKLOOM_SCRIPT_GUEST",
             language.name()
@@ -418,10 +419,15 @@ pub fn build_guest(project_dir: &Path, relative: &str) -> Result<PathBuf, String
 }
 
 /// What a guest build has to match to be reused.
-fn guest_stamp(language: Language, source: &[u8]) -> String {
+fn guest_stamp(language: Language, source: &[u8], kit: Option<&Path>) -> String {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hash);
+    // Mono embeds the managed bindings in each guest, including its startup code.
+    if language == Language::CSharp {
+        kit.and_then(|dir| std::fs::read(dir.join("csharp/Blockloom.cs")).ok())
+            .hash(&mut hash);
+    }
     format!(
         "abi {}\nlanguage {}\nsource {} bytes {:016x}\n",
         super::abi::ABI_VERSION,
@@ -565,6 +571,19 @@ mod tests {
                 assert!(!language.programs().is_empty(), "{}", language.name());
             }
         }
+    }
+
+    #[test]
+    fn updating_managed_bindings_invalidates_cached_csharp_guests() {
+        let kit = std::env::temp_dir().join(format!("blockloom-csharp-kit-{}", std::process::id()));
+        let bindings = kit.join("csharp/Blockloom.cs");
+        std::fs::create_dir_all(bindings.parent().unwrap()).unwrap();
+        let stamp = || guest_stamp(Language::CSharp, b"same source", Some(&kit));
+        std::fs::write(&bindings, "first").unwrap();
+        let first = stamp();
+        std::fs::write(&bindings, "second").unwrap();
+        assert_ne!(first, stamp());
+        std::fs::remove_dir_all(kit).unwrap();
     }
 
     #[test]

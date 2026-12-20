@@ -150,6 +150,12 @@ public static class Host
         }
     }
 
+    static Host()
+    {
+        // Frame or Ui can precede Start. Warm the decoder on the first call's larger budget.
+        _ = Encoding.UTF8.GetString(new byte[1]);
+    }
+
     public static void Start() => Run(() => Current.Start());
     public static void Tick(float dt) => Run(() => Current.Tick(dt));
     public static void Frame(float dt) => Run(() => Current.Frame(dt));
