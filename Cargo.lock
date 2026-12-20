@@ -3175,6 +3175,7 @@ dependencies = [
  "blockloom-ui",
  "blockloom-voxel",
  "bytemuck",
+ "futures-channel",
  "getrandom 0.4.3",
  "half",
  "hound",
