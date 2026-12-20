@@ -257,14 +257,15 @@ Systems run only as wasm: Play, desktop and web exports build every enabled
 system, in every scene. Rust compiles to core wasm (`wasm32-unknown-unknown` is
 required, and its absence is an error, not a fallback); a guest language
 builds through `build_guest` like an actor's guest script, and a missing
-toolchain is an error with its install hint. The build copies each module
-(`copy_system_modules`), and a prebuilt `.wasm` rides along in `assets/`. A
-desktop runs a system sandboxed under wasmi, or under wasmtime when its module
-is a component; a web build puts a Rust, C or prebuilt core system flat in
-`.blockloom/build/`, metered, where the page compiles it like an actor's
-script, and the player opens it the same way. A component language's system
-is refused up front, as its scripts are. Android builds and hosted Loom publishing refuse a project with
-enabled systems.
+toolchain is an error with its install hint. Desktop builds run core modules
+under wasmi and components under wasmtime. Prebuilt `.wasm` files load from
+`assets/` on desktop.
+
+Web builds package systems like actor scripts. `copy_system_modules` puts
+metered core modules in `.blockloom/build/`. For components, `ship_web_guest`
+writes the core modules and JavaScript to `.blockloom/build/components/<name>/`.
+The page compiles the modules and passes them to the simulation worker.
+Android builds and hosted Loom publishing refuse projects with enabled systems.
 
 At runtime (`blockloom-runtime/src/systems.rs`) a world rebuild opens the
 active scene's systems fresh after its actors' scripts, so a scene switch

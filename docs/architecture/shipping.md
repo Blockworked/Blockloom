@@ -40,8 +40,8 @@ they have inside a project.
 
 The pack is written at the oldest version that can run it: 1 for a plain
 game, 2 with plugins, 3 with an enabled game system, so an older player refuses
-a game whose rules it would skip. Web and Android builds refuse game systems
-for now.
+a game whose rules it would skip. Desktop and web builds include enabled
+systems. Android builds refuse them.
 
 Project Settings holds one image asset for build branding. Packaging converts
 it into a multi-size Windows ICO, a macOS ICNS and a Linux PNG; an empty setting
@@ -163,8 +163,11 @@ and the canvas follows its parent's size. `web::game_actors` reports actor
 positions, which is what `just web-smoke` checks, since headless Chromium
 can't screenshot a WebGPU canvas.
 
-A script on the web is its own wasm module, not part of the player: a module
-can't call another through a function pointer, so there the script imports
+The browser loads actor scripts and game systems the same way. For a
+component, the build packages its core wasm modules and the JavaScript
+that connects them to the player's [component host](blocks-and-scripts.md#script-sandbox-and-guest-languages).
+
+A standalone core module, such as a Rust or C script, imports
 the three host calls from `abi::WASM_MODULE`, each taking a pointer to an
 `abi::WasmCall` in its own memory, and the entry points get a null `HostApi`
 (the prelude's `web` module swaps in its trampolines). `script.rs`'s
