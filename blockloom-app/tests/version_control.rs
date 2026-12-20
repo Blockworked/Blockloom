@@ -260,6 +260,24 @@ fn clone_reopen_and_detect_a_clean_merge_that_broke_a_scene_switch() {
     git(&clone, &["add", "."]);
     git(&clone, &["commit", "-m", "Rename garden"]);
     assert!(checkout::validate(&clone).is_empty());
+    // Git can combine the files, but the new switch points at the old scene name.
+    run("open_project", json!({"path":clone}));
+    let current = run("project_git", json!({"path":clone}));
+    let mut merge = json!({"action":"preview","path":clone,"name":"door",
+        "stamp":current["git"]["review"]["stamp"], "target":git(&clone,&["rev-parse","door"]).trim()});
+    let plan = run("project_git", merge.clone());
+    assert_eq!(plan["git"]["preview"]["conflicts"], json!([]));
+    merge["action"] = json!("merge");
+    merge["choices"] = json!({});
+    let before = snapshot(&clone);
+    let error = backend.dispatch("project_git", merge).unwrap_err();
+    assert!(error.contains("Garden"), "{error}");
+    assert_eq!(before, snapshot(&clone));
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"]).trim(),
+        current["git"]["review"]["head"]
+    );
+    run("close_project", json!({}));
     git(&clone, &["merge", "--no-edit", "door"]);
     let before = snapshot(&clone);
     let report = run("validate_project", json!({"path":clone}));

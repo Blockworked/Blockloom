@@ -49,6 +49,14 @@ struct Jobs {
 pub(crate) struct BuildJobs(Arc<Mutex<Jobs>>);
 
 impl BuildJobs {
+    pub(crate) fn running(&self) -> Result<bool, String> {
+        let jobs = self.0.lock().map_err(|e| e.to_string())?;
+        Ok(jobs
+            .job
+            .as_ref()
+            .is_some_and(|job| job.status.state == "running"))
+    }
+
     pub fn start(&self, backend: &Backend, params: BuildParams) -> Result<BuildStatus, String> {
         let mut current = self.0.lock().map_err(|e| e.to_string())?;
         if current

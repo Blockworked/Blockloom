@@ -19,12 +19,14 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
-The Version control command uses the Problems panel to show a snapshot
-of the saved folder. **Check saved files** reruns the checkout validator on
-the command worker. It does not trigger Save or rescan on every edit. The
-panel checks reply tokens across project and panel changes. **Set up Git**
-requires confirmation and sends the project path to the worker for an
-ownership check. See [Version control](../../blockloom-gpui/README.md#version-control).
+The Git toolbar button and Version control command open the Problems
+panel in Git mode. Its child in `src/problems/git.rs` holds file selections,
+history, branch controls and merge choices. Refresh checks saved files on
+the command worker. Reply tokens distinguish panel and project changes.
+Set up Git requires confirmation. The editor blocks input during checkout
+and resets the canvas, inspector, game view and other project panels on
+reload, even when the folder path stays the same. See
+[Version control](../../blockloom-gpui/README.md#version-control).
 
 The native editor shows Publish to Loom in the header and File palette by
 default. Set `BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until

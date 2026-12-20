@@ -41,6 +41,7 @@ gltf = {version="1.4.1",default-features=false,features=["utils","names"]}
 rodio = { version = "0.22", default-features = false, features = ["hound", "lewton", "claxon", "mp3"] }
 glam.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 # The emulator's own screen and touch service (see `screen::grpc`): a
 # client only, no codegen, no TLS.
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
@@ -52,7 +53,6 @@ prost = "0.14"
 libc = "0.2"
 
 [dev-dependencies]
-tempfile.workspace = true
 blockloom-plugin-host = { path = "../blockloom-plugin-host", features = ["test-fixtures"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "server", "router"] }
 tokio-stream = "0.1"

@@ -689,10 +689,22 @@ impl Editor {
                     kit,
                     "Problems",
                     "triangle-alert",
-                    self.problems.is_some(),
+                    self.problems.as_ref().is_some_and(|p| !p.read(cx).git),
                     false,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_problems(window, cx))),
+            );
+        }
+        if layout.width >= 1180. {
+            row = row.child(
+                tool(
+                    kit,
+                    "Git",
+                    "folder",
+                    self.problems.as_ref().is_some_and(|p| p.read(cx).git),
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_problems(true, window, cx))),
             );
         }
         if layout.width >= 1060. && self.has_plugin_panels() {

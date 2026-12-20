@@ -38,6 +38,14 @@ struct Jobs {
 pub(crate) struct RuntimeBuilds(Arc<Mutex<Jobs>>);
 
 impl RuntimeBuilds {
+    pub(crate) fn running(&self) -> Result<bool, String> {
+        let jobs = self.0.lock().map_err(|e| e.to_string())?;
+        Ok(jobs
+            .job
+            .as_ref()
+            .is_some_and(|job| job.status.state == "running"))
+    }
+
     /// Starts a build worker. `commit` runs after compilation and owns the
     /// final state check and publish, so stale work never marks a project
     /// ready.

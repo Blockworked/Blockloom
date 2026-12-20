@@ -61,12 +61,37 @@ release bundles, development repositories and optional tools.
 
 ## Version control
 
-Open a project, press Ctrl+K (Cmd+K on macOS) and search for **Git**.
-**Version control (Git)** checks the saved files. Save your edits first.
+Open a project and click **Git** in the toolbar. On narrow windows, press
+Ctrl+K (Cmd+K on macOS) and search for **Git**. Save your edits first.
+**Refresh** reads the saved folder. **Checks** lists project errors and warnings.
 Use **Set up Git** to start a local repository on `main` in the game folder.
 Git must be on PATH. The editor creates `.gitignore` and `.gitattributes`
 only in a project outside an existing repository with neither file present.
-It leaves staging, commits, branches and remotes to your Git client.
+Set your Git name and email before the first commit. Use Git 2.38 or newer
+for merges.
+
+- **Changes** shows saved files. Click a path to preview its contents or
+  diff. Select the files to include, enter a message and click **Commit**.
+  The editor checks the selected snapshot and leaves unrelated staged
+  changes alone. Finish partially staged files in your Git client.
+- **History** lists commits reachable from the current branch. Select one
+  for its full message, author, file summary and a bounded patch preview.
+- **Branches** lets you create and switch to a branch, rename the current
+  branch, switch to another local branch or preview merging it into yours.
+  Stop Play and co-editing first. Switching and merging need a clean
+  project and reload the startup scene with an empty undo history.
+- **Merge** shows the incoming changes. Click a conflicting path to compare
+  the two versions. Choose the entire current or incoming file for each
+  conflict, including deletions. Cancel leaves the working files and index
+  alone. Finishing checks the combined project before advancing the branch.
+  A fast-forward reuses the incoming commit. A divergent merge records
+  both parents.
+
+The panel works locally in one repository per game. It disables Git hooks.
+Use your Git client for hook-dependent workflows, remotes, deleting branches,
+complex rename conflicts and hand-editing a combined file. Close the editor
+before changing branches or merging externally. A merge started outside
+Blockloom must also be finished or aborted outside it.
 
 Commit `project.blockloom`, `assets/`, `assets.index`, `plugins.json`,
 `plugins.lock` and `terrain/` when present. Keep asset moves together with
@@ -76,8 +101,7 @@ signing keys and exports before staging. Keep generated builds outside
 the project. Large binary assets can use Git LFS. Keep scene and index
 files as text.
 
-Close the editor before switching branches or merging. In a fresh clone,
-fetch any LFS objects, then check the folder before opening it.
+In a fresh clone, fetch any LFS objects, then check the folder before opening it.
 
 ```sh
 blockloom-shell --no-state --eval 'validate-project path="/path/to/game"'

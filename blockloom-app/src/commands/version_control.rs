@@ -1,4 +1,6 @@
-//! Local Git setup and a saved-folder check that also works before open.
+//! Saved-folder validation and local Git operations for the open project.
+mod git;
+mod merge;
 use super::{lock, problems::Problem, project_dir};
 use crate::state::SharedState;
 use blockloom_core::{checkout, process::background_command, project, sync};
@@ -183,18 +185,7 @@ pub(crate) fn initialize(state: &SharedState, expected: PathBuf) -> Result<Repor
             ));
         }
     }
-    let mut git = background_command("git");
-    for (key, _) in std::env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            git.env_remove(key);
-        }
-    }
-    let output = git
-        .current_dir(&dir)
+    let output = git::command(&dir)
         .args(["init", "--quiet", "--template=", "--initial-branch=main"])
         .output()
         .map_err(|e| format!("Cannot start Git ({e}): install Git and check PATH"))?;
@@ -207,4 +198,309 @@ pub(crate) fn initialize(state: &SharedState, expected: PathBuf) -> Result<Repor
     create_policy(&dir, ".gitignore", IGNORE)?;
     create_policy(&dir, ".gitattributes", ATTRIBUTES)?;
     validate(state, Some(dir))
+}
+
+use crate::{
+    AppHandle,
+    state::{AppState, OpenProject},
+};
+use git::{Git, Review};
+use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
+
+const STALE: &str = "The project or branch changed: refresh and review again";
+
+fn ready(s: &AppState, dir: &Path) -> Result<(), String> {
+    let open = s.open.as_ref().ok_or(STALE)?;
+    if !open.owns_lock || !sync::read_lock(dir).is_some_and(|l| l.session == s.session_id) {
+        return Err("Another session owns the folder: reopen as the owner".into());
+    }
+    if open.dirty.load(Ordering::SeqCst)
+        || !open.tracker.unsaved.is_empty()
+        || s.interface_edit.is_some()
+        || open.loaded_revision() != sync::read_revision(dir)
+    {
+        return Err("Unsaved or stale project: save or reload, then refresh".into());
+    }
+    if s.running || open.tracker.coedit.is_some() {
+        return Err("Project in use: stop Play and co-editing first".into());
+    }
+    Ok(())
+}
+
+fn reload(s: &mut AppState, app: &AppHandle, dir: &Path) -> Result<(), String> {
+    let mut project = match project::read_project_dir(dir) {
+        Ok(p) => p,
+        Err(e) => {
+            super::close_open_project(s, false)?;
+            super::emit(app, s);
+            return Err(format!(
+                "Checkout changed but failed to open ({e}): inspect the project in Git before reopening"
+            ));
+        }
+    };
+    project.active_scene = project.boot_scene_id();
+    let path = s.open.as_ref().ok_or(STALE)?.dir.clone();
+    s.interface_layout = None;
+    s.interface_design = None;
+    s.selected_actor = None;
+    s.invalid_field_buffers.clear();
+    s.runtime = None;
+    s.paused = false;
+    s.preview_port = None;
+    s.preview_headless = false;
+    s.status = None;
+    s.log.clear();
+    s.picked_tile = None;
+    s.open = Some(OpenProject::new(
+        project,
+        path,
+        sync::bump_revision(dir),
+        true,
+        false,
+    ));
+    s.publisher.reset();
+    super::sync_ide(dir);
+    super::emit(app, s);
+    Ok(())
+}
+
+fn branch_target<'a>(review: &'a Review, args: &Value) -> Result<(&'a str, &'a str), String> {
+    let branch = review
+        .branches
+        .iter()
+        .find(|b| b["name"] == args["name"] && b["id"] == args["target"])
+        .ok_or(STALE)?;
+    let name = branch["name"].as_str().ok_or(STALE)?;
+    if name == review.branch || name.starts_with('-') || review.head.is_empty() {
+        return Err("Cannot change branches: commit first and choose another local branch".into());
+    }
+    Ok((name, branch["id"].as_str().ok_or(STALE)?))
+}
+
+fn commit_selected(
+    git: Git,
+    index: Git,
+    review: &Review,
+    args: &Value,
+    state: &SharedState,
+    folder: &Path,
+) -> Result<(), String> {
+    let message = args["message"].as_str().unwrap_or_default().trim();
+    let files = args["files"]
+        .as_array()
+        .ok_or("Missing files: select changes to commit")?;
+    if message.is_empty() || files.is_empty() {
+        return Err("Incomplete commit: select changes and enter a message".into());
+    }
+    let mut paths = vec![];
+    let mut new = vec![];
+    for file in files {
+        let entry = review
+            .changes
+            .iter()
+            .find(|c| c.selectable && file == &c.path)
+            .ok_or(STALE)?;
+        paths.push(entry.path.as_str());
+        if entry.code == "??" {
+            new.push(entry.path.as_str());
+        }
+    }
+    if !review.head.is_empty() {
+        index.run(&["read-tree", &review.head])?;
+    }
+    let list = folder.with_file_name("paths");
+    index.paths(&["add"], &paths, &list)?;
+    index.validate_index(state, folder)?;
+    if git.review()?.stamp != review.stamp {
+        return Err(STALE.into());
+    }
+    // --only leaves unrelated staged changes intact. New paths need an index entry first.
+    if !new.is_empty() {
+        git.run(&["var", "GIT_AUTHOR_IDENT"])?;
+        git.run(&["var", "GIT_COMMITTER_IDENT"])?;
+        git.paths(&["add", "--intent-to-add"], &new, &list)?;
+    }
+    git.paths(
+        &["commit", "--only", "--quiet", "-m", message],
+        &paths,
+        &list,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<Value, String> {
+    let mut s = lock(state)?;
+    let path = project_dir(&s)?;
+    if args["path"] != json!(path) {
+        return Err(STALE.into());
+    }
+    let dir = path
+        .canonicalize()
+        .map_err(|e| format!("Missing project ({e}): reopen the folder"))?;
+    let action = args["action"].as_str().unwrap_or("status");
+    if repository(&dir)? != "project" {
+        if action != "status" {
+            return Err(STALE.into());
+        }
+        return Ok(json!(validate(state, Some(dir))?));
+    }
+    let git = Git {
+        dir: &dir,
+        index: None,
+    };
+    git.check_root()?;
+    let mut review = git.review()?;
+    let mut preview = None;
+    let mut detail = None;
+    let mut reloaded = false;
+    let mut notice = "";
+    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 5000) as usize;
+    if action != "status" {
+        if args["stamp"] != review.stamp {
+            return Err(STALE.into());
+        }
+        git.idle()?;
+        if !matches!(action, "show" | "diff" | "compare") {
+            ready(&s, &dir)?;
+        }
+        let temp = tempfile::tempdir()
+            .map_err(|e| format!("Cannot create Git preview ({e}): check temporary storage"))?;
+        let index_path = temp.path().join("index");
+        let index = Git {
+            dir: &dir,
+            index: Some(&index_path),
+        };
+        let folder = temp.path().join("game");
+        match action {
+            "show" => {
+                let id = args["id"].as_str().ok_or(STALE)?;
+                if !git
+                    .history(&review.head, limit)?
+                    .iter()
+                    .any(|c| c["id"] == id)
+                {
+                    return Err(STALE.into());
+                }
+                detail = Some(git.patch(&["show", "--format=fuller", "--stat", "-p", id, "--"])?);
+            }
+            "diff" => {
+                let change = review
+                    .changes
+                    .iter()
+                    .find(|c| args["file"] == c.path && c.selectable)
+                    .ok_or(STALE)?;
+                if change.code == "??" || review.head.is_empty() {
+                    let mut bytes = Vec::new();
+                    use std::io::Read;
+                    fs::File::open(dir.join(&change.path))
+                        .and_then(|f| f.take(16385).read_to_end(&mut bytes))
+                        .map_err(|e| format!("Cannot read file ({e}): check permissions"))?;
+                    detail = Some(git::display(&bytes));
+                } else {
+                    detail = Some(git.patch(&["diff", &review.head, "--", &change.path])?);
+                }
+            }
+            "commit" => {
+                commit_selected(git, index, &review, &args, state, &folder)?;
+                notice = "Committed";
+            }
+            "create" | "rename" => {
+                let name = args["name"].as_str().unwrap_or_default().trim();
+                if name.starts_with('-')
+                    || name == "HEAD"
+                    || git
+                        .run(&["check-ref-format", &format!("refs/heads/{name}")])
+                        .is_err()
+                {
+                    return Err("Invalid branch name: use a name like scene-lighting".into());
+                }
+                if review.branches.iter().any(|b| {
+                    b["name"]
+                        .as_str()
+                        .is_some_and(|other| other.eq_ignore_ascii_case(name))
+                }) {
+                    return Err("Branch name already in use: choose a distinct name".into());
+                }
+                if action == "create" {
+                    if review.head.is_empty() {
+                        return Err("No history yet: make the first commit before branching".into());
+                    }
+                    git.run(&["switch", "--no-guess", "-c", name, &review.head])?;
+                    notice = "Branch created";
+                } else {
+                    git.run(&["branch", "-m", name])?;
+                    notice = "Branch renamed";
+                }
+            }
+            "switch" | "preview" | "merge" | "compare" => {
+                let (name, target) = branch_target(&review, &args)?;
+                if !review.changes.is_empty() {
+                    return Err(
+                        "Working tree has changes: commit or set them aside and refresh".into(),
+                    );
+                }
+                if action == "compare" {
+                    let path = args["file"].as_str().ok_or(STALE)?;
+                    detail = Some(git.patch(&["diff", &review.head, target, "--", path])?);
+                } else if action == "preview" {
+                    preview = Some(merge::preview(git, &review.head, name, target)?);
+                } else {
+                    git.check_entries()?;
+                    let plan = if action == "merge" {
+                        let plan = merge::preview(git, &review.head, name, target)?;
+                        plan.resolve(
+                            index,
+                            &review.head,
+                            &serde_json::from_value(args["choices"].clone())
+                                .map_err(|_| "Missing choices: review the merge again")?,
+                        )?;
+                        Some(plan)
+                    } else {
+                        index.run(&["read-tree", target])?;
+                        None
+                    };
+                    index.validate_index(state, &folder)?;
+                    ready(&s, &dir)?;
+                    let current = git.review()?;
+                    if current.stamp != review.stamp
+                        || branch_target(&current, &args)? != (name, target)
+                    {
+                        return Err(STALE.into());
+                    }
+                    if let Some(plan) = plan {
+                        let commit = plan.finish(index, &review.head, &review.branch)?;
+                        git.run(&[
+                            "merge",
+                            "--ff-only",
+                            "--no-autostash",
+                            "--no-overwrite-ignore",
+                            "--no-edit",
+                            &commit,
+                        ])?;
+                        notice = "Merged";
+                    } else {
+                        git.run(&["switch", "--no-guess", "--no-overwrite-ignore", "--", name])?;
+                        notice = "Branch switched";
+                    }
+                    reload(&mut s, app, &dir)?;
+                    reloaded = true;
+                }
+            }
+            _ => return Err("Unknown action: refresh version control".into()),
+        }
+        if !notice.is_empty() {
+            review = git.review()?;
+        }
+    }
+    let mut result = json!(validate(state, Some(dir.clone()))?);
+    result["git"] = json!({
+        "review":review,
+        "history":git.history(&review.head,limit)?,
+        "preview":preview,
+        "detail":detail,
+        "notice":notice,
+        "reloaded":reloaded
+    });
+    Ok(result)
 }

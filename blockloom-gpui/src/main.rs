@@ -85,6 +85,7 @@ struct Editor {
     problems: Option<Entity<problems::Problems>>,
     problems_refresh: Option<Task<()>>,
     problems_query: u64,
+    checkout_pending: Option<u64>,
     /// Share for editing was asked for: show the invite when it arrives.
     pending_invite: bool,
     dirty: updates::Dirty,
@@ -233,18 +234,27 @@ impl Editor {
                             this.device_reply(result, cx);
                             refresh = true;
                         }
+                        if let Some((token, _)) = &reply.problems
+                            && Some(*token) == this.checkout_pending
+                        {
+                            this.checkout_pending = None;
+                            refresh = true;
+                        }
+                        let checkout = reply.problems.as_ref().is_some_and(|(_, result)| {
+                            result.as_ref().is_ok_and(|v| v["git"]["reloaded"] == true)
+                        });
                         if let Some((token, result)) = reply.problems
                             && token == this.problems_query
                             && let Some(panel) = &this.problems
                         {
                             panel.update(cx, |p, cx| p.receive(result, cx));
                         }
-                        if !refresh {
+                        if !refresh && !checkout {
                             return;
                         }
-                        if on_dashboard != this.state["project"].is_null()
-                            || (!on_dashboard && project_path != this.state["project_path"])
-                        {
+                        let changed_project = on_dashboard != this.state["project"].is_null()
+                            || (!on_dashboard && project_path != this.state["project_path"]);
+                        if changed_project || checkout {
                             this.library = Default::default();
                             this.interface = Default::default();
                             this.devices = Default::default();
@@ -259,7 +269,9 @@ impl Editor {
                             this.parked_plugins = None;
                             this.run_log = None;
                             this.profiler = None;
-                            this.close_problems();
+                            if changed_project {
+                                this.close_problems();
+                            }
                             this.focus.focus(window, cx);
                         }
                         if let Some(panel) = &this.plugin_dock {
@@ -324,6 +336,7 @@ impl Editor {
             problems: None,
             problems_refresh: None,
             problems_query: 0,
+            checkout_pending: None,
             pending_invite: false,
             dirty: Default::default(),
             editor_3d: false,
@@ -485,6 +498,7 @@ impl Editor {
             cx.notify();
         }
         if self.commands.send((cmd, args)).is_err() {
+            self.checkout_pending = None;
             self.library.failed_request();
             self.error = Some("Editor stopped: reopen Blockloom".into());
             cx.notify();
@@ -532,7 +546,11 @@ impl Editor {
         if let Some(panel) = &self.problems {
             self.problems_query += 1;
             if panel.read(cx).git {
-                self.request("validate_project", json!({"token":self.problems_query}), cx);
+                self.request(
+                    "project_git",
+                    json!({"token":self.problems_query,"path":self.state["project_path"]}),
+                    cx,
+                );
             } else {
                 self.request("read_problems", self.problems_query.into(), cx);
             }
@@ -570,6 +588,18 @@ impl Editor {
                             this.close_problems();
                             this.focus.focus(window, cx);
                             cx.notify();
+                        }
+                        Action::Git(args) => {
+                            this.problems_query += 1;
+                            if matches!(args["action"].as_str(), Some("switch" | "merge")) {
+                                this.checkout_pending = Some(this.problems_query);
+                                this.focus.focus(window, cx);
+                                cx.notify();
+                            }
+                            let mut args = args.clone();
+                            args["token"] = this.problems_query.into();
+                            args["path"] = this.state["project_path"].clone();
+                            this.request("project_git", args, cx);
                         }
                         Action::Initialize => {
                             this.problems_query += 1;
@@ -612,6 +642,11 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|panel| panel.read(cx).editing(window, cx))
             || self.editing_plugin_options(window, cx)
+            || self.checkout_pending.is_some()
+            || self
+                .problems
+                .as_ref()
+                .is_some_and(|p| p.read(cx).editing(window, cx))
             || self.editing_scene_field(window, cx)
             || self.workspace.popup_open()
             || cx.has_active_drag()
@@ -819,11 +854,12 @@ impl Render for Editor {
         if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
-            let log_height = if self.plugin_dock.is_some()
+            let log_height = if let Some(panel) = &self.problems {
+                panel.read(cx).height(window)
+            } else if self.plugin_dock.is_some()
                 || self.assets.is_some()
                 || self.run_log.is_some()
                 || self.profiler.is_some()
-                || self.problems.is_some()
             {
                 run_log::height(window)
             } else {
@@ -898,6 +934,22 @@ impl Render for Editor {
             .children(self.run_log.clone())
             .children(self.profiler.clone())
             .children(self.problems.clone())
+            .when(self.checkout_pending.is_some(), |page| {
+                page.child(
+                    div()
+                        .id("git-checkout")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(self.kit.c("panel").opacity(0.8))
+                        .child("Checking and loading the project…"),
+                )
+            })
             .children(self.modal.as_ref().map(|m| m.view.clone()))
         };
         frame::frame(page.into_any_element(), &self.kit, window)

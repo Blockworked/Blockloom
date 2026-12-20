@@ -1,4 +1,5 @@
 //! Project diagnostics in backend order, with project-relative file actions.
+mod git;
 use crate::{frame, run_log};
 use blockstitch_gpui::controls::Kit;
 use blockstitch_gpui::list_scroll::ListScroll;
@@ -10,6 +11,7 @@ pub(super) enum Action {
     Close,
     Refresh,
     Initialize,
+    Git(Value),
     Reveal(String),
 }
 
@@ -68,6 +70,8 @@ fn counts(rows: &[Problem]) -> String {
 pub(super) struct Problems {
     pub(super) git: bool,
     repository: String,
+    controls: Option<Entity<git::Panel>>,
+    checks: bool,
     confirming: bool,
     kit: Rc<Kit>,
     rows: Vec<Problem>,
@@ -79,8 +83,23 @@ pub(super) struct Problems {
 impl EventEmitter<Action> for Problems {}
 
 impl Problems {
-    pub(super) fn new(kit: Rc<Kit>, git: bool, _: &mut Window, _: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        kit: Rc<Kit>,
+        git: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let controls = git.then(|| {
+            let panel = cx.new(|cx| git::Panel::new(kit.clone(), window, cx));
+            cx.subscribe(&panel, |_, _, request: &git::Request, cx| {
+                cx.emit(Action::Git(request.0.clone()))
+            })
+            .detach();
+            panel
+        });
         Self {
+            controls,
+            checks: false,
             kit,
             git,
             repository: String::new(),
@@ -92,8 +111,38 @@ impl Problems {
         }
     }
 
+    pub(super) fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.controls
+            .as_ref()
+            .is_some_and(|view| view.read(cx).editing(window, cx))
+    }
+
+    pub(super) fn height(&self, window: &Window) -> f64 {
+        if self.git {
+            (f64::from(window.viewport_size().height) * 0.43).clamp(210., 460.)
+        } else {
+            run_log::height(window)
+        }
+    }
+
     pub(super) fn receive(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
+        if let Some(controls) = &self.controls
+            && self.repository == "project"
+            && let Err(error) = &result
+        {
+            controls.update(cx, |panel, cx| panel.fail(error.clone(), cx));
+            self.checks = false;
+            cx.notify();
+            return;
+        }
         match result.and_then(|mut value| {
+            if let Some(controls) = &self.controls
+                && !value["git"].is_null()
+            {
+                let data =
+                    serde_json::from_value(value["git"].take()).map_err(|e| e.to_string())?;
+                controls.update(cx, |panel, cx| panel.receive(data, cx));
+            }
             let repo = value["repository"].as_str().unwrap_or_default().to_string();
             if self.git {
                 value = value["issues"].take();
@@ -238,13 +287,19 @@ impl Render for Problems {
                         ))
                     },
                 )
+                .when(self.git && self.repository == "project", |bar| {
+                    bar.child(
+                        self.button("Checks")
+                            .child(if self.checks { "Back to Git" } else { "Checks" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.checks = !this.checks;
+                                cx.notify();
+                            })),
+                    )
+                })
                 .child(
                     self.button("Refresh")
-                        .child(if self.git {
-                            "Check saved files"
-                        } else {
-                            "Refresh"
-                        })
+                        .child("Refresh")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirming = false;
                             cx.emit(Action::Refresh);
@@ -277,6 +332,11 @@ impl Render for Problems {
                             cx.notify();
                         }))))
                 .into_any_element()
+        } else if !self.checks
+            && self.repository == "project"
+            && let Some(controls) = &self.controls
+        {
+            body.child(controls.clone()).into_any_element()
         } else if let Some(error) = &self.error {
             body.id("problems-error")
                 .px_3()
@@ -292,7 +352,7 @@ impl Render for Problems {
                 .child(if self.summary.is_empty() {
                     "Checking project…"
                 } else if self.git {
-                    "No problems found in saved files. Review changes in your Git client before committing."
+                    "No problems found in saved files."
                 } else {
                     "No problems found."
                 })
@@ -308,7 +368,7 @@ impl Render for Problems {
             .into_any_element()
         };
         div()
-            .h(px(run_log::height(window) as f32))
+            .h(px(self.height(window) as f32))
             .w_full()
             .flex_none()
             .border_t_1()

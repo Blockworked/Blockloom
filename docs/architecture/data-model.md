@@ -50,7 +50,20 @@ checks and local cache warnings without installing dependencies. The command
 does not run Git. Repository detection looks for a `.git` entry in the
 project or an ancestor. The separate `init_project_git` command requires the
 open owner's folder and creates a local repository and two policy files.
-There is no automatic staging, merge driver or remote operation.
+
+`project_git` uses the system Git executable in the open project root.
+Review records the branch, HEAD, status and a digest of saved changes.
+Writes require the same review and session ownership. A temporary index
+and checkout let the validator check just the selected commit, a target
+branch, or the resolved merge. The final path-limited commit preserves
+unrelated staging.
+
+Git computes merges with `merge-tree --write-tree`. Each conflicting path
+needs a choice from one of the two reviewed commits. Unsupported tree
+conflicts stop the operation. The live index and working tree see no
+conflict markers. After validation the backend fast-forwards to the target
+or a two-parent commit, reloads the project under the existing owner lock,
+bumps the folder revision and publishes a full snapshot.
 
 ## Resource database
 

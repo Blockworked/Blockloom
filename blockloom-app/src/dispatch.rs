@@ -73,6 +73,17 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
+            "project_git" => {
+                if matches!(args["action"].as_str(), Some("switch" | "merge"))
+                    && (self.builds.running()? || self.runtime_builds.running()?)
+                {
+                    return Err(
+                        "Build in progress: wait for it to finish before changing the checkout"
+                            .into(),
+                    );
+                }
+                return commands::version_control::run(&self.state, &self.app, args);
+            }
             "init_project_git" => {
                 return to_json(commands::version_control::initialize(
                     &self.state,
