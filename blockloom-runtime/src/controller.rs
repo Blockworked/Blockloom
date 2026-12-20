@@ -729,7 +729,7 @@ pub mod d2 {
             let predicate = |entity: Entity,
                              raw: &bevy_rapier2d::rapier::geometry::Collider|
              -> bool {
-                raw.is_enabled() && !raw.is_sensor() && {
+                raw.is_enabled() && !raw.is_sensor() && !lookups.proxies.contains(entity) && {
                     let ident = lookups.ident(entity, false, raw.parent().is_some());
                     r.lift != Some(ident.actor.as_str()) && lookups.admits(&ident, true, &filter)
                 }

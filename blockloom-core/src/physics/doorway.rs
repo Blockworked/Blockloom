@@ -133,7 +133,8 @@ impl Doorway {
     /// True when the doorway is an ordinary opening in one shared frame: nothing needs
     /// copying through it.
     pub fn is_plain(&self) -> bool {
-        self.map(Side::A).is_identity()
+        self.a.centre == self.b.centre && (self.a.facing - self.b.facing).cos() == -1.0
+            || self.map(Side::A).is_identity()
     }
 
     /// How far `p` (a point in `side`'s region) is past that side's opening plane:
@@ -150,6 +151,25 @@ impl Doorway {
     /// Does a point on `side`'s plane fall inside the opening?
     pub fn in_opening(&self, side: Side, p: Vec2) -> bool {
         self.along(side, p).abs() <= self.opening(side).width * 0.5 + PLANE_EPSILON
+    }
+
+    /// Distance to the opening along a unit ray leaving this room.
+    pub fn exit_distance(&self, side: Side, origin: Vec2, dir: Vec2, length: f32) -> Option<f32> {
+        let s = self.beyond(side, origin);
+        let rate = self.opening(side).frame().inverse().rotate(dir).x;
+        (rate > 1e-6 && s <= PLANE_EPSILON)
+            .then(|| (-s / rate).max(0.0))
+            .filter(|t| *t <= length && self.in_opening(side, origin + dir * *t))
+    }
+
+    /// Test a scenery anchor without constructing a collider id in the solver.
+    pub fn keep_anchor(&self, side: Side, proxy: bool, point: Vec2) -> bool {
+        let s = self.beyond(side, point);
+        if proxy {
+            s >= -PLANE_EPSILON
+        } else {
+            s <= PLANE_EPSILON
+        }
     }
 
     /// Is a body whose extent is `centre` plus or minus `half` (in its frame axes,
@@ -262,11 +282,7 @@ pub fn keep_contact(door: &Doorway, owner: Side, placement: &Placement, point: V
     if region != owner {
         return true;
     }
-    let s = door.beyond(region, point);
-    match placement {
-        Placement::Real(_) => s <= PLANE_EPSILON,
-        Placement::Proxy { .. } => s >= -PLANE_EPSILON,
-    }
+    door.keep_anchor(region, matches!(placement, Placement::Proxy { .. }), point)
 }
 
 /// One straight part of a ray that may pass through a doorway: where it runs, in which
@@ -299,11 +315,11 @@ pub fn legs(door: &Doorway, side: Side, origin: Vec2, dir: Vec2, max: f32) -> Ve
         if left <= 0.0 {
             break;
         }
-        let s0 = door.beyond(side, o);
-        let rate = door.opening(side).frame().inverse().rotate(d).x;
-        let hit = (rate > 1e-6 && s0 <= PLANE_EPSILON && crossing < MAX_CROSSINGS)
-            .then(|| (-s0 / rate).max(0.0))
-            .filter(|t| *t <= left && door.in_opening(side, o + d * *t));
+        let hit = if crossing < MAX_CROSSINGS {
+            door.exit_distance(side, o, d, left)
+        } else {
+            None
+        };
         let length = hit.unwrap_or(left);
         out.push(Leg {
             side,

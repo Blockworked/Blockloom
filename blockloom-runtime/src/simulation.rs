@@ -66,6 +66,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         .init_resource::<world::NavMesh>()
         .init_resource::<crate::player_camera::BodyFacing>()
         .init_resource::<crate::server::SeatViews>()
+        .init_resource::<crate::doorways::Doorways>()
         .init_resource::<physics_install::PhysicsLayers>()
         .insert_engine(engine);
     #[cfg(feature = "plugins")]
@@ -246,6 +247,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     .add_systems(
         FixedPostUpdate,
         (
+            crate::doorways::cross
+                .run_if(crate::is_2d)
+                .run_if(is_authority),
             plugins::stage(Stage::PostPhysics)
                 .run_if(is_authority)
                 .after(crate::plugin_meshes::PluginReadbackSet),
@@ -262,6 +266,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             // after physics wrote it, which made replays drift.
             .after(bevy_rapier2d::prelude::PhysicsSet::Writeback)
             .after(bevy_rapier3d::prelude::PhysicsSet::Writeback),
+    )
+    .add_systems(
+        FixedUpdate,
+        crate::doorways::sync
+            .after(world::SimulationSet)
+            .before(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
+            .run_if(crate::is_2d)
+            .run_if(is_authority),
     )
     // Rapier propagates transforms before it reads kinematic poses, but only
     // trees marked dirty, and Bevy marks them once a frame. Mark every step,
@@ -390,6 +402,7 @@ pub(crate) fn headless_server(
 
 #[cfg(test)]
 mod tests {
+    mod doorways;
     mod reactive_lifecycle;
 
     use super::*;

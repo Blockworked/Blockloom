@@ -2,6 +2,7 @@
 //! that only make sense with a 2D physics engine attached. A 2D unit is a
 //! pixel, which is why gravity defaults to a few hundred of them.
 
+use crate::doorways::{DoorProxy, Doorways};
 use crate::engine::{Engine, PendingEffects, PhysicsPose, PrevPose};
 use crate::materials::{GraphMaterial2d, custom_quad_size};
 use bevy::asset::RenderAssetUsages;
@@ -34,6 +35,8 @@ pub struct OneWayPlatform;
 
 #[derive(SystemParam)]
 pub struct OneWayHooks<'w, 's> {
+    doors: Option<Res<'w, Doorways>>,
+    proxies: Query<'w, 's, &'static DoorProxy>,
     platforms: Query<'w, 's, &'static OneWayPlatform>,
     velocities: Query<'w, 's, &'static rp::Velocity>,
     layers: Res<'w, crate::physics_install::PhysicsLayers>,
@@ -44,15 +47,20 @@ pub struct OneWayHooks<'w, 's> {
 
 impl rp::BevyPhysicsHooks for OneWayHooks<'_, '_> {
     fn filter_contact_pair(&self, context: rp::PairFilterContextView) -> Option<rp::SolverFlags> {
+        let source = |e| self.proxies.get(e).map_or(e, |p| p.source);
         crate::physics_install::pair_allowed(
             &self.layers,
-            self.colliders.get(context.collider1()).ok(),
-            self.colliders.get(context.collider2()).ok(),
+            self.colliders.get(source(context.collider1())).ok(),
+            self.colliders.get(source(context.collider2())).ok(),
         )
         .then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
     }
 
     fn filter_intersection_pair(&self, context: rp::PairFilterContextView) -> bool {
+        if self.proxies.contains(context.collider1()) || self.proxies.contains(context.collider2())
+        {
+            return false;
+        }
         crate::physics_install::pair_allowed(
             &self.layers,
             self.colliders.get(context.collider1()).ok(),
@@ -61,6 +69,9 @@ impl rp::BevyPhysicsHooks for OneWayHooks<'_, '_> {
     }
 
     fn modify_solver_contacts(&self, mut context: rp::ContactModificationContextView) {
+        if let Some(doors) = &self.doors {
+            doors.clip(&mut context, &self.proxies);
+        }
         let planned = |body: Option<Entity>| body.and_then(|b| self.planned.get(b).ok());
         if let Some(cap) = crate::physics_install::depenetration_cap(
             planned(context.rigid_body1()),
@@ -81,18 +92,28 @@ impl rp::BevyPhysicsHooks for OneWayHooks<'_, '_> {
         };
         // A collider on its own entity carries the velocity itself; a planned
         // one hangs off its body.
-        let (other, up, other_body) = if self.platforms.get(a).is_ok() {
-            (b, normal.y, context.rigid_body2())
-        } else if self.platforms.get(b).is_ok() {
-            (a, -normal.y, context.rigid_body1())
+        let platform_up = |e| {
+            if let Ok(proxy) = self.proxies.get(e) {
+                let doors = self.doors.as_ref()?;
+                self.platforms
+                    .contains(proxy.source)
+                    .then(|| doors.platform_up(proxy))
+            } else {
+                self.platforms.contains(e).then_some(Vec2::Y)
+            }
+        };
+        let (other, up, face, other_body) = if let Some(up) = platform_up(a) {
+            (b, up, normal, context.rigid_body2())
+        } else if let Some(up) = platform_up(b) {
+            (a, up, -normal, context.rigid_body1())
         } else {
             return;
         };
         let rising = self
             .velocities
             .get(other_body.unwrap_or(other))
-            .is_ok_and(|v| v.linear.y > 0.0);
-        if (up < 0.5 || rising)
+            .is_ok_and(|v| v.linear.dot(up) > 0.0);
+        if (face.dot(up) < 0.5 || rising)
             && let Some(contacts) = context.solver_contacts_mut()
         {
             contacts.clear();
@@ -959,6 +980,8 @@ pub fn apply_effects(
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
     mut messages: MessageReader<rp::CollisionEvent>,
+    doors: Option<Res<Doorways>>,
+    proxies: Query<&DoorProxy>,
     mut engine: NonSendMut<Engine>,
     planned: Query<&crate::physics_install::PlannedCollider>,
     bodies: Query<(&rp::RigidBody, Option<&rp::Sleeping>)>,
@@ -970,7 +993,16 @@ pub fn track_contacts(
         messages.clear();
         return;
     }
+    let source = |entity| {
+        proxies
+            .get(entity)
+            .ok()
+            .map(|p| p.source)
+            .or_else(|| doors.as_ref()?.retired_source(entity))
+            .unwrap_or(entity)
+    };
     let who = |engine: &Engine, entity: Entity| {
+        let entity = source(entity);
         // A planned collider is its own entity; the touch is its actor's.
         let planned_collider = planned.get(entity).ok();
         let owner = match planned_collider {
@@ -986,7 +1018,7 @@ pub fn track_contacts(
             disabled: disabled.contains(entity),
         })
     };
-    let seen: Vec<_> = messages
+    let mut seen: Vec<_> = messages
         .read()
         .map(|message| match message {
             rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
@@ -1008,6 +1040,34 @@ pub fn track_contacts(
             },
         })
         .collect();
+    // Keep raw entities for the manifold, but cancel a copy/source handover in either order.
+    let key = |r: &crate::contacts::Seen| {
+        let (a, b) = (source(r.a), source(r.b));
+        (a.min(b), a.max(b))
+    };
+    let mut net = HashMap::new();
+    for r in &seen {
+        if source(r.a) != r.a || source(r.b) != r.b {
+            net.insert(key(r), 0i32);
+        }
+    }
+    if !net.is_empty() {
+        for r in &seen {
+            if let Some(count) = net.get_mut(&key(r)) {
+                *count += if r.started { 1 } else { -1 };
+            }
+        }
+        seen.retain(|r| {
+            let Some(count) = net.get_mut(&key(r)) else {
+                return true;
+            };
+            let keep = *count != 0 && (*count > 0) == r.started;
+            if keep {
+                *count = 0;
+            }
+            keep
+        });
+    }
     let rapier = context.single().ok();
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
         let rapier = rapier.as_ref()?;

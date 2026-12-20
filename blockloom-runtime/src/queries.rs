@@ -28,6 +28,7 @@ pub(crate) struct Ident {
 /// What every dimension looks collider entities up with.
 #[derive(SystemParam)]
 pub struct Lookups<'w, 's> {
+    pub(crate) proxies: Query<'w, 's, &'static crate::doorways::DoorProxy>,
     planned: Query<'w, 's, &'static PlannedCollider>,
     actors: Query<'w, 's, &'static ActorId>,
     parents: Query<'w, 's, &'static ChildOf>,
@@ -499,6 +500,7 @@ pub mod d2 {
     /// The 3D world's query access, as a system parameter.
     #[derive(SystemParam)]
     pub struct World2<'w, 's> {
+        doors: Option<Res<'w, crate::doorways::Doorways>>,
         context: rp::ReadRapierContext<'w, 's>,
         lookups: Lookups<'w, 's>,
     }
@@ -562,7 +564,7 @@ pub mod d2 {
             let lookups = &world.lookups;
             let predicate =
                 |entity: Entity, raw: &bevy_rapier2d::rapier::geometry::Collider| -> bool {
-                    raw.is_enabled() && {
+                    raw.is_enabled() && !lookups.proxies.contains(entity) && {
                         let ident = lookups.ident(entity, raw.is_sensor(), raw.parent().is_some());
                         let queryable = lookups
                             .planned
@@ -625,46 +627,79 @@ pub mod d2 {
                             .collect();
                         return QueryOutcome::finish(hits, limit);
                     };
-                    let dir_v = vec(dir);
-                    let make = |entity: Entity,
-                                collider: Option<&bevy_rapier2d::rapier::geometry::Collider>,
-                                hit: &rp::RayIntersection| {
-                        let (sensor, carried) = match collider {
-                            Some(c) => (c.is_sensor(), c.parent().is_some()),
-                            None => collider_flags(entity),
+                    let (mut origin, mut dir, mut start) = (origin, vec(dir), 0.0);
+                    let mut hits = Vec::new();
+                    const MAX: usize = blockloom_core::physics::doorway::MAX_CROSSINGS;
+                    for crossing in 0..=MAX {
+                        let left = length - start;
+                        let exit = world
+                            .doors
+                            .as_ref()
+                            .filter(|_| crossing < MAX)
+                            .and_then(|doors| doors.exit(origin, dir, left));
+                        let reach = exit.map_or(left, |(distance, _)| distance);
+                        let make = |entity, (sensor, carried), hit: rp::RayIntersection| {
+                            let distance = start + hit.time_of_impact;
+                            let normal = if hit.time_of_impact <= 1e-6
+                                || hit.normal.length_squared() < 1e-12
+                            {
+                                -dir
+                            } else {
+                                hit.normal
+                            };
+                            hit_of(
+                                entity,
+                                sensor,
+                                carried,
+                                hit.subshape,
+                                hit.point,
+                                normal,
+                                distance,
+                                length,
+                                distance <= 1e-6,
+                            )
                         };
-                        let inside = hit.time_of_impact <= 1e-6;
-                        let normal = if inside || hit.normal.length_squared() < 1e-12 {
-                            -dir_v
+                        if let Some(doors) = &world.doors {
+                            doors.overhangs(&context, &pipeline, origin, dir, reach, |e, hit| {
+                                hits.push(make(e, (false, true), hit));
+                            });
+                        }
+                        if *all {
+                            for (e, c, hit) in pipeline.intersect_ray(origin, dir, reach, true) {
+                                let item = make(e, (c.is_sensor(), c.parent().is_some()), hit);
+                                // The next leg can start inside a shape already hit across the seam.
+                                if start > 0.
+                                    && item.distance == start
+                                    && hits.iter().any(|h| h.collider == item.collider)
+                                {
+                                    continue;
+                                }
+                                hits.push(item);
+                            }
                         } else {
-                            hit.normal
-                        };
-                        hit_of(
-                            entity,
-                            sensor,
-                            carried,
-                            hit.subshape,
-                            hit.point,
-                            normal,
-                            hit.time_of_impact,
-                            length,
-                            inside,
-                        )
-                    };
-                    if *all {
-                        let hits = pipeline
-                            .intersect_ray(origin, dir_v, length, true)
-                            .map(|(entity, collider, hit)| make(entity, Some(collider), &hit))
-                            .collect();
-                        QueryOutcome::finish(hits, limit)
-                    } else {
-                        let hits = pipeline
-                            .cast_ray_and_get_normal(origin, dir_v, length, true)
-                            .map(|(entity, hit)| make(entity, None, &hit))
-                            .into_iter()
-                            .collect();
-                        QueryOutcome::finish(hits, limit)
+                            if let Some((e, hit)) =
+                                pipeline.cast_ray_and_get_normal(origin, dir, reach, true)
+                            {
+                                hits.push(make(e, collider_flags(e), hit));
+                            }
+                            if !hits.is_empty() {
+                                hits.sort_by(QueryHit::order);
+                                hits.truncate(1);
+                                break;
+                            }
+                        }
+                        let Some((distance, map)) = exit else { break };
+                        start += distance;
+                        if start >= length {
+                            break;
+                        }
+                        origin = map
+                            .point((origin + dir * distance).to_array().into())
+                            .to_array()
+                            .into();
+                        dir = map.rotate(dir.to_array().into()).to_array().into();
                     }
+                    QueryOutcome::finish(hits, limit)
                 }
                 QueryRequest::Cast { shape, from, to } => {
                     let (cast, rotation) = shape_of(shape);

@@ -53,7 +53,14 @@ pub fn rebuild_world(
     mut dimension: ResMut<Dimension>,
     mut effects: ResMut<PendingEffects>,
     actors: Query<Entity, With<ActorId>>,
-    scenery: Query<Entity, Or<(With<WorldCamera>, With<WorldLight>)>>,
+    scenery: Query<
+        Entity,
+        Or<(
+            With<WorldCamera>,
+            With<WorldLight>,
+            With<crate::doorways::DoorProxy>,
+        )>,
+    >,
     voices: Query<Entity, With<crate::sound::VoiceTag>>,
     mut sound: ResMut<crate::sound::SoundState>,
     mut navmesh: Option<ResMut<NavMesh>>,
@@ -203,6 +210,7 @@ pub fn rebuild_world(
     let level = crate::tiles::Level::seed(&project);
     let streamed = level.streamed_maps();
     commands.insert_resource(level);
+    commands.insert_resource(crate::doorways::Doorways::default());
     match dimension.0 {
         Mode::TwoD => {
             // Exposure, tonemapping and post come from the blended

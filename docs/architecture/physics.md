@@ -468,21 +468,29 @@ and cooked collision data ship in `game.pack` with no extra format.
 
 ## Doorways between turned rooms (study 027)
 
-`blockloom-core/src/physics/doorway.rs` joins an opening in room A to one in room B
-back to back, wherever B's region is and however it is turned (2D, one gravity: B's
-down is A's mapped through the doorway). A body half through stays one body, owned by
-the room its centre is in (`Doorway::owner_after`); crossing the plane moves it to the
-other region by `Doorway::map`. The other room's scenery near the opening is copied
-into the owner's region as proxy colliders (`Placement::Proxy`), and while the body
-straddles, `keep_contact` drops contacts on the wrong side of the plane, judged by the
-contact point on the scenery, not on the body. The first contact detection after a
-body is placed must already be clipped. `ProxyIds` reports a proxy as its source and
-`Handover` nets one tick's transitions by that identity, so the hand-over makes no
-Exit and Enter. A ray is split into `legs` at the opening. A plain doorway (both rooms
-in one frame) needs none of it. The headless test is
-`blockloom-physics-probes/tests/doorway.rs`: against the plain doorway the turned run
-keeps the same path, contacts, pushes and ray distances, and the doorway adds about 6%
-to a straddling body's step. Not covered: the other room's dynamic bodies, a room with
-its own gravity, a query shape that itself crosses the plane, and 3D.
+A 2D room's `room.doorway` links two edges by actor id, offset and width. The link
+works both ways. `blockloom-core/src/physics/doorway.rs` builds the openings and
+the rigid map between them. Plain openings in a shared frame need no extra physics.
 
-A 2D `Room` names its doorway with `room.doorway` (the room it leads into, the edge and offset of each opening, and a width); `room_doorway` turns two room boxes and that link into a `Doorway`. A default link is left out of the save. The runtime does not act on it yet: proxies, the contact clip, the hand-over and queries through the opening are still to wire into the 2D world. In a level every room falls the world's way, so a doorway between edges that face differently turns "down" as a body changes owner; the probe measured only the one-gravity case.
+Before Rapier syncs, `blockloom-runtime/src/doorways.rs` reads the live room bounds
+and maps nearby solid fixed and kinematic colliders through each opening as
+kinematic `DoorProxy` entities. A dynamic body stays whole in the room containing
+its centre. While it straddles the opening, `OneWayHooks` clips solver contacts
+using the anchor on the scenery, including on the first step. The local surface
+counts inside the room and the proxy counts beyond the plane within the opening.
+`dim2::track_contacts` reads the actual manifold but reports the source collider.
+A stop and start on the same source in one tick cancel at handover.
+
+After physics, a dynamic or kinematic body whose centre crosses inside the opening
+keeps its travel past the plane. The doorway maps its pose and linear velocity.
+Angular speed and gravity scale stay unchanged. The body falls along world gravity
+in its new room. Both pose samples and Rapier's query bounds move immediately.
+Queries and controller sweeps ignore proxies.
+Rays continue through up to two openings, reporting the surface point and normal
+in the hit room and distance and fraction along the whole ray. They also test
+the part of a straddling body that protrudes into the ray's room.
+
+`simulation::tests::doorways` exercises the headless player. The separate
+`blockloom-physics-probes/tests/doorway.rs` comparison uses mapped gravity to hold
+the turned run to a shared-frame control. The runtime does not copy dynamic
+bodies or triggers, split query shapes across rooms, or draw a doorway view.
