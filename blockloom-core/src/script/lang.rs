@@ -569,27 +569,28 @@ mod tests {
 
     #[test]
     fn a_missing_toolchain_says_how_to_get_it() {
-        // Nothing is on an empty PATH, so every guest language reports itself.
-        temp_env_path("", || {
-            for language in Language::every() {
-                if language.is_rust() {
-                    continue;
-                }
-                let error = language.available().expect_err(language.name());
-                assert!(error.contains(language.name()));
-                assert!(error.contains(language.install_hint()));
+        // Isolate both search paths without changing PATH for parallel rustc tests.
+        const CHILD: &str = "BLOCKLOOM_TEST_NO_SCRIPT_TOOLS";
+        if std::env::var_os(CHILD).is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let empty = exe.join("no-tools");
+            let status = Command::new(exe)
+                .args(["a_missing_toolchain_says_how_to_get_it", "--nocapture"])
+                .env(CHILD, "1")
+                .env("PATH", &empty)
+                .env(TOOLS_ENV, empty)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        for language in Language::every() {
+            if language.is_rust() {
+                continue;
             }
-        });
-    }
-
-    fn temp_env_path(value: &str, body: impl FnOnce()) {
-        let held = std::env::var_os("PATH");
-        // Safe here: these tests don't read PATH from another thread.
-        unsafe { std::env::set_var("PATH", value) };
-        body();
-        match held {
-            Some(path) => unsafe { std::env::set_var("PATH", path) },
-            None => unsafe { std::env::remove_var("PATH") },
+            let error = language.available().expect_err(language.name());
+            assert!(error.contains(language.name()));
+            assert!(error.contains(language.install_hint()));
         }
     }
 }
