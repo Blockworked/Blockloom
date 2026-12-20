@@ -1,13 +1,8 @@
-//! Irradiance probes marked `dynamic`, 3D only: relit while the game runs
-//! from a voxel copy of the meshes and lights around them, on a worker
-//! thread (`blockloom_core::bounce`, study 031).
-//!
-//! About ten times a second each such probe copies what is near its box
-//! (opaque meshes by their triangles, base color only, and the Bevy point,
-//! spot and directional lights), traces a share of its bricks against that
-//! copy and writes the result into the same image `light_probes` draws, so
-//! a door opening or a lamp moving shows up in the bounce within a second.
-//! Rays that leave the copy see black: the sky's own light isn't counted.
+//! Live 3D irradiance probes (study 031). A worker voxelizes nearby opaque
+//! meshes, then compute or the CPU reference traces a share of the bricks.
+//! Both feed the same history and the atlas drawn by `light_probes`.
+
+mod gpu;
 
 use crate::batching::{InstanceSlot, InstanceTable, InstancedMaterial, MergedBatch};
 use crate::beams::Additive;
@@ -24,6 +19,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::math::Affine3A;
 use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use blockloom_core::bounce::{
     self as solver, BounceLight, BounceSettings, BounceVolume, Surface, VoxelScene, scene_key,
@@ -117,6 +113,7 @@ const RAYS_PER_PASS: u32 = 32_768;
 /// have read.
 #[derive(Resource, Default)]
 pub struct DynamicBounce {
+    compute: Option<Option<gpu::Compute>>,
     probes: HashMap<String, Live>,
     shapes: HashMap<AssetId<Mesh>, Option<Arc<Vec<[solver::Vec3; 3]>>>>,
     /// A texture's mean linear color, `None` for one it can't read.
@@ -135,8 +132,22 @@ struct Live {
 struct State {
     volume: BounceVolume,
     scene: Option<VoxelScene>,
+    uploaded: Option<gpu::Scene>,
+    cpu_only: bool,
     /// What the scene was built from, so a still world isn't rebuilt.
     built: u64,
+}
+
+impl State {
+    fn new(volume: BounceVolume) -> Self {
+        Self {
+            volume,
+            scene: None,
+            uploaded: None,
+            cpu_only: false,
+            built: 0,
+        }
+    }
 }
 
 /// One mesh in world space, as the worker draws it into the grid.
@@ -277,7 +288,7 @@ fn hash_floats(hasher: &mut impl Hasher, values: &[f32]) {
     }
 }
 
-fn run(job: Job) -> State {
+async fn run(job: Job, compute: Option<gpu::Compute>) -> State {
     let Job {
         mut state,
         shapes,
@@ -305,12 +316,32 @@ fn run(job: Job) -> State {
             }
         }
         state.scene = Some(scene);
+        state.uploaded = None;
         state.built = built;
     }
     let scene = state.scene.as_ref().expect("built above");
     state
         .volume
         .notice(scene_key(scene, &lights, &settings.sky));
+    if let Some(compute) = compute {
+        if compute
+            .update(
+                &mut state.uploaded,
+                &mut state.volume,
+                scene,
+                &lights,
+                &settings,
+                budget,
+            )
+            .await
+            .is_some()
+        {
+            return state;
+        }
+        warn!("3D bounce compute unavailable for this probe: using CPU tracing");
+        state.cpu_only = true;
+        state.uploaded = None;
+    }
     state.volume.update(scene, &lights, &settings, budget);
     state
 }
@@ -363,7 +394,11 @@ pub fn relight(
     points: Query<(&PointLight, &GlobalTransform, &InheritedVisibility)>,
     spots: Query<(&SpotLight, &GlobalTransform, &InheritedVisibility)>,
     suns: Query<(&DirectionalLight, &GlobalTransform, &InheritedVisibility)>,
-    sky: Option<Res<crate::sky::BounceSky>>,
+    (sky, device, queue): (
+        Option<Res<crate::sky::BounceSky>>,
+        Option<Res<RenderDevice>>,
+        Option<Res<RenderQueue>>,
+    ),
 ) {
     let bounce = &mut *bounce;
     let sky = sky.map_or_else(solver::SkyMap::black, |sky| sky.map.clone());
@@ -395,6 +430,22 @@ pub fn relight(
     });
     if wanted.is_empty() {
         return;
+    }
+    let compute = device
+        .as_deref()
+        .zip(queue.as_deref())
+        .and_then(|(device, queue)| {
+            bounce
+                .compute
+                .get_or_insert_with(|| gpu::Compute::new(device.wgpu_device(), queue))
+                .as_ref()
+        });
+    // Drive native map callbacks without ever waiting for a frame to finish.
+    if let Some(device) = device.as_deref()
+        && compute.is_some()
+        && bounce.probes.values().any(|live| live.task.is_some())
+    {
+        let _ = device.wgpu_device().poll(wgpu::PollType::Poll);
     }
     let places: HashMap<&str, &GlobalTransform> =
         actors.iter().map(|(id, at)| (id.0.as_str(), at)).collect();
@@ -475,10 +526,8 @@ pub fn relight(
         let (_, rotation, center) = place.to_scale_rotation_translation();
         let half = Vec3::from_array(spec.half_extents());
         let bricks = spec.bricks();
-        let mut state = live.state.take().unwrap_or_else(|| State {
-            volume: BounceVolume::new(v(center), q(rotation), v(half), bricks),
-            scene: None,
-            built: 0,
+        let mut state = live.state.take().unwrap_or_else(|| {
+            State::new(BounceVolume::new(v(center), q(rotation), v(half), bricks))
         });
         state.volume.place(v(center), q(rotation), v(half), bricks);
 
@@ -584,7 +633,8 @@ pub fn relight(
             },
             budget: (RAYS_PER_PASS / spec.quality.rays()).max(1) as usize,
         };
-        live.task = Some(AsyncComputeTaskPool::get().spawn(async move { run(job) }));
+        let gpu = compute.filter(|_| !job.state.cpu_only).cloned();
+        live.task = Some(AsyncComputeTaskPool::get().spawn(run(job, gpu)));
     }
 }
 
@@ -687,19 +737,24 @@ mod tests {
                 .resource_mut::<Time>()
                 .advance_by(Duration::from_secs_f32(PASS_SECONDS));
             app.update();
-            for _ in 0..200 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::ZERO);
+            let start = std::time::Instant::now();
+            loop {
+                app.update();
                 let idle = app
                     .world()
                     .resource::<DynamicBounce>()
                     .probes
                     .values()
-                    .all(|live| live.task.as_ref().is_none_or(|t| t.is_finished()));
+                    .all(|live| live.task.is_none());
                 if idle {
                     break;
                 }
+                assert!(start.elapsed() < Duration::from_secs(10), "probe timed out");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            app.update();
         }
     }
 
@@ -785,16 +840,139 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a compute adapter or lavapipe"]
+    fn compute_matches_cpu_as_a_panel_closes() {
+        let instance = wgpu::Instance::default();
+        let adapter = bevy::tasks::block_on(instance.request_adapter(&Default::default())).unwrap();
+        eprintln!("3D bounce on {}", adapter.get_info().name);
+        let (device, queue) =
+            bevy::tasks::block_on(adapter.request_device(&Default::default())).unwrap();
+        let compute = gpu::Compute::new(&device, &queue).expect("compute support");
+        let initial = || {
+            State::new(BounceVolume::new(
+                solver::Vec3::new(0.0, 1.5, 0.0),
+                solver::Quat::from_rotation_y(0.17),
+                solver::Vec3::new(2.5, 1.5, 2.0),
+                [5, 3, 4],
+            ))
+        };
+        let (mut cpu, mut gpu) = (initial(), initial());
+        let panel = |at: Vec3, half: Vec3, albedo, emission| Shape {
+            form: Form::Box { half },
+            transform: Affine3A::from_translation(at),
+            surface: Surface { albedo, emission },
+        };
+        for pass in 0..12 {
+            let closed = pass >= 5;
+            let job = |state| Job {
+                state,
+                shapes: vec![
+                    panel(
+                        Vec3::new(0.0, -0.25, 0.0),
+                        Vec3::new(3.5, 0.25, 2.75),
+                        [0.8, 0.4, 0.2],
+                        [0.0; 3],
+                    ),
+                    panel(
+                        Vec3::new(-2.25, 1.5, 0.0),
+                        Vec3::new(0.25, 1.5, 2.0),
+                        [0.5; 3],
+                        [0.0, 0.1, 0.3],
+                    ),
+                    panel(
+                        Vec3::new(0.0, 1.5, if closed { 0.0 } else { 2.25 }),
+                        Vec3::new(0.25, 1.5, 1.25),
+                        [0.65; 3],
+                        [0.0; 3],
+                    ),
+                ],
+                lights: vec![
+                    BounceLight::Point {
+                        position: solver::Vec3::new(1.5, 2.1, 0.0),
+                        intensity: [32.0, 8.0, 4.0],
+                        range: 6.0,
+                    },
+                    BounceLight::Spot {
+                        position: solver::Vec3::new(-1.0, 2.0, 0.5),
+                        direction: -solver::Vec3::Y,
+                        intensity: [1.0, 9.0, 3.0],
+                        range: 4.0,
+                        inner: 0.2,
+                        outer: 0.8,
+                    },
+                    BounceLight::Directional {
+                        direction: -solver::Vec3::Y,
+                        illuminance: [0.2, 0.4, 1.0],
+                    },
+                ],
+                bounds: (Vec3::new(-3.5, -0.75, -3.0), Vec3::new(3.5, 3.75, 3.0)),
+                cell: 0.25,
+                built: if closed { 2 } else { 1 },
+                settings: BounceSettings {
+                    rays: [64, 128, 256][pass % 3],
+                    sky: solver::SkyMap::from_fn(4, |d| [0.05, 0.1, 0.3 * d.y.max(0.0)]),
+                    ..default()
+                },
+                // Deliberately wrap partway through a batch.
+                budget: 37,
+            };
+            cpu = bevy::tasks::block_on(run(job(cpu), None));
+            gpu = {
+                let mut task = std::pin::pin!(run(job(gpu), Some(compute.clone())));
+                loop {
+                    if let Some(done) = bevy::tasks::futures::check_ready(&mut task) {
+                        break done;
+                    }
+                    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                }
+            };
+            assert!(gpu.uploaded.is_some() && !gpu.cpu_only, "fell back to CPU");
+            assert_eq!(cpu.volume.primed(), gpu.volume.primed());
+            let actual = gpu.volume.cubes().as_flattened().as_flattened();
+            let expected = cpu.volume.cubes().as_flattened().as_flattened();
+            assert_eq!(actual.len(), expected.len());
+            let mut error = 0.0;
+            let mut energy = 0.0;
+            for (a, b) in actual.iter().zip(expected) {
+                error += (a - b).powi(2);
+                energy += b * b;
+            }
+            assert!(energy > 0.0);
+            let rms = (error / energy).sqrt();
+            eprintln!("pass {pass}, relative RMS {rms:.7}");
+            assert!(rms < 1e-4, "pass {pass}, relative RMS {rms}");
+        }
+
+        // Exercise automatic selection and the image the Bevy probe receives.
+        let (mut app, lamp) = app();
+        app.insert_resource(RenderDevice::new(device))
+            .insert_resource(RenderQueue::new(queue));
+        lamp_goes_out(&mut app, lamp);
+        let live = app
+            .world()
+            .resource::<DynamicBounce>()
+            .probes
+            .values()
+            .next()
+            .unwrap();
+        assert!(live.state.as_ref().unwrap().uploaded.is_some());
+    }
+
+    #[test]
     fn a_dynamic_probe_relights_as_its_lamp_goes_out() {
         let (mut app, lamp) = app();
-        settle(&mut app, 3);
-        let (red, green) = floor_bounce(&mut app);
+        lamp_goes_out(&mut app, lamp);
+    }
+
+    fn lamp_goes_out(app: &mut App, lamp: Entity) {
+        settle(app, 3);
+        let (red, green) = floor_bounce(app);
         assert!(red > 0.0 && red > green * 3.0, "red {red}, green {green}");
         app.world_mut()
             .entity_mut(lamp)
             .insert(InheritedVisibility::HIDDEN);
-        settle(&mut app, 6);
-        let (dark, _) = floor_bounce(&mut app);
+        settle(app, 6);
+        let (dark, _) = floor_bounce(app);
         assert!(dark < red * 0.05, "lit {red}, after {dark}");
     }
 

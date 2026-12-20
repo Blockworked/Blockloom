@@ -84,6 +84,11 @@ impl VoxelScene {
         self.origin + glam::UVec3::from_array(self.dims).as_vec3() * self.cell
     }
 
+    /// X-fastest surface IDs for compute. Zero is air, other IDs are one-based.
+    pub fn voxels(&self) -> (&[u8], &[Surface]) {
+        (&self.cells, &self.surfaces)
+    }
+
     /// Empties every cell, keeping the grid.
     pub fn clear(&mut self) {
         self.cells.fill(0);
@@ -399,7 +404,7 @@ fn spot_attenuation(cos_angle: f32, inner: f32, outer: f32) -> f32 {
 
 /// How far a shadow ray starts off the surface, in cells: enough to leave
 /// the solid cell it sits on.
-const SURFACE_OFFSET: f32 = 0.05;
+pub const SURFACE_OFFSET: f32 = 0.05;
 
 /// The direct irradiance arriving at a surface point from every light,
 /// behind shadow rays through the grid.
@@ -600,6 +605,27 @@ impl BounceVolume {
         self.primed.iter().all(|p| *p)
     }
 
+    /// Read-only inputs for one pass. Buried bricks have no ray origin.
+    pub fn batch(
+        &self,
+        scene: &VoxelScene,
+        rays: u32,
+        budget: usize,
+    ) -> (Vec<Option<Vec3>>, Vec<Vec3>) {
+        let origins = (0..budget.min(self.len()))
+            .map(|offset| {
+                let point = self.brick_point((self.next + offset) % self.len());
+                scene.surface_at(point).is_none().then_some(point)
+            })
+            .collect();
+        (origins, ray_directions(rays.max(6), self.pass))
+    }
+
+    /// Light for feedback, in the same order as the irradiance grid.
+    pub fn cubes(&self) -> &[AmbientCube] {
+        &self.cubes
+    }
+
     /// Updates up to `budget` bricks, carrying on from where the last
     /// update stopped. Returns how many rays it traced.
     pub fn update(
@@ -609,28 +635,18 @@ impl BounceVolume {
         settings: &BounceSettings,
         budget: usize,
     ) -> usize {
-        let count = self.cubes.len();
-        let budget = budget.min(count);
-        let directions = ray_directions(settings.rays.max(6), self.pass);
-        let previous = self.clone();
+        let (origins, directions) = self.batch(scene, settings.rays, budget);
         let mut traced = 0;
-        for _ in 0..budget {
-            let index = self.next;
-            self.next = (self.next + 1) % count;
-            if self.next == 0 {
-                self.pass = self.pass.wrapping_add(1);
-            }
-            let origin = self.brick_point(index);
-            if scene.surface_at(origin).is_some() {
-                self.buried[index] = true;
-                self.primed[index] = true;
+        let mut results = Vec::with_capacity(origins.len());
+        for origin in origins {
+            let Some(origin) = origin else {
+                results.push(None);
                 continue;
-            }
-            self.buried[index] = false;
+            };
             let mut sums = [[0.0f32; 3]; 6];
             let mut weights = [0.0f32; 6];
             for dir in &directions {
-                let radiance = ray_radiance(scene, lights, settings, &previous, origin, *dir);
+                let radiance = ray_radiance(scene, lights, settings, self, origin, *dir);
                 traced += 1;
                 for (axis, normal) in CUBE_AXES.iter().enumerate() {
                     let cos = dir.dot(Vec3::from_array(*normal));
@@ -645,6 +661,29 @@ impl BounceVolume {
             }
             let fresh: AmbientCube =
                 std::array::from_fn(|axis| sums[axis].map(|s| s / weights[axis].max(1e-6)));
+            results.push(Some(fresh));
+        }
+        self.apply_batch(results, settings.hysteresis);
+        traced
+    }
+
+    /// Commit in batch order after all rays have sampled the previous grid.
+    pub fn apply_batch(
+        &mut self,
+        results: impl IntoIterator<Item = Option<AmbientCube>>,
+        hysteresis: f32,
+    ) {
+        for fresh in results {
+            let index = self.next;
+            self.next = (self.next + 1) % self.len();
+            if self.next == 0 {
+                self.pass = self.pass.wrapping_add(1);
+            }
+            self.buried[index] = fresh.is_none();
+            let Some(fresh) = fresh else {
+                self.primed[index] = true;
+                continue;
+            };
             if !self.primed[index] {
                 self.cubes[index] = fresh;
                 self.primed[index] = true;
@@ -661,14 +700,13 @@ impl BounceVolume {
             // A running mean since the last reset, until it would keep more
             // than the hysteresis allows.
             let n = self.count[index] as f32;
-            let keep = (n / (n + 1.0)).min(settings.hysteresis.clamp(0.0, 0.99));
+            let keep = (n / (n + 1.0)).min(hysteresis.clamp(0.0, 0.99));
             self.count[index] = self.count[index].saturating_add(1);
             self.cubes[index] = std::array::from_fn(|axis| {
                 std::array::from_fn(|c| old[axis][c] * keep + fresh[axis][c] * (1.0 - keep))
             });
         }
         self.fill_buried();
-        traced
     }
 
     /// Updates every brick once.

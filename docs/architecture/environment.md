@@ -509,14 +509,25 @@ light shadows, cookie, both probe kinds, a bake leaving out its own actor).
 Those tests start their worlds one at a time: concurrent Vulkan instance
 creation crashes in the loader.
 
-An irradiance probe marked `dynamic` never bakes: `dynamic_bounce.rs` relights
-it while the world runs (study 031). About ten times a second it copies the
-opaque meshes near the box into a `blockloom_core::bounce::VoxelScene` (by
-their triangles, a terrain by its layer tints), gathers the
-Bevy point, spot and directional lights, and on an `AsyncComputeTaskPool`
-task traces a share of the bricks (`BounceVolume::update`, capped by
-`RAYS_PER_PASS`). Rays that leave the copy see `sky::BounceSky`, an 8 texel a
-side `bounce::SkyMap` of the sky's diffuse light: `SkyParams::radiance` is
+An irradiance probe marked `dynamic` skips baking. About ten times a second
+`dynamic_bounce.rs` gathers Bevy point, spot and directional lights and nearby
+opaque meshes (study 031). A worker voxelizes changed geometry into a
+`blockloom_core::bounce::VoxelScene`. The compute pass in `dynamic_bounce/gpu.rs`
+keeps the voxel IDs and surface palette on the device until the next rebuild.
+`shaders/bounce3d.wgsl` runs one workgroup per brick, traces the probe and
+shadow rays, samples the previous grid for multi-bounce light and reduces the
+rays to six RGB faces. Only the updated bricks come back asynchronously.
+
+`BounceVolume::update` is the CPU reference and fallback for headless runs,
+insufficient compute limits or failed readback. Both paths use
+`BounceVolume::batch` for origins and directions, cap work at `RAYS_PER_PASS`
+and commit through `apply_batch` for temporal smoothing and buried bricks.
+The cursor advances only on commit. Run the moving panel comparison and
+live atlas check on a compute adapter or lavapipe with
+`cargo test -p blockloom-runtime --lib compute_matches_cpu_as_a_panel_closes -- --ignored --nocapture`.
+
+Rays that leave the grid see `sky::BounceSky`, a `bounce::SkyMap` of diffuse
+light with eight texels per side. `SkyParams::radiance` is
 `sky_radiance` in `shaders/sky.wesl` ported to the CPU for the physical and
 gradient kinds, and an HDRI reads its cube's level nearest 8 texels a side
 (`hdri_light`, decoding BC6H), kept when it loads. It carries the ambient
@@ -524,9 +535,10 @@ dimmer and the volumes' `reflections`, is black when the sky doesn't light,
 and is remade only when `SkyParams` changes. Bevy drops the environment map's
 diffuse inside an irradiance volume and adds the flat ambient on top of it,
 so the probe takes the sky's place there and the ambient stays out of it. A
-small cube rather than one ambient cube keeps the horizon: an ambient cube's
-sides would leak half the zenith into a downward face. A brick's hit point reads the last pass's volume, which is the
-multi-bounce. A surface's albedo is its base color times its base color
+small cube map keeps the horizon sharp. An ambient cube's sides would leak
+half the zenith into a downward face.
+
+A surface's albedo is its base color times its base color
 texture's mean linear color, and its emission likewise with the emissive
 texture (`texture_mean`, an even grid of at most 32 texels a side, leaving
 out what an alpha mask cuts away), cached per image and dropped on its

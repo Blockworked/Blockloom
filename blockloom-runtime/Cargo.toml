@@ -58,6 +58,7 @@ tracing.workspace = true
 web-time = "1"
 # Bevy's own version; the GPU timer needs query sets it doesn't re-export.
 wgpu = "30"
+futures-channel = "0.3"
 
 # Native script and logic libraries open with `dlopen`; a browser loads
 # scripts as wasm modules instead (see script.rs). The desktop also hosts
