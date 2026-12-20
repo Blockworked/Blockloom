@@ -18,6 +18,26 @@ pub struct Impairment {
     pub seed: u64,
 }
 
+impl Impairment {
+    /// Round trips in milliseconds and loss rates for the LAN test matrix.
+    pub fn matrix() -> impl Iterator<Item = (u64, f64)> {
+        [0, 50, 100]
+            .into_iter()
+            .flat_map(|rtt| [0., 0.01, 0.05].into_iter().map(move |loss| (rtt, loss)))
+    }
+
+    /// Each side delays its packets by half the round trip, plus jitter.
+    pub fn one_way(rtt_ms: u64, loss: f64, seed: u64) -> Self {
+        Self {
+            loss,
+            duplicate: loss / 2.,
+            delay: Duration::from_millis(rtt_ms / 2),
+            jitter: Duration::from_millis(if rtt_ms == 0 { 0 } else { 20 }),
+            seed,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LinkStats {
     pub sent: u64,

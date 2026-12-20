@@ -23,6 +23,11 @@ pub use native::*;
 #[derive(Default)]
 pub struct Session;
 
+/// Treat a jump of more than two metres as a teleport in either dimension.
+pub fn snap_distance(mode: blockloom_core::scene::Mode) -> f32 {
+    2. * mode.units_per_metre()
+}
+
 /// One action as a LAN guest holds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RemoteAction {

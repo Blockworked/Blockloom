@@ -138,6 +138,10 @@ pub trait ServerLink: Send {
     fn sample_tick(&mut self, _sensors: &Sensors, _view: &SeatView) -> Option<u64> {
         None
     }
+    /// Where to draw another actor between reliable LAN snapshots.
+    fn remote_pose(&self, _actor: &str, _dt: f32) -> Option<Transform> {
+        None
+    }
     /// What the editor told this world. A remote host ignores it.
     fn editor(&mut self, message: EditorMessage);
     fn is_running(&self) -> bool;
@@ -870,7 +874,7 @@ fn take_ticks(
             effects.0.push(effect);
         }
         following.last_tick = tick.tick;
-        if !tick.poses.is_empty() {
+        if !tick.poses.is_empty() || tick.roster.is_some() {
             following.poses = tick.poses;
         }
         if let Some(seat) = tick.seat {
@@ -932,23 +936,39 @@ fn catch_up(engine: &Engine, roster: &Roster, effects: &mut Vec<Effect>) {
 fn pose_from_server(
     following: Res<Following>,
     engine: NonSend<Engine>,
-    mut actors: Query<(&mut Transform, Option<&mut PhysicsPose>, &mut Visibility)>,
+    fixed: Res<Time<Fixed>>,
+    mut actors: Query<(
+        &mut Transform,
+        Option<&mut PhysicsPose>,
+        &mut Visibility,
+        Option<&mut crate::engine::PrevPose>,
+    )>,
 ) {
     if !engine.running {
         return;
     }
     let own = following.prediction.predicted();
+    let link = following.server.lock().expect("server link");
+    let dt = fixed.timestep().as_secs_f32();
     for pose in &following.poses {
         let Some(entity) = engine.entities.get(&pose.id) else {
             continue;
         };
-        let Ok((mut transform, physics, mut visible)) = actors.get_mut(*entity) else {
+        let Ok((mut transform, physics, mut visible, previous)) = actors.get_mut(*entity) else {
             continue;
         };
         // This world moves its own player: the host only turns and sizes it.
         let mut pose_transform = pose.transform;
         if own == Some(pose.id.as_str()) {
             pose_transform.translation = transform.translation;
+        } else if let Some(remote) = link.remote_pose(&pose.id, dt) {
+            pose_transform = remote;
+            if let Some(mut previous) = previous
+                && previous.0.translation.distance(remote.translation)
+                    > crate::lan::snap_distance(engine.project.world.mode)
+            {
+                previous.0 = remote;
+            }
         }
         if *transform != pose_transform {
             *transform = pose_transform;

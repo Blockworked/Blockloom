@@ -138,6 +138,20 @@ impl Server {
         self.peer_mut(peer)?.session.send_datagram(data)
     }
 
+    /// Drop unsent motion and rotate which actors go first under congestion.
+    pub(crate) fn replace_datagrams(&mut self, peer: PeerId, packets: &[Vec<u8>], tick: u64) {
+        let Ok(peer) = self.peer_mut(peer) else {
+            return;
+        };
+        peer.session.conn.dgram_purge_outgoing(|_| true);
+        let (first, rest) = packets.split_at(tick as usize % packets.len());
+        for packet in rest.iter().chain(first) {
+            if !matches!(peer.session.send_datagram(packet), Ok(true)) {
+                break;
+            }
+        }
+    }
+
     /// Disconnect a peer; its `Closed` event arrives from a later `poll`.
     pub fn kick(&mut self, peer: PeerId, reason: &str) {
         if let Some(p) = self.peers.get_mut(&peer) {

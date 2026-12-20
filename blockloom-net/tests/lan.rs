@@ -501,3 +501,41 @@ fn every_input_tick_survives_a_lossy_link() {
 fn host_invite(host: &LanHost) -> String {
     host.invite().encode()
 }
+
+#[test]
+fn poses_advance_while_the_baseline_ack_is_held() {
+    let build = build_hash(b"pose test");
+    let mut state = sample();
+    let mut host = LanHost::open(
+        "127.0.0.1:0".parse().unwrap(),
+        build,
+        state.clone(),
+        ServerOptions::default(),
+    )
+    .unwrap();
+    let mut guest = LanClient::connect(
+        host.invite().clone(),
+        build,
+        ClientOptions {
+            impairment: Impairment {
+                delay: Duration::from_millis(250),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    until(&mut host, &mut guest, |c| c.state().is_some());
+    for tick in 61..=63 {
+        state.tick = tick;
+        let actor = state.actors.get_mut("player").unwrap();
+        actor.pose[0] = tick as f32;
+        actor.pose[10] = 60.;
+        host.publish(state.clone()).unwrap();
+        until(&mut host, &mut guest, |c| {
+            c.poses().iter().any(|b| b.tick == tick)
+        });
+        assert_eq!(guest.state().unwrap().tick, 60);
+        assert_eq!(guest.poses()[0].actors[0].1, state.actors["player"].pose);
+    }
+}

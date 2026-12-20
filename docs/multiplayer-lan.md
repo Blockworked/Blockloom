@@ -1,8 +1,7 @@
 # Native LAN multiplayer
 
-Status: implemented internal slice, 2026-10-05. This attaches a native QUIC
-endpoint to the existing run. Guests receive read-only actor replicas; player
-ownership, remote input, per-player UI and prediction remain Phase 2 work.
+A native QUIC endpoint attaches to the running game. A guest with a matching
+build can play a seat. A diagnostic viewer can follow snapshots alone.
 
 ## Use
 
@@ -79,10 +78,10 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The schema version (2) is independent of the editor protocol. A guest first passes
+The LAN schema version (6) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
-Only acknowledgements and heartbeats are accepted from guests. They cannot
-submit game input or administrative commands.
+Guests can send seat input, acknowledgements and heartbeats. They cannot
+submit administrative commands.
 
 At a settled fixed-step boundary the host captures scene epoch, logical step,
 game time in nanoseconds, pause state, dimension and live actors. Actors carry
@@ -98,7 +97,7 @@ to the state the guest acknowledged applying, with explicit creation/update and
 removal records. Updates coalesce while a guest is behind; there is no unbounded
 lifecycle tail. A scene epoch change forces a full baseline. Clients validate and
 apply whole frames atomically, then acknowledge. The native transport repairs
-loss/reordering. Datagram prediction and interest management are later work.
+loss and reordering. Per-tick motion travels separately over datagrams.
 
 Plugins can replicate their own state as regions (schema 2). Every six fixed
 ticks the host asks each hosted module `sync.sections` with the generation and
@@ -125,8 +124,7 @@ These are implementation bounds, not measured capacity claims.
 The content hash covers the serialized authored project and a spectator-schema
 engine identifier. It is not yet a complete asset/script/plugin build manifest.
 That stronger compatibility gate is required before executable guest gameplay.
-Discovery, packaged host menus, controllable guests,
-dedicated-server shipping and full gameplay replication remain planned.
+Dedicated-server shipping and full gameplay replication remain planned.
 
 ## Seats and input (schema 5)
 
@@ -182,8 +180,7 @@ A guest that joins late catches up from the snapshot's roster
 template, and authored actors the host already deleted go. A roster older than
 effects already taken, or from another scene, is skipped. Not yet: actors made
 by `create actor` before the guest joined aren't rebuilt. A guest predicts
-its own player (below); everyone else still moves when the host's snapshot
-comes.
+its own player and smooths the host's motion for everyone else (below).
 
 ## Hosting and joining from a game (schema 5)
 
@@ -286,6 +283,45 @@ With prediction, measured the same way on 2026-12-17:
 
 `a_guest_moves_its_own_player_at_once_and_ends_where_the_host_has_it` holds
 the 50 ms row and checks that a guest's player stops where the host has it.
+
+### Remote motion (study 092, slice 4)
+
+Each fixed tick the host sends admitted guests the settled pose and linear
+and angular velocities of moving actors. Stops go out immediately. Idle
+poses repeat every six ticks, staggered across actors. New motion replaces
+unsent packets so congestion cannot build a backlog of old poses.
+For motors and blocks that move without setting velocity, the host measures
+motion between settled poses. Frame 8
+carries the scene epoch, tick and whole actor records in independent
+datagrams up to 1150 bytes. A missing packet costs only its samples. The
+snapshot acknowledgement still covers the reliable stream alone.
+
+A playing guest keeps up to 12 samples per actor in its current roster.
+Older or duplicate samples cannot rewind a track. Snapshots seed new tracks
+and fill in when datagrams are lost. Removing an actor drops its track.
+A new scene epoch clears the buffer. Jumps over two metres (200 pixels in
+2D) start a fresh track so teleports do not sweep through the level.
+
+Playback targets three ticks behind the latest received tick (50 ms at
+60 Hz). It uses the velocity at each end of a Hermite curve to interpolate
+position, slerp for rotation and a linear blend for scale. When a sample is
+late, position and rotation continue at the last velocities for at most six
+ticks (100 ms at 60 Hz), then hold. The guest's predicted player bypasses
+this delay. Visibility, actor lifetimes and motor corrections stay on the
+reliable stream.
+
+Run the headless loopback oracle with
+`cargo test --locked -p blockloom-runtime --lib remote_motion_oracle_matrix -- --ignored --nocapture`.
+It compares a walk, stop and reversal in the LAN co-op template with direct
+play at the guest's playback tick. It checks host agreement, movement
+cadence, position error, largest step and final rest across 0, 50 and 100 ms
+RTT with 0, 1 and 5 percent loss. Each direction adds up to 20 ms of jitter
+on delayed links and duplicates packets at half the loss rate.
+
+On 2026-12-20 all nine cases passed twice on Linux loopback. Across both
+runs, the largest horizontal error at the playback tick was 0.584 pixels
+and the largest step was 4.205 pixels (direct peak 4 pixels). These are
+guest link transforms in the 2D co-op template, before rendering.
 
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest

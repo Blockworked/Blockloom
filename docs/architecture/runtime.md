@@ -286,6 +286,17 @@ replays the ticks the host hasn't applied and draws any difference as an
 offset that fades (`predict::show_offset`). `pose_from_server` leaves that
 player's place alone. A guest's physics never steps, so `predict::refresh`
 updates the broad phase after each tick for the sweeps to see the level.
+
+For other actors, the guest link keeps the last 12 samples per actor from
+snapshots and per-tick pose datagrams (LAN schema 6). The playback clock in
+`lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
+the link for a transform each fixed tick, even between snapshots. Position
+uses cubic Hermite interpolation with the host's linear velocities, rotation
+uses slerp and scale blends linearly. Late samples allow up to six ticks of
+linear and angular extrapolation. The link leaves the reliable poses intact
+for the predicted player's rewind. Only snapshots set visibility and the
+roster. Changing scene epoch or losing the link drops the histories.
+
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing

@@ -2,6 +2,8 @@
 //! client, fed by the host's effects and snapshots, and sends its seat's
 //! actions back.
 
+mod motion;
+
 use crate::server::{ActorPose, ClientInput, Roster, SeatAck, SeatView, ServerLink, ServerTick};
 use bevy::prelude::*;
 use blockloom_net::ClientOptions;
@@ -29,6 +31,7 @@ pub fn join_target() -> Option<&'static JoinTarget> {
 
 pub struct RemoteServer {
     client: LanClient,
+    motion: motion::Motion,
     failed: Option<String>,
     seen: u64,
     /// The newest tick whose effects arrived.
@@ -49,6 +52,7 @@ impl RemoteServer {
         let client = LanClient::connect(invite, trusted, options)?;
         Ok(Self {
             client,
+            motion: Default::default(),
             failed: None,
             seen: 0,
             effects_tick: 0,
@@ -128,14 +132,9 @@ fn is_player_copy(name: &str) -> bool {
 }
 
 fn pose_of(state: &blockloom_net::game::ActorState) -> ActorPose {
-    let p = state.pose;
     ActorPose {
         id: state.id.clone(),
-        transform: Transform {
-            translation: Vec3::new(p[0], p[1], p[2]),
-            rotation: Quat::from_xyzw(p[3], p[4], p[5], p[6]).normalize(),
-            scale: Vec3::new(p[7], p[8], p[9]),
-        },
+        transform: motion::transform(&state.pose),
         visible: state.visible,
     }
 }
@@ -169,9 +168,12 @@ impl ServerLink for RemoteServer {
                 }
             }
         }
-        if self.client.sequence() != self.seen
-            && let Some(state) = self.client.state()
-        {
+        if let Some(state) = self.client.state() {
+            let changed = self.client.sequence() != self.seen;
+            self.motion.advance(state, changed, self.client.poses());
+            if !changed {
+                return ticks;
+            }
             self.seen = self.client.sequence();
             let mut poses: Vec<ActorPose> = state.actors.values().map(pose_of).collect();
             poses.sort_by(|a, b| a.id.cmp(&b.id));
@@ -202,6 +204,10 @@ impl ServerLink for RemoteServer {
             });
         }
         ticks
+    }
+
+    fn remote_pose(&self, actor: &str, dt: f32) -> Option<Transform> {
+        self.motion.pose(actor, dt)
     }
 
     /// The host gets this world's input tick by tick, from `sample_tick`.
@@ -385,6 +391,13 @@ mod tests {
     fn open_host(
         project: &blockloom_core::project::Project,
     ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
+        open_host_with(project, Default::default())
+    }
+
+    fn open_host_with(
+        project: &blockloom_core::project::Project,
+        impairment: blockloom_net::Impairment,
+    ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
         use crate::engine::Engine;
         use blockloom_core::scene::Mode;
         use std::time::{Duration, Instant};
@@ -405,6 +418,7 @@ mod tests {
         editor.send(EditorMessage::Start).unwrap();
         host.update();
         host.update();
+        host.world_mut().non_send_mut::<Engine>().lan.impairment = impairment;
         editor
             .send(EditorMessage::OpenLan {
                 bind: "127.0.0.1:0".into(),
@@ -981,6 +995,113 @@ mod tests {
             }
         }
         assert!(settled > 30, "the guest never agreed with the host");
+    }
+
+    /// Replay a direct walk, stop and reversal through the same two impaired
+    /// links as the transport matrix. Compare at the guest's playback time.
+    #[test]
+    #[ignore = "real-time loopback network matrix"]
+    fn remote_motion_oracle_matrix() {
+        use crate::engine::Engine;
+        use blockloom_core::scene::Mode;
+        use blockloom_net::Impairment;
+        use std::time::{Duration, Instant};
+
+        let project = hop::co_op();
+        let id = hop::actor_id(&project, "Player");
+        let inputs: Vec<_> = (0..180)
+            .map(|n| match n {
+                20..55 => -1.,
+                68..100 => 1.,
+                100..120 => -1.,
+                _ => 0.,
+            })
+            .collect();
+        blockloom_core::value::register_blockloom_operators();
+        let (_editor, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::TwoD);
+        engine.vm.load(&project);
+        engine.project = project.clone();
+        let mut direct = crate::simulation::headless(engine, Mode::TwoD, true);
+        let oracle: Vec<_> = inputs
+            .iter()
+            .map(|&x| {
+                hop::hold(x);
+                direct.update();
+                hop::drawn(&mut direct, &id).unwrap().0
+            })
+            .collect();
+        drop(direct);
+        let speed = oracle
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0., f32::max);
+        assert!(speed > 1.);
+        // Leave time for deceleration and the guest's playback delay.
+        assert_eq!(oracle[oracle.len() - 20], *oracle.last().unwrap());
+        for (rtt, loss) in Impairment::matrix() {
+            let (mut host, _editor, target) =
+                open_host_with(&project, Impairment::one_way(rtt, loss, 1));
+            let mut remote = RemoteServer::connect_with(
+                &target,
+                ClientOptions {
+                    impairment: Impairment::one_way(rtt, loss, 2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let end = Instant::now() + Duration::from_secs(15);
+            while remote.client.state().is_none() {
+                hop::hold(0.);
+                host.update();
+                remote.ticks();
+                assert!(
+                    remote.is_running() && Instant::now() < end,
+                    "{:?}",
+                    remote.failure()
+                );
+                std::thread::sleep(Duration::from_secs_f64(1. / 60.));
+            }
+            let start = host.world().non_send::<Engine>().lan.tick + 1;
+            let mut last = oracle[0];
+            let mut redraws = 0;
+            let mut worst = 0f32;
+            let mut jump = 0f32;
+            for (i, &x) in inputs.iter().enumerate() {
+                let frame = Instant::now();
+                hop::hold(x);
+                host.update();
+                assert_eq!(
+                    hop::drawn(&mut host, &id).unwrap().0,
+                    oracle[i],
+                    "host tick {i}"
+                );
+                remote.ticks();
+                assert!(remote.is_running(), "{:?}", remote.failure());
+                let at = (remote.motion.draw - start as f64).max(0.);
+                let left = at.floor() as usize;
+                let expected = oracle[left].lerp(oracle[(left + 1).min(i)], at.fract() as f32);
+                let got = remote.remote_pose(&id, 1. / 60.).unwrap().translation.x;
+                assert!(got.is_finite());
+                worst = worst.max((got - expected).abs());
+                jump = jump.max((got - last).abs());
+                redraws += usize::from((got - last).abs() > 0.01);
+                last = got;
+                std::thread::sleep(
+                    Duration::from_secs_f64(1. / 60.).saturating_sub(frame.elapsed()),
+                );
+            }
+            eprintln!(
+                "{rtt} ms, {loss} loss: {redraws} redraws, max error {worst:.3} px, max step {jump:.3} px"
+            );
+            assert!(worst < speed, "off by more than a full step");
+            assert!(jump < speed * 1.5, "a visible skip");
+            assert!(redraws >= 110, "motion stalled");
+            assert!(
+                (last - oracle.last().unwrap()).abs() < 0.01,
+                "did not settle"
+            );
+        }
     }
 
     /// The table step 0 of study 092 asks for. Real time and loopback, so

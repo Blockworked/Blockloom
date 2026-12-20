@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::{ActorId, Dimension, PhysicsPose};
+use crate::engine::{ActorId, Dimension, PhysicsPose, PrevPose};
 use bevy::prelude::*;
 use blockloom_net::ServerOptions;
 use blockloom_net::announce::{Announcer, Heard, Listener};
@@ -15,7 +15,9 @@ pub struct Session {
     requested: Option<(std::net::SocketAddr, [u8; 32], usize)>,
     scene: String,
     epoch: u64,
-    tick: u64,
+    pub(super) tick: u64,
+    #[cfg(test)]
+    pub(super) impairment: blockloom_net::Impairment,
     last_guests: Vec<u64>,
     /// Plugin state records (voxel sections) guests hold, keyed `plugin/key`.
     regions: BTreeMap<String, Region>,
@@ -505,6 +507,7 @@ fn capture(
         &ActorId,
         &Transform,
         Option<&PhysicsPose>,
+        Option<&PrevPose>,
         &Visibility,
         Option<&bevy_rapier2d::prelude::Velocity>,
         Option<&bevy_rapier3d::prelude::Velocity>,
@@ -560,7 +563,8 @@ fn capture(
             .unwrap_or_default(),
         ..Default::default()
     };
-    for (id, t, pose, visible, v2, v3) in &actors {
+    let dt = time.timestep().as_secs_f32();
+    for (id, t, pose, previous, visible, v2, v3) in &actors {
         let Some(actor) = e.actor(&id.0) else {
             continue;
         };
@@ -576,6 +580,20 @@ fn capture(
         if let Some(v) = v2 {
             data[10..12].copy_from_slice(&v.linear.to_array());
             data[15] = v.angular;
+        }
+        // Motors and blocks can move an actor without setting Rapier velocity.
+        if let Some(prev) = previous {
+            let delta = t.translation - prev.0.translation;
+            if data[10..13] == [0.; 3] && delta.length() <= super::snap_distance(dimension.0) {
+                data[10..13].copy_from_slice(&(delta / dt).to_array());
+            }
+            if data[13..16] == [0.; 3] && t.rotation != prev.0.rotation {
+                let turn = (t.rotation * prev.0.rotation.inverse()).to_scaled_axis();
+                data[13..16].copy_from_slice(&(turn / dt).to_array());
+            }
+        }
+        if e.paused {
+            data[10..].fill(0.);
         }
         let appearance=serde_json::to_vec(&serde_json::json!({"name":actor.name,"visual":actor.visual(),"parent":e.parents.get(&id.0)})).expect("actor presentation serializes");
         state.actors.insert(
@@ -596,6 +614,8 @@ fn capture(
             state,
             ServerOptions {
                 max_peers,
+                #[cfg(test)]
+                impairment: e.lan.impairment,
                 ..Default::default()
             },
         ) {

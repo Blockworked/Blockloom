@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 5;
+pub const SCHEMA: u32 = 6;
 /// Seats guests can take; seat 0 is the host's own player.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -36,6 +36,78 @@ pub struct ActorState {
     pub visible: bool,
     /// Host-provided presentation metadata; never executable guest code.
     pub appearance: Vec<u8>,
+}
+
+/// An independently usable part of one tick. Only snapshots change the roster.
+#[derive(Debug)]
+pub struct PoseBatch {
+    pub epoch: u64,
+    pub tick: u64,
+    pub actors: Vec<(String, [f32; 16])>,
+}
+
+// Leave room for QUIC headers even on a 1200-byte path.
+const POSE_BYTES: usize = 1150;
+
+fn pose_datagrams(state: &Snapshot, previous: &Snapshot) -> Vec<Vec<u8>> {
+    let mut packets = Vec::new();
+    let mut packet = Vec::new();
+    for (index, actor) in state.actors.values().enumerate() {
+        // Send motion and stops immediately. Stagger idle refreshes across six ticks.
+        if state.epoch == previous.epoch
+            && state.tick % 6 != index as u64 % 6
+            && actor.pose[10..] == [0.; 6]
+            && previous
+                .actors
+                .get(&actor.id)
+                .is_some_and(|old| old.pose == actor.pose)
+        {
+            continue;
+        }
+        let size = 2 + actor.id.len() + std::mem::size_of_val(&actor.pose);
+        if packet.len() + size > POSE_BYTES {
+            packets.push(std::mem::take(&mut packet));
+        }
+        if packet.is_empty() {
+            packet.reserve(POSE_BYTES);
+            packet.push(8);
+            packet.extend(state.epoch.to_le_bytes());
+            packet.extend(state.tick.to_le_bytes());
+        }
+        string(&mut packet, &actor.id).expect("validated actor id");
+        for n in actor.pose {
+            packet.extend(n.to_le_bytes());
+        }
+    }
+    if !packet.is_empty() {
+        packets.push(packet);
+    }
+    packets
+}
+
+fn read_poses(packet: &[u8]) -> Result<PoseBatch, String> {
+    let mut r = Reader(packet);
+    if packet.len() > POSE_BYTES || r.byte()? != 8 {
+        return Err("Invalid pose datagram".into());
+    }
+    let epoch = r.u64()?;
+    let tick = r.u64()?;
+    let mut actors = Vec::new();
+    loop {
+        let id = r.text()?;
+        if id.is_empty() {
+            return Err("Missing pose actor".into());
+        }
+        actors.push((id, r.pose()?));
+        if r.0.is_empty() {
+            break;
+        }
+    }
+    Ok(PoseBatch {
+        epoch,
+        tick,
+        actors,
+    })
 }
 
 /// One plugin state record, such as a voxel section, keyed `plugin/key`.
@@ -360,6 +432,16 @@ impl<'a> Reader<'a> {
         }
         String::from_utf8(self.bytes(n)?.to_vec()).map_err(|_| "Invalid UTF-8".into())
     }
+    fn pose(&mut self) -> Result<[f32; 16], String> {
+        let mut pose = [0.; 16];
+        for v in &mut pose {
+            *v = f32::from_le_bytes(self.bytes(4)?.try_into().unwrap());
+            if !v.is_finite() {
+                return Err("Invalid pose".into());
+            }
+        }
+        Ok(pose)
+    }
     fn done(&self) -> Result<(), String> {
         if self.0.is_empty() {
             Ok(())
@@ -533,13 +615,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
         }
         let template = r.text()?;
         let visible = r.flag()?;
-        let mut pose = [0.; 16];
-        for v in &mut pose {
-            *v = f32::from_le_bytes(r.bytes(4)?.try_into().unwrap());
-            if !v.is_finite() {
-                return Err("Invalid pose".into());
-            }
-        }
+        let pose = r.pose()?;
         let len = r.u32()? as usize;
         if len > 32768 {
             return Err("Appearance too large".into());
@@ -844,6 +920,15 @@ impl LanHost {
             return Err("Scene changes require a new epoch".into());
         }
         let budget = check(&state)?;
+        // Motion never waits for an acknowledgement or consumes stream space.
+        if self.guests.values().any(|g| g.admitted) {
+            let packets = pose_datagrams(&state, &self.latest);
+            for (&id, guest) in &self.guests {
+                if guest.admitted && !packets.is_empty() {
+                    self.server.replace_datagrams(id, &packets, state.tick);
+                }
+            }
+        }
         if *self.latest != state {
             self.region_budget = budget;
             self.latest = Arc::new(state);
@@ -1025,6 +1110,7 @@ pub struct LanClient {
     /// The ticks of input sent last, oldest first.
     history: std::collections::VecDeque<(u64, InputSample)>,
     effects: Vec<(u64, Vec<u8>)>,
+    poses: Vec<PoseBatch>,
 }
 impl LanClient {
     pub fn connect(
@@ -1047,6 +1133,7 @@ impl LanClient {
             seat: None,
             history: std::collections::VecDeque::new(),
             effects: Vec::new(),
+            poses: Vec::new(),
         })
     }
     /// Every tick's effects that arrived since the last call, oldest first.
@@ -1095,7 +1182,12 @@ impl LanClient {
     pub fn sequence(&self) -> u64 {
         self.seq
     }
+    /// Replaceable motion from the last poll. Does not advance the snapshot base.
+    pub fn poses(&self) -> &[PoseBatch] {
+        &self.poses
+    }
     pub fn poll(&mut self) -> Result<bool, String> {
+        self.poses.clear();
         let mut changed = false;
         for event in self.client.poll() {
             match event {
@@ -1146,6 +1238,7 @@ impl LanClient {
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                Event::Datagram(data) => self.poses.push(read_poses(&data)?),
                 Event::Closed { reason } => return Err(reason),
                 _ => return Err("Unexpected host traffic".into()),
             }
@@ -1179,6 +1272,48 @@ mod tests {
             ..Default::default()
         }
     }
+    #[test]
+    fn motion_and_stops_go_immediately_and_idle_actors_refresh() {
+        let mut state = sample();
+        assert!(pose_datagrams(&state, &state).is_empty());
+        let mut moving = state.clone();
+        moving.actors.get_mut("player").unwrap().pose[10] = 4.;
+        assert_eq!(pose_datagrams(&moving, &moving).len(), 1);
+        assert_eq!(pose_datagrams(&state, &moving).len(), 1);
+        state.tick = 6;
+        assert_eq!(pose_datagrams(&state, &state).len(), 1);
+    }
+
+    #[test]
+    fn pose_packets_split_at_actor_boundaries_and_reject_bad_samples() {
+        let mut state = sample();
+        let mut a = state.actors.remove("player").unwrap();
+        for i in 0..40 {
+            a.id = format!("{i:0256}");
+            a.pose[10] = i as f32;
+            state.actors.insert(a.id.clone(), a.clone());
+        }
+        let packets = pose_datagrams(&state, &Snapshot::default());
+        assert!(packets.len() > 1);
+        let mut got = BTreeMap::new();
+        for packet in &packets {
+            assert!(packet.len() <= POSE_BYTES);
+            let batch = read_poses(packet).unwrap();
+            assert_eq!((batch.epoch, batch.tick), (state.epoch, state.tick));
+            got.extend(batch.actors);
+        }
+        assert_eq!(got.len(), state.actors.len());
+        for (id, pose) in got {
+            assert_eq!(pose, state.actors[&id].pose);
+        }
+        let mut bad = packets[0].clone();
+        bad.pop();
+        assert!(read_poses(&bad).is_err());
+        bad.truncate(bad.len() - 3);
+        bad.extend(f32::NAN.to_le_bytes());
+        assert!(read_poses(&bad).is_err());
+    }
+
     #[test]
     fn fragmented_frames_and_acknowledged_deltas_apply_atomically() {
         let a = sample();

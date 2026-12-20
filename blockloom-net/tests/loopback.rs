@@ -278,26 +278,15 @@ fn kick_closes_the_peer() {
     assert!(r.until(Duration::from_secs(5), |r| r.server.peer_count() == 0));
 }
 
-/// Each side delays what it sends by half the round trip, so the two together make `rtt_ms`.
-fn impaired(rtt_ms: u64, loss: f64, seed: u64) -> Impairment {
-    Impairment {
-        loss,
-        duplicate: loss / 2.0,
-        delay: Duration::from_millis(rtt_ms / 2),
-        jitter: Duration::from_millis(if rtt_ms == 0 { 0 } else { 20 }),
-        seed,
-    }
-}
-
 /// Run one impaired session: a reliable transfer plus a datagram stream.
 /// Returns (time until the stream finished, datagrams received of 200, handshake time).
 fn run_impaired(rtt_ms: u64, loss: f64, bytes: usize) -> (Duration, usize, Duration) {
     let so = ServerOptions {
-        impairment: impaired(rtt_ms, loss, 1),
+        impairment: Impairment::one_way(rtt_ms, loss, 1),
         ..ServerOptions::default()
     };
     let co = ClientOptions {
-        impairment: impaired(rtt_ms, loss, 2),
+        impairment: Impairment::one_way(rtt_ms, loss, 2),
         ..ClientOptions::default()
     };
     let mut r = rig(so, co);
@@ -360,15 +349,13 @@ fn survives_loss_duplication_and_reordering() {
 #[ignore]
 fn matrix() {
     eprintln!("rtt_ms loss  handshake_ms  256KiB_ms  datagrams/200");
-    for rtt in [0u64, 50, 100] {
-        for loss in [0.0, 0.01, 0.05] {
-            let (took, got, hs) = run_impaired(rtt, loss, 256 * 1024);
-            eprintln!(
-                "{rtt:>6} {loss:>4.2}  {:>12.0}  {:>9.0}  {got:>6}",
-                hs.as_secs_f64() * 1000.0,
-                took.as_secs_f64() * 1000.0
-            );
-        }
+    for (rtt, loss) in Impairment::matrix() {
+        let (took, got, hs) = run_impaired(rtt, loss, 256 * 1024);
+        eprintln!(
+            "{rtt:>6} {loss:>4.2}  {:>12.0}  {:>9.0}  {got:>6}",
+            hs.as_secs_f64() * 1000.0,
+            took.as_secs_f64() * 1000.0
+        );
     }
 }
 
