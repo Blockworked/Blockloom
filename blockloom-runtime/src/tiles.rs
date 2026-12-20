@@ -733,6 +733,7 @@ macro_rules! region_system {
                 Entity,
                 &ActorId,
                 &mut Transform,
+                Option<&mut GlobalTransform>,
                 Option<&mut PhysicsPose>,
                 Option<&mut PrevPose>,
                 Option<&$rp::RigidBody>,
@@ -763,7 +764,7 @@ macro_rules! region_system {
                 let (x, y) = sense.map.first_region_cell(RegionKind::Spawn)?;
                 Some((sense, sense.map.cell_center_local(x, y)))
             });
-            for (entity, id, mut transform, pose, prev, body, velocity, gravity, hold) in
+            for (entity, id, mut transform, global, pose, prev, body, velocity, gravity, hold) in
                 &mut bodies
             {
                 let moving = matches!(
@@ -783,6 +784,7 @@ macro_rules! region_system {
                         level.respawn.insert(id.0.clone(), center);
                     }
                     Some((RegionKind::Kill, _)) => {
+                        engine.lan.reset_pose(&mut commands, entity);
                         let mut back = level
                             .respawn
                             .get(&id.0)
@@ -800,6 +802,11 @@ macro_rules! region_system {
                             });
                         if mode == Mode::TwoD {
                             back.z = transform.translation.z;
+                        }
+                        if let Some(mut global) = global {
+                            *global = GlobalTransform::from(Transform::from_translation(
+                                back - transform.translation,
+                            )) * *global;
                         }
                         transform.translation = back;
                         if let Some(mut pose) = pose {

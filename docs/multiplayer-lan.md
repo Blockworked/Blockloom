@@ -78,7 +78,7 @@ second. Reopening makes a new identity and admission token.
 
 ## Replication contract
 
-The LAN schema version (6) is independent of the editor protocol. A guest first passes
+The LAN schema version (7) is independent of the editor protocol. A guest first passes
 pinned TLS, then schema/content-hash and constant-time admission-token checks.
 Guests can send seat input, acknowledgements and heartbeats. They cannot
 submit administrative commands.
@@ -86,9 +86,10 @@ submit administrative commands.
 At a settled fixed-step boundary the host captures scene epoch, logical step,
 game time in nanoseconds, pause state, dimension and live actors. Actors carry
 stable ids, clone template ids, settled translation/rotation/scale, linear and
-angular velocity, visibility, authored name/look and live parent id. Appearance
-metadata is inert JSON inside a bounded binary frame. Script graphs, private
-variables, save data, plugin state and executable libraries are never sent.
+angular velocity, last reset tick, visibility, authored name/look and live
+parent id. Appearance metadata is inert JSON inside a bounded binary frame.
+The host never sends script graphs, private variables, save data, plugin
+state or executable libraries through these actor records.
 Runtime visual-effect changes, component mutations, terrain/tile changes and
 animation are not covered by this first registry.
 
@@ -257,14 +258,14 @@ back, so movement steps at a few redraws a second. The quick test
 ### Guest prediction (study 092)
 
 A guest moves its own player itself. Each snapshot carries, per seat, the last
-guest tick the host applied and the seat's motor state after it
+guest tick the host applied, the actor id and the motor state after it
 (`SeatState.motor`, `MotorState::encode`, at most 4 KB). The guest keeps the
 input it sent (`predict::Prediction`, 120 ticks), runs its seat's first
 player motor with it every fixed tick, and when a snapshot comes puts the
 player where the host has it, restores that motor state and replays the newer
 ticks. A difference between the replay and where the player was drawn fades
-over about a tenth of a second; one past 200 units shows at once. The host
-runs a seat's motor once per guest tick it receives and not at all while the
+over about a tenth of a second. Errors of two metres or more snap into place.
+The host runs a seat's motor once per guest tick it receives and waits while the
 next is missing, so the two run the same ticks and agree exactly unless the
 level differs (a moving platform's carry, another player's push, a block
 changed by a script). Only the motor is predicted: the player's turn, scale
@@ -352,6 +353,37 @@ frames was 12.019 pixels in 2D and 0.122 metres in 3D. At 100 ms RTT and
 14.2 kB/s in 2D or 14.4 kB/s in 3D. These figures cover one seated guest
 on the static course. Moving platforms and other players can still cause
 corrections.
+
+### Prediction resets (study 092, slice 6)
+
+A spawn, `go to` or kill-tile respawn starts a fresh motion track, even if
+the destination is close. Every later pose for that actor includes the host
+tick of the reset, so a lost datagram or a coalesced snapshot cannot hide it.
+The host skips velocity estimates across the jump and omits `go to` from the
+separate effects stream.
+
+A seated guest waits for the matching reliable pose and motor state. On that
+snapshot it discards earlier inputs and any fading correction. Display
+interpolation starts at the new pose and covers only the current input.
+Changing scene epoch, seat or controlled actor also drops the old prediction.
+A held jump stays held across a teleport.
+
+Run the headless test with
+`CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib prediction_reset_oracle_matrix -- --ignored --nocapture`.
+It checks a short teleport and a kill-tile respawn in both dimensions under
+the same nine network conditions as slice 5. The first drawn position must
+agree with the snapshot, the player must move and settle with the host
+afterward, and one jump must produce one message from the host's blocks.
+
+On Linux loopback on 2026-12-20, all 18 reset cases passed twice. Each run
+saw 14 to 60 reconciliations in the three seconds after respawn and one
+jump message. A separate 3D scene switch at 50 ms RTT and 1 percent loss
+checked that the guest moved the new runner on the next input. Seat changes
+are covered by a unit test. These checks run without a renderer.
+
+With schema 7 the static course still took one frame to move and needed
+zero corrections in all 18 cases. At 100 ms RTT and 1 percent loss, the
+host received about 5.4 kB/s and sent 14.9 kB/s in 2D or 15.0 kB/s in 3D.
 
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest

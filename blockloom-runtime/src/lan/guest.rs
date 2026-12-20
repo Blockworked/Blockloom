@@ -539,6 +539,7 @@ mod tests {
                 id: "actor".into(),
                 template: "actor".into(),
                 pose,
+                reset_tick: 0,
                 visible: true,
                 appearance: serde_json::to_vec(&serde_json::json!({"visual":visual})).unwrap(),
             };

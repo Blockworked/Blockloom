@@ -95,6 +95,9 @@ pub struct ServerTick {
 /// state its seat's player was left with.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SeatAck {
+    pub epoch: u64,
+    pub actor: String,
+    pub reset_tick: u64,
     pub input_tick: u64,
     pub motor: Vec<u8>,
 }
@@ -141,6 +144,10 @@ pub trait ServerLink: Send {
     /// Where to draw another actor between reliable LAN snapshots.
     fn remote_pose(&self, _actor: &str, _dt: f32) -> Option<Transform> {
         None
+    }
+    /// Whether this tick starts a fresh pose track, even for a short move.
+    fn remote_reset(&self, _actor: &str) -> bool {
+        false
     }
     /// What the editor told this world. A remote host ignores it.
     fn editor(&mut self, message: EditorMessage);
@@ -636,7 +643,7 @@ pub fn register_client(app: &mut App) {
         .add_systems(
             FixedUpdate,
             sample_tick
-                .after(SimStep::Sample)
+                .after(take_ticks)
                 .before(SimStep::PluginInput)
                 .run_if(resource_exists::<Following>),
         )
@@ -849,14 +856,22 @@ fn take_ticks(
     // A world that isn't running draws the document, not the server's run.
     if !engine.running {
         following.poses.clear();
+        following.prediction = Default::default();
         return;
     }
+    let seat = following.seat();
+    following.prediction.set_seat(seat);
     let now = time.elapsed_secs_f64();
     for tick in ticks {
         if let Some(transition) = tick.transition.as_deref() {
             engine.veil.start(transition);
         }
-        if let Some(scene) = tick.scene.as_deref() {
+        let lan_scene = tick
+            .roster
+            .as_ref()
+            .filter(|r| r.scene != engine.project.active_scene().name)
+            .map(|r| r.scene.as_str());
+        if let Some(scene) = tick.scene.as_deref().or(lan_scene) {
             // Anything still queued belongs to the outgoing scene and would
             // otherwise hit the incoming interface before its own effects.
             effects.0.clear();
@@ -880,7 +895,9 @@ fn take_ticks(
         if let Some(seat) = tick.seat {
             following.prediction.acknowledge(seat);
         }
-        if let Some(roster) = tick.roster {
+        if let Some(roster) = tick.roster
+            && !engine.rebuild
+        {
             catch_up(&engine, &roster, &mut effects.0);
         }
     }
@@ -960,12 +977,19 @@ fn pose_from_server(
         // This world moves its own player: the host only turns and sizes it.
         let mut pose_transform = pose.transform;
         if own == Some(pose.id.as_str()) {
+            // Recorders have already advanced. Blend only this tick's new input.
+            if following.prediction.snapped
+                && let Some(mut previous) = previous
+            {
+                previous.0 = pose.transform;
+            }
             pose_transform.translation = transform.translation;
         } else if let Some(remote) = link.remote_pose(&pose.id, dt) {
             pose_transform = remote;
             if let Some(mut previous) = previous
-                && previous.0.translation.distance(remote.translation)
-                    > crate::lan::snap_distance(engine.project.world.mode)
+                && (link.remote_reset(&pose.id)
+                    || previous.0.translation.distance(remote.translation)
+                        > crate::lan::snap_distance(engine.project.world.mode))
             {
                 previous.0 = remote;
             }

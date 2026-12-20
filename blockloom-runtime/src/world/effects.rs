@@ -100,6 +100,7 @@ pub fn apply_common(
                 transform.translation += forward * *steps;
             }
             Effect::GoTo { position, .. } => {
+                engine.lan.reset_pose(&mut commands, entity);
                 let before = *transform;
                 transform.translation = vec3_in(dimension.0, *position, transform.translation);
                 // Controller roots have child colliders; physics reads their global pose.

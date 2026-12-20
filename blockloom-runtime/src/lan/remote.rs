@@ -188,14 +188,21 @@ impl ServerLink for RemoteServer {
                     .map(|a| (a.id.clone(), a.template.clone()))
                     .collect(),
             });
-            let seat = self
-                .client
-                .seat()
-                .and_then(|seat| state.seats.get(&seat))
-                .map(|own| SeatAck {
-                    input_tick: own.input_tick,
-                    motor: own.motor.clone(),
-                });
+            let seat = self.client.seat().map(|seat| {
+                let mut ack = SeatAck {
+                    epoch: state.epoch,
+                    ..Default::default()
+                };
+                if let Some(own) = state.seats.get(&seat)
+                    && let Some(actor) = state.actors.get(&own.actor)
+                {
+                    ack.input_tick = own.input_tick;
+                    ack.actor = own.actor.clone();
+                    ack.reset_tick = actor.reset_tick;
+                    ack.motor = own.motor.clone();
+                }
+                ack
+            });
             ticks.push(ServerTick {
                 tick: state.tick,
                 effects: Vec::new(),
@@ -210,6 +217,10 @@ impl ServerLink for RemoteServer {
 
     fn remote_pose(&self, actor: &str, dt: f32) -> Option<Transform> {
         self.motion.pose(actor, dt)
+    }
+
+    fn remote_reset(&self, actor: &str) -> bool {
+        self.motion.snapped(actor)
     }
 
     /// The host gets this world's input tick by tick, from `sample_tick`.

@@ -297,8 +297,7 @@ struct Frame {
     correction: Option<f32>,
 }
 
-fn run(mode: Mode, keys: &[Keys], track: &[Pose], rtt: u64, loss: f64) {
-    let (project, id) = course(mode, 1);
+fn paired(project: Project, rtt: u64, loss: f64) -> (ControllerState, App, App, impl FnMut()) {
     // The two apps share a thread and clock, but have independent motors.
     let mut authority = ControllerState::default();
     let (mut host, _editor, target) =
@@ -315,7 +314,7 @@ fn run(mode: Mode, keys: &[Keys], track: &[Pose], rtt: u64, loss: f64) {
     let mut guest = world(project);
     crate::server::follow(&mut guest, remote);
     let mut next = Instant::now();
-    let mut pace = || {
+    let mut pace = move || {
         next += Duration::from_secs_f64(1. / 60.);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         next = next.max(Instant::now());
@@ -327,6 +326,12 @@ fn run(mode: Mode, keys: &[Keys], track: &[Pose], rtt: u64, loss: f64) {
         authority.scope(|| Keys::default().play(&mut host));
         Keys::default().play(&mut guest);
     }
+    (authority, host, guest, pace)
+}
+
+fn run(mode: Mode, keys: &[Keys], track: &[Pose], rtt: u64, loss: f64) {
+    let (project, id) = course(mode, 1);
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, rtt, loss);
     host.init_resource::<crate::motor::SeatTrace>();
     let peer = link(&host).seats()[0].0;
     let before = link(&host).peer_stats(peer).unwrap();
@@ -443,4 +448,202 @@ fn guest_prediction_oracle_matrix_2d() {
 #[ignore = "real-time loopback matrix"]
 fn guest_prediction_oracle_matrix_3d() {
     matrix(Mode::ThreeD);
+}
+
+#[derive(Resource, Default)]
+struct JumpMessages(usize);
+
+fn resets(mode: Mode, rtt: u64, loss: f64) {
+    use crate::engine::PendingEffects;
+    use crate::simulation::SimStep;
+    use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
+    use blockloom_core::material::Tilemap;
+    use blockloom_core::physics::controller;
+    use blockloom_core::tilemap::{RegionKind, TileRegion};
+    use blockloom_core::value::Value;
+    use blockloom_core::vm::Effect;
+
+    let u = mode.units_per_metre();
+    let (mut project, id) = course(mode, 1);
+    let actor = project.active_scene_mut().actor_mut(&id).unwrap();
+    actor.graph.push_strand(Strand::with_instructions(
+        0,
+        0,
+        vec![
+            Instruction::new(K::WhenMotor {
+                event: MotorEvent::Jump,
+            }),
+            Instruction::new(K::Say {
+                text: Value::text("jump"),
+            }),
+        ],
+    ));
+    let tilemap = Tilemap {
+        width: 1,
+        height: 1,
+        tile_size: [0.4 * u, u],
+        tiles: vec![0],
+        regions: vec![TileRegion {
+            tile: 0,
+            kind: RegionKind::Kill,
+        }],
+        ..Default::default()
+    };
+    let mut hazard = Actor::new("Kill", Visual::Tilemap { tilemap });
+    hazard.components.placement_mut().position = [-1.95 * u, u, 0.];
+    project.active_scene_mut().add_actor(hazard);
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, rtt, loss);
+    guest
+        .add_systems(Update, crate::world::interpolate_poses)
+        .init_resource::<JumpMessages>()
+        .add_systems(
+            FixedUpdate,
+            (|effects: Res<PendingEffects>, mut seen: ResMut<JumpMessages>| {
+                for effect in &effects.0 {
+                    assert!(!matches!(effect, Effect::GoTo { .. }));
+                    if matches!(effect, Effect::Say { text, .. } if text == "jump") {
+                        seen.0 += 1;
+                    }
+                }
+            })
+            .after(SimStep::Common)
+            .before(SimStep::ClearEffects),
+        );
+
+    // Both jumps are shorter than the distance heuristic. Walk into the kill tile.
+    let mut target = pose(&guest, &id).position;
+    target.x = -0.8 * u;
+    host.world_mut()
+        .resource_mut::<PendingEffects>()
+        .0
+        .push(Effect::GoTo {
+            actor: id.clone(),
+            position: target.to_array(),
+        });
+    for kill in [false, true] {
+        let reset = prediction(&guest).reset_tick();
+        let mut respawned = false;
+        for _ in 0..180 {
+            pace();
+            let walk = kill && !respawned;
+            authority.scope(|| {
+                Keys::default().play(&mut host);
+                respawned |= pose(&host, &id).position.x == 0.;
+            });
+            Keys {
+                x: if walk { -1. } else { 0. },
+                ..Default::default()
+            }
+            .play(&mut guest);
+            if prediction(&guest).reset_tick() != reset {
+                let snapshot = guest.world().resource::<Following>();
+                let server = snapshot.poses.iter().find(|a| a.id == id).unwrap();
+                let x = server.transform.translation.x;
+                assert!(
+                    (drawn(&guest, &id).x - x).abs() < 0.001 * u,
+                    "{mode:?} {rtt}ms {loss} kill={kill} server={x}, drawn={}, physics={}",
+                    drawn(&guest, &id).x,
+                    pose(&guest, &id).position.x
+                );
+                assert!(
+                    (pose(&guest, &id).position.x - x).abs() < 0.07 * u,
+                    "replayed stale input"
+                );
+                if kill {
+                    assert!(respawned && x > -0.75 * u);
+                } else {
+                    assert_eq!(x, target.x);
+                }
+                break;
+            }
+        }
+        assert_ne!(
+            prediction(&guest).reset_tick(),
+            reset,
+            "{mode:?} {rtt}ms {loss} kill={kill}"
+        );
+    }
+
+    // Let the runner stop, then jump and walk away. Only the host fires the hat.
+    let mut jumps = 0;
+    let mut rewinds = 0;
+    for i in 0..180 {
+        pace();
+        Keys {
+            x: if (40..75).contains(&i) { 1. } else { 0. },
+            jump: (40..60).contains(&i),
+            crouch: false,
+        }
+        .play(&mut guest);
+        jumps += usize::from(pose(&guest, &id).jump);
+        rewinds += usize::from(prediction(&guest).correction.is_some());
+        assert!(motor::take_events().is_empty());
+        assert!(controller::take_hits().is_empty());
+        assert!(controller::take_moved().is_empty());
+        authority.scope(|| Keys::default().play(&mut host));
+    }
+    assert!(rewinds > 0);
+    assert_eq!(jumps, 1);
+    assert_eq!(guest.world().resource::<JumpMessages>().0, 1);
+    let end = authority.scope(|| pose(&host, &id));
+    assert!(end.position.x > 0. && end.grounded);
+    assert_eq!(pose(&guest, &id), end);
+    assert!(drawn(&guest, &id).distance(end.position) < 0.001 * u);
+    eprintln!("{mode:?} {rtt}ms loss={loss} two snaps, {rewinds} rewinds, one jump message");
+}
+
+#[test]
+#[ignore = "real-time loopback network matrix"]
+fn prediction_reset_oracle_matrix() {
+    for group in Impairment::matrix().collect::<Vec<_>>().chunks(3) {
+        std::thread::scope(|scope| {
+            for &(rtt, loss) in group {
+                for mode in [Mode::TwoD, Mode::ThreeD] {
+                    scope.spawn(move || resets(mode, rtt, loss));
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn a_scene_switch_starts_prediction_from_the_new_runner() {
+    let (mut project, first) = course(Mode::ThreeD, 1);
+    let old = project.active_scene.clone();
+    let new = project.duplicate_scene(&old).unwrap();
+    let scene = project.active_scene_mut();
+    scene.name = "Arena".into();
+    let runner = scene
+        .actors
+        .iter_mut()
+        .find(|a| a.name == "Runner")
+        .unwrap();
+    runner.components.placement_mut().position[0] = -1.;
+    let second = runner.id.clone();
+    project.set_active_scene(&old).unwrap();
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, 50, 0.01);
+    assert_eq!(prediction(&guest).predicted(), Some(first.as_str()));
+    authority.scope(|| {
+        let mut engine = host.world_mut().non_send_mut::<Engine>();
+        crate::world::request_scene_switch(&mut engine, &first, "Arena", "none", &mut Vec::new());
+    });
+    for _ in 0..180 {
+        pace();
+        authority.scope(|| Keys::default().play(&mut host));
+        Keys::default().play(&mut guest);
+        if prediction(&guest).predicted() == Some(second.as_str()) {
+            assert_eq!(guest.world().non_send::<Engine>().project.active_scene, new);
+            assert_eq!(drawn(&guest, &second).x, -1.);
+            pace();
+            authority.scope(|| Keys::default().play(&mut host));
+            Keys {
+                x: 1.,
+                ..Default::default()
+            }
+            .play(&mut guest);
+            assert!(drawn(&guest, &second).x > -1.);
+            return;
+        }
+    }
+    panic!("the new motor never took over");
 }

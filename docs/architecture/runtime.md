@@ -294,8 +294,17 @@ guest rewinds across a change of stance, the controller capsule takes the
 acknowledged height before the first sweep. The headless test in
 `lan/remote/oracle.rs` compares all three trajectories by input tick.
 
+The host stamps each actor with its last spawn, `go to` or kill-tile
+respawn tick (`lan::LastReset`). Reliable snapshots and motion datagrams
+carry that tick until the next reset. The seat identifies the actor whose
+motor it carries. Before sampling fresh input, `take_ticks` drops stale
+prediction and visual offsets on a reset, scene epoch change, motor change
+or seat change. The first local step starts from the new server pose.
+Only the authority raises motor and collision events. LAN guests receive
+the result of a `go to` through poses alone so a late effect cannot repeat it.
+
 For other actors, the guest link keeps the last 12 samples per actor from
-snapshots and per-tick pose datagrams (LAN schema 6). The playback clock in
+snapshots and per-tick pose datagrams (LAN schema 7). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
 the link for a transform each fixed tick, even between snapshots. Position
 uses cubic Hermite interpolation with the host's linear velocities, rotation

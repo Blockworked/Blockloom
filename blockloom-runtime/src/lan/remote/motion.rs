@@ -60,25 +60,32 @@ impl Sample {
 }
 
 #[derive(Default)]
-struct Track(VecDeque<Sample>);
+struct Track {
+    samples: VecDeque<Sample>,
+    reset_tick: u64,
+    snapped: bool,
+}
 
 impl Track {
-    fn push(&mut self, tick: u64, p: &[f32; 16], snap: f32) {
+    fn push(&mut self, tick: u64, reset_tick: u64, p: &[f32; 16], snap: f32) {
         let pose = transform(p);
-        if let Some(last) = self.0.back() {
+        if let Some(last) = self.samples.back() {
             if tick <= last.tick {
                 return;
             }
-            if tick - last.tick > HISTORY as u64
+            if self.reset_tick != reset_tick
+                || tick - last.tick > HISTORY as u64
                 || pose.translation.distance(last.pose.translation) > snap
             {
-                self.0.clear();
+                self.samples.clear();
             }
         }
-        if self.0.len() == HISTORY {
-            self.0.pop_front();
+        self.snapped |= self.samples.is_empty();
+        self.reset_tick = reset_tick;
+        if self.samples.len() == HISTORY {
+            self.samples.pop_front();
         }
-        self.0.push_back(Sample {
+        self.samples.push_back(Sample {
             tick,
             pose,
             linear: Vec3::new(p[10], p[11], p[12]),
@@ -87,7 +94,7 @@ impl Track {
     }
 
     fn at(&self, tick: f64, dt: f32) -> Option<Transform> {
-        let mut right = self.0.iter().rev();
+        let mut right = self.samples.iter().rev();
         let mut b = *right.next()?;
         if tick >= b.tick as f64 {
             return Some(b.ahead(tick, dt));
@@ -125,12 +132,16 @@ impl Motion {
                 Mode::ThreeD
             });
         }
+        for track in self.tracks.values_mut() {
+            track.snapped = false;
+        }
         let before = self.newest;
         if reset || changed {
             self.tracks.retain(|id, _| state.actors.contains_key(id));
             for actor in state.actors.values() {
                 self.tracks.entry(actor.id.clone()).or_default().push(
                     state.tick,
+                    actor.reset_tick,
                     &actor.pose,
                     self.snap,
                 );
@@ -141,9 +152,9 @@ impl Motion {
             if batch.epoch != state.epoch || batch.tick <= state.tick {
                 continue;
             }
-            for (id, p) in &batch.actors {
-                if let Some(track) = self.tracks.get_mut(id) {
-                    track.push(batch.tick, p, self.snap);
+            for sample in &batch.actors {
+                if let Some(track) = self.tracks.get_mut(&sample.id) {
+                    track.push(batch.tick, sample.reset_tick, &sample.pose, self.snap);
                     self.newest = self.newest.max(batch.tick);
                 }
             }
@@ -160,6 +171,10 @@ impl Motion {
             }
             self.draw = self.draw.min(self.newest as f64 + AHEAD);
         }
+    }
+
+    pub(super) fn snapped(&self, actor: &str) -> bool {
+        self.tracks.get(actor).is_some_and(|t| t.snapped)
     }
 
     pub(super) fn pose(&self, actor: &str, dt: f32) -> Option<Transform> {
@@ -184,12 +199,12 @@ mod tests {
     fn tangents_span_missing_ticks_and_extrapolation_stops_at_six() {
         let mut track = Track::default();
         let dt = 1. / 30.;
-        track.push(10, &pose(0., 0.), 200.);
+        track.push(10, 0, &pose(0., 0.), 200.);
         let mut end = pose(16., 240.);
         end[15] = 1.;
         end[7] = 3.;
         end[3..7].copy_from_slice(&Quat::from_rotation_z(1.).to_array());
-        track.push(14, &end, 200.);
+        track.push(14, 0, &end, 200.);
         let middle = track.at(12., dt).unwrap();
         assert!((middle.translation.x - 4.).abs() < 1e-5);
         assert!(
@@ -216,6 +231,7 @@ mod tests {
             id: "a".into(),
             template: "a".into(),
             pose: pose(10., 60.),
+            reset_tick: 0,
             visible: true,
             appearance: vec![],
         };
@@ -223,7 +239,11 @@ mod tests {
         let batch = |epoch, tick, x| PoseBatch {
             epoch,
             tick,
-            actors: vec![("a".into(), pose(x, 60.))],
+            actors: vec![blockloom_net::game::PoseSample {
+                id: "a".into(),
+                reset_tick: 0,
+                pose: pose(x, 60.),
+            }],
         };
         motion.advance(
             &state,
@@ -246,5 +266,14 @@ mod tests {
         state.epoch = 2;
         motion.advance(&state, true, &[batch(1, 41, 501.)]);
         assert_eq!(x(&motion), 10.);
+        let mut reset = batch(2, 13, 15.);
+        reset.actors[0].reset_tick = 12;
+        motion.advance(&state, false, &[reset, batch(2, 11, 11.)]);
+        assert_eq!(x(&motion), 15.);
+        assert!(motion.snapped("a"));
+        state.tick = 13;
+        state.actors.get_mut("a").unwrap().reset_tick = 12;
+        motion.advance(&state, true, &[]);
+        assert!(!motion.snapped("a"));
     }
 }

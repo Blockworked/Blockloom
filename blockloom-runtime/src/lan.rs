@@ -96,6 +96,15 @@ pub fn kick(_: &mut Engine, _: u64) {}
 )))]
 pub fn register(_: &mut bevy::prelude::App) {}
 
+#[cfg(not(all(
+    feature = "multiplayer",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+)))]
+impl Session {
+    pub fn reset_pose(&self, _: &mut bevy::prelude::Commands, _: bevy::prelude::Entity) {}
+}
+
 #[cfg(all(
     feature = "multiplayer",
     not(target_arch = "wasm32"),

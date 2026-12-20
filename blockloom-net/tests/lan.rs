@@ -11,6 +11,7 @@ fn sample() -> Snapshot {
         id: "player".into(),
         template: "player".into(),
         pose: [0.; 16],
+        reset_tick: 0,
         visible: true,
         appearance: b"{}".to_vec(),
     };
@@ -536,6 +537,6 @@ fn poses_advance_while_the_baseline_ack_is_held() {
             c.poses().iter().any(|b| b.tick == tick)
         });
         assert_eq!(guest.state().unwrap().tick, 60);
-        assert_eq!(guest.poses()[0].actors[0].1, state.actors["player"].pose);
+        assert_eq!(guest.poses()[0].actors[0].pose, state.actors["player"].pose);
     }
 }

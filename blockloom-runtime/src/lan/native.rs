@@ -36,6 +36,18 @@ pub struct Session {
     heard: Vec<Heard>,
 }
 
+/// Keep the reset on the entity so a replacement with the same id starts fresh.
+#[derive(Component)]
+struct LastReset(u64);
+
+impl Session {
+    pub fn reset_pose(&self, commands: &mut Commands, entity: Entity) {
+        if self.host.is_some() {
+            commands.entity(entity).remove::<LastReset>();
+        }
+    }
+}
+
 /// How often, in fixed ticks, plugins are asked what changed.
 const SYNC_EVERY: u64 = 6;
 
@@ -128,21 +140,20 @@ fn remote_action(
     }
 }
 
-/// The motor state of the player seat `seat` drives, for the guest there to
-/// predict from: its first player-owned motor by id, or nothing.
-fn seat_motor(seat: u8) -> Vec<u8> {
-    use blockloom_core::physics::motor;
-    let mut actors = motor::actors();
-    actors.sort();
-    actors
-        .into_iter()
-        .find(|actor| {
-            motor::spec_of(actor)
-                .is_some_and(|spec| spec.owner == motor::MotorOwner::Player && spec.player == seat)
-        })
-        .and_then(|actor| motor::save_state(&actor))
-        .filter(|bytes| bytes.len() <= blockloom_net::game::MAX_SEAT_MOTOR)
-        .unwrap_or_default()
+/// The seat's first player motor by id, if it fits the snapshot.
+fn seat_motor(seat: u8, input_tick: u64) -> blockloom_net::game::SeatState {
+    let mut state = blockloom_net::game::SeatState {
+        input_tick,
+        ..Default::default()
+    };
+    if let Some(actor) = crate::predict::own_motor(seat)
+        && let Some(bytes) = blockloom_core::physics::motor::save_state(&actor)
+        && bytes.len() <= blockloom_net::game::MAX_SEAT_MOTOR
+    {
+        state.actor = actor;
+        state.motor = bytes;
+    }
+    state
 }
 
 /// What a host and its guests must agree on: the engine and the document.
@@ -374,9 +385,10 @@ fn apply_seat_input(
 
 fn keep_effects(mut e: NonSendMut<Engine>, effects: Res<crate::engine::PendingEffects>) {
     if e.lan.host.is_some() {
-        // Hosting and joining are the host's own business.
+        // A late go-to would move a guest twice. The pose carries the reset.
         let shared = effects.0.iter().filter(|effect| {
-            !matches!(effect, blockloom_core::vm::Effect::Verb { verb, .. } if crate::server::LAN_VERBS.contains(&verb.as_str()))
+            !matches!(effect, blockloom_core::vm::Effect::GoTo { .. })
+            && !matches!(effect, blockloom_core::vm::Effect::Verb { verb, .. } if crate::server::LAN_VERBS.contains(&verb.as_str()))
         });
         e.lan.effects.extend(shared.cloned());
     }
@@ -500,10 +512,13 @@ fn publish_lan(e: NonSend<Engine>) {
 }
 
 fn capture(
+    mut commands: Commands,
     mut e: NonSendMut<Engine>,
     dimension: Res<Dimension>,
     time: Res<Time<Fixed>>,
     actors: Query<(
+        Entity,
+        Option<&LastReset>,
         &ActorId,
         &Transform,
         Option<&PhysicsPose>,
@@ -551,23 +566,24 @@ fn capture(
             .map(|host| {
                 host.seats()
                     .into_iter()
-                    .map(|(_, seat)| {
-                        let state = blockloom_net::game::SeatState {
-                            input_tick: host.input_tick(seat),
-                            motor: seat_motor(seat),
-                        };
-                        (seat, state)
-                    })
+                    .map(|(_, seat)| (seat, seat_motor(seat, host.input_tick(seat))))
                     .collect()
             })
             .unwrap_or_default(),
         ..Default::default()
     };
     let dt = time.timestep().as_secs_f32();
-    for (id, t, pose, previous, visible, v2, v3) in &actors {
+    for (entity, reset, id, t, pose, previous, visible, v2, v3) in &actors {
         let Some(actor) = e.actor(&id.0) else {
             continue;
         };
+        let reset_tick = reset.map_or_else(
+            || {
+                commands.entity(entity).insert(LastReset(state.tick));
+                state.tick
+            },
+            |r| r.0,
+        );
         let t = pose.map_or(t, |p| &p.0);
         let mut data = [0.; 16];
         data[..3].copy_from_slice(&t.translation.to_array());
@@ -582,7 +598,7 @@ fn capture(
             data[15] = v.angular;
         }
         // Motors and blocks can move an actor without setting Rapier velocity.
-        if let Some(prev) = previous {
+        if let Some(prev) = previous.filter(|_| reset_tick != state.tick) {
             let delta = t.translation - prev.0.translation;
             if data[10..13] == [0.; 3] && delta.length() <= super::snap_distance(dimension.0) {
                 data[10..13].copy_from_slice(&(delta / dt).to_array());
@@ -592,7 +608,7 @@ fn capture(
                 data[13..16].copy_from_slice(&(turn / dt).to_array());
             }
         }
-        if e.paused {
+        if e.paused || reset_tick == state.tick {
             data[10..].fill(0.);
         }
         let appearance=serde_json::to_vec(&serde_json::json!({"name":actor.name,"visual":actor.visual(),"parent":e.parents.get(&id.0)})).expect("actor presentation serializes");
@@ -602,6 +618,7 @@ fn capture(
                 id: id.0.clone(),
                 template: e.clones.get(&id.0).cloned().unwrap_or_else(|| id.0.clone()),
                 pose: data,
+                reset_tick,
                 visible: *visible != Visibility::Hidden,
                 appearance,
             },

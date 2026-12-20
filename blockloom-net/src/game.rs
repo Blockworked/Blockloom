@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 /// Seats guests can take; seat 0 is the host's own player.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -33,6 +33,8 @@ pub struct ActorState {
     pub template: String,
     /// Translation, quaternion (xyzw), scale, linear and angular velocity.
     pub pose: [f32; 16],
+    /// Host tick of the latest spawn, teleport or respawn.
+    pub reset_tick: u64,
     pub visible: bool,
     /// Host-provided presentation metadata; never executable guest code.
     pub appearance: Vec<u8>,
@@ -43,7 +45,14 @@ pub struct ActorState {
 pub struct PoseBatch {
     pub epoch: u64,
     pub tick: u64,
-    pub actors: Vec<(String, [f32; 16])>,
+    pub actors: Vec<PoseSample>,
+}
+
+#[derive(Debug)]
+pub struct PoseSample {
+    pub id: String,
+    pub reset_tick: u64,
+    pub pose: [f32; 16],
 }
 
 // Leave room for QUIC headers even on a 1200-byte path.
@@ -60,11 +69,11 @@ fn pose_datagrams(state: &Snapshot, previous: &Snapshot) -> Vec<Vec<u8>> {
             && previous
                 .actors
                 .get(&actor.id)
-                .is_some_and(|old| old.pose == actor.pose)
+                .is_some_and(|old| old.pose == actor.pose && old.reset_tick == actor.reset_tick)
         {
             continue;
         }
-        let size = 2 + actor.id.len() + std::mem::size_of_val(&actor.pose);
+        let size = 2 + actor.id.len() + 8 + std::mem::size_of_val(&actor.pose);
         if packet.len() + size > POSE_BYTES {
             packets.push(std::mem::take(&mut packet));
         }
@@ -75,6 +84,7 @@ fn pose_datagrams(state: &Snapshot, previous: &Snapshot) -> Vec<Vec<u8>> {
             packet.extend(state.tick.to_le_bytes());
         }
         string(&mut packet, &actor.id).expect("validated actor id");
+        packet.extend(actor.reset_tick.to_le_bytes());
         for n in actor.pose {
             packet.extend(n.to_le_bytes());
         }
@@ -98,7 +108,11 @@ fn read_poses(packet: &[u8]) -> Result<PoseBatch, String> {
         if id.is_empty() {
             return Err("Missing pose actor".into());
         }
-        actors.push((id, r.pose()?));
+        actors.push(PoseSample {
+            id,
+            reset_tick: r.u64()?,
+            pose: r.pose()?,
+        });
         if r.0.is_empty() {
             break;
         }
@@ -124,6 +138,8 @@ pub struct Region {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeatState {
     pub input_tick: u64,
+    /// Actor the motor belongs to, empty when the seat has none.
+    pub actor: String,
     pub motor: Vec<u8>,
 }
 
@@ -481,6 +497,7 @@ fn state_frame(
         string(&mut out, &a.id)?;
         string(&mut out, &a.template)?;
         out.push(u8::from(a.visible));
+        out.extend(a.reset_tick.to_le_bytes());
         for n in a.pose {
             if !n.is_finite() {
                 return Err("Non-finite actor pose".into());
@@ -545,6 +562,7 @@ fn state_frame(
         }
         out.push(*seat);
         out.extend(state.input_tick.to_le_bytes());
+        string(&mut out, &state.actor)?;
         out.extend((state.motor.len() as u16).to_le_bytes());
         out.extend(&state.motor);
     }
@@ -615,6 +633,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
         }
         let template = r.text()?;
         let visible = r.flag()?;
+        let reset_tick = r.u64()?;
         let pose = r.pose()?;
         let len = r.u32()? as usize;
         if len > 32768 {
@@ -627,6 +646,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
                 id,
                 template,
                 pose,
+                reset_tick,
                 visible,
                 appearance,
             },
@@ -683,13 +703,21 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
     for _ in 0..n {
         let seat = r.byte()?;
         let input_tick = r.u64()?;
+        let actor = r.text()?;
         let len = u16::from_le_bytes(r.bytes(2)?.try_into().unwrap()) as usize;
         if !(1..=MAX_SEAT).contains(&seat) || len > MAX_SEAT_MOTOR {
             return Err("Invalid seat state".into());
         }
         let motor = r.bytes(len)?.to_vec();
         if seats
-            .insert(seat, SeatState { input_tick, motor })
+            .insert(
+                seat,
+                SeatState {
+                    input_tick,
+                    actor,
+                    motor,
+                },
+            )
             .is_some()
         {
             return Err("Duplicate seat".into());
@@ -1265,6 +1293,7 @@ mod tests {
             id: "player".into(),
             template: "player".into(),
             pose: [0.; 16],
+            reset_tick: 0,
             visible: true,
             appearance: b"{}".to_vec(),
         };
@@ -1289,6 +1318,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_survives_a_lost_datagram_and_an_unchanged_pose() {
+        let old = sample();
+        let mut next = old.clone();
+        next.tick = 2;
+        next.actors.get_mut("player").unwrap().reset_tick = 2;
+        let packets = pose_datagrams(&next, &old);
+        assert_eq!(read_poses(&packets[0]).unwrap().actors[0].reset_tick, 2);
+        next.tick = 5;
+        let delta = state_frame(2, Some((1, &old)), &next).unwrap();
+        assert_eq!(apply_state(&delta[4..], 1, &old).unwrap().1, next);
+    }
+
+    #[test]
     fn pose_packets_split_at_actor_boundaries_and_reject_bad_samples() {
         let mut state = sample();
         let mut a = state.actors.remove("player").unwrap();
@@ -1304,7 +1346,7 @@ mod tests {
             assert!(packet.len() <= POSE_BYTES);
             let batch = read_poses(packet).unwrap();
             assert_eq!((batch.epoch, batch.tick), (state.epoch, state.tick));
-            got.extend(batch.actors);
+            got.extend(batch.actors.into_iter().map(|a| (a.id, a.pose)));
         }
         assert_eq!(got.len(), state.actors.len());
         for (id, pose) in got {
@@ -1345,6 +1387,7 @@ mod tests {
             1,
             SeatState {
                 input_tick: 41,
+                actor: "player".into(),
                 motor: vec![7; 12],
             },
         );

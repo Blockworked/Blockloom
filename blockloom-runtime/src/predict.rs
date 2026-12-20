@@ -22,8 +22,6 @@ use std::collections::VecDeque;
 
 /// Ticks of input kept for replay: what a LAN host keeps of a guest's.
 const KEPT: usize = 120;
-/// A correction this far (world units) is a teleport: shown at once.
-const SNAP: f32 = 200.0;
 /// How fast a correction's drawn offset fades, a second.
 const FADE: f32 = 12.0;
 
@@ -48,13 +46,21 @@ pub struct Prediction {
     rewound_from: Option<Vec3>,
     /// What the last corrections moved the player by, shown fading.
     offset: Vec3,
-    /// A snapshot the host sent with no motor for this seat.
-    unpredictable: bool,
+    seat: u8,
+    epoch: u64,
+    reset_tick: u64,
+    /// Start display interpolation at the new baseline on this tick.
+    pub(crate) snapped: bool,
     #[cfg(test)]
     pub(crate) correction: Option<f32>,
 }
 
 impl Prediction {
+    #[cfg(test)]
+    pub(crate) fn reset_tick(&self) -> u64 {
+        self.reset_tick
+    }
+
     #[cfg(test)]
     pub(crate) fn latest_tick(&self) -> u64 {
         self.steps.back().map_or(0, |s| s.tick)
@@ -86,10 +92,31 @@ impl Prediction {
         }
     }
 
+    pub fn set_seat(&mut self, seat: u8) {
+        if self.seat != seat {
+            *self = Self {
+                seat,
+                ..Default::default()
+            };
+        }
+    }
+
     /// What the newest snapshot says the host applied of this guest's input.
     pub fn acknowledge(&mut self, ack: SeatAck) {
-        self.unpredictable = ack.motor.is_empty();
-        self.ack = Some(ack);
+        if ack.motor.is_empty()
+            || self.actor.as_ref() != Some(&ack.actor)
+            || self.epoch != ack.epoch
+            || self.reset_tick != ack.reset_tick
+        {
+            // The same seat still holds its buttons. A held jump is not a new press.
+            self.steps.clear();
+            self.actor = None;
+            self.offset = Vec3::ZERO;
+            self.rewound_from = None;
+        }
+        self.epoch = ack.epoch;
+        self.reset_tick = ack.reset_tick;
+        self.ack = (!ack.motor.is_empty()).then_some(ack);
     }
 
     /// The actor this world moves itself, whose place the host's poses
@@ -100,7 +127,7 @@ impl Prediction {
 }
 
 /// The motor seat `seat` drives on this world, if it has one.
-fn own_motor(seat: u8) -> Option<String> {
+pub(crate) fn own_motor(seat: u8) -> Option<String> {
     let mut actors = motor::actors();
     actors.sort();
     actors.into_iter().find(|actor| {
@@ -117,42 +144,51 @@ pub fn rewind(
     mut following: ResMut<Following>,
     mut posed: Query<(&mut Transform, &mut PhysicsPose)>,
 ) {
-    let seat = following.seat();
     let following = &mut *following;
-    let poses = &following.poses;
     let p = &mut following.prediction;
     p.rewound_from = None;
+    p.snapped = false;
     #[cfg(test)]
     {
         p.correction = None;
     }
-    let actor = (engine.running && !engine.paused && seat > 0 && !p.unpredictable)
-        .then(|| own_motor(seat))
-        .flatten()
-        .filter(|_| !p.steps.is_empty());
-    p.actor = actor.clone();
-    let ack = p.ack.take();
-    if let (Some(actor), Some(ack)) = (actor, ack) {
-        let entity = engine.entities.get(&actor).copied();
-        let server = poses.iter().find(|pose| pose.id == actor);
-        if let (Some(entity), Some(server)) = (entity, server)
-            && let Ok((mut transform, mut physics)) = posed.get_mut(entity)
-        {
-            match motor::restore_state(&actor, &ack.motor, engine.project.world.mode) {
-                Ok(()) => {
-                    p.rewound_from = Some(transform.translation);
-                    transform.translation = server.transform.translation;
-                    physics.0.translation = server.transform.translation;
-                    p.steps.retain(|s| s.tick > ack.input_tick);
-                }
-                Err(why) => {
-                    warn!("can't predict {actor}: {why}");
-                    p.unpredictable = true;
-                    p.actor = None;
-                }
-            }
-        }
+    if !engine.running || engine.paused || engine.rebuild || p.seat == 0 || p.steps.is_empty() {
+        p.actor = None;
+        return;
     }
+    let Some(ack) = p.ack.take() else {
+        return;
+    };
+    let snap = p.actor.take().is_none();
+    let actor = &ack.actor;
+    if own_motor(p.seat).as_ref() != Some(actor) {
+        return;
+    }
+    let Some(&entity) = engine.entities.get(actor) else {
+        return;
+    };
+    let Some(server) = following.poses.iter().find(|pose| pose.id == *actor) else {
+        return;
+    };
+    let Ok((mut transform, mut physics)) = posed.get_mut(entity) else {
+        return;
+    };
+    if let Err(why) = motor::restore_state(actor, &ack.motor, engine.project.world.mode) {
+        warn!("can't predict {actor}: {why}");
+        return;
+    }
+    if snap {
+        *transform = server.transform;
+        physics.0 = server.transform;
+        p.offset = Vec3::ZERO;
+        p.snapped = true;
+    } else {
+        p.rewound_from = Some(transform.translation);
+        transform.translation = server.transform.translation;
+        physics.0.translation = server.transform.translation;
+    }
+    p.steps.retain(|s| s.tick > ack.input_tick);
+    p.actor = Some(ack.actor);
 }
 
 /// Runs the predicted motor: every unacknowledged tick again after a rewind,
@@ -214,7 +250,7 @@ pub fn drive(
         {
             p.correction = Some(error.length());
         }
-        p.offset = if (p.offset + error).length() < SNAP {
+        p.offset = if (p.offset + error).length() < crate::lan::snap_distance(mode) {
             p.offset + error
         } else {
             Vec3::ZERO
@@ -316,4 +352,50 @@ pub mod refresh {
 
     refresh!(two, bevy_rapier2d);
     refresh!(three, bevy_rapier3d);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_actor_in_the_same_epoch_keeps_replay_and_smoothing() {
+        let ack = SeatAck {
+            actor: "runner".into(),
+            epoch: 1,
+            reset_tick: 10,
+            motor: vec![1],
+            ..Default::default()
+        };
+        for change in ["none", "teleport", "epoch", "motor", "seat", "missing"] {
+            let mut p = Prediction {
+                actor: Some(ack.actor.clone()),
+                seat: 1,
+                epoch: ack.epoch,
+                reset_tick: ack.reset_tick,
+                offset: Vec3::X,
+                rewound_from: Some(Vec3::Y),
+                ..Default::default()
+            };
+            p.record(4, &Sensors::default(), None);
+            p.jump_held = true;
+            let mut next = ack.clone();
+            match change {
+                "teleport" => next.reset_tick += 1,
+                "epoch" => next.epoch += 1,
+                "motor" => next.actor = "other".into(),
+                "missing" => next.motor.clear(),
+                _ => {}
+            }
+            p.acknowledge(next);
+            p.set_seat(if change == "seat" { 2 } else { 1 });
+            let keep = change == "none";
+            assert_eq!(p.steps.len(), usize::from(keep));
+            assert_eq!(p.offset != Vec3::ZERO, keep);
+            assert_eq!(p.rewound_from.is_some(), keep);
+            assert_eq!(p.predicted().is_some(), keep);
+            assert_eq!(p.jump_held, change != "seat");
+            assert_eq!(p.ack.is_none(), matches!(change, "seat" | "missing"));
+        }
+    }
 }

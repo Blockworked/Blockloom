@@ -898,21 +898,16 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         // The level: painted tiles, regions and rooms on the fixed tick;
         // parallax, room cameras, streaming and the Tiles tool per frame.
         // Shared level systems run once; per-dimension variants are gated.
-        .init_resource::<tiles::Level>()
         .add_systems(
             FixedUpdate,
             (
-                tiles::apply_level_effects,
                 tiles::redraw_maps.run_if(is_2d),
                 tiles::redraw_maps_3d.run_if(is_3d),
-                tiles::apply_regions.run_if(is_2d),
-                tiles::apply_regions_3d.run_if(is_3d),
                 tiles::track_rooms,
             )
                 .chain()
                 .in_set(world::SimulationSet)
-                .after(dim2::apply_effects)
-                .after(dim3::apply_effects)
+                .after(simulation::SimStep::ComponentEffects)
                 .before(world::clear_effects),
         )
         .add_systems(

@@ -54,6 +54,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     crate::catchup::register(app);
     app.insert_resource(Dimension(mode))
         .init_resource::<PendingEffects>()
+        .init_resource::<crate::tiles::Level>()
         .init_resource::<crate::volumes::VolumeRun>()
         .init_resource::<world::InputRun>()
         .add_message::<crate::module::WorldRebuilt>()
@@ -209,7 +210,18 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             )
                 .chain()
                 .in_set(SimStep::ApplyEffects),
-            world::apply_component_effects.in_set(SimStep::ComponentEffects),
+            (
+                crate::tiles::apply_level_effects,
+                crate::tiles::apply_regions
+                    .run_if(crate::is_2d)
+                    .run_if(is_authority),
+                crate::tiles::apply_regions_3d
+                    .run_if(crate::is_3d)
+                    .run_if(is_authority),
+                world::apply_component_effects,
+            )
+                .chain()
+                .in_set(SimStep::ComponentEffects),
             plugins::stage(Stage::EffectApplication).in_set(SimStep::PluginEffects),
             (dim2::sync_joints, dim3::sync_joints)
                 .chain()
