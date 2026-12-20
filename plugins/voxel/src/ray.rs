@@ -107,8 +107,8 @@ pub fn water(
         origin,
         dir,
         reach,
-        [0; 3],
-        grid.size(),
+        grid.min(),
+        grid.max(),
         |cell, t, end, normal, dir| {
             // A carved cell: its water, or a miss at its first solid
             // subcell, or on through its open room.

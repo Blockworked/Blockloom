@@ -306,11 +306,15 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   (flat arrays, so any tier builds one) or `{"effect": "remove_mesh", name}`.
   The host checks a mesh (`MeshData::check`: array lengths agree, indices in
   range, finite, at most `MAX_VERTICES`) and reports a bad one as an error.
+  `MeshSubmission` wraps the same flat payload with an optional
+  `tile_texture` flag. This gives a single texture repeating UVs and nearest
+  magnification while other uses of the same file keep their own sampler.
   `blend` (opaque, cutout as `AlphaMode::Mask(0.5)`, translucent as `Blend`)
   picks the alpha mode, and `texture_layers` plus a `layers` index per vertex
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
   `UV_1`, the array is filled once every source image settles, at the
-  largest one's size, a missing one white; filling it touches every
+  maximum width and height across sources, with missing layers white.
+  Stacks above 256 MiB scale down and log a warning. Filling touches every
   `ArrayMaterial` on that array so each is prepared again, since a material
   made while the array was white would keep drawing flat vertex colors; the
   shader has its own depth-only prepass entry for cutout holes and shadows;
@@ -406,7 +410,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   bounded section residency around Voxel viewer components (`viewer`, formerly
   `invoker`) or `stream_voxels`, with
   horizontal column radius, vertical radius and a dense-cell byte budget; canonical
-  queries and sparse edits survive eviction. `gpu_meshing: true` adds GPU vertex
+  queries and sparse edits survive eviction. A render distance change keeps
+  all active viewers. Pending work prioritizes required collision, then
+  distance to the nearest viewer. `gpu_meshing: true` adds GPU vertex
   generation with CPU collision and fallback meshes. `fracture_voxels` detaches
   unsupported six-connected regions into editable convex bodies, retaining cells
   when fragment budgets are exhausted. `assembly.rs` (study 037) lifts a box of
@@ -527,13 +533,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   first for a new generation, and stops its own block ticks. The LAN guest
   view (`lan/guest.rs`, `GuestPlugins`) hosts a local build's plugins (`--game`,
   or the build's own player; `BlockloomModule::link` links engine-tier code
-  without a world) and draws what `sync.apply` answers.
+  without a world) and draws what `sync.apply` answers. It resolves tiles
+  and arrays from that build with the same samplers as the host.
   `tests/sync.rs` holds a copy to the host cell for cell. Cutout and translucent
   blocks let light and hidden faces through and mesh as their own groups with
   `MeshData.blend` (translucent vertex alpha is the definition's `opacity`,
   0.6 by default); GPU meshing stays opaque only. `texture_arrays` draws
-  textured cube faces from one array per block set (`Registry::texture_layers`,
-  sorted paths), uvs tiling across merged faces. `ticks.rs` steps block ticks
+  textured block faces, including shapes, cuts and embedded parts, from
+  one array per block set (`Registry::texture_layers`, sorted paths). `ticks.rs` steps block ticks
   on the `tick` hook (fixed simulation, runs only, never preview): scheduled
   ticks for a definition's `fluid` (a `level` property 0 source to `spread`,
   falling before spreading, two sources over ground making a third) and
@@ -609,8 +616,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `remove_part` and `set_part` take one out or change its state (a lamp
   switched on), and `contents` answers the masks and parts with the cell's
   revision, which an edit passes back to be refused when the cell changed
-  since it was picked. A carved cell that ends with no parts and a shape's
-  exact mask goes back to that shape. Writing over the cell drops its parts,
+  since it was picked. A cut cube keeps its mask even when it matches a
+  slab or stair, so it can still be refilled. The `refill_cube` marker
+  survives saves and sync. A full dry cube without parts folds back into
+  a regular block. Writing over the cell drops its parts,
   each once, as a `part_dropped` event. The host and each part mesh from
   their subcell faces, hiding faces against each other where the materials
   hide each other. A neighbour's face against a carved cell's side is left
@@ -677,10 +686,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   wherever a material is named (the bare name is the default). A state whose model
   is a shape is shaped wherever the grid answers (`Grid::set_block_shapes`); the
   `blocks` op lists blocks and types. The cube mesher groups faces
-  by material and per-face texture (`top`, `bottom`, `side`, `all`) with planar
-  uvs, `MeshData` carries uvs plus a texture path the
-  runtime loads once and shares, and registry names resolve everywhere a
-  material does. Smooth terrain, coarse LOD, GPU meshing and fracture debris
+  by material and per-face texture (`top`, `bottom`, `side`, `all`). Planar
+  UVs repeat once per cell at every voxel size. Partial faces show their
+  portion of the tile. Custom model overlays keep their authored UVs and
+  sampler. Registry names resolve everywhere a material does. Smooth terrain, coarse LOD, GPU meshing and fracture debris
   stay vertex-colored.
 - **Importers and build hooks** (`blockloom-plugin-api/src/assets.rs`,
   `blockloom-plugin-host/src/imports.rs`): a package's schema may list

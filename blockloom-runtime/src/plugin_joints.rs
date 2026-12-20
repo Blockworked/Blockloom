@@ -564,7 +564,7 @@ mod tests {
     fn put(_name: &str, mesh: MeshData) -> MeshOp {
         MeshOp::Put {
             plugin: PLUGIN.to_string(),
-            mesh,
+            mesh: mesh.into(),
         }
     }
 
@@ -1283,7 +1283,7 @@ mod voxel_integration_tests {
         let mut engine = app.world_mut().non_send_mut::<Engine>();
         engine.plugins.meshes.push(MeshOp::Put {
             plugin: VOXEL.into(),
-            mesh,
+            mesh: mesh.into(),
         });
     }
 

@@ -17,7 +17,7 @@ pub fn register(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/plugin_arrays.wesl");
     app.add_plugins(MaterialPlugin::<ArrayMaterial>::default())
         .init_resource::<TextureArrays>()
-        .add_systems(Update, fill_arrays);
+        .add_systems(Update, (fill_arrays, fill_tiles));
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -52,6 +52,7 @@ fn shader() -> ShaderRef {
 #[derive(Resource, Default)]
 pub struct TextureArrays {
     stacks: HashMap<Vec<String>, Stack>,
+    tiles: HashMap<AssetId<Image>, (Handle<Image>, Handle<Image>)>,
 }
 
 struct Stack {
@@ -61,6 +62,20 @@ struct Stack {
 }
 
 impl TextureArrays {
+    pub fn clear(&mut self) {
+        self.stacks.clear();
+        self.tiles.clear();
+    }
+
+    /// An image can also be used by a smooth material or atlas in this world.
+    pub fn tile(&mut self, source: Handle<Image>, images: &Assets<Image>) -> Handle<Image> {
+        self.tiles
+            .entry(source.id())
+            .or_insert_with(|| (source, images.reserve_handle()))
+            .1
+            .clone()
+    }
+
     /// The array for these layers, project paths read from `dir`: white
     /// until every source has loaded (or failed, which leaves that layer
     /// white).
@@ -93,6 +108,64 @@ impl TextureArrays {
     }
 }
 
+fn tile_sampler() -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Nearest,
+        ..ImageSamplerDescriptor::linear()
+    })
+}
+
+fn fill_tiles(
+    arrays: Res<TextureArrays>,
+    mut images: ResMut<Assets<Image>>,
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let changed: std::collections::HashSet<_> = events
+        .read()
+        .filter_map(|event| match event {
+            AssetEvent::Modified { id } | AssetEvent::Added { id }
+                if arrays.tiles.contains_key(id) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut replaced = Vec::new();
+    for (source, tile) in arrays.tiles.values() {
+        let ready = images.contains(tile.id());
+        if ready && !changed.contains(&source.id()) {
+            continue;
+        }
+        if let Some(mut image) = images.get(source).cloned() {
+            image.sampler = tile_sampler();
+            images.insert(tile.id(), image).unwrap();
+            if ready {
+                replaced.push(tile.id());
+            }
+        }
+    }
+    if !replaced.is_empty() {
+        let stale: Vec<_> = materials
+            .iter()
+            .filter_map(|(id, m)| {
+                m.base_color_texture
+                    .as_ref()
+                    .filter(|h| replaced.contains(&h.id()))
+                    .map(|_| id)
+            })
+            .collect();
+        for id in stale {
+            if let Some(mut material) = materials.get_mut(id) {
+                let _: &mut StandardMaterial = &mut material;
+            }
+        }
+    }
+}
+
 /// Stack one image per layer, each `w` by `h` RGBA texels (or a single
 /// color per layer when `w` and `h` are 1).
 fn stacked(w: u32, h: u32, layers: Vec<[u8; 4]>) -> Image {
@@ -119,14 +192,7 @@ fn from_bytes(w: u32, h: u32, count: u32, bytes: Vec<u8>) -> Image {
         dimension: Some(TextureViewDimension::D2Array),
         ..default()
     });
-    // Block textures are pixel art that repeats across merged faces.
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        mag_filter: ImageFilterMode::Nearest,
-        min_filter: ImageFilterMode::Nearest,
-        ..default()
-    });
+    image.sampler = tile_sampler();
     image
 }
 
@@ -150,8 +216,29 @@ fn layer_texels(source: Option<&Image>, w: u32, h: u32) -> Vec<u8> {
     out
 }
 
-/// Fill each array once its sources have all settled, at the largest
-/// source's size.
+// Bound cross-axis expansion when a wide layer meets a tall one.
+fn stack_size(sizes: impl Iterator<Item = (u32, u32)>, count: usize) -> (u32, u32) {
+    let (mut w, mut h) = sizes.fold((1u32, 1u32), |(w, h), (x, y)| (w.max(x), h.max(y)));
+    let pixels = (256 * 1024 * 1024 / 4 / count.max(1)).max(1) as u64;
+    if u64::from(w) * u64::from(h) > pixels {
+        warn!(
+            "Plugin texture array exceeds 256 MiB: reduce tile dimensions or disable texture arrays to keep full resolution"
+        );
+        // Keep the shorter axis intact where possible, and still draw every layer.
+        let side = pixels.isqrt() as u32;
+        if w.min(h) > side {
+            return (side, side);
+        }
+        if w > h {
+            w = (pixels / u64::from(h)) as u32;
+        } else {
+            h = (pixels / u64::from(w)) as u32;
+        }
+    }
+    (w, h)
+}
+
+/// Fill each array once its sources have all settled.
 fn fill_arrays(
     mut arrays: ResMut<TextureArrays>,
     server: Option<Res<AssetServer>>,
@@ -171,13 +258,12 @@ fn fill_arrays(
         if !settled {
             continue;
         }
-        let (w, h) = stack
+        let sizes = stack
             .sources
             .iter()
             .filter_map(|s| images.get(s.id()))
-            .map(|i| (i.width(), i.height()))
-            .max()
-            .unwrap_or((1, 1));
+            .map(|i| (i.width(), i.height()));
+        let (w, h) = stack_size(sizes, stack.sources.len());
         let bytes = stack
             .sources
             .iter()
@@ -242,10 +328,147 @@ mod tests {
         );
     }
 
-    /// Draws an opaque and a cutout quad with array materials made while the
-    /// array is still white, fills the array the way `fill_arrays` does, and
-    /// returns the frame's pixels.
-    fn render_filled_arrays() -> Vec<u8> {
+    #[test]
+    fn mixed_aspects_keep_every_row_and_column_with_bounded_expansion() {
+        let sizes = [(64, 16), (16, 64)];
+        assert_eq!(stack_size(sizes.into_iter(), 2), (64, 64));
+        assert_eq!(
+            stack_size([(8192, 1), (1, 8192)].into_iter(), 2),
+            (5792, 5792)
+        );
+        assert_eq!(
+            stack_size([(u32::MAX, u32::MAX)].into_iter(), 256),
+            (512, 512)
+        );
+        assert_eq!(stack_size([(2048, 256)].into_iter(), 256), (1024, 256));
+        assert_eq!(stack_size([(256, 2048)].into_iter(), 256), (256, 1024));
+        for (w, h) in sizes {
+            let pixels = (0..h)
+                .flat_map(|y| (0..w).flat_map(move |x| [x as u8, y as u8, 0, 255]))
+                .collect();
+            let mut image = from_bytes(w, h, 1, pixels);
+            image.texture_view_descriptor = None;
+            let bytes = layer_texels(Some(&image), 64, 64);
+            for (i, pixel) in bytes.chunks_exact(4).enumerate() {
+                assert_eq!(
+                    pixel,
+                    &[
+                        (i % 64 * w as usize / 64) as u8,
+                        (i / 64 * h as usize / 64) as u8,
+                        0,
+                        255
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tile_handles_follow_the_source_without_changing_the_original() {
+        let mut app = App::new();
+        app.init_resource::<TextureArrays>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_message::<AssetEvent<Image>>()
+            .add_systems(Update, fill_tiles);
+        let source = app.world().resource::<Assets<Image>>().reserve_handle();
+        let request = |app: &mut App| {
+            app.world_mut()
+                .resource_scope(|world, mut arrays: Mut<TextureArrays>| {
+                    arrays.tile(source.clone(), world.resource::<Assets<Image>>())
+                })
+        };
+        let tile = request(&mut app);
+        assert_ne!(source, tile);
+        assert_eq!(tile, request(&mut app));
+        app.update();
+        for value in [40, 90] {
+            let mut image = Image::default();
+            image.data = Some(vec![value; 4]);
+            image.sampler = ImageSampler::linear();
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .insert(source.id(), image)
+                .unwrap();
+            app.world_mut()
+                .write_message(AssetEvent::<Image>::Modified { id: source.id() });
+            app.update();
+            let images = app.world().resource::<Assets<Image>>();
+            assert_eq!(images.get(&tile).unwrap().data, Some(vec![value; 4]));
+            assert_eq!(images.get(&source).unwrap().sampler, ImageSampler::linear());
+            assert_eq!(images.get(&tile).unwrap().sampler, tile_sampler());
+        }
+        app.world_mut().resource_mut::<TextureArrays>().clear();
+        assert_ne!(tile, request(&mut app));
+    }
+
+    #[cfg(feature = "plugins")]
+    fn voxel_and_smooth_copy(app: &mut App, path: &str) {
+        use crate::engine::{Engine, InsertEngine};
+        use crate::plugins::MeshOp;
+        use blockloom_plugin_host::{native::NativeModule, services::HostServices, world::Effect};
+        use serde_json::json;
+        let id = "com.blockworked.voxel";
+        let module = unsafe {
+            NativeModule::from_entry(
+                blockloom_voxel::blockloom_plugin_entry_v1,
+                Default::default(),
+                HostServices::new("0.0.1").for_plugin(id),
+            )
+        }
+        .unwrap();
+        let block = json!({"name":"tile","id":8,"color":"#ffffff","textures":{"all":path}});
+        let part = json!({"name":"inset","id":9,"color":"#ffffff","textures":{"all":path},"embed":{"into":["*"]}});
+        let row = |array: bool, inset: bool| {
+            let mut reply = module.call_json("world.start", &json!({"resources":[{"type_id":"world","payload":{
+                "size":[4,4,4],"preset":"empty","solid":false,"lighting":false,"voxel_size":0.5,
+                "texture_arrays":array,"blocks":[block.to_string(),part.to_string()],
+                "edits":["fill 0 0 0 1 0 0 tile"]
+            }}]})).unwrap();
+            if inset {
+                let mut cut = json!({"x":0,"y":0,"z":0,"x0":2,"y0":2,"z0":6,"x1":6,"y1":6,"z1":8});
+                module.call_json("carve", &cut).unwrap();
+                cut["material"] = json!("inset");
+                reply = module.call_json("embed", &cut).unwrap();
+            }
+            let effect = reply["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["effect"] == "mesh")
+                .unwrap_or_else(|| panic!("missing VOXEL surface: {reply}"));
+            let Effect::Mesh(mesh) = serde_json::from_value(effect.clone()).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(mesh.tile_texture, !array);
+            assert_eq!(!mesh.texture_layers.is_empty(), array);
+            mesh.check().unwrap();
+            mesh
+        };
+        let (_, rx) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(rx, blockloom_core::scene::Mode::ThreeD);
+        let full = row(false, false);
+        let smooth = full.data.clone().into();
+        for (name, x, y, mut mesh) in [
+            ("tile", -1.0625, 0., full),
+            ("smooth", 0.0625, 0., smooth),
+            ("inset", -1.0625, -0.5, row(false, true)),
+            ("array", 0.0625, -0.5, row(true, true)),
+        ] {
+            mesh.data.name = name.into();
+            mesh.data.origin = [x, y, -0.5];
+            engine.plugins.meshes.push(MeshOp::Put {
+                plugin: id.into(),
+                mesh,
+            });
+        }
+        app.insert_engine(engine)
+            .init_resource::<crate::plugin_meshes::PluginMeshes>()
+            .add_systems(Update, crate::plugin_meshes::sync);
+    }
+
+    /// Render the normal VOXEL path or two array materials bound before upload.
+    fn render_filled_arrays(ordinary: bool) -> Vec<u8> {
         use bevy::asset::RenderAssetUsages;
         use bevy::mesh::{Indices, PrimitiveTopology};
         use bevy::render::gpu_readback::{Readback, ReadbackComplete};
@@ -253,6 +476,7 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
+                .set(crate::asset_plugin())
                 .set(bevy::window::WindowPlugin {
                     primary_window: None,
                     ..default()
@@ -299,24 +523,35 @@ mod tests {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0, 0.0]; 4])
         .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
         let quad = app.world_mut().resource_mut::<Assets<Mesh>>().add(quad);
-        for (x, alpha_mode) in [(-1.1, AlphaMode::Opaque), (0.1, AlphaMode::Mask(0.5))] {
-            let material =
-                app.world_mut()
-                    .resource_mut::<Assets<ArrayMaterial>>()
-                    .add(ArrayMaterial {
-                        base: StandardMaterial {
-                            alpha_mode,
-                            ..default()
-                        },
-                        extension: ArraySurface {
-                            array: array.clone(),
-                        },
-                    });
-            app.world_mut().spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(material),
-                Transform::from_xyz(x, -0.5, 0.0),
-            ));
+        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+        let checker = [red, blue, blue, red].concat();
+        let path = std::env::temp_dir().join(format!("blockloom-voxel-{}.png", std::process::id()));
+        if ordinary {
+            #[cfg(feature = "plugins")]
+            {
+                image::save_buffer(&path, &checker, 2, 2, image::ColorType::Rgba8).unwrap();
+                voxel_and_smooth_copy(&mut app, path.to_str().unwrap());
+            }
+        } else {
+            for (x, alpha_mode) in [(-1.1, AlphaMode::Opaque), (0.1, AlphaMode::Mask(0.5))] {
+                let material =
+                    app.world_mut()
+                        .resource_mut::<Assets<ArrayMaterial>>()
+                        .add(ArrayMaterial {
+                            base: StandardMaterial {
+                                alpha_mode,
+                                ..default()
+                            },
+                            extension: ArraySurface {
+                                array: array.clone(),
+                            },
+                        });
+                app.world_mut().spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(material),
+                    Transform::from_xyz(x, -0.5, 0.0),
+                ));
+            }
         }
         app.world_mut().spawn((
             DirectionalLight {
@@ -335,6 +570,11 @@ mod tests {
         let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
         app.world_mut().spawn((
             Camera3d::default(),
+            // Two world units high at z=0, exactly eight pixels per texel.
+            Projection::Perspective(PerspectiveProjection {
+                fov: 2. * (1.0_f32 / 2.6).atan(),
+                ..default()
+            }),
             bevy::camera::RenderTarget::from(image.clone()),
             bevy::core_pipeline::prepass::DepthPrepass,
             Msaa::Off,
@@ -344,18 +584,17 @@ mod tests {
             app.update();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // The sources settle: the array becomes a red and blue checker.
-        let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
-        let checker = [red, blue, blue, red].concat();
-        let filled = from_bytes(2, 2, 1, checker);
-        *app.world_mut()
-            .resource_mut::<Assets<Image>>()
-            .get_mut(array.id())
-            .unwrap() = filled;
-        prepare_again(
-            &mut app.world_mut().resource_mut::<Assets<ArrayMaterial>>(),
-            array.id(),
-        );
+        if !ordinary {
+            let filled = from_bytes(2, 2, 1, checker);
+            *app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .get_mut(array.id())
+                .unwrap() = filled;
+            prepare_again(
+                &mut app.world_mut().resource_mut::<Assets<ArrayMaterial>>(),
+                array.id(),
+            );
+        }
         let pixels = Arc::new(Mutex::new(Vec::new()));
         let result = pixels.clone();
         app.world_mut().spawn(Readback::texture(image)).observe(
@@ -378,14 +617,51 @@ mod tests {
                 panic!("array pipeline: {error:?}");
             }
         }
+        if ordinary {
+            std::fs::remove_file(path).unwrap();
+        }
         let pixels = pixels.lock().unwrap().clone();
         pixels
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn repeated_tiles_have_sharp_edges_beside_a_smooth_copy() {
+        let pixels = render_filled_arrays(true);
+        let row = |start, y: usize| {
+            (start..start + 24)
+                .map(|x: usize| {
+                    let i = (y * 128 + x) * 4;
+                    i16::from(pixels[i]) - i16::from(pixels[i + 2])
+                })
+                .collect::<Vec<_>>()
+        };
+        let tile = row(34, 27);
+        let smooth = row(70, 27);
+        assert!(tile.iter().all(|c| c.abs() > 60), "{tile:?}");
+        assert_eq!(
+            tile.windows(2)
+                .filter(|p| p[0].signum() != p[1].signum())
+                .count(),
+            3,
+            "{tile:?}"
+        );
+        // The flush insert and its host must continue the top row's checker.
+        for start in [34, 70] {
+            let inset = row(start, 43);
+            assert!(inset.iter().all(|c| c.abs() > 60), "{inset:?}");
+            let signs = |line: &[i16]| line.iter().map(|c| c.signum()).collect::<Vec<_>>();
+            assert_eq!(signs(&inset), signs(&tile));
+        }
+        assert!(smooth.iter().any(|c| c.abs() < 50), "{smooth:?}");
+        assert!(smooth.iter().any(|c| c.abs() > 60), "{smooth:?}");
     }
 
     #[test]
     #[ignore = "needs a GPU or lavapipe"]
     fn opaque_and_cutout_faces_show_the_filled_array() {
-        let pixels = render_filled_arrays();
+        let pixels = render_filled_arrays(false);
         assert_eq!(pixels.len(), 128 * 64 * 4);
         // Each half holds one quad: both must show red and blue texels.
         for (name, xs) in [("opaque", 0..64), ("cutout", 64..128)] {

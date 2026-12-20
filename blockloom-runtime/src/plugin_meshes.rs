@@ -144,7 +144,7 @@ pub struct PluginMeshes {
     /// What each mesh draws with, so a set of copies can share it.
     assets: HashMap<(String, String), (Handle<Mesh>, Handle<StandardMaterial>)>,
     instances: HashMap<(String, String), Vec<Entity>>,
-    materials: HashMap<([u32; 4], Option<String>, MeshBlend), Handle<StandardMaterial>>,
+    materials: HashMap<([u32; 4], Option<AssetId<Image>>, MeshBlend), Handle<StandardMaterial>>,
     textures: HashMap<String, Handle<Image>>,
     arrays:
         HashMap<([u32; 4], Vec<String>, MeshBlend), Handle<crate::plugin_arrays::ArrayMaterial>>,
@@ -494,32 +494,37 @@ pub fn sync(
                     }
                 }
                 let emission = mesh.emission.unwrap_or([0.0; 3]);
-                let material_key = (
-                    [
-                        mesh.roughness.to_bits(),
-                        emission[0].to_bits(),
-                        emission[1].to_bits(),
-                        emission[2].to_bits(),
-                    ],
-                    mesh.texture.clone(),
-                    mesh.blend,
-                );
-                // A textured surface loads its project asset once and shares
-                // the handle; a missing file keeps the vertex colors alone.
-                let texture_handle = mesh.texture.as_ref().and_then(|path| {
-                    state.textures.get(path).cloned().or_else(|| {
-                        // The path is the project's (`assets/...`); Bevy's
-                        // root is this process's folder.
-                        let file = crate::world::asset_path(engine.project_dir.as_deref(), path);
-                        images
-                            .as_ref()
-                            .map(|server| server.load::<Image>(file))
-                            .inspect(|handle| {
-                                state.textures.insert(path.clone(), handle.clone());
-                            })
-                    })
-                });
-                let bits = material_key.0;
+                let bits = [
+                    mesh.roughness.to_bits(),
+                    emission[0].to_bits(),
+                    emission[1].to_bits(),
+                    emission[2].to_bits(),
+                ];
+                let texture_handle =
+                    mesh.texture
+                        .as_ref()
+                        .zip(images.as_ref())
+                        .map(|(path, server)| {
+                            let source = state
+                                .textures
+                                .entry(path.clone())
+                                .or_insert_with(|| {
+                                    server.load(crate::world::asset_path(
+                                        engine.project_dir.as_deref(),
+                                        path,
+                                    ))
+                                })
+                                .clone();
+                            if mesh.tile_texture
+                                && let (Some(arrays), Some(pool)) =
+                                    (arrays.as_mut(), array_images.as_ref())
+                            {
+                                arrays.tile(source, pool)
+                            } else {
+                                source
+                            }
+                        });
+                let material_key = (bits, texture_handle.as_ref().map(Handle::id), mesh.blend);
                 let material = state
                     .materials
                     .entry(material_key)
@@ -935,7 +940,11 @@ pub fn sync(
                 state.hidden.clear();
                 state.assets.clear();
                 state.materials.clear();
+                state.textures.clear();
                 state.arrays.clear();
+                if let Some(arrays) = arrays.as_mut() {
+                    arrays.clear();
+                }
                 state.quads.clear();
                 state.members.clear();
                 if let Some(joints) = joints.as_deref_mut() {
@@ -1050,7 +1059,7 @@ mod tests {
     fn put(mesh: MeshData) -> MeshOp {
         MeshOp::Put {
             plugin: "p".to_string(),
-            mesh,
+            mesh: mesh.into(),
         }
     }
 

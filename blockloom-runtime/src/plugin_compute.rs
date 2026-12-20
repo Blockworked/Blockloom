@@ -424,7 +424,8 @@ mod tests {
                 }),
                 body: None,
                 cull_cell: None,
-            },
+            }
+            .into(),
         });
         app.insert_engine(engine)
             .init_resource::<crate::plugin_meshes::PluginMeshes>()

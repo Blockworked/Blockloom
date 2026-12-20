@@ -38,18 +38,20 @@ pub struct Palette {
 /// `#RRGGBB` (sRGB) as scene-linear.
 pub fn linear(hex: &str) -> Result<[f32; 3], String> {
     let digits = hex.strip_prefix('#').unwrap_or(hex);
-    if digits.len() != 6 && digits.len() != 8 {
+    if !digits.is_ascii() || !matches!(digits.len(), 6 | 8) {
         return Err(format!("{hex} is not a #RRGGBB color"));
     }
     let channel = |at: usize| -> Result<f32, String> {
         let byte = u8::from_str_radix(&digits[at..at + 2], 16)
             .map_err(|_| format!("{hex} is not a #RRGGBB color"))?;
-        let s = f32::from(byte) / 255.0;
-        Ok(if s <= 0.04045 {
+        // Round once after the transfer curve so native and Wasm pack identical colors.
+        let s = f64::from(byte) / 255.0;
+        let linear = if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
-        })
+        };
+        Ok(linear as f32)
     };
     Ok([channel(0)?, channel(2)?, channel(4)?])
 }
@@ -164,6 +166,8 @@ mod tests {
     #[test]
     fn srgb_converts_to_linear() {
         assert_eq!(linear("#ffffff").unwrap(), [1.0; 3]);
+        assert_eq!(linear("#7d7f85").unwrap()[0], 0.20507874_f32);
+        assert!(linear("#aé123").is_err());
         let mid = linear("#808080").unwrap()[0];
         assert!((mid - 0.2158).abs() < 0.001, "{mid}");
     }

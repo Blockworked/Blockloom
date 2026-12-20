@@ -212,6 +212,7 @@ fn textured_faces_reach_their_meshes_with_uvs() {
         let data: blockloom_plugin_api::mesh::MeshData =
             serde_json::from_value(mesh.clone()).unwrap();
         assert_eq!(data.uvs.len(), data.positions.len() / 3 * 2);
+        assert_eq!(mesh["tile_texture"], true);
         assert!(["top.png", "side.png", "bottom.png"].contains(&mesh["texture"].as_str().unwrap()));
     }
 }

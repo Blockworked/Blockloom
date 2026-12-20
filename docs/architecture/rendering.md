@@ -21,6 +21,14 @@ actor keeps its entity and only loses its own draw, through
 UVs. `BatchPolicy` holds every threshold. Counts reach the profiler as
 `batching/*` render metrics.
 
+## Plugin texture sampling
+
+In `plugin_arrays.rs`, meshes with `tile_texture` share a copy of the
+source image with a repeat sampler. The copy refreshes on image changes.
+Both tiles and texture arrays use nearest magnification for sharp pixel
+edges and linear minification for distant faces. Materials key on the
+image handle so smooth and tiled uses of one file can coexist.
+
 ## LOD and occlusion
 
 `blockloom-runtime/src/culling.rs`, 3D only. `LodGroup` is the one LOD
