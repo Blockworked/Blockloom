@@ -74,6 +74,7 @@ impl SpriteDials {
 pub struct SpriteDecor {
     stack: Vec<Entity>,
     fx: FxQuad,
+    far: FxQuad,
     touched: bool,
 }
 
@@ -136,6 +137,9 @@ pub struct SpriteFxMaterial {
     pub slice_insets: Vec4,
     #[uniform(11)]
     pub slice_tiles: Vec4,
+    /// Opening centre, outward angle and signed half width (+ home, - far, zero off).
+    #[uniform(12)]
+    pub opening: Vec4,
 }
 
 impl Material2d for SpriteFxMaterial {
@@ -232,6 +236,9 @@ pub fn slice_uniforms(sprite: &Sprite, frame: Vec2) -> [Vec4; 3] {
 pub fn sync_sprites(
     mut commands: Commands,
     document: Res<crate::engine::SceneDocument>,
+    engine: NonSend<crate::engine::Engine>,
+    level: Res<crate::tiles::Level>,
+    poses: Query<&Transform, With<ActorId>>,
     assets: Res<AssetServer>,
     images: Res<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -240,6 +247,7 @@ pub fn sync_sprites(
         (
             Entity,
             &Transform,
+            Option<&bevy_rapier2d::prelude::RigidBody>,
             Option<&SpriteDials>,
             Option<&mut Sprite>,
             Option<&mut SpriteDecor>,
@@ -254,12 +262,32 @@ pub fn sync_sprites(
     >,
 ) {
     let dir = document.dir.clone();
-    for (entity, transform, dials, sprite, decor, layers, rig) in &mut actors {
+    let links = crate::doorways::resolve(&level, |id| {
+        poses.get(*engine.entities.get(id)?).ok().copied()
+    });
+    for (entity, transform, body, dials, sprite, decor, layers, rig) in &mut actors {
         let spec = dials.map(|dials| &dials.0);
         let rig_active = rig.is_some_and(|rig| rig.active);
         let drawn = sprite.is_some() && !rig_active;
         let stack = spec.and_then(|spec| spec.stack.as_ref()).filter(|_| drawn);
         let effect = spec.filter(|spec| drawn && stack.is_none() && spec.needs_effect());
+        let cut = if !links.is_empty()
+            && drawn
+            && stack.is_none()
+            && body.is_some_and(|b| *b != bevy_rapier2d::prelude::RigidBody::Fixed)
+        {
+            sprite
+                .as_deref()
+                .and_then(|base| frame_of(base, &images))
+                .and_then(|(size, _, _)| {
+                    let width = effect.map_or(0., |s| s.outline_width);
+                    crate::doorways::sprite_cut(&links, transform, size + Vec2::splat(2. * width))
+                })
+        } else {
+            None
+        };
+        let plain = cut.is_some().then(SpriteSpec::default);
+        let effect = effect.or(plain.as_ref());
         let hide = rig_active || stack.is_some() || effect.is_some();
         match (hide, layers) {
             (true, None) => {
@@ -270,16 +298,18 @@ pub fn sync_sprites(
             }
             _ => {}
         }
-        if spec.is_none() && decor.is_none() {
+        if spec.is_none() && decor.is_none() && cut.is_none() {
             continue;
         }
-        let mut decor = match decor {
-            Some(decor) => decor,
-            None => {
-                commands.entity(entity).insert(SpriteDecor::default());
-                continue;
-            }
-        };
+        let mut fresh = SpriteDecor::default();
+        let is_new = decor.is_none();
+        let mut existing = decor;
+        let decor = existing.as_deref_mut().unwrap_or(&mut fresh);
+        if cut.is_none()
+            && let Some((far, _, _)) = decor.far.take()
+        {
+            commands.entity(far).despawn();
+        }
         // Only written through when something differs, so an unchanged
         // sprite isn't re-extracted every frame.
         let mut sprite = sprite;
@@ -360,6 +390,24 @@ pub fn sync_sprites(
                 // Glow lifts the colors past 1.0 for bloom; alpha stays.
                 let boost = 1.0 + spec.glow;
                 material.tint = (material.tint.truncate() * boost).extend(material.tint.w);
+                if let Some((home, far, mut local)) = cut {
+                    material.opening = far;
+                    place_quad(
+                        &mut commands,
+                        &mut meshes,
+                        &mut materials,
+                        entity,
+                        &mut decor.far,
+                        material.clone(),
+                        quad,
+                        SLICE_DEPTH,
+                    );
+                    local.translation.z = SLICE_DEPTH;
+                    commands
+                        .entity(decor.far.as_ref().unwrap().0)
+                        .insert_if_neq(local);
+                    material.opening = home;
+                }
                 place_quad(
                     &mut commands,
                     &mut meshes,
@@ -378,6 +426,9 @@ pub fn sync_sprites(
                     commands.entity(quad_entity).despawn();
                 }
             }
+        }
+        if is_new {
+            commands.entity(entity).insert(fresh);
         }
     }
 }
@@ -403,6 +454,7 @@ fn fx_material(
         uv_rect,
         shape: Vec4::new(size.x, size.y, outline_width, flags),
         outline_color,
+        opening: Vec4::ZERO,
         palette_params: Vec4::new(palette_row as f32, 0.0, 0.0, 0.0),
         texture: Some(base.image.clone()),
         palette,

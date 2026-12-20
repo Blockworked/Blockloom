@@ -1227,6 +1227,7 @@ fn draw_mesh_part(
         uv_rect: Vec4::new(0.0, 0.0, 1.0, 1.0),
         shape: Vec4::new(1.0, 1.0, 0.0, 0.0),
         outline_color: Vec4::ZERO,
+        opening: Vec4::ZERO,
         palette_params: Vec4::ZERO,
         texture: Some(image),
         palette: None,

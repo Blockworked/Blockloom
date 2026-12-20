@@ -710,7 +710,11 @@ pub fn register_client(app: &mut App) {
         )
         .add_systems(
             FixedPostUpdate,
-            pose_from_server
+            (
+                pose_from_server,
+                crate::doorways::follow_crossings.run_if(crate::is_2d),
+            )
+                .chain()
                 .after(crate::dim2::record_poses)
                 .after(crate::dim3::record_poses)
                 .run_if(resource_exists::<Following>),

@@ -80,6 +80,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "LAN co-op",
             "Collect gems with up to four players on one network. Press H to host or J to join.",
         ),
+        "doorways" => (
+            "Doorways",
+            "Pass a crate through a right-angle doorway. A and D move one paddle, W and S the other.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }

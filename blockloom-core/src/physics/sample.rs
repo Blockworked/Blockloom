@@ -10,7 +10,7 @@ use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 7] = [
+pub const SAMPLES: [&str; 8] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -18,13 +18,14 @@ pub const SAMPLES: [&str; 7] = [
     "first-person",
     "ui-puzzle",
     "lan-co-op",
+    "doorways",
 ];
 
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" => &[Mode::ThreeD],
-        "platformer" | "top-down" | "lan-co-op" => &[Mode::TwoD],
+        "platformer" | "top-down" | "lan-co-op" | "doorways" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
 }
@@ -42,6 +43,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "first-person" => super::genres::first_person(name, mode),
         "ui-puzzle" => super::genres::ui_puzzle(name, mode),
         "lan-co-op" => super::genres::lan_co_op(name, mode),
+        "doorways" => super::genres::doorways(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

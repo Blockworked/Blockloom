@@ -31,6 +31,8 @@ import bevy_render::color_operations::linear_rgb_to_oklab;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> slice_insets: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<uniform> slice_tiles: vec4<f32>;
 
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var<uniform> opening: vec4<f32>;
+
 fn has_flag(flag: u32) -> bool {
     return (u32(shape.w + 0.5) & flag) != 0u;
 }
@@ -116,6 +118,16 @@ fn swap_palette(color: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment(mesh: VertexOutput) -> @location(0) vec4<f32> {
+    if (opening.w != 0.0) {
+        let delta = mesh.world_position.xy - opening.xy;
+        let outward = vec2<f32>(cos(opening.z), sin(opening.z));
+        let along = dot(delta, vec2<f32>(-outward.y, outward.x));
+        let inside = dot(delta, outward) <= 0.0;
+        let within = abs(along) <= abs(opening.w);
+        if (select(!inside && within, !inside || !within, opening.w < 0.0)) {
+            discard;
+        }
+    }
     let size = max(shape.xy, vec2<f32>(1.0));
     let width = shape.z;
     // The quad is grown by the outline on every side.

@@ -494,10 +494,12 @@ pub mod d3 {
 pub mod d2 {
     use super::*;
     use bevy_rapier2d::prelude as rp;
-    use bevy_rapier2d::rapier::parry::query::ShapeCastOptions;
+    use bevy_rapier2d::rapier::math::Pose;
+    use bevy_rapier2d::rapier::parry::query::{self, ShapeCastOptions};
+    use bevy_rapier2d::rapier::parry::shape::Shape;
     use bevy_rapier2d::rapier::parry::shape::{Ball, Capsule, Cuboid};
 
-    /// The 3D world's query access, as a system parameter.
+    /// The 2D world's query access, as a system parameter.
     #[derive(SystemParam)]
     pub struct World2<'w, 's> {
         doors: Option<Res<'w, crate::doorways::Doorways>>,
@@ -538,6 +540,16 @@ pub mod d2 {
         Capsule(Capsule),
     }
 
+    impl Cast {
+        fn shape(&self) -> &dyn Shape {
+            match self {
+                Self::Ball(s) => s,
+                Self::Box(s) => s,
+                Self::Capsule(s) => s,
+            }
+        }
+    }
+
     fn shape_of(shape: &QueryShape) -> (Cast, f32) {
         match shape {
             QueryShape::Ball { radius } => (Cast::Ball(Ball::new(*radius)), 0.0),
@@ -562,17 +574,37 @@ pub mod d2 {
                 return QueryOutcome::failed("the physics world is not built yet");
             };
             let lookups = &world.lookups;
-            let predicate =
-                |entity: Entity, raw: &bevy_rapier2d::rapier::geometry::Collider| -> bool {
-                    raw.is_enabled() && !lookups.proxies.contains(entity) && {
-                        let ident = lookups.ident(entity, raw.is_sensor(), raw.parent().is_some());
-                        let queryable = lookups
-                            .planned
-                            .get(entity)
-                            .map_or(true, |planned| planned.queryable);
-                        lookups.admits(&ident, queryable, filter)
-                    }
-                };
+            let origin = match request {
+                QueryRequest::Ray { from, .. } | QueryRequest::Cast { from, .. } => vec(*from),
+                QueryRequest::Overlap { at, .. } => vec(*at),
+                QueryRequest::Closest { point, .. } => vec(*point),
+            };
+            let doors = world.doors.as_deref();
+            let predicate = |entity: Entity,
+                             raw: &bevy_rapier2d::rapier::geometry::Collider|
+             -> bool {
+                if !matches!(request, QueryRequest::Ray { from, to, .. } if planar(*from) != planar(*to))
+                    && let Some(doors) = doors
+                    && let Some(parent) = raw.parent()
+                    && context.rigidbody_set.bodies[parent].is_dynamic()
+                    && !raw.is_sensor()
+                    && doors.behind_wall(
+                        context.rigidbody_set.bodies[parent].translation(),
+                        origin,
+                        raw,
+                    )
+                {
+                    return false;
+                }
+                raw.is_enabled() && !lookups.proxies.contains(entity) && {
+                    let ident = lookups.ident(entity, raw.is_sensor(), raw.parent().is_some());
+                    let queryable = lookups
+                        .planned
+                        .get(entity)
+                        .map_or(true, |planned| planned.queryable);
+                    lookups.admits(&ident, queryable, filter)
+                }
+            };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             let hit_of = |entity: Entity,
                           sensor: bool,
@@ -605,11 +637,52 @@ pub mod d2 {
                     .and_then(|handle| context.colliders.colliders.get(*handle))
                     .map_or((false, false), |c| (c.is_sensor(), c.parent().is_some()))
             };
+            let overlap = |pipeline: &rp::RapierQueryPipeline, cast: &Cast, rotation| {
+                let pose = Pose::new(origin, rotation);
+                let mut hits: Vec<_> = pipeline
+                    .query_pipeline
+                    .intersect_shape(pose, cast.shape())
+                    .map(|(handle, c)| {
+                        hit_of(
+                            pipeline.collider_entity(handle),
+                            c.is_sensor(),
+                            c.parent().is_some(),
+                            0,
+                            c.translation(),
+                            Vec2::ZERO,
+                            0.,
+                            0.,
+                            true,
+                        )
+                    })
+                    .collect();
+                if let Some(doors) = doors {
+                    doors.protrusions(pipeline, origin, |e, shape, at, visible| {
+                        let nearest = shape.project_point(&at, origin, true);
+                        if visible(nearest.point)
+                            && query::intersection_test(&pose, cast.shape(), &at, shape)
+                                .is_ok_and(|test| test.intersecting)
+                        {
+                            hits.push(hit_of(
+                                e,
+                                false,
+                                true,
+                                nearest.subshape,
+                                nearest.point,
+                                Vec2::ZERO,
+                                0.,
+                                0.,
+                                true,
+                            ));
+                        }
+                    });
+                }
+                QueryOutcome::finish(hits, limit)
+            };
             context.with_query_pipeline(query_filter, |pipeline| match request {
                 QueryRequest::Ray { from, to, all } => {
-                    let origin = vec(*from);
                     let Some((dir, length)) = segment(planar(*from), planar(*to)) else {
-                        let hits = pipeline
+                        let mut hits: Vec<_> = pipeline
                             .intersect_point(origin)
                             .map(|(entity, collider)| {
                                 hit_of(
@@ -625,6 +698,23 @@ pub mod d2 {
                                 )
                             })
                             .collect();
+                        if let Some(doors) = doors {
+                            doors.protrusions(&pipeline, origin, |entity, shape, at, visible| {
+                                if visible(origin) && shape.contains_point(&at, origin) {
+                                    hits.push(hit_of(
+                                        entity,
+                                        false,
+                                        true,
+                                        0,
+                                        origin,
+                                        Vec2::ZERO,
+                                        0.,
+                                        0.,
+                                        true,
+                                    ));
+                                }
+                            });
+                        }
                         return QueryOutcome::finish(hits, limit);
                     };
                     let (mut origin, mut dir, mut start) = (origin, vec(dir), 0.0);
@@ -703,22 +793,9 @@ pub mod d2 {
                 }
                 QueryRequest::Cast { shape, from, to } => {
                     let (cast, rotation) = shape_of(shape);
-                    let origin = vec(*from);
                     let Some((dir, length)) = segment(planar(*from), planar(*to)) else {
                         // No travel: it is the overlap at the start, nearest first.
-                        return overlap_at(&pipeline, &cast, origin, rotation, limit, &|e, c| {
-                            hit_of(
-                                e,
-                                c.is_sensor(),
-                                c.parent().is_some(),
-                                0,
-                                c.position().translation,
-                                Vec2::ZERO,
-                                0.0,
-                                0.0,
-                                true,
-                            )
-                        });
+                        return overlap(&pipeline, &cast, rotation);
                     };
                     let options = ShapeCastOptions {
                         max_time_of_impact: length,
@@ -727,15 +804,36 @@ pub mod d2 {
                         compute_impact_geometry_on_penetration: true,
                     };
                     let dir_v = vec(dir);
-                    let found = match &cast {
-                        Cast::Ball(s) => pipeline.cast_shape(origin, rotation, dir_v, s, options),
-                        Cast::Box(s) => pipeline.cast_shape(origin, rotation, dir_v, s, options),
-                        Cast::Capsule(s) => {
-                            pipeline.cast_shape(origin, rotation, dir_v, s, options)
-                        }
-                    };
+                    let pose = Pose::new(origin, rotation);
+                    let mut found = pipeline
+                        .query_pipeline
+                        .cast_shape(&pose, dir_v, cast.shape(), options)
+                        .map(|(handle, hit)| (pipeline.collider_entity(handle), hit));
+                    if let Some(doors) = doors {
+                        doors.protrusions(&pipeline, origin, |entity, shape, at, visible| {
+                            if let Ok(Some(hit)) = query::cast_shapes(
+                                &at,
+                                Vec2::ZERO,
+                                shape,
+                                &pose,
+                                dir_v,
+                                cast.shape(),
+                                options,
+                            ) {
+                                let hit = hit.transform1_by(&at);
+                                if visible(hit.witness1)
+                                    && found.as_ref().is_none_or(|(_, old)| {
+                                        hit.time_of_impact < old.time_of_impact
+                                    })
+                                {
+                                    found = Some((entity, hit));
+                                }
+                            }
+                        });
+                    }
                     let hits = found
-                        .map(|(entity, hit)| {
+                        .map(|(entity, raw)| {
+                            let hit = rp::ShapeCastHit::from_rapier(raw, true);
                             let (sensor, carried) = collider_flags(entity);
                             let inside = hit.time_of_impact <= 1e-6;
                             let details = hit.details;
@@ -760,29 +858,30 @@ pub mod d2 {
                         .collect();
                     QueryOutcome::finish(hits, limit)
                 }
-                QueryRequest::Overlap { shape, at } => {
+                QueryRequest::Overlap { shape, .. } => {
                     let (cast, rotation) = shape_of(shape);
-                    overlap_at(&pipeline, &cast, vec(*at), rotation, limit, &|e, c| {
-                        hit_of(
-                            e,
-                            c.is_sensor(),
-                            c.parent().is_some(),
-                            0,
-                            c.position().translation,
-                            Vec2::ZERO,
-                            0.0,
-                            0.0,
-                            true,
-                        )
-                    })
+                    overlap(&pipeline, &cast, rotation)
                 }
-                QueryRequest::Closest {
-                    point,
-                    max_distance,
-                } => {
-                    let origin = vec(*point);
-                    let hits = pipeline
+                QueryRequest::Closest { max_distance, .. } => {
+                    let mut found = pipeline
+                        .query_pipeline
                         .project_point(origin, *max_distance, true)
+                        .map(|(handle, hit)| (pipeline.collider_entity(handle), hit));
+                    if let Some(doors) = doors {
+                        doors.protrusions(&pipeline, origin, |entity, shape, at, visible| {
+                            let hit = shape.project_point(&at, origin, true);
+                            let distance = origin.distance(hit.point);
+                            if distance <= *max_distance
+                                && visible(hit.point)
+                                && found
+                                    .as_ref()
+                                    .is_none_or(|(_, old)| distance < origin.distance(old.point))
+                            {
+                                found = Some((entity, hit));
+                            }
+                        });
+                    }
+                    let hits = found
                         .map(|(entity, projection)| {
                             let (sensor, carried) = collider_flags(entity);
                             let distance = if projection.is_inside {
@@ -814,30 +913,5 @@ pub mod d2 {
                 }
             })
         }
-    }
-
-    fn overlap_at(
-        pipeline: &rp::RapierQueryPipeline<'_>,
-        cast: &Cast,
-        at: Vec2,
-        rotation: f32,
-        limit: usize,
-        make: &dyn Fn(Entity, &bevy_rapier2d::rapier::geometry::Collider) -> QueryHit,
-    ) -> QueryOutcome {
-        let hits: Vec<QueryHit> = match cast {
-            Cast::Ball(s) => pipeline
-                .intersect_shape(at, rotation, s)
-                .map(|(entity, collider)| make(entity, collider))
-                .collect(),
-            Cast::Box(s) => pipeline
-                .intersect_shape(at, rotation, s)
-                .map(|(entity, collider)| make(entity, collider))
-                .collect(),
-            Cast::Capsule(s) => pipeline
-                .intersect_shape(at, rotation, s)
-                .map(|(entity, collider)| make(entity, collider))
-                .collect(),
-        };
-        QueryOutcome::finish(hits, limit)
     }
 }

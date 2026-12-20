@@ -1,5 +1,5 @@
 //! The 2D solver sees one dynamic body and a kinematic copy of nearby scenery.
-use crate::engine::{Engine, PhysicsPose};
+use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
 use bevy::prelude::*;
 use bevy_rapier2d::prelude as rp;
@@ -9,7 +9,7 @@ use blockloom_core::tilemap::RoomBounds;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
-struct Link {
+pub(crate) struct Link {
     door: Doorway,
     rooms: [RoomBounds; 2],
 }
@@ -111,6 +111,86 @@ impl Doorways {
         }
     }
 
+    /// Visit solid bodies at the opposite lip in the caller's frame, with the original filter.
+    pub fn protrusions(
+        &self,
+        pipeline: &rp::RapierQueryPipeline,
+        origin: Vec2,
+        mut visit: impl FnMut(
+            Entity,
+            &dyn bevy_rapier2d::rapier::parry::shape::Shape,
+            Pose,
+            &dyn Fn(Vec2) -> bool,
+        ),
+    ) {
+        use bevy_rapier2d::rapier::parry::bounding_volume::Aabb;
+        for link in &self.links {
+            let door = link.door;
+            for (side, room) in link.sides() {
+                if !room.contains(origin.extend(0.).to_array()) {
+                    continue;
+                }
+                let owner = side.other();
+                let opening = door.opening(owner);
+                let tangent = Vec2::from_angle(opening.facing).perp().abs();
+                let strip = Aabb::from_half_extents(
+                    opening.centre.to_array().into(),
+                    tangent * (opening.width * 0.5) + Vec2::splat(0.001),
+                );
+                let map = door.map(owner);
+                let into_room = Pose::new(map.translation.to_array().into(), map.angle);
+                let visible = |p: Vec2| {
+                    let point = p.to_array().into();
+                    door.beyond(side, point) < 0. && door.in_opening(side, point)
+                };
+                for (handle, collider) in pipeline.query_pipeline.intersect_aabb_conservative(strip)
+                {
+                    let Some(parent) = collider.parent() else {
+                        continue;
+                    };
+                    let body = &pipeline.query_pipeline.bodies[parent];
+                    if body.is_dynamic()
+                        && !collider.is_sensor()
+                        && link.rooms[owner as usize]
+                            .contains(body.translation().extend(0.).to_array())
+                    {
+                        visit(
+                            pipeline.collider_entity(handle),
+                            collider.shape(),
+                            into_room * *collider.position(),
+                            &visible,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Behind the wall, the protruding part belongs to the other region.
+    pub fn behind_wall(
+        &self,
+        body: Vec2,
+        origin: Vec2,
+        collider: &bevy_rapier2d::rapier::geometry::Collider,
+    ) -> bool {
+        let point = origin.to_array().into();
+        self.links.iter().any(|link| {
+            link.sides().into_iter().any(|(side, room)| {
+                room.contains(body.extend(0.).to_array())
+                    && link.door.beyond(side, point) > 0.
+                    && link.door.in_opening(side, point)
+                    && !link.rooms[side.other() as usize].contains(origin.extend(0.).to_array())
+                    && {
+                        let at = collider
+                            .shape()
+                            .project_point(collider.position(), origin, true)
+                            .point;
+                        link.door.beyond(side, at.to_array().into()) > 0.
+                    }
+            })
+        })
+    }
+
     pub fn platform_up(&self, proxy: &DoorProxy) -> Vec2 {
         let map = self.links[proxy.link].door.map(proxy.region.other());
         Vec2::from_angle(map.angle).perp()
@@ -166,6 +246,86 @@ fn mapped(mut pose: Transform, map: Frame2) -> Transform {
     pose
 }
 
+/// Presentation can follow another world's simulation. Resolve its own interpolated rooms.
+pub(crate) fn resolve(level: &Level, pose: impl Fn(&str) -> Option<Transform>) -> Vec<Link> {
+    let mut resolved: Vec<Link> = Vec::new();
+    let bounds = |id: &str| {
+        let t = pose(id)?;
+        Some(
+            level
+                .rooms
+                .get(id)?
+                .bounds(t.translation.to_array(), t.scale.to_array(), true),
+        )
+    };
+    let mut links: Vec<_> = level
+        .rooms
+        .iter()
+        .filter_map(|(id, room)| Some((id, room, room.doorway.target()?)))
+        .collect();
+    links.sort_by_key(|(id, _, _)| *id);
+    for (id, room, target) in links {
+        let (Some(a), Some(b)) = (bounds(id), bounds(target)) else {
+            continue;
+        };
+        let door = room_doorway(&a, &b, &room.doorway);
+        if id != target
+            && door.a.width > 0.
+            && !door.is_plain()
+            && !resolved
+                .iter()
+                .any(|l| l.door.a == door.b && l.door.b == door.a)
+        {
+            resolved.push(Link {
+                door,
+                rooms: [a, b],
+            });
+        }
+    }
+    resolved
+}
+
+/// Clip uniforms for the two independently culled sprite quads and the far child's local pose.
+pub(crate) fn sprite_cut(
+    links: &[Link],
+    pose: &Transform,
+    size: Vec2,
+) -> Option<(Vec4, Vec4, Transform)> {
+    let centre = pose.translation.truncate().to_array().into();
+    let axes = pose.compute_affine().matrix3;
+    let half = (axes.x_axis.abs() * size.x + axes.y_axis.abs() * size.y) * 0.5;
+    if pose.scale.min_element() <= 0. {
+        return None;
+    }
+    for link in links {
+        for (side, room) in link.sides() {
+            if !room.contains(pose.translation.to_array()) {
+                continue;
+            }
+            let door = link.door;
+            let a = door.opening(side);
+            let b = door.opening(side.other());
+            let (depth, along) = if a.facing.cos().abs() > 0.5 {
+                (half.x, half.y)
+            } else {
+                (half.y, half.x)
+            };
+            if !door.straddles(side, centre, depth, along) {
+                continue;
+            }
+            let far = mapped(*pose, door.map(side));
+            // Room edges turn in quarter turns, so this remains TRS even with uneven scale.
+            let local = Transform::from_matrix(pose.to_matrix().inverse() * far.to_matrix());
+            return Some((
+                Vec4::new(a.centre.x, a.centre.y, a.facing, a.width * 0.5),
+                Vec4::new(b.centre.x, b.centre.y, b.facing, -b.width * 0.5),
+                local,
+            ));
+        }
+    }
+    None
+}
+
 /// Read local transforms before Rapier propagates them, including on the first step.
 pub fn sync(
     mut commands: Commands,
@@ -196,43 +356,11 @@ pub fn sync(
     proxies: Query<(Entity, &DoorProxy)>,
 ) {
     let Some(level) = level else { return };
-    doors.links.clear();
     doors.spans.clear();
     doors.retired.clear();
-    let bounds = |id: &str| {
-        let t = poses.get(*engine.entities.get(id)?).ok()?;
-        Some(
-            level
-                .rooms
-                .get(id)?
-                .bounds(t.translation.to_array(), t.scale.to_array(), true),
-        )
-    };
-    let mut links: Vec<_> = level
-        .rooms
-        .iter()
-        .filter_map(|(id, room)| Some((id, room, room.doorway.target()?)))
-        .collect();
-    links.sort_by_key(|(id, _, _)| *id);
-    for (id, room, target) in links {
-        let (Some(a), Some(b)) = (bounds(id), bounds(target)) else {
-            continue;
-        };
-        let door = room_doorway(&a, &b, &room.doorway);
-        if id != target
-            && door.a.width > 0.
-            && !door.is_plain()
-            && !doors
-                .links
-                .iter()
-                .any(|l| l.door.a == door.b && l.door.b == door.a)
-        {
-            doors.links.push(Link {
-                door,
-                rooms: [a, b],
-            });
-        }
-    }
+    doors.links = resolve(&level, |id| {
+        poses.get(*engine.entities.get(id)?).ok().copied()
+    });
     if doors.links.is_empty() && proxies.is_empty() {
         return;
     }
@@ -413,6 +541,35 @@ pub fn cross(
                 sim.broad_phase
                     .set_aabb(&sim.integration_parameters, handle, bounds);
             }
+        }
+    }
+}
+
+/// A follower can receive several ticks at once. Never draw the trip between room regions.
+pub fn follow_crossings(
+    engine: NonSend<Engine>,
+    level: Option<Res<Level>>,
+    poses: Query<&Transform>,
+    mut actors: Query<(&PhysicsPose, &mut PrevPose), With<rp::RigidBody>>,
+) {
+    let Some(level) = level else { return };
+    let links = resolve(&level, |id| {
+        poses.get(*engine.entities.get(id)?).ok().copied()
+    });
+    if links.is_empty() {
+        return;
+    }
+    for (current, mut previous) in &mut actors {
+        let from = previous.0.translation.to_array();
+        let to = current.0.translation.to_array();
+        if links.iter().any(|link| {
+            link.sides().into_iter().any(|(side, room)| {
+                room.contains(from)
+                    && !room.contains(to)
+                    && link.rooms[side.other() as usize].contains(to)
+            })
+        }) {
+            previous.0 = current.0;
         }
     }
 }

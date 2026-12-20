@@ -316,3 +316,368 @@ fn a_kinematic_controller_crosses_without_sweeping_against_solver_copies() {
     app.update();
     assert!(xy(&app, walker).distance(at) < 0.01);
 }
+
+#[test]
+fn the_sample_paddles_send_the_same_crate_both_ways() {
+    let p = blockloom_core::physics::sample::build("doorways", "Relay", Mode::TwoD).unwrap();
+    let id = p
+        .actors
+        .iter()
+        .find(|a| a.name == "Crate")
+        .unwrap()
+        .id
+        .clone();
+    let mut app = run(p);
+    let crate_entity = entity(&app, &id);
+    let press = |app: &mut App, key: &str| {
+        app.world_mut()
+            .non_send_mut::<Engine>()
+            .fire(blockloom_core::vm::Event::Key(key.into()));
+    };
+    app.update();
+    press(&mut app, "d");
+    for _ in 0..110 {
+        app.update();
+    }
+    let at = xy(&app, crate_entity);
+    assert!(at.x > 190. && at.y > -130., "{at:?}");
+    press(&mut app, "a");
+    press(&mut app, "s");
+    for _ in 0..120 {
+        app.update();
+    }
+    let at = xy(&app, crate_entity);
+    assert!(at.x < -66. && at.y.abs() < 10., "{at:?}");
+}
+
+#[test]
+fn a_split_sprite_keeps_one_frame_and_retires_both_quads_on_exit() {
+    use crate::sprites::{SpriteFxMaterial, SpriteFxQuad, sync_sprites};
+    use bevy::camera::visibility::RenderLayers;
+    use bevy::sprite_render::MeshMaterial2d;
+    let mut p = rooms();
+    p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    let mut app = run(p);
+    let actor = entity(&app, "crate");
+    app.init_asset::<Image>().init_asset::<SpriteFxMaterial>();
+    let image = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
+    app.world_mut().entity_mut(actor).insert(Sprite {
+        image,
+        custom_size: Some(Vec2::splat(20.)),
+        flip_x: true,
+        ..default()
+    });
+    let mut schedule = Schedule::default();
+    schedule.add_systems(sync_sprites);
+    schedule.run(app.world_mut());
+    let mut pieces = app.world_mut().query_filtered::<(Entity, &Transform, &MeshMaterial2d<SpriteFxMaterial>), With<SpriteFxQuad>>();
+    let quads: Vec<_> = pieces
+        .iter(app.world())
+        .map(|(e, t, m)| {
+            let fx = app
+                .world()
+                .resource::<Assets<SpriteFxMaterial>>()
+                .get(&m.0)
+                .unwrap();
+            assert_eq!(fx.shape.w, 1.);
+            (e, t.translation.truncate(), fx.opening)
+        })
+        .collect();
+    assert_eq!(quads.len(), 2);
+    assert!(app.world().get::<RenderLayers>(actor).is_some());
+    assert!(
+        quads
+            .iter()
+            .any(|(_, p, o)| p.length() < 0.001 && o.w == 50.)
+    );
+    assert!(
+        quads
+            .iter()
+            .any(|(_, p, o)| p.distance(Vec2::new(1004., -4.)) < 0.001 && o.w == -50.)
+    );
+    schedule.run(app.world_mut());
+    assert!(
+        quads
+            .iter()
+            .all(|(e, _, _)| pieces.get(app.world(), *e).is_ok())
+    );
+    app.world_mut()
+        .get_mut::<Transform>(actor)
+        .unwrap()
+        .translation
+        .x = -60.;
+    schedule.run(app.world_mut());
+    assert!(pieces.iter(app.world()).next().is_none());
+    assert!(app.world().get::<RenderLayers>(actor).is_none());
+}
+
+#[test]
+fn shape_queries_find_only_the_visible_side_of_a_straddling_crate() {
+    let mut p = rooms();
+    p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    p.add_actor(rect("junk", [4., 0.], [2.; 2], BodyKind::Static));
+    let mut app = run(p);
+    app.update();
+    let at = [1000., 4., 0.];
+    let from = [1000., 24., 0.];
+    let ball = QueryShape::Ball { radius: 1. };
+    for shape in [
+        ball.clone(),
+        QueryShape::Box {
+            half: [1.; 3],
+            rotation: [0., 0., 0., 1.],
+        },
+        QueryShape::Capsule {
+            radius: 0.5,
+            half_height: 0.5,
+            rotation: [0., 0., 0., 1.],
+        },
+    ] {
+        for request in [
+            QueryRequest::Overlap {
+                shape: shape.clone(),
+                at,
+            },
+            QueryRequest::Cast {
+                shape: shape.clone(),
+                from: at,
+                to: at,
+            },
+            QueryRequest::Cast {
+                shape,
+                from,
+                to: at,
+            },
+        ] {
+            let hits = ask(&mut app, request.clone(), default()).hits;
+            assert_eq!(hits.len(), 1, "{request:?} {hits:?}");
+            let hit = &hits[0];
+            assert_eq!(hit.actor, "crate");
+            if matches!(request, QueryRequest::Cast { from: f, .. } if f == from) {
+                assert!(
+                    (hit.distance - 17.).abs() < 0.01 && (hit.fraction - 0.85).abs() < 0.001,
+                    "{hit:?}"
+                );
+                assert!(
+                    hit.normal[1] > 0.99 && (hit.point[1] - 6.).abs() < 0.01,
+                    "{hit:?}"
+                );
+            } else {
+                assert!(hit.started_inside);
+            }
+            assert!(
+                ask(&mut app, request, QueryFilter::as_actor("crate"))
+                    .hits
+                    .is_empty()
+            );
+        }
+    }
+    let closest = QueryRequest::Closest {
+        point: from,
+        max_distance: 20.,
+    };
+    let hit = &ask(&mut app, closest.clone(), default()).hits[0];
+    assert_eq!(hit.actor, "crate");
+    assert!((hit.distance - 18.).abs() < 0.01 && hit.normal[1] > 0.99);
+    assert!(
+        ask(&mut app, closest, QueryFilter::as_actor("crate"))
+            .hits
+            .is_empty()
+    );
+    let behind = QueryRequest::Overlap {
+        shape: ball,
+        at: [4., 0., 0.],
+    };
+    let hits = ask(&mut app, behind, default()).hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].actor, "junk");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a graphics adapter"]
+fn a_1280_by_720_frame_has_one_crate_to_within_one_pixel() {
+    use crate::engine::{Dimension, InsertEngine};
+    use bevy::camera::RenderTarget;
+    use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
+    use bevy::window::ExitCondition;
+    blockloom_core::init();
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(bevy::render::RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>(),
+    );
+    crate::sprites::register(&mut app);
+    app.init_asset::<crate::materials::GraphMaterial2d>();
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(rx, Mode::TwoD);
+    engine.project =
+        blockloom_core::physics::sample::build("doorways", "Relay", Mode::TwoD).unwrap();
+    app.insert_resource(crate::tiles::Level::seed(&engine.project));
+    let mut commands = app.world_mut().commands();
+    for a in &engine.project.actors {
+        let e = crate::dim2::spawn_actor(&mut commands, a, false).unwrap();
+        engine.entities.insert(a.id.clone(), e);
+    }
+    crate::physics_install::install(&mut commands, &engine.project, &engine.entities);
+    app.world_mut().flush();
+    app.insert_resource(ClearColor(crate::world::parse_color(
+        &engine.project.world.background,
+    )));
+    app.insert_engine(engine);
+    app.insert_resource(Dimension(Mode::TwoD));
+    app.add_systems(
+        Update,
+        (crate::dim2::realize_looks, crate::sprites::sync_sprites).chain(),
+    );
+    let mut image = Image::new_target_texture(
+        1280,
+        720,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        None,
+    );
+    image.texture_descriptor.usage |= bevy::render::render_resource::TextureUsages::COPY_SRC;
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+    let camera = app
+        .world_mut()
+        .spawn((Camera2d, RenderTarget::from(target.clone())))
+        .id();
+    while app.plugins_state() == bevy::app::PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let capture = |app: &mut App| {
+        for _ in 0..12 {
+            app.update();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.world_mut()
+            .spawn(Screenshot::image(target.clone()))
+            .observe(move |shot: On<ScreenshotCaptured>| {
+                tx.send(shot.image.clone()).unwrap();
+            });
+        for _ in 0..60 {
+            app.update();
+            if let Ok(image) = rx.try_recv() {
+                return image.try_into_dynamic().unwrap().to_rgb8();
+            }
+        }
+        panic!("the render target never read back");
+    };
+    let frame = capture(&mut app);
+    if let Some(path) = std::env::var_os("BLOCKLOOM_DOORWAY_FRAME") {
+        frame.save(path).unwrap();
+    }
+    let crate_at = |frame: &image::RgbImage, x, y| {
+        let [r, g, b] = frame.get_pixel(x, y).0;
+        r > 190 && g > 110 && b < 150
+    };
+    // The hall ends at column 604. The shaft starts above row 520.
+    for d in -22..=22 {
+        let row: Vec<_> = (550..640)
+            .filter(|&x| crate_at(&frame, x, (360 + d) as u32))
+            .collect();
+        let col: Vec<_> = (455..550)
+            .filter(|&y| crate_at(&frame, (836 + d) as u32, y))
+            .collect();
+        assert!(
+            row.len().abs_diff(28) <= 1 && col.len().abs_diff(20) <= 1,
+            "{d}: {row:?} {col:?}"
+        );
+        assert!(row.last().unwrap().abs_diff(603) <= 1 && col.last().unwrap().abs_diff(519) <= 1);
+        assert!((row.len() + col.len()).abs_diff(48) <= 1);
+    }
+    // Cull the actor's room entirely. Its far quad must still reach the camera.
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .translation
+        .x = 700.;
+    let far = capture(&mut app);
+    assert!(crate_at(&far, 136, 510));
+    assert!(!crate_at(&far, 136, 522));
+}
+
+#[test]
+fn a_follower_never_blends_across_the_space_between_rooms() {
+    let mut p = rooms();
+    p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    let mut app = run(p);
+    let actor = entity(&app, "crate");
+    for (from, to, expected) in [
+        ([-4., 0.], [-2., 0.], [-4., 0.]),
+        ([-2., 0.], [1000., 2.], [1000., 2.]),
+        ([1000., 2.], [-6., 0.], [-6., 0.]),
+    ] {
+        let pose = |[x, y]: [f32; 2]| Transform::from_xyz(x, y, 0.);
+        app.world_mut()
+            .entity_mut(actor)
+            .insert((PrevPose(pose(from)), PhysicsPose(pose(to))));
+        app.world_mut()
+            .run_system_once(crate::doorways::follow_crossings)
+            .unwrap();
+        assert_eq!(
+            app.world().get::<PrevPose>(actor).unwrap().0,
+            pose(expected)
+        );
+    }
+}
+
+#[test]
+fn a_nearer_local_hit_wins_and_the_far_part_stops_at_the_jamb() {
+    let mut p = rooms();
+    p.add_actor(rect("crate", [1000., 4.], [120., 20.], BodyKind::Dynamic));
+    p.add_actor(rect("stop", [-15., 0.], [2.; 2], BodyKind::Static));
+    let mut app = run(p);
+    app.update();
+    let from = [-24., 0., 0.];
+    for request in [
+        QueryRequest::Closest {
+            point: from,
+            max_distance: 30.,
+        },
+        QueryRequest::Cast {
+            shape: QueryShape::Ball { radius: 1. },
+            from,
+            to: [-1., 0., 0.],
+        },
+    ] {
+        let hits = ask(&mut app, request.clone(), default()).hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].actor, "stop");
+        let hits = ask(&mut app, request, QueryFilter::as_actor("stop")).hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].actor, "crate");
+        assert!(hits[0].normal[0] < -0.99);
+    }
+    for y in [40., 55.] {
+        let at = [-3., y, 0.];
+        for request in [
+            QueryRequest::Ray {
+                from: at,
+                to: at,
+                all: true,
+            },
+            QueryRequest::Overlap {
+                shape: QueryShape::Ball { radius: 1. },
+                at,
+            },
+        ] {
+            let hits = ask(&mut app, request, default()).hits;
+            assert_eq!(hits.len(), usize::from(y < 50.), "{hits:?}");
+        }
+    }
+}

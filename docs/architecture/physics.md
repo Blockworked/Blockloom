@@ -485,10 +485,19 @@ After physics, a dynamic or kinematic body whose centre crosses inside the openi
 keeps its travel past the plane. The doorway maps its pose and linear velocity.
 Angular speed and gravity scale stay unchanged. The body falls along world gravity
 in its new room. Both pose samples and Rapier's query bounds move immediately.
-Queries and controller sweeps ignore proxies.
-Rays continue through up to two openings, reporting the surface point and normal
+On a client following a server, `follow_crossings` also resets the previous
+pose on a change of room, even if several server ticks arrived together.
+
+Queries and controller sweeps ignore proxies. Rays continue through up to two openings, reporting the surface point and normal
 in the hit room and distance and fraction along the whole ray. They also test
 the part of a straddling body that protrudes into the ray's room.
+
+Overlaps, shape casts and closest-point queries made on one side also test
+protruding dynamic bodies. Rapier's filtered broad phase finds candidates
+at the opposite lip. The narrow phase uses the original shape in the
+asker's frame and accepts witnesses inside the opening. A cast or projection
+competes with local hits by distance. The result keeps the source collider id.
+The [Doorways template](2d.md) exercises both directions with two paddles.
 
 `simulation::tests::doorways` exercises the headless player. The separate
 `blockloom-physics-probes/tests/doorway.rs` comparison uses mapped gravity to hold
