@@ -187,7 +187,11 @@ A worker has no localStorage: its saves read the copy it was given and post
 each write to the page, which keeps it. A worker error or panic reaches the
 page's overlay, and a browser that can't start the worker plays on the page
 as before (`integrated()` is whether there is a worker). `just web-smoke`
-fails unless the worker is running (`--direct` expects none).
+fails unless the worker is running (`--direct` expects none). The server
+samples its own actors and level before running blocks. Sending those in
+client input would also send the infinite depth of flat rooms as JSON null.
+Run `just web-smoke <page> --doorways` on the Doorways sample to exercise
+both paddles and check that the worker carries the crate there and back.
 
 The player renders through WebGPU (Bevy's `webgpu` feature, set for wasm in
 the runtime's `Cargo.toml`; WebGL2 has no compute for the sky, fog, cloud and

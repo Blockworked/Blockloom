@@ -1147,6 +1147,15 @@ fn pose_from_server(
     }
 }
 
+/// The server samples its own actors and level. Flat rooms have infinite z bounds,
+/// which JSON would turn into null on the way to the web worker.
+fn seat_sensors(snapshot: &Sensors) -> Sensors {
+    let mut sensors = snapshot.clone();
+    sensors.actors.clear();
+    sensors.level = Default::default();
+    sensors
+}
+
 /// Once a frame: this world's input and the events it saw.
 fn send_input(
     following: Res<Following>,
@@ -1178,8 +1187,7 @@ fn send_input(
         following.editor(EditorMessage::Start);
     }
     let events = std::mem::take(&mut engine.forwarded);
-    let mut sensors = blockloom_core::sense::read(|s| s.clone());
-    sensors.actors.clear();
+    let sensors = blockloom_core::sense::read(seat_sensors);
     following
         .server
         .lock()
@@ -1257,6 +1265,26 @@ mod tests {
             .and_then(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
+    }
+
+    #[test]
+    fn flat_rooms_do_not_break_the_workers_input() {
+        use blockloom_core::tilemap::{RoomSense, RoomSpec};
+        let mut snapshot = Sensors::default();
+        snapshot.keys.insert("d".into());
+        snapshot.level.rooms.push(RoomSense {
+            id: "hall".into(),
+            name: "Hall".into(),
+            bounds: RoomSpec::default().bounds([0.; 3], [1.; 3], true),
+        });
+        let input = ClientInput {
+            sensors: seat_sensors(&snapshot),
+            ..default()
+        };
+        let json = serde_json::to_string(&input).unwrap();
+        let back: ClientInput = serde_json::from_str(&json).unwrap();
+        assert!(back.sensors.keys.contains("d"));
+        assert!(back.sensors.level.rooms.is_empty());
     }
 
     /// The web worker's path: the same game through JSON both ways.

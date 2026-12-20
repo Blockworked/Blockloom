@@ -4,7 +4,7 @@
 // player's `game_actors()`, since headless Chromium can't screenshot a
 // WebGPU canvas.
 //
-//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--direct]
+//   node scripts/web-smoke.cjs <game.html> [--scripts N] [--moves ACTOR] [--doorways] [--direct]
 //
 // The game must run on its integrated server's worker unless `--direct`
 // says the page plays it itself.
@@ -92,8 +92,42 @@ function fail(message) {
   // software adapter can take a while, so poll rather than sample once.
   const actors = () => page.evaluate(() => JSON.parse(window.blockloom.game_actors()));
   const errors = () => log.filter((line) => /panic|\[pageerror\]|blockloom: /.test(line));
+  const checkPlayer = async () => {
+    const problem = await page.evaluate(() => {
+      const box = document.getElementById("problem");
+      return document.querySelector("[data-blockloom-error]")?.textContent ||
+        (box.style.display === "block" ? box.textContent : "");
+    });
+    if (problem) fail(problem);
+  };
   const before = await actors();
-  if (moves !== undefined) {
+  if (args.includes("--doorways")) {
+    const waitFor = async (where, reached, start = false) => {
+      const deadline = Date.now() + 60000;
+      let retry = 0;
+      while (Date.now() < deadline && !errors().length) {
+        await checkPlayer();
+        const state = Object.fromEntries(Object.values(await actors()).map((a) => [a.name, a.position]));
+        if (reached(state)) {
+          console.log("web smoke: " + where, state.Crate);
+          return;
+        }
+        // Warm-up may still hold the green flag when the first press arrives.
+        if (start && state.Player?.[0] < -323 && Date.now() >= retry) {
+          await page.keyboard.press("d", { delay: 200 });
+          retry = Date.now() + 3000;
+        }
+        await page.waitForTimeout(100);
+      }
+      dump();
+      fail("never reached " + where);
+    };
+    await waitFor("crate in shaft", (s) => s.Crate?.[0] > 190 && s.Crate[1] > -100, true);
+    await page.keyboard.press("a", { delay: 200 });
+    await waitFor("teal paddle retracted", (s) => s.Player?.[0] < -300);
+    await page.keyboard.press("s", { delay: 200 });
+    await waitFor("crate back in hall", (s) => s.Crate?.[0] < -100);
+  } else if (moves !== undefined) {
     const id = Object.keys(before).find((id) => before[id].name === moves);
     if (!id) fail(`no actor called ${moves}: ${JSON.stringify(before)}`);
     const where = (all) => JSON.stringify(all[id] && all[id].position);
@@ -111,6 +145,7 @@ function fail(message) {
   } else {
     await page.waitForTimeout(3000);
   }
+  await checkPlayer();
   if (errors().length) {
     dump();
     fail("errors in the console:\n" + errors().join("\n"));
