@@ -560,7 +560,7 @@ impl Hosted {
                             });
                             self.meshes.push(MeshOp::Put {
                                 plugin,
-                                mesh: Box::new(mesh),
+                                mesh: Box::new(mesh.data),
                             })
                         }
                         Err(why) => self.log.push(format!("{plugin}: {why}")),

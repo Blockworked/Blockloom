@@ -26,6 +26,7 @@ struct Appearance {
 pub(crate) struct GuestPlugins {
     world: blockloom_plugin_host::world::WorldPlugins,
     pending: Vec<blockloom_plugin_host::world::Outcome>,
+    dir: Option<std::path::PathBuf>,
     applied: Option<BTreeMap<String, blockloom_net::game::Region>>,
     meshes: BTreeMap<(String, String), Entity>,
     bounds: Option<(Vec3, Vec3)>,
@@ -50,10 +51,12 @@ impl GuestPlugins {
         let host = HostServices::new(env!("CARGO_PKG_VERSION"))
             .with_project_store(std::sync::Arc::new(PackStore::open(dir.join(DATA_DIR))))
             .with_assets(dir.to_path_buf());
-        Ok(Self::hosting(
+        let mut guest = Self::hosting(
             blockloom_plugin_host::world::WorldPlugins::load_with(&loadout, &host),
             &pack.project,
-        ))
+        );
+        guest.dir = Some(dir.to_owned());
+        Ok(guest)
     }
 
     pub(crate) fn hosting(
@@ -64,6 +67,7 @@ impl GuestPlugins {
         GuestPlugins {
             world,
             pending,
+            dir: None,
             applied: None,
             meshes: BTreeMap::new(),
             bounds: None,
@@ -98,6 +102,8 @@ pub fn run(invite: &str, trusted: &str, game: Option<&std::path::Path>) -> Resul
     );
     app.insert_non_send(client).init_resource::<View>();
     #[cfg(feature = "plugins")]
+    crate::plugin_arrays::register(&mut app);
+    #[cfg(feature = "plugins")]
     if let Some(plugins) = plugins {
         app.insert_non_send(plugins);
     }
@@ -128,6 +134,15 @@ fn supported(visual: Option<&Visual>, dimension: u8) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(feature = "plugins")]
+#[derive(bevy::ecs::system::SystemParam)]
+struct GuestTextures<'w> {
+    server: Option<Res<'w, AssetServer>>,
+    arrays: ResMut<'w, crate::plugin_arrays::TextureArrays>,
+    images: ResMut<'w, Assets<Image>>,
+    materials: ResMut<'w, Assets<crate::plugin_arrays::ArrayMaterial>>,
+}
+
 fn receive(
     mut client: NonSendMut<LanClient>,
     mut view: ResMut<View>,
@@ -137,7 +152,7 @@ fn receive(
     mut colors: ResMut<Assets<ColorMaterial>>,
     mut exit: MessageWriter<AppExit>,
     #[cfg(feature = "plugins")] mut guest: Option<NonSendMut<GuestPlugins>>,
-    #[cfg(feature = "plugins")] assets: Option<Res<AssetServer>>,
+    #[cfg(feature = "plugins")] mut textures: GuestTextures,
 ) {
     let changed = match client.poll() {
         Ok(v) => v,
@@ -221,7 +236,7 @@ fn receive(
             &mut commands,
             &mut meshes,
             &mut materials,
-            assets.as_deref(),
+            &mut textures,
         );
     }
     let removed: Vec<_> = view
@@ -335,7 +350,7 @@ fn sync_plugins(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
-    assets: Option<&AssetServer>,
+    textures: &mut GuestTextures,
 ) {
     use blockloom_plugin_host::world::{Effect, Outcome};
     let mut out = std::mem::take(&mut guest.pending);
@@ -377,26 +392,45 @@ fn sync_plugins(
                     *hi = hi.max(p);
                 }
                 let emission = mesh.emission.unwrap_or([0.; 3]);
-                let material = materials.add(StandardMaterial {
-                    base_color: Color::WHITE,
-                    base_color_texture: mesh
-                        .texture
-                        .clone()
-                        .zip(assets)
-                        .map(|(path, server)| server.load::<Image>(path)),
+                let dir = guest.dir.as_deref();
+                let server = textures.server.as_deref();
+                let base = StandardMaterial {
+                    base_color_texture: mesh.texture.as_deref().zip(server).map(
+                        |(path, server)| {
+                            let source = server.load(crate::world::asset_path(dir, path));
+                            if mesh.tile_texture {
+                                textures.arrays.tile(source, &textures.images)
+                            } else {
+                                source
+                            }
+                        },
+                    ),
                     perceptual_roughness: mesh.roughness.clamp(0.05, 1.),
                     emissive: LinearRgba::rgb(emission[0], emission[1], emission[2]),
                     alpha_mode: crate::plugin_meshes::alpha_mode(mesh.blend),
                     ..Default::default()
-                });
-                let entity = commands
-                    .spawn((
-                        Mesh3d(meshes.add(crate::plugin_meshes::bevy_mesh(&mesh))),
-                        MeshMaterial3d(material),
-                        Transform::from_translation(origin),
-                    ))
-                    .id();
-                guest.meshes.insert(key, entity);
+                };
+                let mut entity = commands.spawn((
+                    Mesh3d(meshes.add(crate::plugin_meshes::bevy_mesh(&mesh))),
+                    Transform::from_translation(origin),
+                ));
+                if mesh.texture_layers.is_empty() || server.is_none() {
+                    entity.insert(MeshMaterial3d(materials.add(base)));
+                } else {
+                    let array = textures.arrays.array(
+                        &mesh.texture_layers,
+                        dir,
+                        server,
+                        &mut textures.images,
+                    );
+                    entity.insert(MeshMaterial3d(textures.materials.add(
+                        crate::plugin_arrays::ArrayMaterial {
+                            base,
+                            extension: crate::plugin_arrays::ArraySurface { array },
+                        },
+                    )));
+                }
+                guest.meshes.insert(key, entity.id());
             }
             Effect::MeshPose(pose) => {
                 if let Some(entity) = guest.meshes.get(&(plugin, pose.name.clone())) {
@@ -450,6 +484,9 @@ pub(crate) fn test_app(
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<ColorMaterial>>()
+        .init_resource::<crate::plugin_arrays::TextureArrays>()
+        .init_resource::<Assets<Image>>()
+        .init_resource::<Assets<crate::plugin_arrays::ArrayMaterial>>()
         .init_resource::<Messages<AppExit>>()
         .add_systems(Update, receive);
     #[cfg(feature = "plugins")]

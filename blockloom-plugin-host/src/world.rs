@@ -33,7 +33,7 @@ use blockloom_plugin_api::compute::{GpuCommand, RESULT_OP, ReadAs, Words};
 use blockloom_plugin_api::generation::NodeSchema;
 use blockloom_plugin_api::loadout::{CodeRuntime, Loadout, LoadoutBlock, LoadoutPlugin, ops};
 use blockloom_plugin_api::manifest::Capability;
-use blockloom_plugin_api::mesh::MeshData;
+use blockloom_plugin_api::mesh::MeshSubmission;
 use blockloom_plugin_api::rendering::InstanceData;
 use blockloom_plugin_api::schema::{FieldSchema, FieldType, HookSchema, Stage};
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,7 @@ pub enum Effect {
         args: Vec<Value>,
     },
     /// Draws a mesh, replacing the plugin's mesh of the same name.
-    Mesh(MeshData),
+    Mesh(MeshSubmission),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
     LodTiles(blockloom_plugin_api::lod::TileSet),
     /// Which faces air joins in tiles of the plugin's world, for cave culling.

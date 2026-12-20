@@ -152,6 +152,32 @@ fn a_wall_is_carved_and_a_working_lamp_is_fitted_and_kept() {
 }
 
 #[test]
+fn a_half_cut_survives_reopening_and_refills_only_the_chiseled_block() {
+    let store: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+    let m = module(store.clone());
+    start(&m);
+    for x in [4, 5] {
+        call(&m, "set", json!({"x":x,"y":4,"z":4,"material":"stone"}));
+    }
+    call(&m, "shape", json!({"x":5,"y":4,"z":4,"shape":"slab"}));
+    let mut cut = json!({"x":4,"y":4,"z":4,"x0":0,"y0":4,"z0":0,"x1":8,"y1":8,"z1":8});
+    let carved = call(&m, "carve", cut.clone());
+    assert!(carved["revision"].as_u64().unwrap() > 0);
+    call(&m, "save", json!({}));
+    let again = module(store);
+    start(&again);
+    let contents = call(&again, "contents", cut.clone());
+    assert_eq!(contents["filled"], 0.5);
+    cut["revision"] = contents["revision"].clone();
+    assert_eq!(call(&again, "uncarve", cut.clone())["changed"], 1);
+    assert_eq!(call(&again, "get", cut.clone())["shape"], "cube");
+    cut["x"] = json!(5);
+    cut["revision"] = json!(0);
+    assert_eq!(call(&again, "uncarve", cut.clone())["changed"], 0);
+    assert_eq!(call(&again, "get", cut)["shape"], "slab");
+}
+
+#[test]
 fn taking_the_lamp_out_and_filling_the_hole_leaves_the_plain_block() {
     let m = module(Arc::new(MemoryStore::new()));
     start(&m);

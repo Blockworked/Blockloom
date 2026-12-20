@@ -256,7 +256,8 @@ struct World {
     settings: Settings,
     preview: bool,
     visible: BTreeSet<[i32; 3]>,
-    invocation: Option<(Vec<[i32; 3]>, i32, i32, usize)>,
+    centres: Vec<[i32; 3]>,
+    invocation: Option<(i32, i32, usize)>,
     pending: BTreeSet<[i32; 3]>,
     /// Pending sections that only need some of their mesh tiles redrawn,
     /// as a bit mask (see `grid::Grid::take_dirty_tiles`). Every other
@@ -760,6 +761,7 @@ impl World {
             pilot_tick: 0,
             gpu_buffers: BTreeMap::new(),
             visible: BTreeSet::new(),
+            centres: Vec::new(),
             invocation: None,
             pending: BTreeSet::new(),
             partial: BTreeMap::new(),
@@ -775,7 +777,7 @@ impl World {
             pending_fragments: BTreeMap::new(),
             centre: settings
                 .stream_center
-                .map(|v| (v as i32).div_euclid(SECTION)),
+                .map(|v| (v.floor() as i32).div_euclid(SECTION)),
         };
         world.attach_blocks();
         if settings.preset == "infinite" {
@@ -1157,6 +1159,17 @@ impl World {
         ready
     }
 
+    fn set_render_distance(&mut self, distance: i32) -> Vec<Value> {
+        self.settings.render_distance = distance;
+        // Collision requests can invalidate the selection without moving any viewers.
+        let centres = self.centres.clone();
+        if centres.is_empty() {
+            self.invoke(&[self.centre])
+        } else {
+            self.invoke(&centres)
+        }
+    }
+
     fn invoke(&mut self, centres: &[[i32; 3]]) -> Vec<Value> {
         if !self.settings.streamed {
             return Vec::new();
@@ -1173,16 +1186,13 @@ impl World {
             .settings
             .max_pages
             .min(self.settings.max_resident_bytes / grid::SECTION_CELLS);
-        let request = (
-            centres.to_vec(),
-            radius,
-            self.settings.vertical_radius,
-            capacity,
-        );
-        if self.invocation.as_ref() == Some(&request) {
+        let request = (radius, self.settings.vertical_radius, capacity);
+        if self.invocation == Some(request) && self.centres == centres {
             return Vec::new();
         }
         self.invocation = Some(request);
+        self.centres.clear();
+        self.centres.extend_from_slice(centres);
         let mut candidates = BTreeSet::new();
         for &centre in centres {
             for z in -radius..=radius {
@@ -1197,24 +1207,17 @@ impl World {
             }
         }
         let mut candidates: Vec<_> = candidates.into_iter().collect();
-        candidates.sort_by_key(|c| {
-            (
-                centres
-                    .iter()
-                    .map(|at| {
-                        let dx = i64::from(c[0] - at[0]);
-                        let dz = i64::from(c[2] - at[2]);
-                        dx * dx + dz * dz
-                    })
-                    .min()
-                    .unwrap_or(0),
-                centres
-                    .iter()
-                    .map(|at| (c[1] - at[1]).abs())
-                    .min()
-                    .unwrap_or(0),
-                *c,
-            )
+        candidates.sort_by_cached_key(|c| {
+            // Compare both distances to the same viewer, including on stacked floors.
+            let nearest = centres
+                .iter()
+                .map(|at| {
+                    let dx = i64::from(c[0] - at[0]);
+                    let dz = i64::from(c[2] - at[2]);
+                    (dx * dx + dz * dz, (c[1] - at[1]).abs())
+                })
+                .min();
+            (nearest, *c)
         });
         for page in &self.collision_needed {
             if !candidates.contains(page) {
@@ -1680,10 +1683,14 @@ impl World {
         self.partial.retain(|c, _| self.pending.contains(c));
         let mut work: Vec<_> = self.pending.iter().copied().collect();
         if self.settings.streamed {
-            work.sort_by_key(|c| {
+            work.sort_by_cached_key(|c| {
                 (
                     !self.collision_needed.contains(c),
-                    distance(*c, self.centre),
+                    self.centres
+                        .iter()
+                        .map(|at| distance(*c, *at))
+                        .min()
+                        .unwrap_or_default(),
                     *c,
                 )
             });
@@ -1998,14 +2005,13 @@ impl World {
                                 },
                                 layers: group.layers,
                                 uvs: group.uvs,
-                                texture: texture.filter(|_| !arrayed),
+                                texture: group.texture.filter(|_| !arrayed),
                                 gpu,
                                 body: None,
                                 cull_cell: (self.surface == Surface::Cubes)
                                     .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
-                            let mut effect = serde_value(&mesh);
-                            effect["effect"] = json!("mesh");
+                            let effect = terrain_effect(&mesh, group.tile_texture);
                             effects.push(effect);
                             if self.lod_publisher.active {
                                 effects.push(
@@ -2092,6 +2098,15 @@ impl World {
         }
         effects
     }
+}
+
+fn terrain_effect(mesh: &MeshData, tile_texture: bool) -> Value {
+    let mut effect = serde_value(mesh);
+    effect["effect"] = json!("mesh");
+    if tile_texture {
+        effect["tile_texture"] = json!(true);
+    }
+    effect
 }
 
 /// A mesh as JSON with its vertex lists packed as base64 bytes: a byte copy
@@ -3474,7 +3489,8 @@ impl Plugin for Voxel {
                 let world = self.world()?;
                 let point = triple(&args, ["x", "y", "z"])?;
                 let centre = [0, 1, 2].map(|a| {
-                    (((point[a] - f64::from(world.origin[a])) / f64::from(world.voxel)) as i32)
+                    (((point[a] - f64::from(world.origin[a])) / f64::from(world.voxel)).floor()
+                        as i32)
                         .div_euclid(SECTION)
                 });
                 let mut effects = world.invoke(&[centre]);
@@ -3488,9 +3504,7 @@ impl Plugin for Voxel {
                 let distance = number(&args, "distance")? as i32;
                 let world = self.world()?;
                 worldgen::stream_radius_for(distance).map_err(Error::bad_argument)?;
-                world.settings.render_distance = distance;
-                let centre = world.centre;
-                let mut effects = world.invoke(&[centre]);
+                let mut effects = world.set_render_distance(distance);
                 effects.extend(world.flush());
                 Ok(
                     json!({"effects":effects,"render_distance":distance,"pending":world.pending.len(),"resident":world.grid.resident_pages()}),
@@ -4546,6 +4560,37 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    #[test]
+    fn render_distance_keeps_each_viewer_and_their_installed_collision() {
+        let mut world = World::new(&Settings {
+            preset: "infinite".into(),
+            streamed: true,
+            size: [1024., 64., 64.],
+            render_distance: 32,
+            max_pages: 2,
+            vertical_radius: 1,
+            ..Settings::default()
+        })
+        .unwrap();
+        let centres = [[1, 0, 1], [30, 1, 1]];
+        world.invoke(&centres);
+        world.pending.clear();
+        world
+            .published
+            .insert(centres[1], BTreeSet::from(["far".into()]));
+        world.collision_ready.insert(centres[1], 2);
+        for distance in [32, 64, 32] {
+            assert!(world.set_render_distance(distance).is_empty());
+            assert_eq!(world.visible, BTreeSet::from(centres));
+            assert_eq!(world.collision_ready.get(&centres[1]), Some(&2));
+            assert!(world.pending.is_empty());
+            world.invocation = None;
+        }
+        world.invoke(&centres[..1]);
+        world.set_render_distance(64);
+        assert!(!world.visible.contains(&centres[1]));
     }
 
     #[test]

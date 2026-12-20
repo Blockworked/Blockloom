@@ -112,8 +112,10 @@ impl Levels {
             return Err("the box needs a positive size".into());
         }
         let first = lo.map(|v| v.floor() as i32);
-        let last = hi.map(|v| (v.ceil() as i32 - 1).max(v.floor() as i32));
-        let cells: i64 = (0..3).map(|a| i64::from(last[a] - first[a] + 1)).product();
+        let last = hi.map(|v| (v.ceil() as i32).saturating_sub(1));
+        let cells = (0..3).fold(1i64, |n, a| {
+            n.saturating_mul(i64::from(last[a]) - i64::from(first[a]) + 1)
+        });
         if cells > 4096 {
             return Err("the box covers more than 4096 cells".into());
         }
@@ -231,6 +233,21 @@ pub(crate) mod tests {
                 .submerged(&grid, [0.0; 3], [20.0, 20.0, 20.0])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn water_uses_signed_bounds_and_excludes_the_far_box_edge() {
+        let reg = registry();
+        let levels = Levels::new(&reg);
+        let mut grid = Grid::with_bounds([-32; 3], [32; 3]);
+        grid.set_passable(std::sync::Arc::new(
+            reg.defs().filter(|d| !d.collide).map(|d| d.id).collect(),
+        ));
+        grid.set([-4, -5, -6], reg.id_of("water[level=0]").unwrap());
+        let hit = crate::ray::water(&grid, &levels, [-3.5, -2., -5.5], [0., -1., 0.], 8.).unwrap();
+        assert_eq!((hit.cell, hit.normal), ([-4, -5, -6], [0, 1, 0]));
+        assert!(levels.submerged(&grid, [-16.; 3], [0.; 3]).unwrap().0 > 0.);
+        assert!(levels.submerged(&grid, [-17.; 3], [0.; 3]).is_err());
     }
 
     #[test]

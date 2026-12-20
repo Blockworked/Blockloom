@@ -7,7 +7,7 @@ use crate::{
     lod_select::{Camera, View},
     mesher,
 };
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSubmission};
 use blockloom_plugin_sdk::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -390,9 +390,7 @@ impl Far {
         }
         let names = meshes.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
         for mesh in meshes {
-            let mut effect = crate::serde_value(&mesh);
-            effect["effect"] = json!("mesh");
-            effects.push(effect);
+            effects.push(crate::terrain_effect(&mesh, mesh.tile_texture));
         }
         if let Some(old) = self.drawn.remove(&page) {
             self.words -= old.words;
@@ -421,7 +419,7 @@ impl Far {
     }
 }
 
-fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshData>, String> {
+fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshSubmission>, String> {
     let base = page.map(|x| x * SECTION);
     let extent = [0, 1, 2].map(|a| (world.grid.max()[a] - base[a]).min(SECTION));
     let rules = crate::light::LightRules::new(&world.registry, &world.palette);
@@ -500,13 +498,16 @@ fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshData>, Str
             },
             layers: group.layers,
             uvs: group.uvs,
-            texture: texture.filter(|_| !arrayed),
+            texture: group.texture.filter(|_| !arrayed),
             gpu,
             body: None,
             cull_cell: None,
         };
         mesh.check()?;
-        meshes.push(mesh);
+        meshes.push(MeshSubmission {
+            data: mesh,
+            tile_texture: group.tile_texture,
+        });
     }
     Ok(meshes)
 }
@@ -759,7 +760,9 @@ mod tests {
         assert_eq!(world.grid.resident_pages(), 1);
         assert_eq!(far.len(), 2);
         assert!(far.iter().any(|e| !e["emission"].is_null()));
-        let brick = crate::unpack(far.iter().find(|e| e["texture"] == "brick.png").unwrap());
+        let effect = far.iter().find(|e| e["texture"] == "brick.png").unwrap();
+        assert_eq!(effect["tile_texture"], true);
+        let brick = crate::unpack(effect);
         assert!(brick.positions.chunks_exact(3).any(|p| p[1] == 23.5));
         assert!(
             brick

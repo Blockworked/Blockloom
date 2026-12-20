@@ -26,7 +26,7 @@ use blockloom_core::value::{Evaluated, evaluated_from_json, json_of, typed_from_
 #[cfg(feature = "plugins")]
 use blockloom_core::vm::Event;
 use blockloom_plugin_api::loadout::Loadout;
-use blockloom_plugin_api::mesh::MeshData;
+use blockloom_plugin_api::mesh::MeshSubmission;
 use blockloom_plugin_api::rendering::InstanceData;
 use blockloom_plugin_api::schema::Stage;
 use blockloom_protocol::RuntimeMessage;
@@ -96,7 +96,7 @@ pub enum MeshOp {
     },
     Put {
         plugin: String,
-        mesh: MeshData,
+        mesh: MeshSubmission,
     },
     Remove {
         plugin: String,
@@ -224,7 +224,7 @@ enum Applied {
     },
     Mesh {
         plugin: String,
-        mesh: MeshData,
+        mesh: MeshSubmission,
     },
     RemoveMesh {
         plugin: String,

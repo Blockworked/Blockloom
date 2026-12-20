@@ -23,6 +23,7 @@ pub struct Group {
     pub uvs: Vec<f32>,
     /// Project asset path of that texture, if any.
     pub texture: Option<String>,
+    pub tile_texture: bool,
     /// How the group draws: solid, alpha-tested or blended.
     pub layer: crate::registry::Layer,
     /// Vertex alpha for a translucent group; 1 otherwise.
@@ -161,25 +162,37 @@ impl Group {
         self.indices.len() / 3
     }
 
-    /// A cube face reading layer `layer` of the texture array, its uvs one
-    /// unit a cell so the image repeats across a merged face.
-    fn push_layer(&mut self, quad: &Quad, voxel: f32, layer: u32) {
-        self.push(quad, voxel);
-        let [w, h] = quad.size.map(|s| s as f32);
-        let at = self.uvs.len() - 8;
-        self.uvs[at..].copy_from_slice(&[0.0, 0.0, w, 0.0, w, h, 0.0, h]);
-        self.layers.extend([layer; 4]);
+    /// Project before scaling. The two axes follow the greedy cube winding.
+    fn push_face(
+        &mut self,
+        points: &[[f32; 3]],
+        normal: [f32; 3],
+        color: [f32; 3],
+        at: [f32; 3],
+        voxel: f32,
+    ) {
+        if self.texture.is_some() {
+            let axis = face_axis(normal);
+            for p in points {
+                self.uvs.extend([p[(axis + 1) % 3], p[(axis + 2) % 3]]);
+            }
+        }
+        let points: Vec<_> = points
+            .iter()
+            .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
+            .collect();
+        self.push_poly(&points, normal, color);
     }
 
     fn push(&mut self, quad: &Quad, voxel: f32) {
         let [w, h] = quad.size;
-        let (a, s) = (quad.at, quad.size);
+        let a = quad.at;
         self.push_rect(
             quad.axis,
             quad.sign,
             quad.plane as f32,
             [a[0] as f32, a[1] as f32],
-            [(a[0] + w) as f32, (a[1] + s[1].min(h)) as f32],
+            [(a[0] + w) as f32, (a[1] + h) as f32],
             quad.color,
             voxel,
         );
@@ -195,22 +208,6 @@ impl Group {
             self.normals.extend(normal);
             let [r, g, b] = color;
             self.colors.extend([r, g, b, alpha]);
-        }
-        if self.texture.is_some() {
-            // Planar uvs across the polygon, projected along the face
-            // normal so box faces read the texture square.
-            let ax = normal[0].abs();
-            let ay = normal[1].abs();
-            for p in points {
-                let (u, v) = if ay >= ax && ay >= normal[2].abs() {
-                    (p[0], p[2])
-                } else if ax >= normal[2].abs() {
-                    (p[2], p[1])
-                } else {
-                    (p[0], p[1])
-                };
-                self.uvs.extend([u - u.floor(), v - v.floor()]);
-            }
         }
         let (a, b, c) = (points[0], points[1], points[2]);
         let (e1, e2) = (
@@ -266,10 +263,9 @@ impl Group {
             let [r, g, b] = color;
             self.colors.extend([r, g, b, alpha]);
         }
-        // One uv per corner when the group is textured; merged quads span
-        // 0..1 per quad so a tiled texture repeats per face.
         if self.texture.is_some() {
-            self.uvs.extend([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]);
+            let [w, h] = [hi[0] - lo[0], hi[1] - lo[1]];
+            self.uvs.extend([0., 0., w, 0., w, h, 0., h]);
         }
         // u x v = axis, so this order is counter-clockwise seen from +axis.
         let order: [u32; 6] = if sign > 0 {
@@ -490,25 +486,16 @@ pub(crate) fn mesh_cubes_with(
                     .and_then(|a| a.tile(face, quad.look))
                     .or_else(|| def.texture_face(face))
             });
-            let layer = texture.and_then(|t| {
-                let index = shading
-                    .array?
-                    .binary_search_by(|l| l.as_str().cmp(t))
-                    .ok()?;
-                Some(index as u32)
-            });
-            match layer {
-                Some(layer) => group_for(&mut groups, palette, def, material, Some(ARRAY.into()))
-                    .push_layer(&quad, voxel, layer),
-                None => group_for(
-                    &mut groups,
-                    palette,
-                    def,
-                    material,
-                    texture.map(str::to_string),
-                )
-                .push(&quad, voxel),
-            }
+            face_group(
+                &mut groups,
+                palette,
+                def,
+                material,
+                texture,
+                shading.array,
+                4,
+            )
+            .push(&quad, voxel);
         },
     );
     groups
@@ -618,17 +605,45 @@ fn water_faces(
                     if (0..3).map(|a| cross[a] * normal[a]).sum::<f32>() < 0.0 {
                         points.reverse();
                     }
-                    let texture = def
-                        .and_then(|def| def.texture_face(face_for_normal(normal)))
-                        .map(str::to_string);
-                    let points: Vec<[f32; 3]> = points
-                        .iter()
-                        .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
-                        .collect();
-                    group_for(groups, palette, def, id, texture).push_poly(&points, normal, color);
+                    let texture = def.and_then(|d| d.texture_face(face_for_normal(normal)));
+                    face_group(
+                        groups,
+                        palette,
+                        def,
+                        id,
+                        texture,
+                        shading.array,
+                        points.len(),
+                    )
+                    .push_face(&points, normal, color, at, voxel);
                 }
             }
         }
+    }
+}
+
+/// Pick the same tile for a greedy quad, an inset polygon or a fluid face.
+fn face_group<'g>(
+    groups: &'g mut BTreeMap<(Option<crate::grid::Block>, Option<String>), Group>,
+    palette: &Palette,
+    def: Option<&crate::registry::BlockDef>,
+    material: crate::grid::Block,
+    texture: Option<&str>,
+    array: Option<&[String]>,
+    vertices: usize,
+) -> &'g mut Group {
+    if let (Some(path), Some(layers)) = (texture, array)
+        && let Ok(layer) = layers.binary_search_by(|s| s.as_str().cmp(path))
+    {
+        let group = group_for(groups, palette, def, material, Some(ARRAY.into()));
+        group
+            .layers
+            .extend(std::iter::repeat_n(layer as u32, vertices));
+        group
+    } else {
+        let group = group_for(groups, palette, def, material, texture.map(str::to_owned));
+        group.tile_texture = texture.is_some();
+        group
     }
 }
 
@@ -849,16 +864,19 @@ pub(crate) fn mesh_shapes(
     );
 }
 
-/// The face a normal points to: top, bottom or side.
-pub(crate) fn face_for_normal(normal: [f32; 3]) -> &'static str {
-    let ax = normal[0].abs();
-    let ay = normal[1].abs();
-    let az = normal[2].abs();
-    if ay >= ax && ay >= az {
-        if normal[1] >= 0.0 { "top" } else { "bottom" }
+fn face_axis(normal: [f32; 3]) -> usize {
+    let [x, y, z] = normal.map(f32::abs);
+    if y >= x && y >= z {
+        1
+    } else if x >= z {
+        0
     } else {
-        "side"
+        2
     }
+}
+
+pub(crate) fn face_for_normal(normal: [f32; 3]) -> &'static str {
+    face_name(face_axis(normal), if normal[1] >= 0. { 1 } else { -1 })
 }
 
 enum TupleGroups<'a> {
@@ -898,36 +916,30 @@ fn mesh_shapes_inner(
                     // Water stops short of the cell's top, so it hides
                     // nothing of a shape beside it.
                     let water = shading.water.is_some_and(|w| w.is_fluid(grid.get(next)));
-                    if (grid.is_full(next) && !water)
+                    if (grid.is_full(next) && !water && shading.hides(id, grid.get(next)))
                         || carved_side_hides(grid, &shading, id, next, axis, -e[axis])
                     {
                         continue;
                     }
                 }
-                let points: Vec<[f32; 3]> = face
-                    .points
-                    .iter()
-                    .map(|p| [0, 1, 2].map(|a| (at[a] + p[a]) * voxel))
-                    .collect();
-                match &mut *groups {
-                    TupleGroups::Plain(groups) => {
-                        groups
-                            .entry(glow)
-                            .or_default()
-                            .push_poly(&points, face.normal, color);
-                    }
+                let group = match &mut *groups {
+                    TupleGroups::Plain(groups) => groups.entry(glow).or_default(),
                     TupleGroups::Textured(groups) => {
                         let def = registry.and_then(|reg| reg.get(id));
-                        let texture = def
-                            .and_then(|def| def.texture_face(face_for_normal(face.normal)))
-                            .map(str::to_string);
-                        group_for(groups, palette, def, id, texture).push_poly(
-                            &points,
-                            face.normal,
-                            color,
-                        );
+                        let texture =
+                            def.and_then(|d| d.texture_face(face_for_normal(face.normal)));
+                        face_group(
+                            groups,
+                            palette,
+                            def,
+                            id,
+                            texture,
+                            shading.array,
+                            face.points.len(),
+                        )
                     }
-                }
+                };
+                group.push_face(&face.points, face.normal, color, at, voxel);
             }
         }
     }
@@ -1094,7 +1106,10 @@ pub(crate) fn emit_custom_models(
                 let _ = emission;
                 let color = shading.lit_around(color, cell);
                 let at = [x as f32, y as f32, z as f32];
-                let group = group_for(groups, palette, registry.get(id), id, texture);
+                // An authored atlas can share its PNG with a repeating cube face.
+                let key = texture.as_ref().map(|path| format!("\u{1}model/{path}"));
+                let group = group_for(groups, palette, registry.get(id), id, key);
+                group.texture = texture;
                 let alpha = group.alpha.unwrap_or(1.0);
                 let textured = group.texture.is_some();
                 let base_index = group.positions.len() as u32 / 3;
@@ -1471,6 +1486,22 @@ mod tests {
         assert_eq!(glass.indices.len() / 6, 5);
         // The stone face under the glass is drawn, so stone keeps all six.
         assert_eq!(groups[&(None, None)].indices.len() / 6, 6);
+
+        grid.reshape([4, 4, 4], Shape::Slab);
+        let groups = mesh_region_with(
+            &grid,
+            &textured_palette(),
+            Some(&reg),
+            shading,
+            [0; 3],
+            [16; 3],
+            1.,
+        );
+        assert_eq!(
+            groups[&(None, None)].indices.len() / 6,
+            6,
+            "the slab behind glass keeps its side"
+        );
     }
 
     #[test]
@@ -1593,6 +1624,98 @@ mod tests {
         assert_eq!(group.layers[top], 2);
     }
 
+    #[test]
+    fn merged_faces_tile_once_per_cell_even_without_an_array() {
+        let mut grid = Grid::new([16; 3]);
+        for x in 2..6 {
+            grid.set([x, 4, 4], 8);
+        }
+        let reg = textured_registry();
+        let groups = mesh_region_with(
+            &grid,
+            &textured_palette(),
+            Some(&reg),
+            Shading::default(),
+            [0; 3],
+            [16; 3],
+            0.05,
+        );
+        let top = &groups[&(None, Some("top.png".into()))];
+        assert_eq!(top.indices.len(), 6);
+        assert_eq!(top.uvs, [0., 0., 1., 0., 1., 4., 0., 4.]);
+    }
+
+    #[test]
+    fn chips_parts_and_shapes_keep_the_cube_axes_and_texel_phase() {
+        use crate::subcell::Mask;
+        let mut grid = Grid::new([16; 3]);
+        let cell = [4, 5, 6];
+        grid.set(cell, 8);
+        let hole = Mask::block([3, 6, 1], [5, 8, 4]);
+        grid.carve(cell, hole, None).unwrap();
+        grid.place_part(cell, 9, Mask::block([3, 6, 1], [4, 8, 4]), None)
+            .unwrap();
+        grid.set_shaped([7, 5, 6], 8, Shape::Slab);
+        grid.set_shaped([9, 5, 6], 8, Shape::Ramp(crate::shape::Facing::East));
+        let reg = crate::registry::Registry::parse(&[
+            r#"{"name":"stone_tile","id":8,"textures":{"all":"wall.png"}}"#.into(),
+            r#"{"name":"inset","id":9,"textures":{"all":"insert.png"}}"#.into(),
+        ])
+        .unwrap();
+        let layers = reg.texture_layers();
+        for voxel in [0.05, 0.7, 1., 2.] {
+            for array in [None, Some(layers.as_slice())] {
+                let groups = mesh_region_with(
+                    &grid,
+                    &textured_palette(),
+                    Some(&reg),
+                    Shading {
+                        array,
+                        ..Shading::default()
+                    },
+                    [0; 3],
+                    [16; 3],
+                    voxel,
+                );
+                let mut insert = false;
+                for group in groups.values() {
+                    let count = group.positions.len() / 3;
+                    assert_eq!(group.uvs.len(), 2 * count);
+                    assert_eq!(group.layers.len(), if array.is_some() { count } else { 0 });
+                    for i in 0..count {
+                        let n = &group.normals[3 * i..3 * i + 3];
+                        let axis = if n[1] != 0. {
+                            1
+                        } else if n[0] != 0. {
+                            0
+                        } else {
+                            2
+                        };
+                        let p = &group.positions[3 * i..3 * i + 3];
+                        for a in 0..2 {
+                            let coord = p[(axis + 1 + a) % 3] / voxel;
+                            let uv = group.uvs[2 * i + a];
+                            let offset = coord - uv;
+                            assert!((offset - offset.round()).abs() < 1e-4);
+                        }
+                        if n[1] == 1. && (p[0] / voxel - 4.375).abs() < 1e-4 {
+                            let path = array.map_or_else(
+                                || group.texture.as_deref().unwrap(),
+                                |paths| paths[group.layers[i] as usize].as_str(),
+                            );
+                            insert |= path == "insert.png";
+                        }
+                    }
+                    for tri in group.indices.chunks_exact(3) {
+                        let [a, b, c] = [0, 1, 2].map(|i| &group.uvs[2 * tri[i] as usize..][..2]);
+                        assert_ne!((b[0] - a[0]) * (c[1] - a[1]), (c[0] - a[0]) * (b[1] - a[1]));
+                    }
+                }
+                assert!(insert);
+            }
+        }
+    }
+
     fn textured_registry() -> crate::registry::Registry {
         crate::registry::Registry::parse(&[
             r##"{"name":"sod","id":8,"textures":{"top":"top.png","side":"side.png","bottom":"bottom.png"}}"##
@@ -1683,9 +1806,12 @@ mod tests {
             [16, 16, 16],
             1.0,
         );
-        let key = (None, Some("frame.png".to_string()));
-        let group = &groups[&key];
-        assert_eq!(group.indices.len(), 3 + 36);
+        let cube = &groups[&(None, Some("frame.png".into()))];
+        assert!(cube.tile_texture);
+        assert_eq!(cube.indices.len(), 36);
+        let group = groups.values().find(|g| !g.tile_texture).unwrap();
+        assert_eq!(group.texture.as_deref(), Some("frame.png"));
+        assert_eq!(group.indices.len(), 3);
         assert_eq!(group.uvs.len(), group.positions.len() / 3 * 2);
         assert_eq!(
             &group.uvs[group.uvs.len() - 6..],

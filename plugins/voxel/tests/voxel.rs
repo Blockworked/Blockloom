@@ -101,7 +101,7 @@ impl Scene {
                     effect: Effect::Mesh(mesh),
                     ..
                 } => {
-                    self.meshes.insert(mesh.name.clone(), mesh);
+                    self.meshes.insert(mesh.name.clone(), mesh.data);
                 }
                 Outcome::Effect {
                     effect: Effect::RemoveMesh { name },

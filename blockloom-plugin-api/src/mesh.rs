@@ -256,6 +256,33 @@ impl MeshBlend {
     }
 }
 
+/// Draw options live outside MeshData so existing engine plugin literals still compile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshSubmission {
+    #[serde(flatten)]
+    pub data: MeshData,
+    /// Repeat a single pixel-art tile without smoothing its texels.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tile_texture: bool,
+}
+
+impl From<MeshData> for MeshSubmission {
+    fn from(data: MeshData) -> Self {
+        Self {
+            data,
+            tile_texture: false,
+        }
+    }
+}
+
+impl std::ops::Deref for MeshSubmission {
+    type Target = MeshData;
+
+    fn deref(&self) -> &MeshData {
+        &self.data
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeshData {
     /// Names the mesh within its plugin; a later mesh with the same name

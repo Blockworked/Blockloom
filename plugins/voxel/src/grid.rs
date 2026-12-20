@@ -68,6 +68,8 @@ pub struct Pool {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contents {
     pub host: Mask,
+    /// A partial cut of a cube stays editable even when it resembles a stock shape.
+    refill_cube: bool,
     pub parts: Vec<Part>,
     /// Water held in the free room, if any.
     pub water: Option<Pool>,
@@ -159,6 +161,7 @@ impl Contents {
         }
         let mut out = Contents {
             host: self.host.yawed(quarters),
+            refill_cube: self.refill_cube,
             parts: self
                 .parts
                 .iter()
@@ -1142,6 +1145,7 @@ impl Grid {
         self.dirty_sample(cell);
         if contents.parts.is_empty()
             && contents.water.is_none()
+            && (!contents.refill_cube || contents.host.is_full())
             && let Some(shape) = [Shape::Cube, Shape::Slab, Shape::TopSlab, Shape::Post]
                 .into_iter()
                 .chain(crate::shape::Facing::all().map(Shape::Stair))
@@ -1188,6 +1192,7 @@ impl Grid {
             Some(contents) => contents.clone(),
             None => Contents {
                 host: self.host_mask(cell)?,
+                refill_cube: self.shape_at(cell) == Shape::Cube,
                 parts: Vec::new(),
                 water: None,
                 revision: 0,
@@ -1206,6 +1211,7 @@ impl Grid {
         }
         let contents = Contents {
             host: Mask(saved.host),
+            refill_cube: saved.refill_cube,
             parts: saved
                 .parts
                 .iter()
@@ -2305,6 +2311,8 @@ fn first_part() -> PartId {
 pub struct SavedContents {
     pub cell: [i32; 3],
     pub host: [u64; 8],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    refill_cube: bool,
     /// `(id, block, mask)` per part.
     pub parts: Vec<(PartId, Block, [u64; 8])>,
     /// `(fluid, wet subcells)` for water held in it.
@@ -2317,6 +2325,7 @@ impl SavedContents {
         SavedContents {
             cell,
             host: contents.host.0,
+            refill_cube: contents.refill_cube,
             parts: contents
                 .parts
                 .iter()
@@ -2765,14 +2774,48 @@ mod carving_tests {
         assert!(grid.fill([1, 1, 1], hole(), None).unwrap());
         assert!(grid.contents([1, 1, 1]).is_none());
         assert_eq!(grid.shape_at([1, 1, 1]), Shape::Cube);
-        // Carving the top half away leaves an ordinary slab.
+        // The partial cut remains available to the chisel.
         grid.carve([1, 1, 1], Mask::block([0, 4, 0], [8; 3]), None)
             .unwrap();
-        assert!(grid.contents([1, 1, 1]).is_none());
-        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Slab);
+        assert!(grid.contents([1, 1, 1]).is_some());
+        assert_eq!(grid.shape_at([1, 1, 1]), Shape::Carved);
         // And carving all of it leaves air.
         grid.carve([1, 1, 1], Mask::FULL, None).unwrap();
         assert_eq!(grid.get([1, 1, 1]), 0);
+    }
+
+    #[test]
+    fn a_cut_cube_can_be_refilled_after_save_and_sync_without_filling_an_authored_shape() {
+        for shape in [Shape::Slab, Shape::TopSlab, Shape::Post]
+            .into_iter()
+            .chain(crate::shape::Facing::all().map(Shape::Stair))
+        {
+            let cell = [1, 1, 1];
+            let authored = [2, 1, 1];
+            let mut grid = wall();
+            grid.set_shaped(authored, STONE, shape);
+            let left = Mask::of_shape(shape).unwrap();
+            let cut = Mask::FULL.without(left);
+            grid.carve(cell, cut, None).unwrap();
+            let mut synced = Grid::new(grid.size());
+            synced
+                .apply_section(&grid.section_record([0; 3]), LAMP_ON)
+                .unwrap();
+            let bytes = serde_json::to_vec(&grid.snapshot()).unwrap();
+            let saved = Grid::restore(serde_json::from_slice(&bytes).unwrap(), LAMP_ON).unwrap();
+            for mut copy in [grid, saved, synced] {
+                let contents = copy.contents(cell).unwrap();
+                assert_eq!(contents.host, left);
+                let revision = contents.revision;
+                assert_ne!(revision, 0);
+                assert!(copy.fill(cell, cut, Some(0)).is_err());
+                assert!(copy.fill(cell, cut, Some(revision)).unwrap());
+                assert_eq!(copy.shape_at(cell), Shape::Cube);
+                assert!(!copy.fill(cell, cut, None).unwrap());
+                assert!(!copy.fill(authored, cut, None).unwrap());
+                assert_eq!(copy.shape_at(authored), shape);
+            }
+        }
     }
 
     #[test]
