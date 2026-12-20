@@ -3516,9 +3516,8 @@ fn build_scripts_for(s: &mut AppState, target: Option<&str>) -> usize {
         .into_iter()
         .partition(|(_, path)| lang::Language::of(path).is_some_and(|l| !l.is_rust()));
     let mut failed = build_guest_scripts(s, &dir, guests, target.is_none());
-    // Systems run only in the sandbox, so their one wasm build serves every
-    // desktop. Android and the web refuse them at build time instead.
-    if !target.is_some_and(|t| android::is_android(t) || script::is_web(t)) {
+    // Desktop and web players share each system's wasm build.
+    if !target.is_some_and(android::is_android) {
         failed += build_systems(s, &dir);
     }
     if scripts.is_empty() {
@@ -3768,8 +3767,7 @@ pub(crate) fn run_build_game(
         ..
     } = params;
     blockloom_core::build_control::step("Checking build requirements")?;
-    // Before the long runtime build: a browser or Android player can't open
-    // a guest language's script.
+    // Reject unsupported Android scripts before compiling the runtime.
     build::check_script_languages(&project, target)?;
     let player = if let Some(player) = engine_player.as_ref().filter(|p| !p.as_os_str().is_empty())
     {
@@ -3850,7 +3848,8 @@ pub(crate) fn run_build_game(
         .filter(|triple| android::is_android(triple))
         .and_then(android::ndk_linker_for);
     let mut failed = false;
-    for actor in &project.actors {
+    // Packaging collects scripts from every scene, including inactive ones.
+    for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
         for path in actor.components.scripts() {
             // Prebuilt guests ship as the assets they are.
             if path.to_ascii_lowercase().ends_with(".wasm") {
@@ -3880,9 +3879,8 @@ pub(crate) fn run_build_game(
     if failed {
         return Err("A script didn't compile, so the game wasn't built - see the log".to_string());
     }
-    // Game systems ship their one sandbox build on every desktop. Other
-    // targets refuse them when the game is packed.
-    if !target.is_web() && !target.is_android() {
+    // Web exports need fresh system modules even when Play has never run.
+    if !target.is_android() {
         blockloom_core::systems::validate(&project).map_err(|problems| problems.join("\n"))?;
         let systems = blockloom_core::systems::script_paths(&project);
         if !systems.is_empty() {
@@ -4004,6 +4002,48 @@ pub(crate) fn run_build_game(
     }
     emit(app, &mut s);
     Ok(built)
+}
+
+#[test]
+fn web_export_builds_systems_and_inactive_scene_scripts_without_play() {
+    use blockloom_core::{systems, web_build};
+
+    if script::target_installed(script::WEB_TARGET).is_err() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let backend = Backend::start(AppHandle::new(|_| {}));
+    let mut project = Project::starter("Demo", Mode::TwoD);
+    let dir = project::create_project(&project, root.path()).unwrap();
+    let path = script::create(&dir, "assets/scripts/ball.rs", "Ball").unwrap();
+    project.actors[0]
+        .components
+        .insert(ActorComponent::Script { path });
+    project.add_scene("Other", None);
+    let system = systems::GameSystem::new("waves", "assets/scripts/systems/waves.rs");
+    systems::create_file(&dir, &system.path, &system.id).unwrap();
+    project.systems.push(system);
+
+    let player = root.path().join(web_build::PLAYER_WASM);
+    std::fs::write(&player, b"\0asm-player").unwrap();
+    std::fs::write(
+        root.path().join(web_build::PLAYER_GLUE),
+        "function init() {}\nexport { init as default };",
+    )
+    .unwrap();
+    let request = BuildRequest {
+        project,
+        dir,
+        target: build::target(script::WEB_TARGET).unwrap(),
+        engine_player: Some(player),
+        params: serde_json::from_value(serde_json::json!({
+            "path": root.path().join("out")
+        }))
+        .unwrap(),
+    };
+    let built = run_build_game(&backend.state, &backend.app, request).unwrap();
+    assert_eq!(built.scripts, 2);
+    assert!(built.binary.is_file());
 }
 
 // ─── Android ─────────────────────────────────────────────────────────────
