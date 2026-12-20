@@ -117,7 +117,45 @@ A 64-cell coarse tile now shows in one second at 60 frames a second, not
 twelve, and costs about a quarter less than the pages it covers. Level 2
 reads a wider halo than the page it stands for, so it sits about even.
 
-## Next
+## Streamed cubes and player builds
 
-- Study 047 is about Architect's renderer and asks not to copy Blockloom
-  code, so it has no Blockloom work.
+The presentation hook now draws a distant section as soon as it is ready.
+The simulation stream keeps its own near meshes and colliders. The camera
+can see a build outside the resident window without loading a physics page.
+The distance in chunks scales with voxel size. Zero removes the far meshes.
+
+As in Architect, saved and live edits take priority over terrain generation.
+The grid counts block and shape overrides by signed 32³ section, including
+air edits. It rebuilds the index on checkpoint restore. The visual queue reads
+the same generated cells, overrides and face neighbours as the near mesher.
+A changed section and its affected neighbours rebuild. A complete near section
+retires its distant mesh. Moving assemblies keep their own meshes.
+
+The camera traverses a sparse octree near to far, with at most 256 nodes
+visited, one graph prefetch and one far section meshed per presentation.
+Infinite terrain shares a conservative column top across vertical levels.
+The queue holds at most 8192 nodes. The renderer keeps up to 4096 sections
+or 32 MiB of positions, normals, colors, indices, UVs and texture layer
+indices. This excludes renderer copies, textures and GPU records. When full,
+nearer or edited sections can evict distant generated ones. The distance
+setting limits the search. Dense scenes can exhaust the budget sooner.
+
+Edited sections always keep full resolution. Projected size and hysteresis
+choose one, two or four cells across for generated terrain. Infinite terrain
+uses a real column near the median canopy or ground height with its original
+layers and air gaps. Other presets only merge gentle steps with matching
+surface materials and continuous ground. The outermost cells on every face
+stay exact so mixed resolutions share a boundary. Row bit masks skip buried
+faces before the greedy mesher runs. Lit distant cubes approximate contact
+shadows from the face halo and follow daylight. Glowing blocks retain emission.
+The full light flood and colored sun stay near the player.
+
+### Reproducing the checks
+
+Run `cargo test -p blockloom-voxel --lib lod_far` and
+`cargo test -p blockloom-voxel --test live_world distant_build`.
+For mesh counts run `cargo test -p blockloom-voxel --lib compare_generated_sections -- --ignored --nocapture`.
+For seed 7 over 64 generated sections, the reference mesher and the full-detail
+row masks each emitted 68,470 triangles. Two-cell and four-cell samples
+emitted 31,244 and 16,746. These counts exclude the renderer and collision.
+The test prints CPU timings for local profiling. Use a release build for timing.

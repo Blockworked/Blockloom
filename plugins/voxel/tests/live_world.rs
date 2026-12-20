@@ -1144,3 +1144,44 @@ fn a_block_set_brings_typed_blocks_whose_states_draw_their_shapes() {
         .is_err()
     );
 }
+
+#[test]
+fn distant_build_on_negative_page_survives_a_new_player_and_turning_around() {
+    let store = Arc::new(MemoryStore::new());
+    let settings = json!({"streamed":true,"size":[8192,128,8192],"min_cell":[-4096,0,-4096],
+        "preset":"empty","origin":[100,0,200],"voxel_size":0.5,"persistent":true,
+        "stream_radius":0,"vertical_radius":0,"max_pages":1,"distant_chunks":128});
+    let draw = |m: &NativeModule, forward: f64| {
+        m.call_json(
+            "hook.stream",
+            &json!({"view":{"position":[100,8,200],"forward":[0,0,forward],
+        "up":[0,1,0],"viewport_width":1280,"viewport_height":720,"fov_y":60}}),
+        )
+        .unwrap()["effects"]
+            .clone()
+    };
+    let first = module(store.clone());
+    start(&first, settings.clone());
+    first
+        .call_json("set", &json!({"x":-3,"y":16,"z":-3010,"material":"glow"}))
+        .unwrap();
+    let far = draw(&first, -1.);
+    let mesh = far
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["effect"] == "mesh")
+        .unwrap();
+    assert_eq!(mesh["origin"], json!([84., 0., -1320.]));
+    assert_eq!(mesh["collider"], false);
+    assert_eq!(draw(&first, 1.)[0]["effect"], "remove_mesh");
+    assert_eq!(draw(&first, -1.), far);
+    drop(first);
+    let second = module(store);
+    start(&second, settings);
+    assert_eq!(draw(&second, -1.), far);
+    second
+        .call_json("set", &json!({"x":-3,"y":16,"z":-3010,"material":"air"}))
+        .unwrap();
+    assert_eq!(draw(&second, -1.)[0]["effect"], "remove_mesh");
+}

@@ -52,12 +52,16 @@ pub(crate) struct Shading<'a> {
     pub sun: Option<&'a crate::light::SunTint>,
     /// Fluid levels; with them a fluid draws at its level's height.
     pub water: Option<&'a crate::water::Levels>,
+    pub candidates: Option<&'a FaceRows>,
+    pub ambient: Option<u8>,
 }
 
 impl Shading<'_> {
     fn level(&self, cell: [i32; 3]) -> u8 {
-        self.light
-            .map_or(crate::light::MAX, |(field, day)| field.level(cell, day))
+        self.light.map_or_else(
+            || self.ambient.unwrap_or(crate::light::MAX),
+            |(field, day)| field.level(cell, day),
+        )
     }
 
     /// The sun tint index of `cell`, 0 for white.
@@ -320,11 +324,35 @@ pub(crate) fn mesh_region_with(
     extent: [i32; 3],
     voxel: f32,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
+    mesh_region_lod(grid, palette, registry, shading, base, extent, voxel, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mesh_region_lod(
+    grid: &Grid,
+    palette: &Palette,
+    registry: Option<&crate::registry::Registry>,
+    shading: Shading,
+    base: [i32; 3],
+    extent: [i32; 3],
+    voxel: f32,
+    stride: Option<usize>,
+) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
+    // Only the far renderer simplifies cells. The authoritative grid stays untouched.
     // Sample the tile and its face halo once, a section slice at a time,
     // instead of looking up each voxel for all six face directions. Faces
     // read only face neighbours, so the halo's edges and corners go unread.
     let width = extent.map(|n| (n + 2) as usize);
     let mut cells = grid.halo_cubes(base, extent);
+    if let Some(stride) = stride.filter(|s| *s > 1) {
+        crate::lod_far::simplify(
+            &mut cells,
+            width,
+            stride,
+            registry,
+            grid.procedural_infinite(),
+        );
+    }
     // Fluids draw at their surface below, not as cubes.
     if let Some(water) = shading.water {
         for material in &mut cells {
@@ -333,10 +361,14 @@ pub(crate) fn mesh_region_with(
             }
         }
     }
+    let candidates = stride.map(|_| FaceRows::new(&cells, width, shading.rules));
     let mut groups = mesh_cubes_with(
         palette,
         registry,
-        shading,
+        Shading {
+            candidates: candidates.as_ref(),
+            ..shading
+        },
         base,
         extent,
         voxel,
@@ -346,6 +378,13 @@ pub(crate) fn mesh_region_with(
         },
         |material, next, axis, sign| carved_side_hides(grid, &shading, material, next, axis, sign),
     );
+    if shading.ambient.is_some() {
+        for ((material, _), group) in &mut groups {
+            if material.is_none() {
+                crate::lod_far::occlude(group, &cells, width, voxel, shading.rules);
+            }
+        }
+    }
     mesh_shapes_inner(
         grid,
         palette,
@@ -620,6 +659,61 @@ fn group_for<'g>(
     group
 }
 
+/// Each bit marks a possible exposed face in a greedy mesher row.
+/// Translucent neighbours and carved cells still take the material checks.
+pub(crate) struct FaceRows(Vec<u32>);
+
+impl FaceRows {
+    fn new(
+        cells: &[crate::grid::Block],
+        [nx, ny, nz]: [usize; 3],
+        rules: Option<&crate::light::LightRules>,
+    ) -> Self {
+        debug_assert!(nx <= 34 && ny <= 34 && nz <= 34);
+        let mut rows = vec![(0u64, 0u64); ny * nz];
+        for (line, row) in cells.chunks_exact(nx).zip(&mut rows) {
+            for (x, &m) in line.iter().enumerate() {
+                if m != 0 {
+                    row.0 |= 1 << x;
+                    if rules.is_none_or(|r| !r.is_clear(m)) {
+                        row.1 |= 1 << x;
+                    }
+                }
+            }
+        }
+        let mut faces = Self(vec![0; 6 * 32 * 32]);
+        let interior = (1u64 << (nx - 1)) - 2;
+        for z in 1..nz - 1 {
+            for y in 1..ny - 1 {
+                let i = z * ny + y;
+                let (filled, opaque) = rows[i];
+                if filled & interior == 0 {
+                    continue;
+                }
+                let hidden = [
+                    opaque >> 1,
+                    opaque << 1,
+                    rows[i + 1].1,
+                    rows[i - 1].1,
+                    rows[i + ny].1,
+                    rows[i - ny].1,
+                ];
+                for (face, mask) in hidden.into_iter().enumerate() {
+                    let axis = face / 2;
+                    let mut bits = (filled & interior & !mask) >> 1;
+                    while bits != 0 {
+                        let at = [bits.trailing_zeros() as usize, y - 1, z - 1];
+                        let offset = (face * 32 + at[axis]) * 32 + at[(axis + 2) % 3];
+                        faces.0[offset] |= 1 << at[(axis + 1) % 3];
+                        bits &= bits - 1;
+                    }
+                }
+            }
+        }
+        faces
+    }
+}
+
 pub(crate) fn cube_quads(
     palette: &Palette,
     shading: Shading,
@@ -639,8 +733,25 @@ pub(crate) fn cube_quads(
             let mut mask = vec![0u32; n * rows];
             for slice in 0..extent[axis] {
                 mask.fill(0);
+                let mut populated = false;
                 for j in 0..extent[v] {
-                    for i in 0..extent[u] {
+                    let face = axis * 2 + usize::from(sign < 0);
+                    let mut row = shading
+                        .candidates
+                        .map(|f| f.0[(face * 32 + slice as usize) * 32 + j as usize]);
+                    let mut cursor = 0;
+                    while cursor < extent[u] {
+                        let i = if let Some(bits) = row.as_mut() {
+                            if *bits == 0 {
+                                break;
+                            }
+                            let i = bits.trailing_zeros() as i32;
+                            *bits &= *bits - 1;
+                            i
+                        } else {
+                            cursor
+                        };
+                        cursor = i + 1;
                         let mut at = [0; 3];
                         at[axis] = slice;
                         at[u] = i;
@@ -659,10 +770,14 @@ pub(crate) fn cube_quads(
                             let look =
                                 u32::from(shading.join(material, cell, axis, sign, &material_at));
                             let tint = u32::from(shading.tint(next));
+                            populated = true;
                             mask[j as usize * n + i as usize] =
                                 u32::from(material) | level << 16 | look << 20 | tint << 24;
                         }
                     }
+                }
+                if !populated {
+                    continue;
                 }
                 for j in 0..rows {
                     let mut i = 0;
@@ -1330,6 +1445,8 @@ mod tests {
         .unwrap();
         let rules = crate::light::LightRules::new(&reg, &textured_palette());
         let shading = Shading {
+            candidates: None,
+            ambient: None,
             light: None,
             rules: Some(&rules),
             array: None,
