@@ -489,3 +489,82 @@ In the Linux loopback run, all 18 support cases and 36 collision cases
 passed. The largest guest rider error was 5.5 mm. Each one-second 120 Hz
 window during travel recorded 120 changed transforms. The closest drawn
 player centres were 70.3 cm apart with a combined radius of 70 cm.
+
+### Desktop presentation (study 092, slice 11)
+
+On Linux, use an optimized runtime library test binary. The observer needs
+Sway with Xwayland, a hardware Vulkan adapter, dbus-run-session, grim,
+xdotool and Python with Pillow. The command below uses jq to find the
+test binary. The script starts a headless compositor with its own X11
+display. No existing desktop receives the keystrokes.
+
+```sh
+probe=$(CARGO_INCREMENTAL=0 cargo test --locked --release -p blockloom-runtime --lib \
+    --no-run --message-format=json-render-diagnostics | \
+    jq -r 'select(.target.name == "blockloom_runtime" and .profile.test and .executable) | .executable')
+python3 scripts/presentation.py "$probe" --out /tmp/loom-presentation
+python3 -B scripts/test-presentation.py
+just prune-target
+```
+
+For a quick run add `--routes direct solo shaped --presses 5 --walks 1 --jumps 2`.
+The default is 200 short presses, seven held walks and seven jumps on the
+flat course per route, plus seven jumps from a platform gliding back and
+forth. The runner is magenta against a neutral background. Movement uses
+the same controller and motor as the headless course. The deck moves
+through a repeating Glide block on the authority.
+
+All times use the machine's monotonic clock. The observer varies the delay
+before each key request from 0 to 16 ms. It waits for six settled frames
+and checks the captured baseline before each press. On a moving deck only
+the vertical position needs to settle. Each press lasts at least 100 ms
+and continues until the first pixel change. Timing starts at the xdotool
+request. The probe records when Bevy sees the key, when the transform
+first changes and when render submission for that frame returns. The
+observer records the first compositor read showing at least one pixel of
+movement in the requested direction.
+Jump detection uses the runner's feet and ignores vertical transform noise
+up to half a pixel. Captures before the matching frame submission fail the
+run. Keyboard-to-transform frame counts include the update
+that saw the key. The JSON files keep the samples and p50/p95 results.
+Visible time includes capture and process overhead and is an upper bound
+on compositor visibility. Physical keyboard latency, monitor scanout,
+the editor's embedded Game view and other platforms are outside this run.
+
+On 2026-12-21 the Linux release probe used Vulkan on an NVIDIA GeForce
+RTX 5080 Laptop GPU. Sway ran at 960 by 540 and 60 Hz with the Intel render node selected.
+The flat runs averaged 59.4 to 59.8 updates per second. Other builds were
+active on the machine. These are single runs on a virtual display.
+
+The table gives p50/p95 in milliseconds for 200 movement presses per route.
+Times start at the key request, except for the independently measured RTT.
+The last two routes use the existing 50 and 100 ms nominal RTT settings
+with jitter. The last adds 5% loss.
+
+| Route | RTT | Keyboard | Transform | Submission returned | Captured motion |
+|---|---|---|---|---|---|
+| Direct | n/a | 14.9/25.1 | 39.0/53.9 | 63.7/74.7 | 116.9/129.2 |
+| Integrated solo | n/a | 14.5/23.9 | 19.6/32.8 | 46.5/55.1 | 108.9/123.1 |
+| Loopback | 16.7/18.3 | 13.8/22.6 | 35.4/46.9 | 62.9/71.2 | 116.1/136.8 |
+| Delayed | 99.6/104.8 | 14.5/23.5 | 37.6/53.2 | 63.3/71.9 | 116.4/134.8 |
+| Delayed with loss | 151.9/156.6 | 14.7/22.8 | 36.2/47.0 | 64.1/71.7 | 117.4/136.9 |
+
+The median and p95 transform appeared on update one for solo and update
+two for direct and LAN. The median GPU frame took 0.08 ms. Captures were
+about 17 ms apart. The time between render submission and observation
+includes presentation queues, compositing and the capture itself. This
+probe cannot assign a share to each one.
+
+During the seven held walks the probe counts changes per second after
+the first 100 ms of movement. Observed changes depend on the capture
+rate. Jump times below are medians in milliseconds across seven jumps
+on each surface. The moving course requires actual horizontal travel
+as well as upward motion.
+
+| Route | Transform changes/s | Observed changes/s | Flat jump | Moving deck jump |
+|---|---|---|---|---|
+| Direct | 58.0 | 54.5 | 121.4 | 113.1 |
+| Integrated solo | 56.0 | 55.8 | 97.0 | 96.5 |
+| Loopback | 60.0 | 58.0 | 117.4 | 113.6 |
+| Delayed | 59.1 | 57.8 | 115.7 | 113.0 |
+| Delayed with loss | 60.0 | 59.7 | 114.3 | 113.7 |

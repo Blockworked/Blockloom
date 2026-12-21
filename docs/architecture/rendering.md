@@ -170,6 +170,13 @@ the world camera's final MSAA. `--check` holds each entry to its GPU
 class's `BUDGETS`.
 Summaries go to `tests/perf/<label>/`, one folder per machine.
 
+The Linux study 092 probe tracks a drawing frame through `ExtractSchedule`
+to `RenderSystems::Cleanup` after the renderer's submission and present
+calls. GPU frame samples come from the asynchronous `gpu/frame` diagnostic.
+They describe the workload across the run. A separate observer reads the
+compositor's pixels, so the render thread can continue without waiting for
+a screenshot or a GPU fence. See [desktop presentation](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
+
 ## Loading and streaming
 
 `blockloom-runtime/src/streaming.rs`. `StreamingCells` is the one cell system:

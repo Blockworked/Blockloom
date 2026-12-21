@@ -285,6 +285,15 @@ movement step blends from the middle of the input frame. The preview
 changes the drawn transform only. Fixed poses stay authoritative and
 `Last` still sends input and events once. Worker messages stay unnumbered.
 
+The desktop probe in `lan/remote/oracle/desktop.rs` runs the native window
+and the same simulation and presentation schedules as the player. It
+timestamps keyboard edges in `PreUpdate` and the runner in `Last`, then
+passes that frame number to the render world. The headless oracle publishes
+actions before the update. The desktop publishes them inside `Update`, after
+the fixed steps. Direct play latches the new input for a subsequent fixed
+step. LAN samples it at the next `sample_tick`. The solo preview can use it
+on this redraw. See [the desktop measurements](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
+
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
 `ServerLink::sample_tick`), numbered, so the host applies it tick by tick and
 each snapshot says which tick it had reached and where that left the seat's

@@ -1,0 +1,75 @@
+"""Check the desktop timing report without a display."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from presentation import report, settled
+
+
+TRACE = """092 adapter Vulkan DiscreteGpu Test
+092 rtt 1000000 600
+092 ready
+092 draw 40 10000000 0 93 0.08
+092 key 41 25000000 space
+092 draw 41 26000000 1 93.07 0.08
+092 submit 41 28000000
+092 draw 42 42000000 2 101 0.08
+092 submit 42 45000000
+092 rtt 49000000 99
+092 draw 43 58000000 3 108 0.08
+092 submit 43 64000000
+092 rtt 200000000 350
+"""
+
+
+class PresentationTest(unittest.TestCase):
+    def measure(self, trace=TRACE, **kwargs):
+        pulse = dict(kind="jump", key="space", start=20_000_000, release=70_000_000,
+                     visible=60_000_000, samples=[[44_000_000, 480, -267], [60_000_000, 481, -259]])
+        pulse.update(kwargs)
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "probe.log"
+            log.write_text(trace)
+            return report(log, [pulse])
+
+    def test_matches_submission_by_frame_and_excludes_warmup(self):
+        result = self.measure()
+        self.assertEqual(result["rtt_ms"], [99, 99])
+        self.assertEqual(result["capture_gap_ms"], [16, 16])
+        self.assertEqual(result["jump"], dict(n=1, frames=[2, 2], keyboard_ms=[5, 5],
+                                              draw_ms=[22, 22], submit_ms=[25, 25],
+                                              visible_ms=[40, 40]))
+
+    def test_rejects_stale_pixels_and_mismatched_events(self):
+        with self.assertRaises(RuntimeError):
+            self.measure(visible=44_000_000)
+        with self.assertRaises(RuntimeError):
+            self.measure(key="d")
+        with self.assertRaises(RuntimeError):
+            self.measure(TRACE.replace("DiscreteGpu", "Cpu"))
+
+    def test_a_stall_does_not_make_braking_a_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "probe.log"
+            log.write_text("092 draw 1 10 5 93 0.08\n" + "092 draw 2 20 0 93 0.08\n" * 5)
+
+            def captures():
+                yield 0, 480, -267
+                with log.open("a") as stream:
+                    stream.write("092 draw 7 70 0 93 0.08\n")
+                yield 1, 485, -267
+                yield 2, 480, -267
+
+            with patch("presentation.capture", side_effect=captures()) as read:
+                self.assertEqual(settled({}, log, False), (480, -267))
+                self.assertEqual(read.call_count, 3)
+
+    def test_stationary_deck_does_not_count(self):
+        with self.assertRaises(RuntimeError):
+            self.measure(kind="deck")
+
+
+if __name__ == "__main__":
+    unittest.main()
