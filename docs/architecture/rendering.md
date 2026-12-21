@@ -290,7 +290,15 @@ schedule and `BlendSync::local` warps each clip onto it, so a walk and a run
 put a foot down and lift it together however long each keeps it there. Markers
 of a strided blend count on that warped cycle, so footsteps land with the
 feet. `foot_plant_replay` in blockloom-core replays the sample's clips through
-today's foot IK, a phase-gated follower and support-relative locks. On load `model::on_ready` puts every animation in one `AnimationGraph`
+today's foot IK, a phase-gated follower and support-relative locks.
+`animation_demos` in blockloom-core builds scripted scenes to watch it by
+eye: a walk at each pace with a lamp per foot over the head, lit by markers
+at the measured stance bands; stairs; a jump onto a block; standing on a
+turntable and walking off; and the walk on `figure::glb` as a second rig.
+`record_animation_demos` in the runtime (ignored, needs Vulkan) records them
+frame by frame. On a turning platform the body turns with it but slides
+about 0.35 m/s, so `a_body_on_the_turntable_keeps_its_spot` stays ignored
+until body carry holds. On load `model::on_ready` puts every animation in one `AnimationGraph`
 with a `ModelRig` (name to node), looping the look's own animation through
 `AnimationTransitions` until the animator takes over. `model::drive_animations`
 is the drawing half: it removes the transitions and sets every node's weight
@@ -441,7 +449,8 @@ ragdoll. The bone poses it starts from are the last frame's, not the tick's, so
 a ragdoll is the one part of a run a replay doesn't repeat exactly.
 
 `figure::glb` writes a blocky rigged figure from code (11 bones, Idle, Walk,
-Run and Jump), which runtime tests load as a tiny fixture. The `third-person`
+Run and Jump), which runtime tests load as a tiny fixture. Each knee bends
+only while its thigh swings forward, so the feet take turns on the ground. The `third-person`
 sample (3D only) uses `human::GLB` instead: Quaternius's CC0 Animated Human,
 converted by `scripts/convert-human.py` into `res/models/human.glb` (1.8 m
 tall around its origin, facing +Z like any glTF, license in `res/models/README.md`). It

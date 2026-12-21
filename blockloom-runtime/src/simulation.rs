@@ -497,56 +497,127 @@ mod tests {
         }
     }
 
+    /// Where each named actor stands and which way it faces, each tick of a
+    /// demo.
+    fn demo_tracks(
+        demo: blockloom_core::animation_demos::Demo,
+        names: &[&str],
+    ) -> Vec<Vec<Transform>> {
+        let ids: Vec<String> = names
+            .iter()
+            .map(|name| {
+                demo.project
+                    .actors
+                    .iter()
+                    .find(|a| a.name == *name)
+                    .map(|a| a.id.clone())
+                    .unwrap()
+            })
+            .collect();
+        let ticks = (demo.seconds * 60.0) as usize;
+        let mut app = headless_built(demo.project, Mode::ThreeD, None);
+        let mut tracks = vec![Vec::with_capacity(ticks + 1); ids.len()];
+        for _ in 0..=ticks {
+            app.update();
+            let mut actors = app
+                .world_mut()
+                .query::<(&crate::engine::ActorId, &Transform)>();
+            for (id, track) in ids.iter().zip(&mut tracks) {
+                let (_, t) = actors
+                    .iter(app.world())
+                    .find(|(actor, _)| actor.0 == *id)
+                    .unwrap();
+                track.push(*t);
+            }
+        }
+        tracks
+    }
+
+    fn demo(name: &str) -> blockloom_core::animation_demos::Demo {
+        blockloom_core::animation_demos::all()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.name == name)
+            .unwrap()
+    }
+
+    fn yaw(t: &Transform) -> f32 {
+        t.rotation.to_euler(EulerRot::YXZ).0.to_degrees()
+    }
+
     /// The animation demos steer the player over what they set out: up onto
-    /// the one metre block and the stairs' landing, and on past both.
+    /// the one metre block and the stairs' landing, off the turntable, and on
+    /// past them.
     #[test]
     fn the_animation_demos_climb_what_they_set_out() {
         blockloom_core::init();
         for demo in blockloom_core::animation_demos::all().unwrap() {
-            let player = demo
-                .project
-                .actors
+            let name = demo.name;
+            let track = demo_tracks(demo, &["Player"]).remove(0);
+            // Settled on its feet after the first half second.
+            let start = track[30].translation;
+            let last = track.last().unwrap().translation;
+            let highest = track
                 .iter()
-                .find(|a| a.name == "Player")
-                .map(|a| a.id.clone())
-                .unwrap();
-            let mut app = headless_built(demo.project, Mode::ThreeD, None);
-            let (mut start, mut highest, mut last) = (None, f32::MIN, Vec3::ZERO);
-            for tick in 0..=(demo.seconds * 60.0) as usize {
-                app.update();
-                let mut actors = app
-                    .world_mut()
-                    .query::<(&crate::engine::ActorId, &Transform)>();
-                let at = actors
-                    .iter(app.world())
-                    .find(|(id, _)| id.0 == player)
-                    .map(|(_, t)| t.translation)
-                    .unwrap();
-                // Settled on the ground after the first half second.
-                if tick == 30 {
-                    start = Some(at);
-                }
-                highest = highest.max(at.y);
-                last = at;
-            }
-            let start = start.unwrap();
-            let (rise, past) = match demo.name {
-                "block" => (1.0, 5.0),
-                "stairs" => (0.6, 9.0),
-                _ => (0.0, 0.0),
+                .map(|t| t.translation.y)
+                .fold(f32::MIN, f32::max);
+            // How far it climbs, where it ends up and how far it steps
+            // down from where it started.
+            let (rise, past, drop) = match name {
+                "block" => (1.0, 5.0, 0.0),
+                "stairs" => (0.6, 9.0, 0.0),
+                "turntable" => (0.0, 2.6, 0.2),
+                _ => (0.0, 0.0, 0.0),
             };
             let climbed = highest - start.y;
             assert!(
                 climbed > rise - 0.05 && climbed < rise + 0.6,
-                "{}: rose {climbed:.2} m for a {rise} m climb",
-                demo.name
+                "{name}: rose {climbed:.2} m for a {rise} m climb"
             );
             assert!(
-                last.x > past && (last.y - start.y).abs() < 0.05,
-                "{}: ended at {last:?}, from {start:?}",
-                demo.name
+                last.x > past && (last.y - start.y + drop).abs() < 0.05,
+                "{name}: ended at {last:?}, from {start:?}"
             );
         }
+    }
+
+    /// Standing on the turntable, the player turns with it and stays on top.
+    #[test]
+    fn the_turntable_demo_turns_the_player_with_it() {
+        blockloom_core::init();
+        let track = demo_tracks(demo("turntable"), &["Player"]).remove(0);
+        // From when it starts turning until the player walks off.
+        let (from, to) = (90, 350);
+        let turned = yaw(&track[to]) - yaw(&track[from]);
+        let table =
+            (to - from) as f32 * blockloom_core::animation_demos::TURNTABLE_DEGREES_PER_TICK;
+        assert!((turned - table).abs() < 2.0, "turned {turned} with {table}");
+        for t in &track[from..=to] {
+            let at = t.translation;
+            assert!(
+                at.x.abs() < 2.3
+                    && at.z.abs() < 2.3
+                    && (at.y - track[30].translation.y).abs() < 0.05,
+                "left the top at {at}"
+            );
+        }
+    }
+
+    /// A body standing on a turning platform should keep its spot on it.
+    #[test]
+    #[ignore = "body carry slides about 0.35 m/s on a turning platform: un-ignore once carry holds"]
+    fn a_body_on_the_turntable_keeps_its_spot() {
+        blockloom_core::init();
+        let tracks = demo_tracks(demo("turntable"), &["Player", "Turntable"]);
+        let (body, table) = (&tracks[0], &tracks[1]);
+        let on_table = |tick: usize| {
+            table[tick]
+                .compute_affine()
+                .inverse()
+                .transform_point3(body[tick].translation)
+        };
+        let slid = on_table(350).distance(on_table(90));
+        assert!(slid < 0.05, "slid {slid:.2} m across the turntable");
     }
 
     fn position_after(mode: Mode, steps: usize) -> Vec3 {
