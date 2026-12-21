@@ -2905,6 +2905,7 @@ dependencies = [
 name = "blockloom-core"
 version = "0.0.1"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "blockloom-plugin-api",
  "blockloom-schema-derive",
@@ -2923,6 +2924,7 @@ dependencies = [
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tracing",
  "ureq",
  "uuid",

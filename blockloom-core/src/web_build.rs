@@ -1,4 +1,4 @@
-//! The single-file web build: one `.html` carrying the wasm player, its JS
+//! The default web build is one `.html` carrying the wasm player, its JS
 //! glue, the pack, every game file and each script's wasm module.
 //!
 //! Everything goes into one gzip'd archive, base64'd into the page, which the
@@ -6,7 +6,10 @@
 //! player from memory (see `blockloom-runtime/src/web.rs`). Gzip first keeps
 //! the file near the size the parts would be served compressed anyway;
 //! base64 then adds a third, which is the price of opening from anywhere,
-//! `file://` included, with no server.
+//! `file://` included, with no server. Hosted builds split the archive by scene.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod stream;
 
 use base64::Engine;
 use flate2::Compression;
@@ -94,11 +97,21 @@ pub fn page(page: Page) -> Result<String, String> {
             .map(|(path, bytes)| (format!("{GAME}{path}"), bytes)),
     );
     let data = base64::engine::general_purpose::STANDARD.encode(archive(&entries)?);
-    let icon = base64::engine::general_purpose::STANDARD.encode(page.icon);
-    Ok(TEMPLATE
-        .replace("{{TITLE}}", &escape(page.title))
+    Ok(render(page.title, page.icon, &data))
+}
+
+fn render(title: &str, icon: &[u8], data: &str) -> String {
+    let icon = base64::engine::general_purpose::STANDARD.encode(icon);
+    let loader = if data == "scenes.json" {
+        include_str!("web_build/stream.js")
+    } else {
+        ""
+    };
+    TEMPLATE
+        .replace("// HOSTED_LOADER", loader)
         .replace("{{ICON}}", &icon)
-        .replace("{{DATA}}", &data))
+        .replace("{{DATA}}", data)
+        .replace("{{TITLE}}", &escape(title))
 }
 
 /// The glue as a classic script for the server's worker, which a page
@@ -175,6 +188,11 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
 #cover button { font: inherit; font-size: 18px; padding: 12px 28px; border: 0; border-radius: 8px;
   background: #4f7cff; color: white; cursor: pointer; }
 #cover button:disabled { background: #3a4252; color: #9aa3b5; cursor: progress; }
+#scene-loading:not([hidden]) { position: absolute; left: 16px; bottom: 16px; display: flex;
+  align-items: center; justify-content: center; gap: 12px; padding: 12px 16px;
+  background: #1b212c; color: #e8ecf3; border-radius: 8px; font: 16px system-ui, sans-serif; }
+#scene-loading.blocking { inset: 0; border-radius: 0; }
+#scene-loading button { font: inherit; padding: 6px 12px; cursor: pointer; }
 #problem { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 12px 16px;
   background: #3a1414; color: #ffd7d7; font: 14px sans-serif; white-space: pre-wrap;
   border: 1px solid #a33; border-radius: 8px; display: none; }
@@ -235,6 +253,9 @@ function run(rate) {
 function handle(message) {
   if (message.kind === "start") {
     run(player.server_start(message.mode, message.rate, message.saves));
+  } else if (message.kind === "scene-files") {
+    player.mount_scene_assets(message.id, message.files);
+    postMessage({ kind: "scene-mounted", id: message.id });
   } else if (message.kind === "input") {
     player.server_input(message.json);
   } else if (message.kind === "editor") {
@@ -249,6 +270,9 @@ onmessage = async (event) => {
       await glue.default({ module_or_path: message.module });
       if (glue.register_engine_modules) glue.register_engine_modules();
       glue.server_init(message.files, message.scripts);
+      if (message.dependencies) {
+        glue.configure_scene_assets(message.dependencies, id => postMessage({ kind: "scene-needed", id }));
+      }
       player = glue;
       for (const queued of waiting.splice(0)) handle(queued);
     } else if (!player) {
@@ -261,21 +285,38 @@ onmessage = async (event) => {
 })();
 `;
 
+// HOSTED_LOADER
+
 // The archive: gzip'd entries of a u32 name length, the name, a u32 data
 // length and the data (see `web_build.rs`).
 async function unpack() {
   const text = document.getElementById("blockloom-data").textContent.trim();
   const gzipped = await (await fetch("data:application/octet-stream;base64," + text)).blob();
-  const stream = gzipped.stream().pipeThrough(new DecompressionStream("gzip"));
+  return decodeArchive(gzipped);
+}
+async function decodeArchive(gzipped, limit = Infinity) {
+  let stream = gzipped.stream().pipeThrough(new DecompressionStream("gzip"));
+  if (Number.isFinite(limit)) {
+    stream = stream.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        limit -= chunk.byteLength;
+        if (limit < 0) throw Error("Game pack is too large: reduce its assets");
+        controller.enqueue(chunk);
+      }
+    }));
+  }
   const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   const view = new DataView(bytes.buffer);
   const names = new TextDecoder();
-  const files = {};
+  const files = Object.create(null);
   let at = 0;
   while (at < bytes.length) {
     const nameLength = view.getUint32(at, true); at += 4;
     const name = names.decode(bytes.subarray(at, at + nameLength)); at += nameLength;
     const length = view.getUint32(at, true); at += 4;
+    if (at + length > bytes.length || Object.hasOwn(files, name)) {
+      throw Error("Invalid game archive: rebuild the game");
+    }
     files[name] = bytes.subarray(at, at + length); at += length;
   }
   return files;
@@ -289,7 +330,8 @@ try {
     throw new Error("This game needs WebGPU, which this browser doesn't offer. " +
       "Try a current Chrome, Edge, Firefox or Safari.");
   }
-  const files = await unpack();
+  const hosted = typeof hostedGame === "function" ? await hostedGame() : null;
+  const files = hosted ? hosted.files : await unpack();
   const glue = URL.createObjectURL(new Blob([files["player.js"]], { type: "text/javascript" }));
   const player = await import(glue);
   // Compiled once: the page draws with it and its server's worker runs it.
@@ -303,6 +345,7 @@ try {
   for (const [name, data] of Object.entries(files)) {
     if (!name.startsWith("game/")) continue;
     const path = name.slice(5);
+    if (path === "__proto__") throw Error("Invalid game path: rebuild the project");
     if (path.startsWith(".blockloom/build/") && path.endsWith(".wasm")) {
       scripts[path] = await WebAssembly.compile(data);
     } else if (path !== "game.pack") {
@@ -316,7 +359,7 @@ try {
     // A classic worker: one from a page opened from disk can't import modules.
     const source = URL.createObjectURL(new Blob([files["player-worker.js"], WORKER], { type: "text/javascript" }));
     server = new Worker(source);
-    server.postMessage({ kind: "init", module, files: game, scripts });
+    server.postMessage({ kind: "init", module, files: game, scripts, dependencies: hosted?.dependencies });
   } catch (error) {
     console.warn("Blockloom: no worker for the game's server, playing on the page", error);
     server = null;
@@ -326,12 +369,23 @@ try {
   play.disabled = false;
   // Starting on a click is what lets the game make sound.
   play.addEventListener("click", () => {
-    document.getElementById("cover").remove();
+    play.disabled = true;
+    play.textContent = "Preparing scene…";
     const canvas = document.getElementById("blockloom-canvas");
     canvas.focus();
     // A project runtime adds its engine plugins first.
     if (player.register_engine_modules) player.register_engine_modules();
+    hosted?.start(player, server);
     player.start_game(pack, "#blockloom-canvas", game, scripts, server);
+    window.blockloomStarted = new Promise((resolve) => {
+      // Older players have no warm-up signal.
+      function reveal() {
+        if (player.game_ready && !player.game_ready()) return requestAnimationFrame(reveal);
+        document.getElementById("cover").remove();
+        resolve();
+      }
+      requestAnimationFrame(reveal);
+    });
   }, { once: true });
   window.blockloom = player;
   window.blockloomServer = server;

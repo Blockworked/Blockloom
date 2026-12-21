@@ -123,7 +123,7 @@ Linux builds aren't signed; the catalog's SHA-256 is what the Hub checks.
 
 ## The web player
 
-The Web build target (`wasm32-unknown-unknown`) makes one `.html` holding
+By default the Web target (`wasm32-unknown-unknown`) makes one `.html` holding
 everything: `build::build_web` lays the game folder out as a native build
 does, then `web_build::page` gzips the staged player (the wasm and its wasm-bindgen glue
 under `players/wasm32-unknown-unknown/`, which `just web-player` stages), the
@@ -159,9 +159,11 @@ which every direct read a web run can reach goes through (`vfs::read` rather
 than `std::fs::read`), and `web::GameFiles` serves the same table to Bevy's
 asset server; the game folder is the empty path. Saves go to localStorage,
 pointer lock is asked for on a click on the canvas (`web::want_pointer_lock`),
-and the canvas follows its parent's size. `web::game_actors` reports actor
-positions, which is what `just web-smoke` checks, since headless Chromium
-can't screenshot a WebGPU canvas.
+and the canvas follows its parent's size. The opening cover stays up until
+`web::game_ready` reports that the world's warm-up has finished. The engine
+waits for asset loads and render pipelines, with the usual ten-second warm-up
+limit. `just web-smoke` checks actor positions through `web::game_actors`.
+Loom's hosted browser test also samples the rendered canvas in Chromium.
 
 The browser loads actor scripts and game systems the same way. For a
 component, the build packages its core wasm modules and the JavaScript
@@ -180,6 +182,64 @@ game, and its error names the panic.
 Chrome's WGSL compiler holds shaders to the spec where naga doesn't, so
 `pbr_patch.rs` also rewrites the `let texture = pbr_bindings::...` lines in
 Bevy's material shaders on wasm (`patch_handle_lets`).
+
+### Hosted scene streaming
+
+Stage a current player with `just web-player release` and build the current
+`blockloom-shell`. With a project open, use this shell command for a hosted
+build. The same arguments work with `start-build-game`.
+
+```text
+build-game target=wasm32-unknown-unknown path=web-dist streamScenes=true
+```
+
+Serve the complete output folder over HTTPS or localhost. The HTML reads
+`scenes.json` and checks each compressed part against its SHA-256 filename.
+Serve the `.pack` files as raw bytes without a Content-Encoding header.
+The player and opening pack can download together. A single later pack
+prefetches during startup. With multiple later packs, the runtime requests
+each on the first switch to its scene ID. All installed assets stay mounted
+for return visits. Use the default Web build for a file opened from disk.
+
+`web_build/stream.rs` looks for shipped media paths and resource IDs in
+scene data and in compiled modules attached to each scene. It keeps the
+boot scene, shared and unclassified assets, scripts, documents and baked
+files in the opening pack. Images stay there if a model could reference
+them indirectly. Projects with an undeclared plugin, enabled systems or unresolved script
+modules keep all files in the opening pack. A plugin can declare
+`web_assets.shared` in its manifest (see [Plugins](plugins.md)).
+A hosted pack can expand to at most 512 MiB.
+
+Loom uses the same loader in an opaque frame with a private channel for
+pack transfers. Only the site operator can register a player. The desktop
+publisher sends the manifest, opening pack and scene packs. Neither HTML
+nor the engine is part of a game upload. Before Play, the trusted launcher
+calls `web::connect_saves` with that game's browser saves and a callback.
+Both direct and worker writes reach the same callback, including deletes.
+The website persists entries in IndexedDB, isolated by viewer, game and
+draft status. Releases share progress by stable game ID. Older players
+without the callback keep hosted saves in memory until Stop.
+
+Code can assemble a filename dynamically. If it could read another scene's
+media, pass `sharedAssets=["assets/sounds","assets/models/door.glb"]` with
+the build command, using the actual game paths or folders. If those reads
+are unknown, omit `streamScenes`. The scan cannot prove what code will read.
+
+`web/scenes.rs` holds the outstanding file lists in each Wasm instance.
+The authoritative VM waits at the scene swap after resolving the destination,
+including for UI and script requests. The page installs a validated batch in
+the renderer's VFS, then sends the batch to the worker. In direct mode the
+page alone owns the swap. A failed transfer leaves the request pending so
+Retry only downloads the missing pack. The loader never replays input or
+reinitializes the world. The standalone build has no pending file lists.
+
+With the release player staged, run `node scripts/web-scene-test.mjs` on
+Node 22 or later to check atomic mounts. Run `node scripts/web-scene-smoke.cjs`
+with a release shell, Playwright and WebGPU Chromium to export a temporary
+three-scene game. It tests block and script transitions, failed and corrupt
+downloads, retries and return visits in worker and direct mode. Set
+`NODE_PATH` to the directory containing Playwright and `CHROMIUM` to the
+browser executable if needed.
 
 ## Android devices and the emulator
 

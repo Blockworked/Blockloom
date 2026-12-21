@@ -167,6 +167,7 @@ pub fn start(
             });
         let (observed, observations) = mpsc::channel();
         let (transferred, transfers) = mpsc::channel();
+        let (published, publications) = mpsc::channel();
         let mut messages = Vec::new();
         match backend
             .frontend_state()
@@ -199,6 +200,9 @@ pub fn start(
                     Ok(message) => messages.push(message),
                     Err(e) => error = Some(e.to_string()),
                 }
+            }
+            if panel.is_none() {
+                panel = publications.try_recv().ok();
             }
             if problems.is_none() {
                 problems = transfers.try_recv().ok();
@@ -310,10 +314,19 @@ pub fn start(
                 }
                 Ok(("_loom_snapshot", args)) if crate::publish::enabled() => {
                     let token = args["token"].as_u64().unwrap_or_default();
-                    panel = Some(PanelReply::Loom(
-                        token,
-                        crate::publish::snapshot(&backend, &args),
-                    ));
+                    let snapshot = crate::publish::snapshot(&backend, &args);
+                    if args["output"].is_string() && snapshot.is_ok() {
+                        let worker = backend.clone();
+                        let sent = published.clone();
+                        std::thread::spawn(move || {
+                            let result = snapshot.and_then(|snapshot| {
+                                crate::publish::build_snapshot(&worker, &args, snapshot)
+                            });
+                            let _ = sent.send(PanelReply::Loom(token, result));
+                        });
+                    } else {
+                        panel = Some(PanelReply::Loom(token, snapshot));
+                    }
                 }
                 Ok(("_gpui_mcp", args)) => {
                     let token = args["token"].as_u64().unwrap_or_default();

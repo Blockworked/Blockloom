@@ -407,6 +407,8 @@ fn staged_player(target: &Target, fallback: &Path) -> Option<PathBuf> {
 pub struct BuildOptions {
     /// Ship the blocks as one native library as well as the document.
     pub fast: bool,
+    /// Hosted Web export with these additional asset paths kept at startup.
+    pub stream_scenes: Option<Vec<String>>,
     /// Clamp the player to an 8-bit SDR frame, for targets too weak for
     /// FP16 targets and HDR output.
     pub sdr_only: bool,
@@ -621,15 +623,7 @@ pub fn build(
 ) -> Result<Build, String> {
     check_script_languages(project, target)?;
     if target.is_web() {
-        return build_web(
-            project,
-            project_dir,
-            target,
-            player,
-            parent,
-            &options.plugins,
-            &options.extras,
-        );
+        return build_web(project, project_dir, target, player, parent, &options);
     }
     if target.is_android() {
         return build_android(project, project_dir, target, player, parent, options);
@@ -672,7 +666,7 @@ pub fn build(
     copy_plugin_data(&options.plugins, project_dir, &game)?;
     copy_extras(&options.extras, &game)?;
     crate::build_control::step("Baking sprite atlas")?;
-    let atlas = bake_sprite_atlas(project, project_dir, &game, DESKTOP_ATLAS)?;
+    let atlas = bake_sprite_atlas(&project.scenes, project_dir, &game, DESKTOP_ATLAS)?;
     crate::build_control::step("Baking sky")?;
     let sky = bake_sky(project, project_dir, &game)?;
     copy_probes(project, project_dir, &game)?;
@@ -782,19 +776,18 @@ fn dlss_binary(lower: &str) -> bool {
                 || lower.starts_with("libnvidia-ngx-dlssd.so")))
 }
 
-/// A web build: one `.html` holding the player, the pack, the game files and
-/// each script's wasm module (see [`crate::web_build`]). The game folder is
-/// laid out exactly as a native build's, in a scratch folder, then packed
-/// into the page. Always SDR and always the VM.
+/// Web builds stage the same game files for offline and hosted pages.
+/// Both run the VM and render in SDR.
 fn build_web(
     project: &Project,
     project_dir: &Path,
     target: &'static Target,
     player: &Path,
     parent: &Path,
-    plugins: &[PluginPayload],
-    extras: &[ExtraFile],
+    options: &BuildOptions,
 ) -> Result<Build, String> {
+    let plugins = &options.plugins;
+    let extras = &options.extras;
     crate::build_control::step("Checking shaders")?;
     let shaders = check_shaders(project, project_dir)?;
     let glue_path = player.with_file_name(crate::web_build::PLAYER_GLUE);
@@ -817,7 +810,16 @@ fn build_web(
     crate::build_control::step("Copying game assets")?;
     let assets = copy_assets(project_dir, &game)?;
     crate::build_control::step("Baking sprite atlas")?;
-    let atlas = bake_sprite_atlas(project, project_dir, &game, WEB_ATLAS)?;
+    // The atlas loads at boot. Keep later scenes' sprites out of that download.
+    let scenes = if options.stream_scenes.is_some() {
+        project
+            .scene(&project.boot_scene_id())
+            .map(std::slice::from_ref)
+            .unwrap_or_default()
+    } else {
+        &project.scenes
+    };
+    let atlas = bake_sprite_atlas(scenes, project_dir, &game, WEB_ATLAS)?;
     crate::build_control::step("Baking sky")?;
     let sky = bake_sky(project, project_dir, &game)?;
     copy_probes(project, project_dir, &game)?;
@@ -842,13 +844,25 @@ fn build_web(
     files.sort();
     let icons = distribution::Icons::load(project_dir, &project.icon)?;
     crate::build_control::step("Packaging web page")?;
-    let html = crate::web_build::page(crate::web_build::Page {
+    let page = crate::web_build::Page {
         title: &project.name,
         icon: &icons.png,
         player_wasm,
         player_glue,
         files,
-    })?;
+    };
+    let (html, parts_size) = match &options.stream_scenes {
+        None => (crate::web_build::page(page)?, 0),
+        #[cfg(target_arch = "wasm32")]
+        Some(_) => {
+            return Err("Hosted Web builds require the desktop exporter: build on desktop".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(shared) => {
+            crate::build_control::step("Tracking scene dependencies")?;
+            crate::web_build::stream::write(page, &game_pack, project_dir, &dir, shared)?
+        }
+    };
     std::fs::remove_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
 
     let binary = dir.join(format!("{}.html", project::folder_name(&project.name)));
@@ -859,7 +873,7 @@ fn build_web(
 
     Ok(Build {
         dir,
-        size: file_size(&binary),
+        size: file_size(&binary) + parts_size,
         binary,
         archive,
         target: target.triple,
@@ -971,7 +985,7 @@ fn build_android_with_config(
     crate::build_control::step("Copying game assets")?;
     let assets = copy_assets(project_dir, &game)?;
     crate::build_control::step("Baking sprite atlas")?;
-    let atlas = bake_sprite_atlas(project, project_dir, &game, ANDROID_ATLAS)?;
+    let atlas = bake_sprite_atlas(&project.scenes, project_dir, &game, ANDROID_ATLAS)?;
     crate::build_control::step("Baking sky")?;
     let sky = bake_sky(project, project_dir, &game)?;
     copy_probes(project, project_dir, &game)?;
@@ -1651,14 +1665,14 @@ pub const ANDROID_ATLAS: u32 = 2048;
 /// sheet the biggest are dropped until they fit; one sprite alone gains
 /// nothing, so it bakes no atlas at all.
 fn bake_sprite_atlas(
-    project: &Project,
+    scenes: &[project::Scene],
     project_dir: &Path,
     game: &Path,
     sheet: u32,
 ) -> Result<usize, String> {
     use crate::pipeline;
     let mut sprites: Vec<(String, u64)> = Vec::new();
-    for scene in &project.scenes {
+    for scene in scenes {
         for actor in &scene.actors {
             let Some(crate::scene::Visual::Image { path, .. }) = actor.visual() else {
                 continue;
@@ -2510,6 +2524,74 @@ mod tests {
         // A browser has no HDR output.
         assert!(!pack.hdr);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hosted_web_build_keeps_the_boot_scene_separate_from_the_editor_selection() {
+        let root = temp("hosted-web");
+        let (mut project, project_dir, _) = a_project(&root);
+        let player = root.join(crate::web_build::PLAYER_WASM);
+        std::fs::write(&player, b"wasm").unwrap();
+        let glue = root.join(crate::web_build::PLAYER_GLUE);
+        std::fs::write(&glue, "export function init() {}").unwrap();
+        let target = target(script::WEB_TARGET).unwrap();
+        let id = project.add_scene("Lake", None);
+        let path = "assets/sprites/ball.png";
+        project.actors.push(project::Actor::new(
+            "Ball",
+            crate::scene::Visual::Image {
+                path: path.into(),
+                size: [32., 32.],
+            },
+        ));
+        let export = || {
+            build(
+                &project,
+                &project_dir,
+                target,
+                &player,
+                &root.join("out"),
+                BuildOptions {
+                    stream_scenes: Some(Vec::new()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(export().unwrap_err().contains("restage"));
+        std::fs::write(
+            &glue,
+            "export function mount_scene_assets() {}\nexport function configure_scene_assets() {}",
+        )
+        .unwrap();
+        let built = export().unwrap();
+        let read = |file: &str| std::fs::read(built.dir.join(file)).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&read("scenes.json")).unwrap();
+        assert_eq!(manifest["boot"], project.default_scene);
+        let lake = &manifest["scenes"][&id];
+        assert_eq!(lake["files"][path], 3);
+        let entries = |part: &serde_json::Value| {
+            let bytes = read(part["file"].as_str().unwrap());
+            assert_eq!(part["bytes"], bytes.len());
+            crate::web_build::unarchive(&bytes)
+        };
+        assert_eq!(
+            entries(&lake["part"]),
+            vec![(path.to_string(), b"png".to_vec())]
+        );
+        assert!(
+            entries(&manifest["opening"])
+                .iter()
+                .all(|(name, _)| !name.ends_with(path))
+        );
+        assert!(
+            entries(&manifest["player"])
+                .iter()
+                .any(|(name, _)| name == "player.wasm")
+        );
+        let html = std::fs::read_to_string(&built.binary).unwrap();
+        assert!(html.contains("async function hostedGame()"));
+        assert!(built.archive.is_file());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

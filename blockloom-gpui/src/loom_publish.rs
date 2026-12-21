@@ -1,6 +1,8 @@
 //! Private Loom saves and explicit publication. Run on a background thread.
 //! Each account and canonical folder has a locked, atomic journal in app data.
 //! It stores hashes and IDs only. The Worker is authoritative for completed parts.
+mod hosted;
+pub use hosted::Hosted;
 mod http;
 mod media;
 #[cfg(test)]
@@ -501,10 +503,22 @@ pub fn upload(
 fn save(
     api: &impl Api,
     journal: &Journal,
+    project: Value,
+    title: &str,
+    description: &str,
+    as_new: bool,
+) -> Result<Draft, String> {
+    save_inner(api, journal, project, title, description, as_new, None)
+}
+
+fn save_inner(
+    api: &impl Api,
+    journal: &Journal,
     mut project: Value,
     title: &str,
     description: &str,
     as_new: bool,
+    hosted: Option<&Hosted>,
 ) -> Result<Draft, String> {
     let _lock = journal.lock()?;
     let mut link = journal.read()?;
@@ -525,9 +539,13 @@ fn save(
     normalize(&mut project);
     let hashes = media.hashes();
     let mut body = json!({"title":title,"description":description,"kind":"game"});
-    body["project"] = project;
+    let project_id = project["id"].as_str().map(str::to_owned);
+    if let Some(build) = hosted {
+        body["build"] = build.manifest.clone();
+    } else {
+        body["project"] = project;
+    }
     let snapshot = fingerprint(&body, &hashes);
-    let project_id = body["project"]["id"].as_str().map(str::to_owned);
     let create = as_new || link.saved.is_none();
     if !create {
         let saved = link.saved.as_ref().unwrap();
@@ -537,6 +555,12 @@ fn save(
         }
         let rows = api.request("GET", "projects", &Value::Null)?.checked()?;
         let remote = find(&rows, &saved.id)?;
+        if (remote["hosted"] == 1 || remote["hosted"] == true) != hosted.is_some() {
+            return Err(
+                "Different Loom format: publish as a new game or switch back to the linked format."
+                    .into(),
+            );
+        }
         // Keep the Game or App choice made on Loom. Review follows the kind.
         body["kind"] = remote["kind"].clone();
         if remote["revision"] != saved.revision {
@@ -594,7 +618,12 @@ fn save(
     // A sealed upload disappears from status. Replay the exact create first.
     let replay = create && attempt.committing && attempt.upload.is_some();
     journal.write(&link)?;
-    if multipart {
+    if let Some(build) = hosted {
+        if !replay {
+            build.transfer(api, journal, &mut link)?;
+        }
+        body["upload"] = json!(link.pending.as_ref().unwrap().upload);
+    } else if multipart {
         if !replay {
             transfer(api, journal, &mut link, media, &hashes)?;
         }
@@ -703,6 +732,17 @@ fn normalize(value: &mut Value) {
 }
 
 fn fingerprint(body: &Value, hashes: &[String]) -> String {
+    if body["build"].is_object() {
+        return hash(
+            &serde_json::to_vec(&(
+                "hosted",
+                &body["title"],
+                &body["description"],
+                &body["build"],
+            ))
+            .unwrap(),
+        );
+    }
     hash(
         &serde_json::to_vec(&(
             &body["title"],
@@ -718,7 +758,9 @@ fn matches_remote(api: &impl Api, saved: &Saved, snapshot: &str) -> Result<bool,
     let mut remote = api
         .request("GET", &format!("projects/{}", saved.id), &Value::Null)?
         .checked()?;
-    if !remote["project"].is_object() {
+    if remote["build"].is_object() {
+        remote["build"].sort_all_objects();
+    } else if !remote["project"].is_object() {
         return Err(INVALID.into());
     }
     remote["project"].sort_all_objects();
@@ -799,7 +841,20 @@ pub fn publish(session: &Session, draft: &Draft, share_source: bool) -> Result<R
     release(&Client::new(session), draft, share_source)
 }
 
+pub fn publish_build(session: &Session, draft: &Draft) -> Result<Released, String> {
+    release_format(&Client::new(session), draft, true, true)
+}
+
 fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<Released, String> {
+    release_format(api, draft, share_source, false)
+}
+
+fn release_format(
+    api: &impl Api,
+    draft: &Draft,
+    share_source: bool,
+    hosted: bool,
+) -> Result<Released, String> {
     if !share_source {
         return Err("Source sharing is required: confirm sharing the complete project.".into());
     }
@@ -814,7 +869,11 @@ fn release(api: &impl Api, draft: &Draft, share_source: bool) -> Result<Released
         Some("pending") if app => Some(Released::InReview(draft.revision)),
         _ => None,
     };
-    let data = json!({"revision":draft.revision,"shareSource":true});
+    let data = if hosted {
+        json!({"revision":draft.revision,"shareBuild":true})
+    } else {
+        json!({"revision":draft.revision,"shareSource":true})
+    };
     let action = if app { "submit" } else { "publish" };
     match api.request("POST", &format!("projects/{}/{action}", draft.id), &data) {
         Ok(Reply(200 | 201, value))

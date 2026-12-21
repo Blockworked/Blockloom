@@ -13,6 +13,10 @@ pub(crate) struct BuildParams {
     pub path: String,
     pub target: Option<String>,
     pub fast: Option<bool>,
+    #[serde(default)]
+    pub stream_scenes: bool,
+    #[serde(default)]
+    pub shared_assets: Vec<String>,
     pub hdr: Option<bool>,
     pub store_pass: Option<String>,
     pub key_pass: Option<String>,

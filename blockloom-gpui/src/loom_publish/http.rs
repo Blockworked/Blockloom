@@ -4,6 +4,7 @@ use std::time::Duration;
 pub(super) trait Api {
     fn request(&self, method: &str, path: &str, data: &Value) -> Result<Reply, String>;
     fn origin(&self) -> &str;
+    fn put_file(&self, path: &str, file: &std::path::Path) -> Result<Reply, String>;
 }
 
 pub(super) struct Reply(pub u16, pub Value);
@@ -42,6 +43,29 @@ impl<'a> Client<'a> {
 }
 
 impl Api for Client<'_> {
+    fn put_file(&self, path: &str, file: &std::path::Path) -> Result<Reply, String> {
+        let bytes =
+            std::fs::read(file).map_err(|_| "Missing game file: check the project again.")?;
+        let mut response = self
+            .agent
+            .put(format!("{}/api/{path}", self.origin()))
+            .header("Authorization", format!("Bearer {}", self.session.token()?))
+            .header("Content-Type", "application/octet-stream")
+            .send(bytes)
+            .map_err(|_| "Pack upload failed: check your connection and retry.")?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(65536)
+            .read_to_vec()
+            .map_err(|_| super::INVALID)?;
+        Ok(Reply(
+            status,
+            serde_json::from_slice(&body).map_err(|_| super::INVALID)?,
+        ))
+    }
+
     fn origin(&self) -> &str {
         self.session.origin()
     }

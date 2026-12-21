@@ -190,7 +190,16 @@ pub struct InspectorModule {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAssets {
+    /// All reads outside the current scene's literal references, by project path or directory.
+    pub shared: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_assets: Option<WebAssets>,
     pub format: u32,
     pub id: String,
     pub name: String,
@@ -283,6 +292,16 @@ impl PluginManifest {
             ));
         }
         validate_plugin_id(&self.id)?;
+        if let Some(assets) = &self.web_assets {
+            for path in &assets.shared {
+                validate_package_path(path)?;
+                if !path.starts_with("assets/") {
+                    return fail(format!(
+                        "invalid shared path {path}: use a path under assets/"
+                    ));
+                }
+            }
+        }
         if self.name.trim().is_empty() {
             return fail("a package needs a name".to_string());
         }

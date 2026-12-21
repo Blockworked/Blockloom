@@ -2,6 +2,18 @@
 
 The plugin platform: api, host, SDK, modules, blocks, scene tools, services, engine plugins and the voxel plugin. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Web asset declarations
+
+A plugin may declare `"web_assets": {"shared": ["assets/textures"]}`
+in its package manifest. The declaration promises that all other media it
+reads are literal paths or resource IDs in the current scene's records.
+List any cross-scene and computed paths as files or directory roots.
+The directories may be absent in some projects. An empty list makes the
+same promise with no extra shared paths. Omit the declaration when the
+plugin cannot make that guarantee. Older or undeclared plugins keep all
+media in the opening pack. Global records and shared documents always
+count as startup dependencies. The declaration grants no file access.
+
 ## Plugins
 
 Design: `docs/plugin-system-and-voxel-plan.md`; decisions, measurements and

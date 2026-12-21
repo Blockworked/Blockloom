@@ -39,7 +39,6 @@ ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 url = "2.5"
 rodio = { version = "0.22", default-features = false, features = ["playback", "hound", "lewton", "claxon", "mp3"] }
 
-[dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

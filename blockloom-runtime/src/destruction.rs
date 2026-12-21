@@ -117,14 +117,7 @@ fn load(key: &str) -> Result<Option<SurfaceMap>, String> {
 }
 #[cfg(target_arch = "wasm32")]
 fn load(key: &str) -> Result<Option<SurfaceMap>, String> {
-    let store = web_sys::window()
-        .ok_or("no window")?
-        .local_storage()
-        .map_err(|e| format!("{e:?}"))?
-        .ok_or("no storage")?;
-    store
-        .get_item(&format!("blockloom:surfaces:{key}"))
-        .map_err(|e| format!("{e:?}"))?
+    crate::web::surface_read(&format!("blockloom:surfaces:{key}"))?
         .map(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
         .transpose()
 }
@@ -146,17 +139,10 @@ fn store(key: &str, map: &SurfaceMap) -> Result<(), String> {
 }
 #[cfg(target_arch = "wasm32")]
 fn store(key: &str, map: &SurfaceMap) -> Result<(), String> {
-    let store = web_sys::window()
-        .ok_or("no window")?
-        .local_storage()
-        .map_err(|e| format!("{e:?}"))?
-        .ok_or("no storage")?;
-    store
-        .set_item(
-            &format!("blockloom:surfaces:{key}"),
-            &serde_json::to_string(map).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| format!("{e:?}"))
+    crate::web::surface_write(
+        &format!("blockloom:surfaces:{key}"),
+        &serde_json::to_string(map).map_err(|e| e.to_string())?,
+    )
 }
 
 fn report(message: String) {

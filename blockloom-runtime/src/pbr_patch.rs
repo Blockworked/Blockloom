@@ -130,7 +130,7 @@ const PATCHES: &[Patch] = &[
 const WEB_PATCHES: &[Patch] = &[
     Patch {
         module: "bevy_pbr/render/pbr_fragment.wesl",
-        edit: patch_handle_lets,
+        edit: patch_box_maps,
         key: no_key,
     },
     Patch {
@@ -301,6 +301,18 @@ fn patch_handle_lets(source: &str, _: &PbrPatches) -> Result<String, &'static st
         return Err("its texture lets");
     }
     Ok(out)
+}
+
+// Box projection samples the two standard maps itself. Avoid applying them twice.
+#[cfg(target_arch = "wasm32")]
+fn patch_box_maps(source: &str, config: &PbrPatches) -> Result<String, &'static str> {
+    let source = patch_handle_lets(source, config)?;
+    replace_once(
+        &source,
+        "@else\n    let flags = pbr_bindings::material.flags;",
+        "@elif(LOOM_BOX_MAPS)\n    let flags = pbr_bindings::material.flags & ~(pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT | pbr_types::STANDARD_MATERIAL_FLAGS_METALLIC_ROUGHNESS_TEXTURE_BIT);\n@else\n    let flags = pbr_bindings::material.flags;",
+        "standard material map flags",
+    )
 }
 
 /// `source` with `from` replaced by `to`, exactly once.

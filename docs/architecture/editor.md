@@ -40,7 +40,10 @@ default. Set `BLOCKLOOM_PUBLISH=0` to hide it. It targets Loom canary until
 production Loom is deployed. The sheet's Use Loom / Use Loom canary button
 switches server and remembers it in `<data dir>/loom-server.json`;
 `BLOCKLOOM_LOOM_SERVER=production|canary` fixes it. The server's name is
-always on the sheet.
+always on the sheet. Debug builds also accept `BLOCKLOOM_LOOM_SERVER=local`
+for a disposable Loom server on `http://127.0.0.1:8816`. This choice cannot
+be saved and does not use the system credential store. Use a separate
+`BLOCKLOOM_DATA_DIR` and a copy of the project for this test.
 
 Sign-in (`src/loom_auth.rs`) opens the system browser with loopback PKCE.
 The rotating refresh token is kept per server in the OS credential store
@@ -51,10 +54,16 @@ the editor. Opening the sheet signs back in without a browser. A lock under
 `<data dir>/loom-sign-in/` serializes rotation, so two editors never replay
 a rotated token. Only a refused token is forgotten; an outage keeps it. Sign
 out forgets locally, then revokes. Draft links are per server and account.
-The sheet checks a local web copy without uploading. Test privately and Publish flush Save on the ordered worker,
+The default format checks a local editable copy without uploading.
+**Use playable Web build** runs the hosted exporter on a background worker,
+checks file digests and asks Loom whether it hosts that exact player. A check
+sends only the engine filename and size. A private save sends the manifest
+and its opening and scene packs. The player is registered separately. Built
+games stay linked to one format, with a new game required to change formats.
+Creators manage hosted releases and withdrawal in the browser. Test privately and Publish flush Save on the ordered worker,
 then verify the folder owner, revision and exported content before upload.
 Browser sign-in, export and network calls run off the UI thread. Only
-a public action with fresh source consent advances the private draft to a
+a public action with fresh consent for the selected format advances the private draft to a
 release. The game link opens the latest public version. Ordinary Save and
 autosave stay local.
 

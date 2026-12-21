@@ -1,3 +1,8 @@
+@if(LOOM_BOX_MAPS)
+import bevy_pbr::render::pbr_bindings::{
+    base_color_texture as albedo_texture, base_color_sampler as albedo_sampler,
+    metallic_roughness_texture as roughness_texture, metallic_roughness_sampler as roughness_sampler,
+};
 import bevy_pbr::decal::clustered::apply_decals;
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -13,11 +18,15 @@ import blockloom::texturing::{
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> scale_offset: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<uniform> options: vec4<f32>;
+@if(!LOOM_BOX_MAPS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var albedo_texture: texture_2d<f32>;
+@if(!LOOM_BOX_MAPS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var albedo_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var normal_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var normal_sampler: sampler;
+@if(!LOOM_BOX_MAPS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var roughness_texture: texture_2d<f32>;
+@if(!LOOM_BOX_MAPS)
 @group(constants::MATERIAL_BIND_GROUP) @binding(107) var roughness_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(108) var<uniform> masks: MaskUniforms;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109) var<uniform> detail: DetailUniforms;

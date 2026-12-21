@@ -3706,6 +3706,12 @@ pub(crate) fn prepare_build_game(
         None => build::host()
             .ok_or("Blockloom has no name for this platform, so it can't build for it")?,
     };
+    if params.stream_scenes && !target.is_web() {
+        return Err("Scene streaming needs a web build: choose the Web target".into());
+    }
+    if !params.stream_scenes && !params.shared_assets.is_empty() {
+        return Err("Shared assets need a streamed build: enable streamScenes".into());
+    }
     if params.device.is_some() && !target.is_android() {
         return Err("Deploying to a device requires an Android target".to_string());
     }
@@ -3938,6 +3944,7 @@ pub(crate) fn run_build_game(
     plugins::refresh_imports(state, app);
     let options = build::BuildOptions {
         fast,
+        stream_scenes: params.stream_scenes.then_some(params.shared_assets),
         sdr_only: target.is_web() || !hdr.unwrap_or(target.hdr_default().0),
         store_pass,
         key_pass,

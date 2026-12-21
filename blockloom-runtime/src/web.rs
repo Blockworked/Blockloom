@@ -1,14 +1,16 @@
 //! The browser player (Phase 8): a built game as a wasm module.
 //!
-//! A web build is one `.html` file (see `blockloom_core::build`): its page
-//! unpacks the player, the pack, every game file and each script's wasm
+//! A web build (see `blockloom_core::build`) starts with a page that
+//! unpacks the player, the pack, startup files and each script's wasm
 //! module, then calls [`start_game`] once the player clicks to play (audio
 //! needs that gesture). The files are mounted in [`blockloom_core::vfs`] and
-//! served to Bevy's asset server from memory, so nothing is fetched; a page
+//! served from memory. Hosted builds add scene assets as they arrive. A page
 //! that passes none falls back to fetching them from its server (a folder
 //! deploy). Saves live in localStorage under the pack's id, pointer lock goes
 //! through the browser's own API on a click, and a fatal error lands on the
 //! page as an overlay - there is no process to exit. Blocks run on the VM.
+
+pub(crate) mod scenes;
 
 use crate::player::Launch;
 use bevy::app::PluginGroup;
@@ -35,6 +37,7 @@ thread_local! {
     /// Whether the game wants the pointer locked; a click on the canvas asks
     /// the browser for it, since only a gesture can.
     static WANTS_LOCK: Cell<bool> = const { Cell::new(false) };
+    static READY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Boots the game `pack_json` describes onto `canvas` (a CSS selector, or
@@ -134,6 +137,16 @@ pub(crate) fn mount(files: &JsValue, scripts: &JsValue) {
             }));
         });
     }
+}
+
+/// The opening world has finished loading assets and warming its render pipelines.
+#[wasm_bindgen]
+pub fn game_ready() -> bool {
+    READY.get()
+}
+
+pub(crate) fn world_ready() {
+    READY.set(true);
 }
 
 /// Every actor in the running world as the blocks last sensed it, as JSON
@@ -451,6 +464,26 @@ enum Store {
 thread_local! {
     static WORKER_STORE: RefCell<Option<std::collections::BTreeMap<String, String>>> =
         const { RefCell::new(None) };
+    static HOST_SAVE: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
+}
+
+/// The sandbox's parent supplies only this game's entries before the first tick.
+#[wasm_bindgen]
+pub fn connect_saves(saves: Object, write: js_sys::Function) {
+    seed_worker_store(entries(&saves).filter_map(|(key, value)| Some((key, value.as_string()?))));
+    HOST_SAVE.set(Some(write));
+}
+
+fn forward_save(key: &str, value: Option<&str>) -> Result<(), JsValue> {
+    HOST_SAVE.with_borrow(|host| {
+        if let Some(host) = host {
+            let text = value.map_or(JsValue::NULL, JsValue::from_str);
+            host.call2(&JsValue::UNDEFINED, &key.into(), &text)?;
+        } else {
+            crate::web_server::post_store(key, value);
+        }
+        Ok(())
+    })
 }
 
 /// Gives a worker the page's saves.
@@ -475,8 +508,7 @@ impl Store {
                 WORKER_STORE.with_borrow_mut(|s| {
                     s.get_or_insert_default().insert(key.into(), value.into())
                 });
-                crate::web_server::post_store(key, Some(value));
-                Ok(())
+                forward_save(key, Some(value))
             }
         }
     }
@@ -486,8 +518,7 @@ impl Store {
             Self::Page(store) => store.remove_item(key),
             Self::Worker => {
                 WORKER_STORE.with_borrow_mut(|s| s.get_or_insert_default().remove(key));
-                crate::web_server::post_store(key, None);
-                Ok(())
+                forward_save(key, None)
             }
         }
     }
@@ -516,16 +547,22 @@ fn storage() -> Option<Store> {
     if WORKER_STORE.with_borrow(|s| s.is_some()) {
         return Some(Store::Worker);
     }
-    Some(Store::Page(web_sys::window()?.local_storage().ok()??))
+    let window = web_sys::window()?;
+    if let Ok(Some(store)) = window.local_storage() {
+        return Some(Store::Page(store));
+    }
+    // Without a host or storage access, keep saves for this run.
+    seed_worker_store([]);
+    Some(Store::Worker)
 }
 
 /// The page's saves, for its server's worker.
 pub(crate) fn page_saves() -> js_sys::Object {
     let saves = js_sys::Object::new();
-    if let Some(Store::Page(store)) = storage() {
+    if let Some(store) = storage() {
         for i in 0..store.length().unwrap_or(0) {
             if let Ok(Some(key)) = store.key(i)
-                && key.starts_with("blockloom-")
+                && (key.starts_with("blockloom-") || key.starts_with("blockloom:surfaces:"))
                 && let Ok(Some(value)) = store.get_item(&key)
             {
                 let _ = js_sys::Reflect::set(&saves, &key.into(), &value.into());
@@ -535,9 +572,23 @@ pub(crate) fn page_saves() -> js_sys::Object {
     saves
 }
 
+pub(crate) fn surface_read(key: &str) -> Result<Option<String>, String> {
+    storage()
+        .ok_or("no storage")?
+        .get_item(key)
+        .map_err(|e| format!("{e:?}"))
+}
+
+pub(crate) fn surface_write(key: &str, text: &str) -> Result<(), String> {
+    storage()
+        .ok_or("no storage")?
+        .set_item(key, text)
+        .map_err(|e| format!("{e:?}"))
+}
+
 /// A save the worker wrote, kept on the page.
 pub(crate) fn keep_save(key: &str, value: Option<&str>) {
-    if let Some(Store::Page(store)) = storage() {
+    if let Some(store) = storage() {
         let _ = match value {
             Some(value) => store.set_item(key, value),
             None => store.remove_item(key),

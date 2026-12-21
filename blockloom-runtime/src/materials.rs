@@ -264,14 +264,12 @@ pub struct BoxProjection {
     /// Rotation in radians, tiles per world unit, map flags.
     #[uniform(101)]
     pub options: Vec4,
-    #[texture(102)]
-    #[sampler(103)]
+    #[cfg_attr(not(target_arch = "wasm32"), texture(102), sampler(103))]
     pub albedo: Option<Handle<Image>>,
     #[texture(104)]
     #[sampler(105)]
     pub normal: Option<Handle<Image>>,
-    #[texture(106)]
-    #[sampler(107)]
+    #[cfg_attr(not(target_arch = "wasm32"), texture(106), sampler(107))]
     pub roughness: Option<Handle<Image>>,
     #[uniform(108)]
     pub masks: MaskUniforms,
@@ -292,6 +290,19 @@ pub struct BoxProjection {
 }
 
 impl MaterialExtension for BoxProjection {
+    #[cfg(target_arch = "wasm32")]
+    fn specialize(
+        _: &bevy::pbr::MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment.shader_defs.push("LOOM_BOX_MAPS".into());
+        }
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Path(
             bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!(
@@ -474,6 +485,7 @@ pub fn box_material(
     base.opaque_render_method = bevy::material::OpaqueRendererMethod::Forward;
     let detail = &material.detail;
     // Stochastic tiling samples albedo itself, projected or not.
+    #[cfg(not(target_arch = "wasm32"))]
     let albedo = if material.box_projection || detail.stochastic {
         base.base_color_texture.take()
     } else {
@@ -484,7 +496,14 @@ pub fn box_material(
     } else {
         None
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let roughness = base.metallic_roughness_texture.take();
+    // Reuse the standard slots to fit WebGPU's 16 fragment texture limit.
+    #[cfg(target_arch = "wasm32")]
+    let (albedo, roughness) = (
+        base.base_color_texture.clone(),
+        base.metallic_roughness_texture.clone(),
+    );
     // Macro and detail maps always repeat, whatever the surface's sampler.
     let tiled = SurfaceMaterial {
         sampler: TextureSampler::Repeat,
@@ -1149,6 +1168,9 @@ fn main_pass_post_lighting_processing(p: PbrInput, c: vec4<f32>) -> vec4<f32> { 
         let mut skipping = false;
         for line in source.lines() {
             if line.starts_with("import bevy_") {
+                if out.ends_with("@if(LOOM_BOX_MAPS)\n") {
+                    out.truncate(out.len() - "@if(LOOM_BOX_MAPS)\n".len());
+                }
                 skipping = !line.trim_end().ends_with(';');
                 continue;
             }

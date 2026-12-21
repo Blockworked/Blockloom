@@ -38,6 +38,9 @@ static ATTEMPT: AtomicU64 = AtomicU64::new(0);
 pub enum Server {
     Production,
     Canary,
+    #[cfg(debug_assertions)]
+    #[serde(skip)]
+    Local,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -50,6 +53,8 @@ impl Server {
         match self {
             Server::Production => "https://loom.blockworked.com",
             Server::Canary => "https://loom.canary.blockworked.com",
+            #[cfg(debug_assertions)]
+            Server::Local => "http://127.0.0.1:8816",
         }
     }
 
@@ -57,6 +62,8 @@ impl Server {
         match self {
             Server::Production => "Loom",
             Server::Canary => "Loom canary",
+            #[cfg(debug_assertions)]
+            Server::Local => "Local Loom",
         }
     }
 
@@ -64,6 +71,8 @@ impl Server {
         match self {
             Server::Production => Server::Canary,
             Server::Canary => Server::Production,
+            #[cfg(debug_assertions)]
+            Server::Local => Server::Local,
         }
     }
 
@@ -71,6 +80,8 @@ impl Server {
         match self {
             Server::Production => "production",
             Server::Canary => "canary",
+            #[cfg(debug_assertions)]
+            Server::Local => "local",
         }
     }
 
@@ -78,6 +89,8 @@ impl Server {
         match text.trim() {
             "production" => Some(Server::Production),
             "canary" => Some(Server::Canary),
+            #[cfg(debug_assertions)]
+            "local" => Some(Server::Local),
             _ => None,
         }
     }
@@ -130,7 +143,11 @@ struct Keep {
 impl Keep {
     fn system(server: Server) -> Keep {
         Keep {
-            vault: store::system(),
+            vault: match server {
+                #[cfg(debug_assertions)]
+                Server::Local => None,
+                _ => store::system(),
+            },
             account: format!("loom-desktop-{}", server.key()),
             label: format!("Blockloom sign-in for {}", server.label()),
             lock: blockloom_core::project::data_dir()
@@ -704,6 +721,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run with Loom's local desktop publishing harness"]
+    fn local_hosted_release() {
+        use crate::loom_publish::{Hosted, publish_build, status};
+        let port: u16 = std::env::var("LOOM_TEST_PORT").unwrap().parse().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        let vault = stored(&std::env::var("LOOM_TEST_REFRESH").unwrap());
+        let session = restore_at(Server::Canary, origin.clone(), keep(&vault, &dir))
+            .unwrap()
+            .unwrap();
+        let build = Hosted::open(std::path::Path::new(
+            &std::env::var("LOOM_TEST_BUILD").unwrap(),
+        ))
+        .unwrap();
+        build.check(&session).unwrap();
+        let upload = |title| {
+            build
+                .upload(&session, dir.path(), "local", title, "Test game", false)
+                .unwrap()
+        };
+        let first = upload("Game");
+        assert_eq!(first.revision, 1);
+        assert!(
+            status(&session, dir.path())
+                .unwrap()
+                .unwrap()
+                .live()
+                .is_none()
+        );
+        publish_build(&session, &first).unwrap();
+        let next = upload("Update");
+        assert_eq!(first.id, next.id);
+        assert_eq!(next.revision, 2);
+        publish_build(&session, &next).unwrap();
+        let history = status(&session, dir.path()).unwrap().unwrap();
+        assert_eq!(history.releases.len(), 2);
+        assert_eq!(history.live().unwrap().revision, 2);
+    }
+
+    #[test]
     fn restart_restores_sign_in_and_rotates_the_stored_token() {
         let dir = tempfile::tempdir().unwrap();
         let vault = stored(&secret('1'));
@@ -884,6 +941,16 @@ mod tests {
         session.set_aside();
         assert!(!session.signed_in());
         assert_eq!(vault.get(ACCOUNT), Some(secret('1')));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn local_server_cannot_be_saved_or_use_system_credentials() {
+        let server = Server::parse("local").unwrap();
+        assert_eq!(server.origin(), "http://127.0.0.1:8816");
+        assert!(Keep::system(server).vault.is_none());
+        assert!(serde_json::to_vec(&Choice { server }).is_err());
+        assert!(serde_json::from_str::<Choice>(r#"{"server":"local"}"#).is_err());
     }
 
     #[test]

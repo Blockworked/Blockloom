@@ -315,6 +315,16 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: false,
             },
             ArgSpec {
+                name: "streamScenes",
+                ty: "boolean (hosted Web build, default off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "sharedAssets",
+                ty: "asset paths or folders to load at startup (JSON array)",
+                required: false,
+            },
+            ArgSpec {
                 name: "fast",
                 ty: "boolean (default: on when available)",
                 required: false,
@@ -355,6 +365,16 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "target",
                 ty: "target triple (default: this machine)",
+                required: false,
+            },
+            ArgSpec {
+                name: "streamScenes",
+                ty: "boolean (hosted Web build, default off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "sharedAssets",
+                ty: "asset paths or folders to load at startup (JSON array)",
                 required: false,
             },
             ArgSpec {

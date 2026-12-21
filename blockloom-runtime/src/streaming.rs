@@ -696,6 +696,8 @@ pub fn warm_up(
         );
     }
     warmup.active = false;
+    #[cfg(target_arch = "wasm32")]
+    crate::web::world_ready();
     for entity in &warmed {
         commands
             .entity(entity)

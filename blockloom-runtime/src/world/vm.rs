@@ -51,6 +51,14 @@ pub fn step_vm(
             .as_ref()
             .is_some_and(|(_, _, ticks)| *ticks == 0);
         if due {
+            // Keep the outgoing world intact until the hosted page has mounted the incoming files.
+            #[cfg(target_arch = "wasm32")]
+            if let Some((wanted, _, _)) = &engine.pending_scene
+                && let Some(id) = resolve_scene(&engine, wanted)
+                && !crate::web::scenes::ready(&id)
+            {
+                return;
+            }
             if engine.veil.ready_to_switch() {
                 let (scene, transition, _) = engine.pending_scene.take().expect("checked above");
                 engine.scene_switch_wait = 0.0;

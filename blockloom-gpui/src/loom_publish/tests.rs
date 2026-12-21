@@ -28,6 +28,9 @@ impl Fake {
 }
 
 impl Api for Fake {
+    fn put_file(&self, path: &str, file: &Path) -> Result<Reply, String> {
+        self.request("PUT", path, &json!(hash(&fs::read(file).unwrap())))
+    }
     fn origin(&self) -> &str {
         ORIGIN
     }
@@ -593,4 +596,58 @@ fn reviewer_reasons_show_only_for_the_rejection_the_summary_names() {
         "releases":[{"id":V1,"revision":1,"state":"approved"}],"checked_at":0}))
     .unwrap();
     assert_eq!(status.releases[0].note, None);
+}
+
+#[test]
+fn hosted_export_sends_only_game_packs_and_requires_build_consent() {
+    let (dir, journal, api) = setup();
+    let part = |kind: &str, bytes: &[u8]| json!({"file":format!("{kind}-{}.pack",hash(bytes)),"bytes":bytes.len()});
+    let opening = part("opening", b"game");
+    let scene = part("scene", b"lake");
+    let manifest = json!({"version":1,"player":part("player",b"engine"),"opening":opening,
+        "scenes":{"lake":{"part":scene,"files":{"assets/tree.png":4},"name":"Lake"}},"boot":"start"});
+    fs::write(
+        dir.path().join("scenes.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let file = |p: &Value| dir.path().join(p["file"].as_str().unwrap());
+    fs::write(file(&opening), b"game").unwrap();
+    fs::write(file(&scene), b"oops").unwrap();
+    assert!(Hosted::open(dir.path()).is_err());
+    fs::write(file(&scene), b"lake").unwrap();
+    let build = Hosted::open(dir.path()).unwrap();
+    api.reply(201, json!({"upload":UPLOAD}));
+    api.reply(200, json!({"saved":true}));
+    api.reply(200, json!({"saved":true}));
+    api.reply(201, json!({"id":GAME,"revision":1}));
+    let send = || {
+        save_inner(
+            &api,
+            &journal,
+            json!({"id":"local"}),
+            "Lake",
+            "",
+            false,
+            Some(&build),
+        )
+    };
+    let draft = send().unwrap();
+    api.reply(
+        200,
+        json!([{"id":GAME,"kind":"game","revision":1,"hosted":1}]),
+    );
+    assert_eq!(send().unwrap().revision, 1);
+    api.reply(
+        201,
+        json!({"state":"approved","gameUrl":format!("{ORIGIN}/?game={GAME}")}),
+    );
+    assert!(release_format(&api, &draft, true, true).is_ok());
+    let calls = api.calls.borrow();
+    assert_eq!(calls.len(), 6);
+    assert!(calls[1].1.contains("/opening-"));
+    assert!(calls[2].1.contains("/scene-"));
+    assert_eq!(calls[3].2["build"], manifest);
+    assert!(calls[3].2.get("project").is_none());
+    assert_eq!(calls[5].2, json!({"revision":1,"shareBuild":true}));
 }

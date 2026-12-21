@@ -74,6 +74,29 @@ pub(super) fn snapshot(backend: &blockloom_app::Backend, args: &Value) -> Result
     Ok(snapshot)
 }
 
+pub(super) fn build_snapshot(
+    backend: &blockloom_app::Backend,
+    args: &Value,
+    mut initial: Value,
+) -> Result<Value, String> {
+    let mut check = args.clone();
+    check["save"] = json!(false);
+    let verify_current = || -> Result<(), String> {
+        if snapshot(backend, &check)? != initial {
+            return Err("Project changed during export: check it again before sharing.".into());
+        }
+        Ok(())
+    };
+    verify_current()?;
+    let result = backend.dispatch(
+        "build_game",
+        json!({"path":args["output"],"target":"wasm32-unknown-unknown","streamScenes":true}),
+    )?;
+    verify_current()?;
+    initial["dir"] = result["dir"].clone();
+    Ok(initial)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Intent {
     Check,
@@ -159,6 +182,8 @@ pub(super) struct Form {
     busy: Option<String>,
     committing: bool,
     checked: Option<[u8; 32]>,
+    hosted: bool,
+    output: Option<tempfile::TempDir>,
     loom: Option<Status>,
     confirm: Option<(String, String)>,
     as_new: bool,
@@ -239,6 +264,8 @@ impl Form {
             busy: None,
             committing: false,
             checked: None,
+            hosted: false,
+            output: None,
             loom: None,
             confirm: None,
             as_new: false,
@@ -357,7 +384,21 @@ impl Form {
             .into(),
         );
         self.pending = Some((token, intent));
-        let args = json!({"id": self.id, "path": self.path, "token":token, "save":self.committing});
+        let mut args =
+            json!({"id": self.id, "path": self.path, "token":token, "save":self.committing});
+        if self.hosted {
+            let Ok(output) = tempfile::tempdir() else {
+                self.receive(
+                    token,
+                    Err("Cannot create a temporary Web build: check free space.".into()),
+                    cx,
+                );
+                return;
+            };
+            self.busy = Some("Building and checking the Web game…".into());
+            args["output"] = json!(output.path());
+            self.output = Some(output);
+        }
         if self.commands.send(("_loom_snapshot", args)).is_err() {
             self.receive(
                 token,
@@ -381,6 +422,7 @@ impl Form {
             return;
         }
         self.pending = None;
+        let output = self.output.take();
         let mut state = match result {
             Ok(state) => state,
             Err(e) => {
@@ -406,7 +448,26 @@ impl Form {
             format!("{message} {title} - local revision {revision}…"),
             move || {
                 let project = blockloom_core::wire::from_wire(state["project"].take())?;
-                let mut copy = blockloom_app::loom_export::web_copy(&project, Some(&path))?;
+                let build = if let Some(output) = output.as_ref() {
+                    let dir = PathBuf::from(
+                        state["dir"]
+                            .as_str()
+                            .ok_or("Missing Web build: check the player installation.")?,
+                    );
+                    if dir.parent() != Some(output.path()) {
+                        return Err("Unexpected Web build folder: check the export.".into());
+                    }
+                    let build = loom_publish::Hosted::open(&dir)?;
+                    build.check(&session)?;
+                    Some(build)
+                } else {
+                    None
+                };
+                let mut copy = if let Some(build) = &build {
+                    build.manifest.clone()
+                } else {
+                    blockloom_app::loom_export::web_copy(&project, Some(&path))?
+                };
                 copy.sort_all_objects();
                 let digest = fingerprint(&copy)?;
                 if intent == Intent::Check {
@@ -421,8 +482,11 @@ impl Form {
                     return Err("The game changed: check it again before sharing.".into());
                 }
                 still_current(&path, revision, &owner)?;
-                let draft =
-                    loom_publish::upload(&session, &path, copy, &title, &description, as_new)?;
+                let draft = if let Some(build) = build {
+                    build.upload(&session, &path, &project.id, &title, &description, as_new)?
+                } else {
+                    loom_publish::upload(&session, &path, copy, &title, &description, as_new)?
+                };
                 if intent == Intent::Private {
                     return Ok(Outcome::Preview(draft.preview_url));
                 }
@@ -524,7 +588,7 @@ impl Form {
                 self.checked = None;
                 self.confirm = None;
                 self.offer_new |= e.contains("new game") || e.contains("different revision");
-                self.offer_copy |= e.contains("different revision");
+                self.offer_copy |= !self.hosted && e.contains("different revision");
                 self.error = Some(e);
                 let ended = self
                     .account
@@ -578,6 +642,7 @@ impl Form {
                 };
                 let path = self.path.clone();
                 self.committing = true;
+                let hosted = self.hosted;
                 self.run(
                     format!(
                         "Publishing {} - Loom revision {}…",
@@ -586,7 +651,12 @@ impl Form {
                     ),
                     move || {
                         still_current(&path, revision, &owner)?;
-                        loom_publish::publish(&session, &draft, true).map(Outcome::Published)
+                        if hosted {
+                            loom_publish::publish_build(&session, &draft)
+                        } else {
+                            loom_publish::publish(&session, &draft, true)
+                        }
+                        .map(Outcome::Published)
                     },
                     cx,
                 );
@@ -614,18 +684,14 @@ impl Render for Form {
             let text = match other {
                 Server::Production => "Use Loom",
                 Server::Canary => "Use Loom canary",
+                #[cfg(debug_assertions)]
+                Server::Local => "Use local Loom",
             };
             frame::button(kit, text, false)
                 .on_click(cx.listener(move |this, _, _, cx| this.switch(other, cx)))
         };
-        let mut body = div()
-            .id("loom-fields")
-            .flex_1()
-            .min_h_0()
-            .list_scroll_y(window, cx)
-            .flex()
-            .flex_col()
-            .gap_2();
+        // Scroll the whole form so controls keep their hit targets when diagnostics are long.
+        let mut body = div().flex_none().flex().flex_col().gap_2();
         let mut footer = div()
             .flex_none()
             .flex()
@@ -650,14 +716,11 @@ impl Render for Form {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismiss))),
             );
         }
-        // The conflict panel below says the same in full.
-        if let Some(error) = self
+        let error = self
             .error
             .as_ref()
             .filter(|e| !(self.offer_copy && e.contains("different revision")))
-        {
-            body = body.child(div().text_color(kit.c("danger")).child(error.clone()));
-        }
+            .map(|e| div().text_color(kit.c("danger")).child(e.clone()));
         if let Some(busy) = &self.busy {
             body = body.child(heading(label)).child(busy.clone());
             if let Some(link) = self.link.clone() {
@@ -687,10 +750,17 @@ impl Render for Form {
             let open = url.clone();
             body = body
                 .child(heading("Published to Loom"))
-                .child(format!(
-                    "{} is public. Anyone with the link can play and download the source.",
-                    self.metadata(cx).0
-                ))
+                .child(if self.hosted {
+                    format!(
+                        "{} is public. Anyone with the link can play and download the game files.",
+                        self.metadata(cx).0
+                    )
+                } else {
+                    format!(
+                        "{} is public. Anyone with the link can play and download the source.",
+                        self.metadata(cx).0
+                    )
+                })
                 .child(note(
                     "This game can appear in Discover. Its link opens the latest public version.",
                 ))
@@ -765,7 +835,7 @@ impl Render for Form {
                         ),
                     );
                 footer = footer.child(
-                    frame::button(kit, "Review for publishing…", true)
+                    frame::button(kit, "Review for publishing", true)
                         .on_click(cx.listener(|this, _, _, cx| this.request(Intent::Check, cx))),
                 );
             } else {
@@ -782,7 +852,51 @@ impl Render for Form {
                         "Description ({}/800)",
                         description.encode_utf16().count()
                     ))
-                    .child(self.description.clone());
+                    .child(self.description.clone())
+                    .child(heading(if self.hosted {
+                        "Playable Web build"
+                    } else {
+                        "Editable Loom project"
+                    }))
+                    .child(note(if self.hosted {
+                        "Checking runs the project’s build tools locally and verifies the player version on Loom. Playing requires WebGPU."
+                    } else {
+                        "Choose a Web build for desktop scripts, plugins and streamed scenes."
+                    }));
+                let switch_format = if self.hosted {
+                    "Use editable project"
+                } else {
+                    "Use playable Web build"
+                };
+                body = body.child(
+                    frame::button(kit, switch_format, false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.hosted = !this.hosted;
+                            this.checked = None;
+                            this.error = None;
+                            this.reset_consent(cx);
+                            this.consent.update(cx, |c, cx| {
+                                let name = if this.hosted {
+                                    "Share this playable build"
+                                } else {
+                                    "Share the complete project"
+                                };
+                                c.set_accessible_name(Some(name.into()), cx);
+                                if let Control::Check(check) = &mut c.control {
+                                    check.text = if this.hosted {
+                                        "I agree to share this playable build."
+                                    } else {
+                                        "I agree to share the complete project."
+                                    }
+                                    .into();
+                                }
+                                cx.notify();
+                            });
+                            cx.notify();
+                        },
+                    )),
+                );
+                body = body.children(error);
                 if !valid(&title, &description) {
                     body =
                         body.child(div().text_color(kit.c("danger")).child(
@@ -820,10 +934,18 @@ impl Render for Form {
                             );
                         }
                         for (release, label) in [
-                            (loom.live(), "Withdraw public version…"),
-                            (loom.pending(), "Withdraw review…"),
+                            (loom.live(), "Withdraw public version"),
+                            (loom.pending(), "Withdraw review"),
                         ] {
                             let Some(release) = release else { continue };
+                            if self.hosted {
+                                let url = format!("{}/?tab=mine", account.origin());
+                                row = row.child(
+                                    frame::button(kit, "Manage releases on Loom", false)
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                );
+                                break;
+                            }
                             let pick = (release.id.clone(), withdraw_prompt(&loom, release));
                             row = row.child(frame::button(kit, label, false).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -855,7 +977,7 @@ impl Render for Form {
                     if let Some(dest) = &self.copy_saved {
                         let file = dest.file_name().unwrap_or_default().to_string_lossy();
                         body = body.child(format!(
-                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a game…"
+                            "Saved the Loom copy as {file}. Your project wasn't changed. To open it, choose File, then Import a game."
                         ));
                     }
                 }
@@ -863,12 +985,12 @@ impl Render for Form {
                     let mut row = div().flex().flex_wrap().gap_2();
                     if self.offer_copy {
                         row = row.child(
-                            frame::button(kit, "Save Loom copy…", false)
+                            frame::button(kit, "Save Loom copy", false)
                                 .on_click(cx.listener(|this, _, _, cx| this.save_copy(cx))),
                         );
                     }
                     body = body.child(row.child(
-                        frame::button(kit, "Publish as new game…", false).on_click(cx.listener(
+                        frame::button(kit, "Publish as new game", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 if this.busy.is_some() {
                                     return;
@@ -893,7 +1015,9 @@ impl Render for Form {
                     body = body.child(heading("Local project check passed"))
                         .child(note("Save stays local. Test privately saves a draft only you can open and launches it in your browser."))
                         .child(self.consent.clone())
-                        .child(if review {
+                        .child(if self.hosted {
+                            "Anyone can play and extract the game data, compiled scripts and assets, including unused files. Remove private files before publishing."
+                        } else if review {
                             "This includes scripts, comments, data and unused assets in the Loom copy. Once a reviewer approves it, anyone can play and download its source."
                         } else {
                             "This includes scripts, comments, data and unused assets in the Loom copy. Anyone can play and download its source."
@@ -926,9 +1050,12 @@ impl Render for Form {
             }
         } else {
             body = body
+                .children(error)
                 .child(heading(match self.server {
                     Server::Production => "Sign in to Loom",
                     Server::Canary => "Sign in to Loom canary",
+                    #[cfg(debug_assertions)]
+                    Server::Local => "Sign in to local Loom",
                 }))
                 .child(format!(
                     "Sign in with Blockworked to test or publish {}.",
@@ -985,7 +1112,14 @@ impl Render for Form {
             .flex_col()
             .gap_3()
             .text_size(px(13.))
-            .child(body)
+            .child(
+                div()
+                    .id("loom-fields")
+                    .flex_1()
+                    .min_h_0()
+                    .list_scroll_y(window, cx)
+                    .child(body),
+            )
             .child(footer)
     }
 }
@@ -1095,6 +1229,17 @@ mod tests {
         let after = blockloom_core::sync::read_revision(&path);
         assert!(after > before);
         assert!(still_current(&path, before, &session).is_err());
+        if std::env::var_os("BLOCKLOOM_TEST_HOSTED").is_some() {
+            args["output"] = json!(root.join("web"));
+            args["save"] = json!(false);
+            let result =
+                super::build_snapshot(&backend, &args, snapshot(&backend, &args).unwrap()).unwrap();
+            let build = crate::loom_publish::Hosted::open(std::path::Path::new(
+                result["dir"].as_str().unwrap(),
+            ))
+            .unwrap();
+            assert_eq!(build.manifest["version"], 1);
+        }
         args["id"] = json!("wrong");
         assert!(snapshot(&backend, &args).is_err());
         assert_eq!(blockloom_core::sync::read_revision(&path), after);

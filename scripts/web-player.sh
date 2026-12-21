@@ -8,6 +8,12 @@ profile="${1-dist}"
 web_target_dir="${CARGO_TARGET_DIR:-target}/web-build"
 export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$web_target_dir}"
 case "$(uname -s)" in
+    Linux|Darwin)
+        # Panic locations in the public Wasm must not name the build machine.
+        export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:-} --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/blockloom"
+        ;;
+esac
+case "$(uname -s)" in
     Linux) PY=python3 ;;
     MINGW* | MSYS* | CYGWIN*) PY=python ;;
     *) PY= ;;

@@ -2,6 +2,14 @@
 
 Batching, LOD, quality scaling, GPU measurement, streaming, shader plumbing, import roles, models and surface shaders. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Web material limits
+
+WebGPU box projection reuses StandardMaterial's albedo and
+metallic-roughness bindings. The `LOOM_BOX_MAPS` fragment specialization
+masks the standard sampling flags so the projection shader applies each
+map once. This fits 16 sampled textures in the fragment stage while keeping
+normal and depth bindings available. Native layouts keep their own slots.
+
 ## Instancing and batching
 
 `blockloom-runtime/src/batching.rs`, 3D only. A plain surface (no graph

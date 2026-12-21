@@ -55,6 +55,31 @@ pub fn mount(files: impl IntoIterator<Item = (String, Vec<u8>)>) {
     }
 }
 
+/// Add one scene atomically. Never shadow boot files or an earlier scene.
+#[cfg(target_arch = "wasm32")]
+pub fn mount_assets(batch: Vec<(String, Vec<u8>)>) -> Result<(), &'static str> {
+    let mut table = table::FILES
+        .write()
+        .map_err(|_| "Cannot access game files: reload the game")?;
+    let files = table
+        .as_mut()
+        .ok_or("Missing game files: reload the game")?;
+    for (path, _) in &batch {
+        if !path.starts_with("assets/")
+            || crate::assets::normalize(path).as_ref() != Some(path)
+            || files.contains_key(path)
+        {
+            return Err("Invalid scene asset: rebuild the game");
+        }
+    }
+    files.extend(
+        batch
+            .into_iter()
+            .map(|(path, bytes)| (path, std::sync::Arc::from(bytes))),
+    );
+    Ok(())
+}
+
 /// Whether any files are mounted. Without them a web player fetches what it
 /// needs from the server instead (a folder deploy).
 #[cfg(target_arch = "wasm32")]
