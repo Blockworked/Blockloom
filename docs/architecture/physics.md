@@ -269,12 +269,19 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   the snap hit (or keeps the held support when the solver reports grounded without a
   hit), so the next true separation still has a continuous episode. Stale samples,
   support swaps, teleports and replacement start a new episode and do not seed a
-  departure.
+  departure. An explicit `go to` breaks carry even below the distance limit.
+  For purely vertical carry with no relative movement, the sweep excludes
+  the lift and preserves ground contact. Ceilings still block the rider.
+  The host uses the same sweep when no input arrived for a seated rider.
 - **LAN replay**. When a host catches up or a guest replays unacknowledged input,
   `controller::take_pending_of` consumes only that motor's displacement between
   ticks. `ControllerAccess::scope_at` starts the next sweep there. The normal
   motion pass applies the final tick. Restoring the motor's stance also adjusts
   capsule height around its feet so a low ceiling still blocks standing up.
+  When a remote controller moves into the predicted player between samples,
+  overlap recovery separates their capsule axes by the two radii plus skin.
+  Rapier then checks the adjusted position against the rest of the scene.
+  This uses the normal sweep filter and leaves authority contacts unchanged.
 - **Runtime** (`blockloom-runtime/src/motor.rs`): `latch_player_input` (Update, after
   `publish_sensors`) copies the Move/Jump/Sprint/Crouch actions (`Move P2` for the
   second player) into the intent of every player-owned motor; `drive_motors` runs first

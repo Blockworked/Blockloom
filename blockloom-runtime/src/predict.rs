@@ -141,6 +141,8 @@ pub struct Prediction {
     seat: u8,
     epoch: u64,
     reset_tick: u64,
+    /// Settled guest position before this fixed step and its replay.
+    pub(crate) previous: Vec3,
     /// Start display interpolation at the new baseline on this tick.
     pub(crate) snapped: bool,
     #[cfg(test)]
@@ -358,10 +360,11 @@ pub fn drive(
             .filter(|r| link.support_reset(&r.actor) == Some(r.reset))
             .and_then(|r| r.carry(&actor, position, &engine, dt, step.tick))
             .map_or(([0.; 3], None), |(delta, sample)| (delta, Some(sample)));
-        let _ = access.scope_at(step.tick, Some(position), || {
+        let _ = access.predict_at(step.tick, position, || {
             motor::drive(&actor, yaw, carry, sample)
         });
     };
+    p.previous = p.rewound_from.unwrap_or(transform.translation);
     let Some((newest, earlier)) = p.steps.make_contiguous().split_last_mut() else {
         return;
     };
@@ -410,6 +413,14 @@ pub fn drive(
     newest.playback = playback.map(|(_, draw)| draw);
     newest.ride = Ride::read(&actor, &engine, &poses, link.as_ref(), dt);
     run(newest, replayed);
+    // Keep the fading correction on the reachable side of a blocker.
+    if p.offset.length_squared() > 1e-6
+        && let Some(allowed) = access.predict_at(newest.tick, replayed, || {
+            core_controller::probe_move(&actor, p.offset.to_array())
+        })
+    {
+        p.offset = Vec3::from(allowed);
+    }
     // The host announces what the motor met and did.
     let _ = motor::take_events();
     let _ = core_controller::take_hits();
@@ -482,15 +493,20 @@ pub fn show_offset(
 }
 
 /// Rapier only refreshes what queries see when it steps, which a guest's
-/// physics never does: refresh it after each tick, so the predicted player
+/// physics never does: refresh it before each tick, so the predicted player
 /// sweeps through the level as it stands.
 pub mod refresh {
     use super::*;
 
     macro_rules! refresh {
-        ($name:ident, $rapier:ident) => {
+        ($name:ident, $rapier:ident, $pose:expr) => {
             pub fn $name(
                 following: Res<Following>,
+                fixed: Res<Time<Fixed>>,
+                actors: Query<(
+                    &crate::engine::ActorId,
+                    &$rapier::prelude::RapierRigidBodyHandle,
+                )>,
                 mut contexts: Query<(
                     &mut $rapier::plugin::context::RapierContextSimulation,
                     &mut $rapier::plugin::context::RapierContextColliders,
@@ -502,7 +518,29 @@ pub mod refresh {
                 if prediction.predicted().is_none() && prediction.ack.is_none() {
                     return;
                 }
+                let link = following.server.lock().expect("server link");
+                let dt = fixed.timestep().as_secs_f32();
                 for (mut simulation, mut colliders, mut bodies) in &mut contexts {
+                    // A follower never integrates the kinematic target. Move
+                    // the collider to the same sample the camera will see.
+                    for (id, handle) in &actors {
+                        let Some(body) = bodies.bodies.get(handle.0) else {
+                            continue;
+                        };
+                        if !body.is_kinematic() {
+                            continue;
+                        }
+                        let next = link
+                            .remote_pose(&id.0, dt)
+                            .map($pose)
+                            .unwrap_or(*body.next_position());
+                        if *body.position() != next {
+                            bodies.bodies[handle.0].set_position(next, false);
+                        }
+                    }
+                    bodies
+                        .bodies
+                        .propagate_modified_body_positions_to_colliders(&mut colliders.colliders);
                     let simulation = &mut *simulation;
                     let distance = simulation.integration_parameters.prediction_distance();
                     simulation.collision_pipeline.step(
@@ -520,8 +558,15 @@ pub mod refresh {
         };
     }
 
-    refresh!(two, bevy_rapier2d);
-    refresh!(three, bevy_rapier3d);
+    refresh!(two, bevy_rapier2d, |t: Transform| {
+        bevy_rapier2d::rapier::math::Pose::new(
+            t.translation.truncate(),
+            t.rotation.to_scaled_axis().z,
+        )
+    });
+    refresh!(three, bevy_rapier3d, |t: Transform| {
+        bevy_rapier3d::rapier::math::Pose::from_parts(t.translation, t.rotation)
+    });
 }
 
 #[cfg(test)]

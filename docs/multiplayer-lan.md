@@ -462,3 +462,30 @@ snapshot and ends on the next send. Pose counts include datagrams and
 snapshots, deduplicated by authority tick, including the rests between
 presses. LAN corrections were zero on this course. The test does not
 measure a physical key press, a compositor or a second machine.
+
+### Moving supports and collisions (study 092, slice 10)
+
+Run the headless loopback tests with
+`CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib stress_matrix -- --ignored --nocapture --test-threads=1`.
+Both tests run in 2D and 3D across the nine delay, jitter and loss settings.
+
+- `support_stress_matrix` rides a lift up and down 60 cm, accelerates and
+  brakes over one metre, then teleports the deck 65 cm. In 3D the deck
+  also turns 0.18 radians under a rider ten metres from its centre.
+  Guest updates cycle through 30, 60 and 120 Hz against a 60 Hz host.
+  The test counts changed transforms at each rate, checks the rider stays
+  within 8 cm of the expected point on the deck and allows less than 1 cm
+  of rider movement after the teleport.
+- `collision_stress_matrix` walks into a wall that then moves away one
+  metre and into another player approaching head-on. It checks contact
+  distance, the largest visible step and the settled pose. In 3D the
+  players can slide past each other, so contact uses horizontal distance.
+
+Both tests require the guest to settle within 1 mm of the host. The course
+drives actor transforms on the host. It does not simulate a plugin deck or
+rewind the other actors during replay.
+
+In the Linux loopback run, all 18 support cases and 36 collision cases
+passed. The largest guest rider error was 5.5 mm. Each one-second 120 Hz
+window during travel recorded 120 changed transforms. The closest drawn
+player centres were 70.3 cm apart with a combined radius of 70 cm.

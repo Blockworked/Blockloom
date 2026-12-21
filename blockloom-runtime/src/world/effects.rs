@@ -101,6 +101,7 @@ pub fn apply_common(
             }
             Effect::GoTo { position, .. } => {
                 engine.lan.reset_pose(&mut commands, entity);
+                commands.entity(entity).insert(crate::motor::Teleported);
                 let before = *transform;
                 transform.translation = vec3_in(dimension.0, *position, transform.translation);
                 // Controller roots have child colliders; physics reads their global pose.

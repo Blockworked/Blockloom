@@ -945,6 +945,32 @@ pub fn take_events() -> Vec<(String, MotorEvent)> {
     REGISTRY.with(|registry| std::mem::take(&mut registry.borrow_mut().outbox))
 }
 
+// A stationary rider shares the lift's vertical motion. Sweeping against
+// its old position would snap the rider back or block the descent.
+fn lift_for(state: &MotorState, carry: [f32; 3], up: [f32; 3]) -> Option<&str> {
+    let vertical = dot(carry, up);
+    if state.grounded && vertical != 0. && length(sub(carry, scale(up, vertical))) < 1e-6 {
+        state.support.as_deref()
+    } else {
+        None
+    }
+}
+
+/// Carry a seated rider while waiting for the next input tick.
+pub fn carry_idle(actor: &str, carry: [f32; 3]) {
+    let Some((_, _, mode, _)) = controller::service_info() else {
+        return;
+    };
+    let Some(spec) = controller::spec_of(actor) else {
+        return;
+    };
+    let state = state_of(actor);
+    let lift = state
+        .as_ref()
+        .and_then(|m| lift_for(m, carry, spec.up_unit(mode)));
+    controller::sweep(actor, controller::MoveMode::Move, carry, lift);
+}
+
 /// The actor that holds the motor up, for platform carry.
 pub fn support_of(actor: &str) -> Option<String> {
     REGISTRY.with(|registry| registry.borrow().motors.get(actor)?.state.support.clone())
@@ -1259,7 +1285,12 @@ pub fn drive(
             t.state.slope,
             t.state.ground_normal,
         );
-        let result = controller::move_call(actor, MoveMode::Move, plan.displacement);
+        let lift = if plan.displacement == carry {
+            lift_for(&t.state, carry, up)
+        } else {
+            None
+        };
+        let result = controller::sweep(actor, MoveMode::Move, plan.displacement, lift);
         if result.error.is_none() {
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
             events.extend(more);

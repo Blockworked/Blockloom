@@ -178,6 +178,20 @@ pub fn latch_player_input(
     }
 }
 
+/// An explicit teleport breaks carry even below the distance threshold.
+#[derive(Component)]
+pub(crate) struct Teleported;
+
+type Poses<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Transform,
+        &'static GlobalTransform,
+        Option<Ref<'static, Teleported>>,
+    ),
+>;
+
 /// Where the platform an actor stands on was when it last looked.
 #[derive(Clone, Debug)]
 pub(crate) struct CarriedPose {
@@ -224,7 +238,7 @@ pub fn drive_motors(
     cameras: Query<&GlobalTransform, With<WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
     views: Option<Res<crate::server::SeatViews>>,
-    transforms: Query<(&Transform, &GlobalTransform)>,
+    transforms: Poses,
     decks: Query<(
         &crate::plugin_meshes::PluginBody,
         &Transform,
@@ -268,7 +282,7 @@ pub fn drive_motors(
         let Some(&entity) = engine.entities.get(&actor) else {
             continue;
         };
-        let Ok((transform, global)) = transforms.get(entity) else {
+        let Ok((transform, global, _)) = transforms.get(entity) else {
             continue;
         };
         let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
@@ -304,8 +318,7 @@ pub fn drive_motors(
                 // The deck keeps moving while a packet is late. Sweep the rider
                 // without spending a motor tick or repeating the last input.
                 if steps.is_empty() && carry != [0.; 3] {
-                    use blockloom_core::physics::controller::{MoveMode, move_call};
-                    access.scope(tick, || move_call(&actor, MoveMode::Move, carry));
+                    access.scope(tick, || motor::carry_idle(&actor, carry));
                 }
                 let mut sample = info.sample;
                 if let Some(sample) = &mut sample
@@ -434,7 +447,7 @@ pub fn drive_motors(
 fn support_pose(
     support: &str,
     engine: &Engine,
-    transforms: &Query<(&Transform, &GlobalTransform)>,
+    transforms: &Poses,
     decks: &Query<(
         &crate::plugin_meshes::PluginBody,
         &Transform,
@@ -457,7 +470,7 @@ fn support_pose(
             })
     } else {
         let entity = engine.entities.get(support).copied()?;
-        let (_, global) = transforms.get(entity).ok()?;
+        let (_, global, _) = transforms.get(entity).ok()?;
         let (_, rotation, position) = global.to_scale_rotation_translation();
         Some(PoseSample {
             entity: Some(entity),
@@ -477,7 +490,7 @@ fn carry_of(
     actor: &str,
     at: Vec3,
     engine: &Engine,
-    transforms: &Query<(&Transform, &GlobalTransform)>,
+    transforms: &Poses,
     decks: &Query<(
         &crate::plugin_meshes::PluginBody,
         &Transform,
@@ -514,7 +527,13 @@ fn carry_of(
         );
         let turn = now_pose.rotation * before.rotation.inverse();
         let (omega, angle) = turn_twist(turn, dt);
-        let mut discontinuous = step.length() > teleport || angle >= std::f32::consts::PI - 1.0e-4;
+        let reset = now_pose
+            .entity
+            .and_then(|e| transforms.get(e).ok())
+            .and_then(|(_, _, reset)| reset)
+            .is_some_and(|r| r.is_changed());
+        let mut discontinuous =
+            reset || step.length() > teleport || angle >= std::f32::consts::PI - 1.0e-4;
         if !now_pose.solver_owned
             && let (Some(linear), Some(angular)) = (now_pose.linear, now_pose.angular)
         {
@@ -564,7 +583,7 @@ fn carry_of(
     {
         let yaw = transforms
             .get(entity)
-            .map_or(0.0, |(t, _)| t.rotation.to_euler(EulerRot::ZYX).0);
+            .map_or(0.0, |(t, ..)| t.rotation.to_euler(EulerRot::ZYX).0);
         let [x, y] = belt.velocity(yaw);
         let belt_velocity = Vec3::new(x, y, 0.0);
         delta += belt_velocity * dt;
@@ -594,7 +613,7 @@ fn remember_support(
     actor: &str,
     support: Option<String>,
     engine: &Engine,
-    transforms: &Query<(&Transform, &GlobalTransform)>,
+    transforms: &Poses,
     decks: &Query<(
         &crate::plugin_meshes::PluginBody,
         &Transform,
@@ -668,12 +687,7 @@ pub(crate) fn carry_through(before: (Vec3, Quat), now: (Vec3, Quat), at: Vec3) -
 }
 
 /// Throws every motor touching a hazard, once per invulnerability window.
-fn strike_hazards(
-    engine: &mut Engine,
-    transforms: &Query<(&Transform, &GlobalTransform)>,
-    safe: &mut Invulnerable,
-    now: f64,
-) {
+fn strike_hazards(engine: &mut Engine, transforms: &Poses, safe: &mut Invulnerable, now: f64) {
     let mut hurts = Vec::new();
     for victim in motor::actors() {
         let touching = blockloom_core::sense::read(|s| {
@@ -702,7 +716,7 @@ fn strike_hazards(
                 .entities
                 .get(id)
                 .and_then(|&e| transforms.get(e).ok())
-                .map(|(_, g)| g.translation())
+                .map(|(_, g, _)| g.translation())
         };
         let (Some(from), Some(to)) = (at(&hazard), at(&victim)) else {
             continue;

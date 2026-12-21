@@ -296,8 +296,12 @@ the same motor through its own copy of the level each tick, and on a snapshot
 puts the player back where the host has it, restores the host's motor state,
 replays the ticks the host hasn't applied and draws any difference as an
 offset that fades (`predict::show_offset`). `pose_from_server` leaves that
-player's place alone. A guest's physics never steps, so `predict::refresh`
-updates the broad phase after each tick for the sweeps to see the level.
+player's place alone. On redraws faster than the fixed tick, interpolation
+starts at the predicted position from before replay. A guest's physics never
+steps. After sampling the link and before sweeping, `predict::refresh` moves
+kinematic bodies to their playback poses, propagates those poses to child
+colliders and refreshes Rapier's queries. Replay uses the current collision
+world. The visual correction also sweeps so it can stop at a blocker.
 
 For a batch of input ticks, each motor sweep starts at the position reached
 by the previous tick. The host and guest add each tick's displacement to the

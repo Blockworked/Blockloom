@@ -37,6 +37,51 @@ pub fn capsule_id(actor: &str) -> ColliderId {
     ColliderId::from(format!("{actor}#controller").as_str())
 }
 
+// Remote players can enter the capsule between samples. Parallel capsules
+// have a stable separation along the line between their nearest axis points.
+macro_rules! recover_player {
+    ($rapier:ident, $v:ident) => {
+        fn separate(
+            queries: &$rapier::rapier::pipeline::QueryPipeline<'_>,
+            pose: Pose,
+            shape: &Capsule,
+            skin: f32,
+            players: &ControllerEntities,
+            colliders: &$rapier::plugin::context::RapierContextColliders,
+        ) -> $v {
+            use $rapier::rapier::parry::query::{
+                ClosestPoints, details::closest_points_segment_segment,
+            };
+            let mut correction = $v::ZERO;
+            for (handle, other) in queries.intersect_aabb_conservative(shape.aabb(&pose)) {
+                let Some(capsule) = other.shape().as_capsule() else {
+                    continue;
+                };
+                let Some(entity) = colliders.collider_entity(handle) else {
+                    continue;
+                };
+                if !players.capsules.values().any(|&c| c == entity) {
+                    continue;
+                }
+                let distance = shape.radius + capsule.radius;
+                let relative = pose.inv_mul(other.position());
+                if let ClosestPoints::WithinMargin(a, b) = closest_points_segment_segment(
+                    &relative,
+                    &shape.segment,
+                    &capsule.segment,
+                    distance,
+                ) {
+                    let gap = pose * a - *other.position() * b;
+                    if let Some(normal) = gap.try_normalize() {
+                        correction += normal * (distance + skin - gap.length());
+                    }
+                }
+            }
+            correction
+        }
+    };
+}
+
 /// What a sweep may hit: solid things the controller's layer rules allow.
 fn sweep_filter(actor: &str) -> QueryFilter {
     QueryFilter {
@@ -119,10 +164,18 @@ impl ControllerAccess<'_, '_> {
 
     /// During replay, sweep from the end of the previous input tick.
     pub fn scope_at<R>(&self, tick: u64, at: Option<Vec3>, f: impl FnOnce() -> R) -> R {
+        self.run_at(tick, at, false, f)
+    }
+
+    pub fn predict_at<R>(&self, tick: u64, at: Vec3, f: impl FnOnce() -> R) -> R {
+        self.run_at(tick, Some(at), true, f)
+    }
+
+    fn run_at<R>(&self, tick: u64, at: Option<Vec3>, predict: bool, f: impl FnOnce() -> R) -> R {
         use blockloom_core::physics::controller::with_service;
         match self.layers.as_ref().and_then(|layers| layers.mode) {
-            Some(Mode::TwoD) => with_service(&self.two.service(at), tick, f),
-            Some(Mode::ThreeD) => with_service(&self.three.service(at), tick, f),
+            Some(Mode::TwoD) => with_service(&self.two.service(at, predict), tick, f),
+            Some(Mode::ThreeD) => with_service(&self.three.service(at, predict), tick, f),
             None => f(),
         }
     }
@@ -349,12 +402,14 @@ pub mod d3 {
     }
 
     impl Access3<'_, '_> {
-        pub(super) fn service(&self, at: Option<Vec3>) -> View3<'_, '_, '_> {
-            View3(self, at)
+        pub(super) fn service(&self, at: Option<Vec3>, predict: bool) -> View3<'_, '_, '_> {
+            View3(self, at, predict)
         }
     }
 
-    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>);
+    pub struct View3<'a, 'w, 's>(&'a Access3<'w, 's>, Option<Vec3>, bool);
+
+    recover_player!(bevy_rapier3d, Vec3);
 
     /// Rapier's controller configured the way the spec asks.
     pub(super) fn configured(
@@ -414,13 +469,14 @@ pub mod d3 {
 
             let filter = sweep_filter(r.actor);
             let lookups = &world.lookups;
-            let predicate =
-                |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
-                    raw.is_enabled() && !raw.is_sensor() && {
-                        let ident = lookups.ident(entity, false, raw.parent().is_some());
-                        lookups.admits(&ident, true, &filter)
-                    }
-                };
+            let predicate = |entity: Entity,
+                             raw: &bevy_rapier3d::rapier::geometry::Collider|
+             -> bool {
+                raw.is_enabled() && !raw.is_sensor() && {
+                    let ident = lookups.ident(entity, false, raw.parent().is_some());
+                    r.lift != Some(ident.actor.as_str()) && lookups.admits(&ident, true, &filter)
+                }
+            };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             Ok(context.with_query_pipeline(query_filter, |pipeline| {
                 // The motor carries riders on moving bodies itself; a sweep that also read
@@ -434,8 +490,23 @@ pub mod d3 {
                 let mut pose = Pose::from_parts(start, tilt);
                 let mut recovered = Vec3::ZERO;
                 if spec.overlap_recovery {
+                    if self.2
+                        && spec.detect_collisions
+                        && let Some(players) = &world.entities
+                        && players.capsules.len() > 1
+                    {
+                        recovered = separate(
+                            queries,
+                            pose,
+                            &shape,
+                            spec.skin_width,
+                            players,
+                            context.colliders,
+                        );
+                        pose = Pose::from_parts(start + recovered, tilt);
+                    }
                     let fix = controller.move_shape(dt, queries, &shape, &pose, Vec3::ZERO, |_| {});
-                    recovered = fix.translation;
+                    recovered += fix.translation;
                     pose = Pose::from_parts(start + recovered, tilt);
                     outcome.grounded = fix.grounded;
                 }
@@ -588,12 +659,14 @@ pub mod d2 {
     }
 
     impl Access2<'_, '_> {
-        pub(super) fn service(&self, at: Option<Vec3>) -> View2<'_, '_, '_> {
-            View2(self, at)
+        pub(super) fn service(&self, at: Option<Vec3>, predict: bool) -> View2<'_, '_, '_> {
+            View2(self, at, predict)
         }
     }
 
-    pub struct View2<'a, 'w, 's>(&'a Access2<'w, 's>, Option<Vec3>);
+    pub struct View2<'a, 'w, 's>(&'a Access2<'w, 's>, Option<Vec3>, bool);
+
+    recover_player!(bevy_rapier2d, Vec2);
 
     fn planar(v: [f32; 3]) -> Vec2 {
         Vec2::new(v[0], v[1])
@@ -653,13 +726,14 @@ pub mod d2 {
 
             let filter = sweep_filter(r.actor);
             let lookups = &world.lookups;
-            let predicate =
-                |entity: Entity, raw: &bevy_rapier2d::rapier::geometry::Collider| -> bool {
-                    raw.is_enabled() && !raw.is_sensor() && {
-                        let ident = lookups.ident(entity, false, raw.parent().is_some());
-                        lookups.admits(&ident, true, &filter)
-                    }
-                };
+            let predicate = |entity: Entity,
+                             raw: &bevy_rapier2d::rapier::geometry::Collider|
+             -> bool {
+                raw.is_enabled() && !raw.is_sensor() && {
+                    let ident = lookups.ident(entity, false, raw.parent().is_some());
+                    r.lift != Some(ident.actor.as_str()) && lookups.admits(&ident, true, &filter)
+                }
+            };
             let query_filter = rp::QueryFilter::default().predicate(&predicate);
             Ok(context.with_query_pipeline(query_filter, |pipeline| {
                 // The motor carries riders on moving bodies itself; a sweep that also read
@@ -673,8 +747,23 @@ pub mod d2 {
                 let mut pose = Pose::new(start, angle);
                 let mut recovered = Vec2::ZERO;
                 if spec.overlap_recovery {
+                    if self.2
+                        && spec.detect_collisions
+                        && let Some(players) = &world.entities
+                        && players.capsules.len() > 1
+                    {
+                        recovered = separate(
+                            queries,
+                            pose,
+                            &shape,
+                            spec.skin_width,
+                            players,
+                            context.colliders,
+                        );
+                        pose = Pose::new(start + recovered, angle);
+                    }
                     let fix = controller.move_shape(dt, queries, &shape, &pose, Vec2::ZERO, |_| {});
-                    recovered = fix.translation;
+                    recovered += fix.translation;
                     pose = Pose::new(start + recovered, angle);
                     outcome.grounded = fix.grounded;
                 }

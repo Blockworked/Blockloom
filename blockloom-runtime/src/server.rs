@@ -757,10 +757,8 @@ pub fn register_client(app: &mut App) {
                 crate::predict::refresh::two.run_if(crate::is_2d),
                 crate::predict::refresh::three.run_if(crate::is_3d),
             )
-                .after(bevy_rapier2d::prelude::PhysicsSet::StepSimulation)
-                .after(bevy_rapier3d::prelude::PhysicsSet::StepSimulation)
-                .before(bevy_rapier2d::prelude::PhysicsSet::Writeback)
-                .before(bevy_rapier3d::prelude::PhysicsSet::Writeback)
+                .after(sample_tick)
+                .before(SimStep::Common)
                 .run_if(resource_exists::<Following>),
         )
         .add_systems(
@@ -1067,6 +1065,7 @@ fn catch_up(engine: &Engine, roster: &Roster, effects: &mut Vec<Effect>) {
 }
 
 fn pose_from_server(
+    frame: Res<Time<Virtual>>,
     following: Res<Following>,
     engine: NonSend<Engine>,
     fixed: Res<Time<Fixed>>,
@@ -1095,10 +1094,12 @@ fn pose_from_server(
         let mut pose_transform = pose.transform;
         if own == Some(pose.id.as_str()) {
             // Recorders have already advanced. Blend only this tick's new input.
-            if following.prediction.snapped
-                && let Some(mut previous) = previous
-            {
-                previous.0 = pose.transform;
+            if let Some(mut previous) = previous {
+                if following.prediction.snapped {
+                    previous.0 = pose.transform;
+                } else if frame.delta() < fixed.timestep() {
+                    previous.0.translation = following.prediction.previous;
+                }
             }
             pose_transform.translation = transform.translation;
         } else if let Some(remote) = link.remote_pose(&pose.id, dt) {

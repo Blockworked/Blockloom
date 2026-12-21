@@ -374,6 +374,8 @@ pub struct MoveResult {
 /// Everything the service needs for one sweep.
 #[derive(Debug, Clone)]
 pub struct StepRequest<'a> {
+    /// A lift travelling with the capsule, excluded from this sweep only.
+    pub lift: Option<&'a str>,
     pub actor: &'a str,
     pub spec: &'a CharacterControllerSpec,
     /// What to move by, world units.
@@ -702,6 +704,7 @@ pub(super) fn probe(actor: &str, vector: [f32; 3]) -> Option<StepOutcome> {
         actor,
         spec: &spec,
         displacement: vector,
+        lift: None,
         pending,
         dt: service.timestep(),
     };
@@ -716,6 +719,15 @@ pub fn take_moved() -> Vec<String> {
 /// Moves `actor`'s controller. The answer is also filed for the reporters.
 /// Without a service (no world yet) or a controller, the result carries why.
 pub fn move_call(actor: &str, mode: MoveMode, vector: [f32; 3]) -> MoveResult {
+    sweep(actor, mode, vector, None)
+}
+
+pub(super) fn sweep(
+    actor: &str,
+    mode: MoveMode,
+    vector: [f32; 3],
+    lift: Option<&str>,
+) -> MoveResult {
     let (service, tick) = match SERVICE.with(|slot| slot.get()) {
         Some(found) => found,
         None => {
@@ -789,6 +801,7 @@ pub fn move_call(actor: &str, mode: MoveMode, vector: [f32; 3]) -> MoveResult {
         actor,
         spec: &spec,
         displacement,
+        lift,
         pending,
         dt,
     };
@@ -832,7 +845,7 @@ pub fn move_call(actor: &str, mode: MoveMode, vector: [f32; 3]) -> MoveResult {
             tick,
         });
     }
-    result.grounded = outcome.grounded || result.flags.below;
+    result.grounded = outcome.grounded || result.flags.below || lift.is_some();
     if dt > 0.0 {
         result.velocity = [
             result.effective[0] / dt,

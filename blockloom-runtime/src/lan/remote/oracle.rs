@@ -1,5 +1,6 @@
 //! Study 092. Play one fixed-tick recording directly and through a seated LAN guest.
 mod latency;
+mod stress;
 
 use super::{ClientOptions, RemoteServer, tests::open_host_with};
 use crate::engine::{Engine, PhysicsPose};
