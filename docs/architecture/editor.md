@@ -19,10 +19,13 @@ selected script and the Game view separately. An edit to another actor's
 script leaves the active canvas alone. Save runs after 1.5 seconds idle.
 Quit drains queued commands and closes the project before shutting down.
 
-The Git toolbar button and Version control command open the Problems
-panel in Git mode. Its child in `src/problems/git.rs` holds file selections,
-history, branch controls, remote confirmations and merge choices. The hunk
-editor keeps drafts in memory. Fetch, pull preview and push run on a
+The bottom Git tab and Version control command share a tray host with
+Problems. The Git view in `src/problems/git.rs` owns file selections,
+branch controls, remote confirmations and merge choices. Its Log draws
+parent links in date order and virtualizes both commits and changed files.
+Filtering by branch leaves the checkout alone. Text searches hide graph
+links when intermediate commits are missing. The hunk editor keeps drafts
+in memory. Fetch, pull preview and push run on a
 separate thread and return through the same panel reply queue. Refresh
 checks saved files on the command worker. Reply tokens distinguish panel and project changes.
 Set up Git offers Git's default, SHA-1 or SHA-256 before confirmation.
@@ -128,7 +131,7 @@ The Director and linked environment controls live under
 `src/project_settings/`. The material editor in `src/scene_tools/` keeps
 preview generation and shader checks separate from applying scene edits.
 
-The Assets, Run log, Problems and Profiler panels are mutually exclusive.
+Assets, Run log, Problems, Profiler and Git share a single bottom tray.
 `src/assets.rs` requests listings on navigation and refresh. Search
 waits for 180 ms of idle time and uses the backend's project-wide
 file search. The list renders visible rows only. The plugin manager

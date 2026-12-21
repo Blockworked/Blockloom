@@ -64,6 +64,12 @@ and checkout let the validator check just the selected commit, a target
 branch, or the resolved merge. The final path-limited commit preserves
 unrelated staging.
 
+The log includes local and remote-tracking tips, or the history of a single
+branch selected by full ref name. Parent IDs drive the graph. Inspection
+checks the commit against the selected log and file paths against that
+commit's changed files. It reads Git objects without rescanning the game.
+Merge file lists and patches both compare against the first parent.
+
 Git computes merges with `merge-tree --write-tree -z`. Stage entries
 identify the base and side blobs even when a file moved. A rename to two
 different paths requires reading each branch's original blob because Git

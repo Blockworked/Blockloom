@@ -877,6 +877,7 @@ impl Render for Editor {
                 - gutter
                 - workspace::HEADER
                 - workspace::TABS
+                - workspace::TRAY
                 - log_height)
                 .max(1.);
             let panel_width = layout.palette;
@@ -931,6 +932,7 @@ impl Render for Editor {
                     .w_full()
                     .child(self.project(&layout, window, cx)),
             )
+            .child(self.tray_tabs(cx))
             .children(self.plugin_dock.clone())
             .children(self.assets.clone())
             .children(self.run_log.clone())

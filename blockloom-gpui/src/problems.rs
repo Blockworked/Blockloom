@@ -93,9 +93,17 @@ impl Problems {
         let controls = git.then(|| {
             let panel = cx.new(|cx| git::Panel::new(kit.clone(), window, cx));
             cx.observe(&panel, |_, _, cx| cx.notify()).detach();
-            cx.subscribe(&panel, |_, _, request: &git::Request, cx| {
-                cx.emit(Action::Git(request.0.clone()))
-            })
+            cx.subscribe(
+                &panel,
+                |this, _, request: &git::Request, cx| match request {
+                    git::Request::Command(args) => cx.emit(Action::Git(args.clone())),
+                    git::Request::Close => cx.emit(Action::Close),
+                    git::Request::Checks => {
+                        this.checks = true;
+                        cx.notify();
+                    }
+                },
+            )
             .detach();
             panel
         });
@@ -122,7 +130,7 @@ impl Problems {
 
     pub(super) fn height(&self, window: &Window) -> f64 {
         if self.git {
-            (f64::from(window.viewport_size().height) * 0.43).clamp(210., 460.)
+            (f64::from(window.viewport_size().height) * 0.35).clamp(210., 380.)
         } else {
             run_log::height(window)
         }
@@ -138,13 +146,24 @@ impl Problems {
             cx.notify();
             return;
         }
+        if let Some(controls) = &self.controls
+            && let Ok(value) = &result
+            && value["git"]["review"].is_null()
+            && !value["git"]["inspection"].is_null()
+        {
+            controls.update(cx, |panel, cx| {
+                panel.receive_inspection(value["git"]["inspection"].clone(), cx)
+            });
+            return;
+        }
         match result.and_then(|mut value| {
             if let Some(controls) = &self.controls
                 && !value["git"].is_null()
             {
                 let data =
                     serde_json::from_value(value["git"].take()).map_err(|e| e.to_string())?;
-                controls.update(cx, |panel, cx| panel.receive(data, cx));
+                let issues = value["issues"].as_array().map_or(0, Vec::len);
+                controls.update(cx, |panel, cx| panel.receive(data, issues, cx));
             }
             let repo = value["repository"].as_str().unwrap_or_default().to_string();
             if self.git {
@@ -289,6 +308,7 @@ impl Problems {
 impl Render for Problems {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
+        let show_git = !self.checks && self.repository == "project" && self.git;
         let bar =
             div()
                 .flex()
@@ -422,7 +442,7 @@ impl Render for Problems {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(bar)
+            .when(!show_git, |s| s.child(bar))
             .child(body)
     }
 }

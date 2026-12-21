@@ -61,8 +61,8 @@ release bundles, development repositories and optional tools.
 
 ## Version control
 
-Open a project and click **Git** in the toolbar. On narrow windows, press
-Ctrl+K (Cmd+K on macOS) and search for **Git**. Save your edits first.
+Open **Git** in the bottom row beside **Profiler**, or press Ctrl+K
+(Cmd+K on macOS) and search for **Git**. Save your edits first.
 **Refresh** reads the saved folder. **Checks** lists project errors and warnings.
 Use **Set up Git** to start a local repository on `main` in the game folder.
 Choose **Git default**, **SHA-1** or **SHA-256** for the new repository.
@@ -76,12 +76,15 @@ only in a project outside an existing repository with neither file present.
 Set your Git name and email before the first commit. Use Git 2.38 or newer
 for merges.
 
+- **Log** shows the graph across local and fetched branches. Click a branch
+  to filter without switching, or right-click it for branch actions. Search
+  the loaded commits by subject, author or hash. Use **Load older** to go
+  further back. Click a commit to see its message and files, then a file to
+  read its patch against the first parent. Click the hash to copy the full ID.
 - **Changes** shows saved files. Click a path to preview its contents or
   diff. Select the files to include, enter a message and click **Commit**.
   The editor checks the selected snapshot and leaves unrelated staged
   changes alone. Finish partially staged files in your Git client.
-- **History** lists commits reachable from the current branch. Select one
-  for its full message, author, file summary and a bounded patch preview.
 - **Branches** creates, renames and switches local branches. **Delete**
   asks for confirmation and only removes a local branch already merged
   into yours. Git also protects branches in use by another worktree.
@@ -177,7 +180,7 @@ first. Apply the changes before starting the next play session.
 Use the command palette to export the project or Ctrl+O to import a
 `.blockloom` archive.
 
-Open Assets with Ctrl+Shift+A or the folder button beside the tabs.
+Open **Assets** in the bottom row or press Ctrl+Shift+A.
 Double-click a folder or scene to open it. Search looks through the
 whole project. Select a row to copy its path, show it in the file
 manager, rename it or check references before deleting. Drag onto a
@@ -484,7 +487,7 @@ problem to read the details, copy them or reveal the associated script
 when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
 and timing groups during playback. Filter by name and pause sampling
 to inspect the latest, average and peak values over up to 30 samples.
-Run log, Problems and Profiler share the same panel space.
+Assets, Run log, Problems, Profiler and Git share the bottom panel.
 
 On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling

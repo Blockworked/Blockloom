@@ -116,7 +116,11 @@ fn round_trip(root: &Path, format: &str) {
     let id = first["history"][0]["id"].as_str().unwrap();
     assert_eq!(id.len(), if format == "sha256" { 64 } else { 40 });
     assert_eq!(first["review"]["head"], id);
-    act(json!({"action":"show","id":id})).unwrap();
+    let root_commit = act(json!({"action":"show","id":id})).unwrap();
+    assert_eq!(root_commit["history"][0]["parents"], json!([]));
+    assert_eq!(root_commit["inspection"]["message"], "Game");
+    assert!(act(json!({"action":"inspect","id":id,"file":"../outside"})).is_err());
+    assert!(act(json!({"action":"inspect","id":"--all"})).is_err());
     act(json!({"action":"create","name":"river"})).unwrap();
     git(&dir, &["mv", "maps", "levels"]);
     git(&dir, &["mv", "chapter", "chapter-river"]);
@@ -137,6 +141,12 @@ fn round_trip(root: &Path, format: &str) {
     fs::write(dir.join("song"), lines("song", "current")).unwrap();
     git(&dir, &["commit", "-am", "Forest"]);
     let plan = act(json!({"action":"preview","name":"river"})).unwrap();
+    assert_eq!(plan["history"].as_array().unwrap().len(), 3);
+    let river = act(json!({"action":"status","logRef":"refs/heads/river"})).unwrap();
+    assert_eq!(river["history"].as_array().unwrap().len(), 2);
+    assert_eq!(river["history"][0]["subject"], "River");
+    assert_eq!(river["history"][0]["parents"], json!([id]));
+    assert_eq!(river["review"]["branch"], "main");
     let files = plan["preview"]["conflicts"].as_array().unwrap();
     assert_eq!(files.len(), 5, "{files:?}");
     let chapter = files.iter().find(|f| f["path"] == "chapter").unwrap();
@@ -164,7 +174,27 @@ fn round_trip(root: &Path, format: &str) {
         assert_eq!(status()["head"], before);
         assert!(!root.join("escape").exists());
     }
-    act(merge.take()).unwrap();
+    let merged = act(merge.take()).unwrap();
+    assert_eq!(
+        merged["history"][0]["parents"],
+        json!([before, river["history"][0]["id"]])
+    );
+    let inspection =
+        act(json!({"action":"inspect","id":merged["review"]["head"],"file":"chapter-river"}))
+            .unwrap();
+    assert!(
+        inspection["inspection"]["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+first")
+    );
+    assert!(
+        inspection["inspection"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "chapter-river" && f["code"] == "A")
+    );
     assert_eq!(
         fs::read_to_string(dir.join("levels/added")).unwrap(),
         "new level"
@@ -242,6 +272,28 @@ fn round_trip(root: &Path, format: &str) {
             .unwrap()
             .len(),
         2
+    );
+    let peer_log =
+        act(json!({"action":"status","logRef":"refs/remotes/origin/pond","limit":1})).unwrap();
+    assert_eq!(peer_log["history"][0]["subject"], "Peer");
+    assert_eq!(peer_log["log_ref"], "refs/remotes/origin/pond");
+    assert_eq!(peer_log["history"].as_array().unwrap().len(), 1);
+    assert_eq!(peer_log["has_more"], true);
+    let inspected = act(
+        json!({"action":"inspect","logRef":"refs/remotes/origin/pond",
+        "id":peer_log["history"][0]["id"],"file":"received"}),
+    )
+    .unwrap();
+    assert!(
+        inspected["inspection"]["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+from peer")
+    );
+    assert!(
+        act(json!({"action":"inspect","logRef":"refs/heads/main",
+        "id":peer_log["history"][0]["id"]}))
+        .is_err()
     );
     let pull = act(json!({"action":"pull","remote":"origin"})).unwrap();
     assert_eq!(pull["preview"]["fast_forward"], true);

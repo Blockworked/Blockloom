@@ -68,8 +68,8 @@ pub(super) const ACTIONS: &[Action] = &[
     action(
         "editor.versionControl",
         "Version control (Git)",
-        "Project",
-        "folder",
+        "View",
+        "git-branch",
     ),
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),

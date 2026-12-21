@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 pub const HEADER: f64 = frame::HEADER as f64;
 pub const TABS: f64 = 40.;
+pub const TRAY: f64 = 32.;
 const DIVIDER: f64 = 6.;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -646,12 +647,6 @@ impl Editor {
                 )),
             );
         }
-        if layout.width >= 970. {
-            row = row.child(
-                tool(kit, "Assets", "folder", self.assets.is_some(), false)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_assets(window, cx))),
-            );
-        }
         row = row.child(
             tool(kit, "AI", "plug-zap", false, layout.width >= 970.)
                 .on_click(cx.listener(|this, _, window, cx| this.open_mcp(window, cx))),
@@ -683,52 +678,89 @@ impl Editor {
                     ),
                 );
         }
-        if layout.width >= 900. {
+        row
+    }
+
+    pub(super) fn tray_tabs(&self, cx: &Context<Self>) -> Div {
+        let kit = &self.kit;
+        let mut row = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(TRAY as f32))
+            .bg(kit.c("panel"))
+            .border_t_1()
+            .border_color(kit.c("borderSoft"));
+        for (id, title, glyph, active) in [
+            ("editor.assets", "Assets", "folder", self.assets.is_some()),
+            ("editor.runLog", "Run log", "scroll", self.run_log.is_some()),
+            (
+                "editor.problems",
+                "Problems",
+                "triangle-alert",
+                self.problems.as_ref().is_some_and(|p| !p.read(cx).git),
+            ),
+            (
+                "editor.profiler",
+                "Profiler",
+                "gauge",
+                self.profiler.is_some(),
+            ),
+            (
+                "editor.versionControl",
+                "Git",
+                "git-branch",
+                self.problems.as_ref().is_some_and(|p| p.read(cx).git),
+            ),
+        ] {
+            let tone = if active { "text" } else { "textDim" };
+            let hover = kit.c("hover");
+            let focus = kit.c("accent");
             row = row.child(
-                tool(
-                    kit,
-                    "Problems",
-                    "triangle-alert",
-                    self.problems.as_ref().is_some_and(|p| !p.read(cx).git),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_problems(window, cx))),
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .aria_label(title)
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px_3()
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .text_color(kit.c(tone))
+                    .border_t_2()
+                    .border_color(if active {
+                        kit.c("text")
+                    } else {
+                        transparent_black().into()
+                    })
+                    .when(active, |s| {
+                        s.bg(kit.c("panelRaised")).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .hover(move |s| s.bg(hover))
+                    .focus_visible(move |s| s.border_color(focus))
+                    .child(frame::icon(kit, glyph, 14., tone))
+                    .child(title)
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)),
+                    ),
             );
         }
-        if layout.width >= 1180. {
-            row = row.child(
-                tool(
-                    kit,
-                    "Git",
-                    "folder",
-                    self.problems.as_ref().is_some_and(|p| p.read(cx).git),
-                    true,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.open_problems(true, window, cx))),
-            );
-        }
-        if layout.width >= 1060. && self.has_plugin_panels() {
-            row = row.child(
+        if self.has_plugin_panels() {
+            row = row.child(div().flex_1()).child(
                 tool(
                     kit,
                     "Plugin panels",
-                    "plug-zap",
+                    "puzzle",
                     self.plugin_dock.is_some(),
-                    false,
+                    true,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_plugin_dock(window, cx))),
             );
         }
-        if layout.width >= 830. {
-            row = row.child(
-                tool(kit, "Profiler", "gauge", self.profiler.is_some(), false)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_profiler(window, cx))),
-            );
-        }
-        row = row.child(
-            tool(kit, "Run log", "scroll", self.run_log.is_some(), false)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_log(window, cx))),
-        );
         row
     }
 

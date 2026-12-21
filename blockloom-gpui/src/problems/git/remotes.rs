@@ -3,10 +3,10 @@ use super::*;
 
 #[derive(Deserialize)]
 pub(super) struct Remote {
-    name: String,
+    pub(super) name: String,
     url: Option<String>,
     push: Option<String>,
-    branches: Vec<Branch>,
+    pub(super) branches: Vec<Branch>,
 }
 
 impl Panel {
@@ -141,7 +141,7 @@ impl Panel {
                     .items_center()
                     .gap_1()
                     .px_2()
-                    .h(px(30.))
+                    .h(px(24.))
                     .child(
                         div()
                             .flex_1()

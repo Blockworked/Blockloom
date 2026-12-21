@@ -50,6 +50,17 @@ pub(super) struct Git<'a> {
     pub index: Option<&'a Path>,
 }
 
+impl Review {
+    pub fn log_tip(&self, reference: &str) -> Option<&str> {
+        if let Some(name) = reference.strip_prefix("refs/heads/") {
+            return self.branches.iter().find(|b| b["name"] == name)?["id"].as_str();
+        }
+        let (remote, name) = reference.strip_prefix("refs/remotes/")?.split_once('/')?;
+        let branches = &self.remotes.iter().find(|r| r["name"] == remote)?["branches"];
+        branches.as_array()?.iter().find(|b| b["name"] == name)?["id"].as_str()
+    }
+}
+
 impl Git<'_> {
     pub fn command(self) -> Command {
         let mut cmd = command(self.dir);
@@ -201,27 +212,89 @@ impl Git<'_> {
         })
     }
 
-    pub fn history(self, head: &str, limit: usize) -> Result<Vec<Value>, String> {
-        if head.is_empty() {
-            return Ok(vec![]);
-        }
-        let log = self.run(&[
+    pub fn history(self, tip: Option<&str>, limit: usize) -> Result<Vec<Value>, String> {
+        let count = format!("-{limit}");
+        let mut args = vec![
             "log",
             "-z",
-            "--format=%H%x00%an%x00%as%x00%s",
+            "--date-order",
             "--no-show-signature",
-            &format!("-{limit}"),
-            head,
-            "--",
-        ])?;
+            "--format=%H%x00%P%x00%an%x00%ai%x00%s",
+            &count,
+        ];
+        if let Some(id) = tip {
+            args.push(id);
+        } else {
+            args.extend(["--branches", "--remotes"]);
+        }
+        args.push("--");
+        let log = self.run(&args)?;
         Ok(log
             .split_terminator('\0')
             .collect::<Vec<_>>()
-            .as_chunks::<4>()
+            .as_chunks::<5>()
             .0
             .iter()
-            .map(|r| json!({"id":r[0],"author":r[1],"date":r[2],"subject":r[3]}))
+            .map(|r| {
+                json!({"id":r[0], "parents":r[1].split_whitespace().collect::<Vec<_>>(),
+                "author":r[2], "date":r[3], "subject":r[4]})
+            })
             .collect())
+    }
+
+    // Compare merges with the first parent so the list and each patch agree.
+    pub fn inspect(self, commit: &Value, file: Option<&str>) -> Result<Value, String> {
+        let id = commit["id"].as_str().ok_or(STALE)?;
+        let changes = self.run(&[
+            "show",
+            "--format=",
+            "--no-show-signature",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--diff-merges=first-parent",
+            "--root",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            id,
+            "--",
+        ])?;
+        let files: Vec<_> = changes
+            .split_terminator('\0')
+            .collect::<Vec<_>>()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|r| json!({"code":r[0],"path":r[1]}))
+            .collect();
+        let patch = if let Some(path) = file {
+            if !files.iter().any(|f| f["path"] == path) {
+                return Err(STALE.into());
+            }
+            Some(self.patch(&[
+                "show",
+                "--format=",
+                "--no-show-signature",
+                "--diff-merges=first-parent",
+                "--root",
+                "--no-renames",
+                "-p",
+                id,
+                "--",
+                path,
+            ])?)
+        } else {
+            None
+        };
+        let message = self.patch(&[
+            "show",
+            "--no-show-signature",
+            "--no-patch",
+            "--format=%B",
+            id,
+            "--",
+        ])?;
+        Ok(json!({"id":id,"message":message.trim_end(),"files":files,"patch":patch,"path":file}))
     }
 
     pub fn check_entries(self) -> Result<(), String> {

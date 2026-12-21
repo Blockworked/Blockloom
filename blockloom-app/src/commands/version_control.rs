@@ -421,13 +421,27 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
         index: None,
     };
     git.check_root()?;
+    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 5000) as usize;
+    // Inspect immutable objects without hashing worktree assets or validating the game again.
+    if action == "inspect" {
+        let tip = match args["logRef"].as_str() {
+            Some(r) if r.starts_with("refs/heads/") || r.starts_with("refs/remotes/") => {
+                Some(git.run(&["show-ref", "--verify", "--hash", r])?)
+            }
+            Some(_) => return Err(STALE.into()),
+            None => None,
+        };
+        let id = args["id"].as_str().ok_or(STALE)?;
+        let history = git.history(tip.as_deref().map(str::trim), limit)?;
+        let commit = history.iter().find(|c| c["id"] == id).ok_or(STALE)?;
+        return Ok(json!({"git":{"inspection":git.inspect(commit, args["file"].as_str())?}}));
+    }
     let mut review = git.review()?;
     let mut preview = None;
     let mut detail = None;
     let mut reloaded = false;
     let mut notice = "";
     let mut source_remote = None;
-    let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 5000) as usize;
     if action != "status" {
         if args["stamp"] != review.stamp {
             return Err(STALE.into());
@@ -445,17 +459,7 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
         };
         let folder = temp.path().join("game");
         match action {
-            "show" => {
-                let id = args["id"].as_str().ok_or(STALE)?;
-                if !git
-                    .history(&review.head, limit)?
-                    .iter()
-                    .any(|c| c["id"] == id)
-                {
-                    return Err(STALE.into());
-                }
-                detail = Some(git.patch(&["show", "--format=fuller", "--stat", "-p", id, "--"])?);
-            }
+            "show" => {}
             "diff" => {
                 let change = review
                     .changes
@@ -657,10 +661,30 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
             review = git.review()?;
         }
     }
+    let scope = args["logRef"]
+        .as_str()
+        .and_then(|r| review.log_tip(r).map(|tip| (r, tip)));
+    let mut history = git.history(scope.map(|(_, tip)| tip), limit + 1)?;
+    let has_more = history.len() > limit;
+    history.truncate(limit);
+    let selected = if action == "show" {
+        let id = args["id"].as_str().ok_or(STALE)?;
+        let commit = history.iter().find(|c| c["id"] == id).ok_or(STALE)?;
+        detail = Some(git.patch(&["show", "--format=fuller", "--stat", "-p", id, "--"])?);
+        Some(commit)
+    } else {
+        history.first()
+    };
+    let inspection = selected
+        .map(|commit| git.inspect(commit, None))
+        .transpose()?;
     let mut result = json!(validate(state, Some(dir.clone()))?);
     result["git"] = json!({
         "review":review,
-        "history":git.history(&review.head,limit)?,
+        "history":history,
+        "log_ref":scope.map(|(r,_)|r),
+        "has_more":has_more,
+        "inspection":inspection,
         "preview":preview,
         "source_remote":source_remote,
         "detail":detail,

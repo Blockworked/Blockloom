@@ -1,4 +1,5 @@
 //! Review saved changes, browse local history and resolve a proposed merge.
+mod log;
 mod remotes;
 mod resolution;
 use super::*;
@@ -11,12 +12,19 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct Request(pub Value);
+pub(super) enum Request {
+    Command(Value),
+    Checks,
+    Close,
+}
 
 #[derive(Deserialize)]
 pub(super) struct Response {
     review: Review,
     history: Vec<Commit>,
+    log_ref: Option<String>,
+    has_more: bool,
+    inspection: Option<log::Inspection>,
     preview: Option<Preview>,
     detail: Option<String>,
     notice: String,
@@ -43,6 +51,7 @@ struct Change {
 #[derive(Deserialize)]
 struct Commit {
     id: String,
+    parents: Vec<String>,
     subject: String,
     date: String,
     author: String,
@@ -73,7 +82,7 @@ struct Conflict {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Changes,
-    History,
+    Log,
     Branches,
     Remotes,
 }
@@ -84,7 +93,9 @@ pub(super) struct Panel {
     name: Entity<StitchControl>,
     tab: Tab,
     review: Review,
-    history: Vec<Commit>,
+    log: log::Log,
+    checks: usize,
+    active_file: Option<String>,
     limit: usize,
     selected: BTreeSet<String>,
     preview: Option<Preview>,
@@ -116,15 +127,26 @@ impl Panel {
                     window,
                     cx,
                 );
-                control.size = Some((width, 30.));
+                control.size = Some((width, 26.));
                 control.set_accessible_name(Some(prompt.into()), cx);
                 control
             })
         };
-        let message = input("Commit message", 260.);
+        let message = input("Commit message", 216.);
         let name = input("New branch name", 190.);
         let remote_name = input("Remote name", 110.);
         let url = input("Repository URL or path", 232.);
+        let search = input("Text, author or hash", 174.);
+        cx.subscribe(
+            &search,
+            |this, _, event: &blockstitch_gpui::controls::ControlEvent, cx| {
+                if let blockstitch_gpui::controls::ControlEvent::Edited(query) = event {
+                    this.log.filter(query);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let result = cx.new(|cx| {
             let mut field = StitchControl::new(
                 Control::Field(Field {
@@ -159,9 +181,11 @@ impl Panel {
             draft: None,
             message,
             name,
-            tab: Tab::Changes,
+            tab: Tab::Log,
             review: Review::default(),
-            history: vec![],
+            log: log::Log::new(search),
+            checks: 0,
+            active_file: None,
             limit: 50,
             selected: Default::default(),
             preview: None,
@@ -180,9 +204,13 @@ impl Panel {
     pub(super) fn editing(&self, window: &Window, cx: &App) -> bool {
         self.message.focus_handle(cx).is_focused(window)
             || self.name.focus_handle(cx).is_focused(window)
+            || self.remote_name.focus_handle(cx).is_focused(window)
+            || self.url.focus_handle(cx).is_focused(window)
+            || self.result.focus_handle(cx).is_focused(window)
+            || self.log.search.focus_handle(cx).is_focused(window)
     }
 
-    pub(super) fn receive(&mut self, response: Response, cx: &mut Context<Self>) {
+    pub(super) fn receive(&mut self, response: Response, checks: usize, cx: &mut Context<Self>) {
         self.busy = false;
         self.error = None;
         if self.review.stamp != response.review.stamp {
@@ -201,7 +229,21 @@ impl Panel {
             _ => {}
         }
         self.review = response.review;
-        self.history = response.history;
+        self.checks = checks;
+        self.log.has_more = response.has_more;
+        self.log.update(
+            response.history,
+            response.log_ref,
+            response.inspection,
+            &self.review,
+            cx,
+        );
+        if response.detail.is_none() {
+            self.active_file = None;
+        }
+        if self.review.head.is_empty() && self.log.empty() && self.tab == Tab::Log {
+            self.tab = Tab::Changes;
+        }
         self.notice = response.notice;
         if response.detail.is_none() {
             self.confirm = None;
@@ -228,7 +270,10 @@ impl Panel {
         self.error = None;
         args["stamp"] = json!(self.review.stamp);
         args["limit"] = json!(self.limit);
-        cx.emit(Request(args));
+        if args.get("logRef").is_none() {
+            args["logRef"] = json!(self.log.reference);
+        }
+        cx.emit(Request::Command(args));
         cx.notify();
     }
 
@@ -241,9 +286,9 @@ impl Panel {
         let hover = self.kit.c("hover");
         div()
             .id(id.into())
-            .h(px(26.))
-            .px_2()
-            .rounded(px(5.))
+            .h(px(23.))
+            .px_1p5()
+            .rounded(px(3.))
             .flex_none()
             .flex()
             .items_center()
@@ -262,7 +307,7 @@ impl Panel {
     fn bar(&self) -> Div {
         div()
             .w_full()
-            .h(px(38.))
+            .h(px(32.))
             .px_2()
             .flex_none()
             .flex()
@@ -293,13 +338,7 @@ impl Panel {
         for (i, change) in self.review.changes.iter().enumerate() {
             let path = change.path.clone();
             let selected = self.selected.contains(&path);
-            let label = match change.code.trim() {
-                "??" | "A" => "Added",
-                "M" => "Modified",
-                "D" => "Deleted",
-                s => s,
-            };
-            let mut row = div().h(px(28.)).flex().items_center().gap_1();
+            let mut row = div().h(px(23.)).flex().items_center().gap_1();
             if change.selectable {
                 let file = path.clone();
                 row = row
@@ -319,15 +358,16 @@ impl Panel {
                                 cx.notify();
                             })),
                     )
-                    .child(self.muted(label.to_owned()).w(px(65.)).flex_none())
+                    .child(self.status_mark(&change.code))
                     .child(
-                        self.button(("diff", i), path.clone(), false)
+                        self.button(("diff", i), "", self.active_file.as_ref() == Some(&path))
+                            .child(self.file_label(&path))
                             .min_w_0()
                             .flex_shrink(1.)
                             .truncate()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.request(json!({"action":"diff","file":path}), cx)
-                            })),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.preview_file(&path, cx)),
+                            ),
                     );
             } else {
                 row = row.child(self.muted(format!("{path}   -   Review separately in Git")));
@@ -381,36 +421,13 @@ impl Panel {
         div().flex().flex_col().size_full().child(bar).child(list)
     }
 
-    fn history(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut list = self.list("history", window, cx);
-        if self.history.is_empty() {
-            list = list.child(self.muted("No commits yet").mt_2());
+    fn preview_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
         }
-        for (i, commit) in self.history.iter().enumerate() {
-            let id = commit.id.clone();
-            list = list.child(
-                self.button(("commit", i), id[..8].to_owned(), false)
-                    .w_full()
-                    .gap_2()
-                    .child(div().flex_1().truncate().child(commit.subject.clone()))
-                    .child(
-                        self.muted(format!("{}   {}", commit.author, commit.date))
-                            .max_w(px(185.)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.request(json!({"action":"show","id":id}), cx)
-                    })),
-            );
-        }
-        if self.history.len() == self.limit && self.limit < 5000 {
-            list = list.child(self.button("older", "Load older commits", false).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.limit = (this.limit + 50).min(5000);
-                    this.request(json!({"action":"status"}), cx);
-                }),
-            ));
-        }
-        div().flex().flex_col().size_full().child(list)
+        self.active_file = Some(path.to_owned());
+        self.detail = None;
+        self.request(json!({"action":"diff","file":path}), cx);
     }
 
     fn branches(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -436,7 +453,7 @@ impl Panel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(30.))
+                .h(px(24.))
                 .px_2()
                 .child(div().flex_1().truncate().child(branch.name.clone()))
                 .child(self.muted(branch.id[..8].to_owned()));
@@ -544,45 +561,80 @@ impl Render for Panel {
         if let Some(draft) = &self.draft {
             return self.edit_hunk(draft, window, cx);
         }
-        let mut tabs = self.bar();
+        let width = f32::from(window.viewport_size().width);
+        let narrow = width < 800.;
+        let mut tabs = self
+            .bar()
+            .border_b_1()
+            .border_color(self.kit.c("borderSoft"));
         if self.preview.is_none() {
             for (tab, label) in [
+                (Tab::Log, "Log"),
                 (Tab::Changes, "Changes"),
-                (Tab::History, "History"),
                 (Tab::Branches, "Branches"),
                 (Tab::Remotes, "Remotes"),
             ] {
-                tabs = tabs.child(self.button(label, label, self.tab == tab).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        this.detail = None;
-                        this.error = None;
-                        this.notice.clear();
-                        cx.notify();
-                    }),
-                ));
+                let active = self.tab == tab;
+                let title = if tab == Tab::Changes && !self.review.changes.is_empty() {
+                    format!("Changes  {}", self.review.changes.len())
+                } else {
+                    label.to_owned()
+                };
+                tabs = tabs.child(
+                    self.button(label, title, false)
+                        .h_full()
+                        .rounded_none()
+                        .px_2()
+                        .border_b_2()
+                        .border_color(if active {
+                            self.kit.c("accent")
+                        } else {
+                            transparent_black().into()
+                        })
+                        .text_color(self.kit.c(if active { "text" } else { "textDim" }))
+                        .when(active, |s| s.font_weight(FontWeight::SEMIBOLD))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.busy {
+                                return;
+                            }
+                            this.tab = tab;
+                            this.active_file = None;
+                            this.detail = None;
+                            this.error = None;
+                            this.notice.clear();
+                            if tab == Tab::Changes
+                                && window.viewport_size().width >= px(800.)
+                                && let Some(change) =
+                                    this.review.changes.iter().find(|f| f.selectable)
+                            {
+                                this.preview_file(&change.path.clone(), cx);
+                            }
+                            cx.notify();
+                        })),
+                );
             }
         }
         tabs = tabs
             .child(
                 div()
                     .px_2()
-                    .flex_1()
                     .min_w_0()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.review.branch.clone()),
-                    )
-                    .child(self.muted(match self.review.object_format.as_str() {
-                        "sha256" => "SHA-256",
-                        "sha1" => "SHA-1",
-                        _ => "",
-                    })),
+                    .gap_1()
+                    .child(frame::icon(&self.kit, "git-branch", 14., "textDim"))
+                    .child(div().truncate().child(self.review.branch.clone()))
+                    .when(width > 700., |s| {
+                        s.child(
+                            self.muted(match self.review.object_format.as_str() {
+                                "sha256" => "SHA-256",
+                                "sha1" => "SHA-1",
+                                _ => "",
+                            })
+                            .ml_1(),
+                        )
+                    }),
             )
             .child(
                 self.muted(
@@ -593,85 +645,92 @@ impl Render for Panel {
                     }
                     .to_owned(),
                 ),
+            )
+            .when(self.detail.is_some(), |s| {
+                s.child(
+                    self.button("close-diff", "Close preview", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.detail = None;
+                            this.active_file = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(self.preview.is_none(), |s| {
+                s.child(
+                    self.button(
+                        "checks",
+                        if self.checks > 0 {
+                            format!("Checks ({})", self.checks)
+                        } else {
+                            "Checks".to_owned()
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Checks))),
+                )
+                .child(
+                    self.button("refresh", "", false)
+                        .aria_label("Refresh")
+                        .child(frame::icon(&self.kit, "refresh-cw", 14., "text"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request(json!({"action":"status"}), cx)
+                        })),
+                )
+            })
+            .child(
+                self.button("close-git", "", false)
+                    .aria_label("Close Git")
+                    .child(frame::icon(&self.kit, "x", 15., "text"))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Close))),
             );
-        let left = if let Some(plan) = &self.preview {
-            self.merge(plan, window, cx)
+        let content = if self.preview.is_none() && self.tab == Tab::Log {
+            self.log_view(width, window, cx)
         } else {
-            match self.tab {
-                Tab::Changes => self.changes(window, cx),
-                Tab::History => self.history(window, cx),
-                Tab::Branches => self.branches(window, cx),
-                Tab::Remotes => self.remotes(window, cx),
-            }
-        };
-        let detail = self
-            .detail
-            .as_deref()
-            .or_else(|| self.preview.as_ref().map(|p| p.summary.as_str()));
-        let hint = match self.tab {
-            Tab::Changes => {
-                "Select files to commit. Click a path to review its saved changes. Refresh after editing."
-            }
-            Tab::History => "Select a commit to see its author, message and changes.",
-            Tab::Remotes => {
-                "Use a remote with the same Git object format. Fetch updates remote branches. Pull previews changes to the current branch. Push sends commits after confirmation using Git’s configured credentials."
-            }
-            Tab::Branches => {
-                "Switch and merge require a clean project. Both reload the game and clear undo history."
-            }
-        };
-        let narrow = f64::from(window.viewport_size().width) < 800.;
-        let mut content = div().flex().flex_1().min_h_0();
-        if !narrow || self.detail.is_none() {
-            content = content.child(div().min_w(px(465.)).flex_1().h_full().child(left));
-        }
-        if !narrow || self.detail.is_some() {
-            if self.detail.is_some() {
-                tabs = tabs.child(self.button("close-diff", "Close preview", false).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.detail = None;
-                        cx.notify();
-                    }),
-                ));
-            }
-            let mut right = self
-                .list("git-detail", window, cx)
-                .h_full()
-                .border_l_1()
-                .border_color(self.kit.c("border"))
-                .pt_2();
-            if let Some(text) = detail {
-                for line in text.lines().take(600) {
-                    let color = match line.as_bytes().first() {
-                        Some(b'+') => "accent",
-                        Some(b'-') => "danger",
-                        Some(b'@') => "textDim",
-                        _ => "text",
-                    };
-                    right = right.child(
-                        div()
-                            .min_h(px(16.))
-                            .text_color(self.kit.c(color))
-                            .whitespace_normal()
-                            .child(line.to_owned()),
-                    );
-                }
-                if text.lines().count() > 600 {
-                    right = right.child(self.muted("Preview truncated"));
-                }
-                if text.is_empty() {
-                    right = right.child(self.muted("Empty file"));
-                }
+            let left = if let Some(plan) = &self.preview {
+                self.merge(plan, window, cx)
             } else {
-                right = right.child(
+                match self.tab {
+                    Tab::Changes => self.changes(window, cx),
+                    Tab::Branches => self.branches(window, cx),
+                    Tab::Remotes => self.remotes(window, cx),
+                    Tab::Log => unreachable!(),
+                }
+            };
+            let management =
+                self.preview.is_none() && matches!(self.tab, Tab::Branches | Tab::Remotes);
+            let tools_width = (width * 0.47).clamp(480., 650.);
+            let mut content = div().flex().flex_1().min_h_0();
+            if !narrow || self.detail.is_none() {
+                content = content.child(
                     div()
-                        .whitespace_normal()
-                        .text_color(self.kit.c("textDim"))
-                        .child(hint),
+                        .min_w_0()
+                        .h_full()
+                        .when(self.preview.is_some(), |s| s.flex_1().min_w(px(460.)))
+                        .when(self.preview.is_none(), |s| {
+                            s.w_full().when(!narrow, |s| {
+                                s.max_w(px(if management { tools_width } else { 406. }))
+                            })
+                        })
+                        .child(left),
                 );
             }
-            content = content.child(right);
-        }
+            if !narrow || self.detail.is_some() {
+                let text = self
+                    .detail
+                    .as_deref()
+                    .or_else(|| self.preview.as_ref().map(|p| p.summary.as_str()));
+                if let Some(text) = text {
+                    content = content.child(self.patch_view(text, window, cx));
+                } else if management || self.review.changes.is_empty() {
+                    let left = if management { tools_width } else { 406. };
+                    content = content.child(self.commit_list(width - left, window, cx));
+                } else {
+                    content = content.child(self.muted("Select a file to review changes").p_2());
+                }
+            }
+            content
+        };
         div()
             .size_full()
             .flex()
