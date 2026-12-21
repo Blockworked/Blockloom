@@ -763,11 +763,28 @@ pub fn register_client(app: &mut App) {
         )
         .add_systems(
             Update,
+            crate::predict::preview_guest
+                .after(crate::world::publish_sensors)
+                .after(crate::predict::show_offset)
+                .before(crate::world::drive_camera)
+                .run_if(|link: Option<Res<Following>>| link.is_some_and(|f| f.remote())),
+        )
+        .add_systems(
+            Update,
             crate::predict::show_offset
                 .after(crate::world::interpolate_poses)
                 .before(crate::world::drive_camera)
                 .run_if(resource_exists::<Following>),
         );
+}
+
+pub(crate) fn camera_yaw(
+    cameras: &Query<&GlobalTransform, With<crate::world::WorldCamera>>,
+) -> Option<f32> {
+    cameras.iter().next().map(|camera| {
+        let forward = camera.forward();
+        (-forward.x).atan2(-forward.z)
+    })
 }
 
 /// Where this world's camera, and the body it turns, look.
@@ -776,10 +793,7 @@ fn seat_view(
     facing: &crate::player_camera::BodyFacing,
 ) -> SeatView {
     SeatView {
-        yaw: cameras.iter().next().map(|camera| {
-            let forward = camera.forward();
-            (-forward.x).atan2(-forward.z)
-        }),
+        yaw: camera_yaw(cameras),
         facing: facing
             .0
             .iter()

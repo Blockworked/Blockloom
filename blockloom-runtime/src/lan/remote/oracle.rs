@@ -129,6 +129,11 @@ struct Keys {
 
 impl Keys {
     fn play(self, app: &mut App) {
+        self.publish();
+        app.update();
+    }
+
+    fn publish(self) {
         let mut sensors = Sensors::default();
         for (name, held, x) in [
             ("Move", self.x != 0., self.x),
@@ -148,7 +153,6 @@ impl Keys {
             }
         }
         sense::publish(sensors);
-        app.update();
     }
 }
 
@@ -568,17 +572,40 @@ fn resets(mode: Mode, rtt: u64, loss: f64) {
         );
     }
 
-    // Let the runner stop, then jump and walk away. Only the host fires the hat.
+    // The desktop publishes new input after the fixed step.
+    #[derive(Resource, Default)]
+    struct Fresh(Option<Keys>);
+    guest.init_resource::<Fresh>().add_systems(
+        Update,
+        (|mut fresh: ResMut<Fresh>, _main: NonSend<Engine>| {
+            if let Some(keys) = fresh.0.take() {
+                keys.publish();
+            }
+        })
+        .before(crate::predict::preview_guest),
+    );
     let mut jumps = 0;
     let mut rewinds = 0;
     for i in 0..180 {
         pace();
+        if i == 39 {
+            guest.world_mut().resource_mut::<Fresh>().0 = Some(Keys {
+                x: 1.,
+                jump: true,
+                crouch: false,
+            });
+        }
         Keys {
             x: if (40..75).contains(&i) { 1. } else { 0. },
             jump: (40..60).contains(&i),
             crouch: false,
         }
         .play(&mut guest);
+        if i == 39 {
+            let fixed = pose(&guest, &id);
+            let preview = drawn(&guest, &id) - fixed.position;
+            assert!(preview.x > 0. && preview.y > 0. && fixed.grounded && !fixed.jump);
+        }
         jumps += usize::from(pose(&guest, &id).jump);
         rewinds += usize::from(prediction(&guest).correction.is_some());
         assert!(motor::take_events().is_empty());
@@ -903,5 +930,86 @@ fn solo_previews_only_the_latest_frame_once_from_each_baseline() {
         assert_eq!(prediction(&app).predicted(), Some(id.as_str()));
         assert_eq!(drawn(&app, &id), at);
         assert!(!pose(&app, &id).jump);
+    }
+}
+
+#[test]
+fn guest_redraws_preview_only_one_step_without_advancing_the_motor() {
+    use bevy::time::TimeUpdateStrategy;
+    use blockloom_core::physics::controller;
+
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let (project, id) = course(mode, 1);
+        let (_authority, _host, mut guest, _) = paired(project, 0, 0.);
+        guest.add_systems(Update, crate::world::interpolate_poses);
+        let before = pose(&guest, &id);
+        let motor = motor::save_state(&id).unwrap();
+        let tick = prediction(&guest).latest_tick();
+        let dt = guest.world().resource::<Time<Fixed>>().timestep();
+        let press = Keys {
+            x: 1.,
+            jump: true,
+            ..Default::default()
+        };
+        let mut previous = before.position;
+        guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt / 4));
+        for _ in 0..3 {
+            press.play(&mut guest);
+            let preview = drawn(&guest, &id);
+            assert!(preview.x > before.position.x && preview.y > before.position.y);
+            assert!(preview.x > previous.x && preview.y > previous.y);
+            previous = preview;
+            assert_eq!(prediction(&guest).latest_tick(), tick);
+            assert_eq!(pose(&guest, &id), before);
+            assert_eq!(motor::save_state(&id).unwrap(), motor);
+            assert!(motor::take_events().is_empty());
+            assert!(controller::take_moved().is_empty());
+            assert!(controller::take_hits().is_empty());
+            assert!(controller::take_pending().is_empty());
+        }
+        guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt - (dt / 4) * 3));
+        press.play(&mut guest);
+        assert_eq!(prediction(&guest).latest_tick(), tick + 1);
+        let first = pose(&guest, &id);
+        let drawn = drawn(&guest, &id);
+        assert!(first.jump && !first.grounded);
+        assert!(first.position.x >= previous.x && first.position.y >= previous.y);
+        assert!(drawn.x >= previous.x - 1e-5 && drawn.y >= previous.y - 1e-5);
+    }
+}
+
+#[test]
+fn guest_press_into_a_wall_cannot_preview_through_it() {
+    use bevy::time::TimeUpdateStrategy;
+
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let u = mode.units_per_metre();
+        let (mut project, id) = course(mode, 1);
+        let wall = project
+            .actors
+            .iter_mut()
+            .find(|a| a.name == "Beam")
+            .unwrap();
+        wall.components.placement_mut().position[0] = 1.38 * u;
+        let (_authority, _host, mut guest, _) = paired(project, 0, 0.);
+        guest.add_systems(Update, crate::world::interpolate_poses);
+        let before = pose(&guest, &id);
+        let dt = guest.world().resource::<Time<Fixed>>().timestep();
+        guest.insert_resource(TimeUpdateStrategy::ManualDuration(dt / 3));
+        Keys {
+            x: 1.,
+            ..Default::default()
+        }
+        .play(&mut guest);
+        assert!(drawn(&guest, &id).x - before.position.x < u * 0.001);
+        Keys {
+            x: -1.,
+            ..Default::default()
+        }
+        .play(&mut guest);
+        assert!(drawn(&guest, &id).x < before.position.x);
+        Keys::default().play(&mut guest);
+        assert_eq!(pose(&guest, &id), before);
+        assert_eq!(drawn(&guest, &id), before.position);
     }
 }

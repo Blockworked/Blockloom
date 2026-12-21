@@ -282,6 +282,10 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   overlap recovery separates their capsule axes by the two radii plus skin.
   Rapier then checks the adjusted position against the rest of the scene.
   This uses the normal sweep filter and leaves authority contacts unchanged.
+  For a new Move or Jump press between guest ticks, `preview_guest`
+  compares two `MotorState::plan` results and uses `controller::probe_move`
+  to limit the visual displacement. The probe leaves the motor, stance,
+  pending displacement and event queues alone.
 - **Runtime** (`blockloom-runtime/src/motor.rs`): `latch_player_input` (Update, after
   `publish_sensors`) copies the Move/Jump/Sprint/Crouch actions (`Move P2` for the
   second player) into the intent of every player-owned motor; `drive_motors` runs first

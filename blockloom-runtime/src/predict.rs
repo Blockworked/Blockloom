@@ -1,5 +1,5 @@
 //! Local player prediction (research study 092). Native solo previews at most
-//! one pending input frame. LAN guests keep a history for replay.
+//! one pending input frame. LAN guests preview fresh presses between ticks.
 //!
 //! Only the local [`MotorOwner::Player`] motor is predicted. The motor's
 //! plan and settle are pure, so the guest runs the same motor through its own
@@ -128,6 +128,7 @@ impl Ride {
 pub struct Prediction {
     steps: VecDeque<Step>,
     jump_held: bool,
+    onset: Option<Onset>,
     /// Time since movement began, used to draw the first step across redraws.
     moving_for: Option<f32>,
     /// LAN consumes each snapshot once. Solo keeps its latest baseline.
@@ -162,14 +163,7 @@ impl Prediction {
 
     /// Keeps tick `tick` of this world's input, which its link just sent.
     pub fn record(&mut self, tick: u64, sensors: &Sensors, yaw: Option<f32>) {
-        let find = |base: &str| {
-            sensors
-                .actions
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(base))
-                .map(|(_, a)| a)
-        };
-        let input = SeatStep::read(|base| find(base).map(|a| (a.held, a.vector)), yaw);
+        let input = guest_input(sensors, yaw);
         // The host's motor sees a press as an edge of `held` from tick to tick.
         let step = Step {
             tick,
@@ -231,6 +225,7 @@ impl Prediction {
             self.actor = None;
             self.offset = Vec3::ZERO;
             self.rewound_from = None;
+            self.onset = None;
         }
         self.epoch = ack.epoch;
         self.reset_tick = ack.reset_tick;
@@ -312,6 +307,143 @@ pub fn rewind(
     }
 }
 
+fn guest_input(sensors: &Sensors, yaw: Option<f32>) -> SeatStep {
+    let find = |base: &str| {
+        sensors
+            .actions
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(base))
+            .map(|(_, a)| a)
+    };
+    SeatStep::read(|base| find(base).map(|a| (a.held, a.vector)), yaw)
+}
+
+fn motor_yaw(space: MoveSpace, rotation: Quat, camera: Option<f32>) -> f32 {
+    match space {
+        MoveSpace::World => 0.,
+        MoveSpace::Actor => rotation.to_euler(EulerRot::YXZ).0,
+        MoveSpace::Camera => camera.unwrap_or_else(|| rotation.to_euler(EulerRot::YXZ).0),
+    }
+}
+
+/// The part of the next step already drawn before its input tick.
+#[derive(Debug)]
+struct Onset {
+    tick: u64,
+    direction: Vec3,
+    fraction: f32,
+}
+
+/// Plan on copies so a redraw can't consume a jump or enqueue contacts.
+/// Subtract continued motion to leave gravity and platform travel on the fixed clock.
+fn onset_delta(actor: &str, previous: SeatStep, input: SeatStep, rotation: Quat) -> Option<Vec3> {
+    let (gravity, dt, mode, _) = core_controller::service_info()?;
+    let controller = core_controller::spec_of(actor)?;
+    let spec = motor::spec_of(actor)?;
+    if !controller.enabled || !spec.enabled {
+        return None;
+    }
+    let state = motor::state_of(actor)?;
+    let env = motor::MotorEnv {
+        mode,
+        up: controller.up_unit(mode),
+        gravity,
+        dt,
+        yaw: motor_yaw(spec.space, rotation, input.yaw),
+        carry: [0.; 3],
+        support_sample: None,
+        headroom: !state.crouching,
+        slope_limit: controller.slope_limit,
+    };
+    let plan = |step: SeatStep| {
+        let intent = motor::MovementIntent {
+            direction: step.direction(mode),
+            jump_pressed: step.jump_held && !previous.jump_held,
+            jump_held: step.jump_held,
+            sprint: step.sprint,
+            crouch: step.crouch,
+        };
+        state.clone().plan(&spec, &intent, &env)
+    };
+    let fresh = plan(input);
+    let mut delta = Vec3::from(fresh.displacement) - Vec3::from(plan(previous).displacement);
+    if fresh.events.contains(&motor::MotorEvent::Jump) {
+        // Takeoff replaces the fall speed. Don't add the avoided fall to the jump.
+        let up = Vec3::from(env.up);
+        delta += up * up.dot(Vec3::from(fresh.displacement) - delta);
+    }
+    if !delta.is_finite() || delta == Vec3::ZERO {
+        return None;
+    }
+    core_controller::probe_move(actor, delta.to_array()).map(Vec3::from)
+}
+
+/// Draw a fresh press before the camera follows. Only sample_tick numbers and sends it.
+pub fn preview_guest(
+    mut following: ResMut<Following>,
+    engine: NonSend<Engine>,
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
+    cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
+    mut sets: ParamSet<(ControllerAccess, Query<(&mut Transform, &PhysicsPose)>)>,
+) {
+    let p = &mut following.prediction;
+    if !engine.running || engine.paused || engine.rebuild || p.snapped {
+        p.onset = None;
+        return;
+    }
+    let (Some(actor), Some(last)) = (p.actor.as_deref(), p.steps.back()) else {
+        return;
+    };
+    let Some(&entity) = engine.entities.get(actor) else {
+        return;
+    };
+    let mut transforms = sets.p1();
+    let Ok((mut draw, settled)) = transforms.get_mut(entity) else {
+        return;
+    };
+    // At high refresh the first sampled tick can still be blending from rest.
+    if let Some(onset) = &p.onset
+        && onset.tick == last.tick
+    {
+        let left = settled.0.translation + p.offset - draw.translation;
+        draw.translation += onset.direction * left.dot(onset.direction).max(0.) * onset.fraction;
+    }
+    let input =
+        blockloom_core::sense::read(|s| guest_input(s, crate::server::camera_yaw(&cameras)));
+    let start = last.input.stick == [0.; 2] && input.stick != [0.; 2];
+    let jump = input.jump_held && !last.input.jump_held;
+    if !start && !jump {
+        if p.onset.as_ref().is_some_and(|o| o.tick != last.tick) {
+            p.onset = None;
+        }
+        return;
+    }
+    let pose = *draw;
+    let tick = last.tick + 1;
+    let Some(delta) = sets.p0().predict_at(tick, pose.translation, || {
+        onset_delta(actor, last.input, input, pose.rotation)
+    }) else {
+        return;
+    };
+    let Some(direction) = delta.try_normalize() else {
+        return;
+    };
+    // Keep part of the first step for the tick that consumes the press.
+    let progress = p
+        .onset
+        .as_ref()
+        .filter(|onset| onset.tick == tick && onset.direction.dot(direction) > 0.)
+        .map_or(0., |onset| onset.fraction);
+    let fraction = (progress + time.delta_secs() / fixed.timestep().as_secs_f32()).min(0.75);
+    p.onset = Some(Onset {
+        tick,
+        direction,
+        fraction,
+    });
+    sets.p1().get_mut(entity).unwrap().0.translation += delta * fraction;
+}
+
 /// Runs the predicted motor: every unacknowledged tick again after a rewind,
 /// else just this one.
 pub fn drive(
@@ -338,7 +470,6 @@ pub fn drive(
     let dt = time.timestep().as_secs_f32();
     let link = following.server.lock().expect("server link");
     let playback = link.playback();
-    let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
     let run = |step: &Step, position: Vec3| {
         let input = &step.input;
         motor::submit_input(
@@ -349,11 +480,7 @@ pub fn drive(
             input.sprint,
             input.crouch,
         );
-        let yaw = match spec.space {
-            MoveSpace::World => 0.0,
-            MoveSpace::Actor => own_yaw,
-            MoveSpace::Camera => input.yaw.unwrap_or(own_yaw),
-        };
+        let yaw = motor_yaw(spec.space, transform.rotation, input.yaw);
         let (carry, sample) = step
             .ride
             .as_ref()
@@ -588,6 +715,11 @@ mod tests {
                 seat: 1,
                 epoch: ack.epoch,
                 reset_tick: ack.reset_tick,
+                onset: Some(Onset {
+                    tick: 5,
+                    direction: Vec3::X,
+                    fraction: 0.5,
+                }),
                 offset: Vec3::X,
                 rewound_from: Some(Vec3::Y),
                 ..Default::default()
@@ -607,6 +739,7 @@ mod tests {
             let keep = change == "none";
             assert_eq!(p.steps.len(), usize::from(keep));
             assert_eq!(p.offset != Vec3::ZERO, keep);
+            assert_eq!(p.onset.is_some(), keep);
             assert_eq!(p.rewound_from.is_some(), keep);
             assert_eq!(p.predicted().is_some(), keep);
             assert_eq!(p.jump_held, change != "seat");

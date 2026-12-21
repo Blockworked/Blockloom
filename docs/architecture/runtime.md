@@ -291,8 +291,8 @@ timestamps keyboard edges in `PreUpdate` and the runner in `Last`, then
 passes that frame number to the render world. The headless oracle publishes
 actions before the update. The desktop publishes them inside `Update`, after
 the fixed steps. Direct play latches the new input for a subsequent fixed
-step. LAN samples it at the next `sample_tick`. The solo preview can use it
-on this redraw. See [the desktop measurements](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
+step. LAN sends it at the next `sample_tick`. Solo and LAN can preview
+a new press on this redraw. See [the desktop measurements](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
 
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
 `ServerLink::sample_tick`), numbered, so the host applies it tick by tick and
@@ -311,6 +311,14 @@ steps. After sampling the link and before sweeping, `predict::refresh` moves
 kinematic bodies to their playback poses, propagates those poses to child
 colliders and refreshes Rapier's queries. Replay uses the current collision
 world. The visual correction also sweeps so it can stop at a blocker.
+
+After interpolation, visual correction and input publication, the LAN
+guest compares Move and Jump with the last numbered input. On a new press
+`predict::preview_guest` plans a step on copies of the motor state and
+sweeps the extra displacement from the drawn position. Only the drawing
+transform changes. The next fixed tick still samples held actions once.
+On faster displays the first sampled step blends from the fraction
+already shown. Resetting prediction also clears that fraction.
 
 For a batch of input ticks, each motor sweep starts at the position reached
 by the previous tick. The host and guest add each tick's displacement to the

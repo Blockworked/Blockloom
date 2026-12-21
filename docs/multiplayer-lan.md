@@ -625,3 +625,55 @@ pipelining also reduced uncapped throughput in both Immediate comparisons.
 Immediate itself can tear and rendered several times per refresh here.
 This small 2D course cannot establish the cost of serial rendering in
 heavier scenes.
+
+### LAN input on the first redraw (study 092, slice 13)
+
+A guest previews a new Move from rest or a Jump press after input
+publication and before the camera follows. It compares the new motor
+plan with continuing the last sampled input and sweeps the difference
+against the level. The drawn fraction grows to at most three quarters
+of the first step. This leaves room for the next fixed update. Faster
+redraws reuse the same motor state and the first sampled step blends
+from the fraction already shown.
+
+The fixed tick still sends and records held actions once. A tap released
+entirely between ticks can briefly show a preview and then disappear.
+The preview does not drive the motor, change the capsule, fire events or
+add to the replay history. It clears on a prediction reset.
+
+In the release tests, `guest_redraws_preview_only_one_step_without_advancing_the_motor`
+checks three redraws before the next tick. `guest_press_into_a_wall_cannot_preview_through_it`
+checks blocking, changing direction and releasing before the tick. Both
+run in 2D and 3D. The real-time `prediction_reset_oracle_matrix` also
+publishes Move and Jump during Update. All 18 cases showed the preview
+with the fixed player still grounded, then made one jump and delivered
+one jump message. The movement, moving support, collision and phase
+oracles passed across their network conditions.
+
+The Linux desktop run used FIFO with pipelining and desired latency two
+on the same virtual 60 Hz display. Each row covers 200 movement presses
+with p50/p95 timings in ms. Updates count from the update that saw the
+key. Transform, presentation and capture times start at the key request.
+The final column counts changes per second across seven steady walks.
+
+| Route | RTT | Updates | Transform | Presentation | Capture | Changes/s observed |
+|---|---|---|---|---|---|---|
+| Direct | n/a | 2/2 | 33.3/45.4 | 107.6/114.9 | 112.3/119.8 | 59.3 |
+| Integrated solo | n/a | 1/1 | 17.0/26.7 | 99.8/114.0 | 104.7/118.7 | 58.3 |
+| Loopback | 16.7/17.8 | 1/1 | 17.9/28.6 | 92.0/99.0 | 96.8/103.7 | 59.2 |
+| Delayed | 99.2/104.8 | 1/1 | 18.1/30.9 | 91.5/99.6 | 97.3/105.7 | 59.3 |
+| Delayed with loss | 152.6/157.0 | 1/1 | 16.9/25.9 | 91.3/98.7 | 96.2/103.8 | 58.7 |
+
+Across the three LAN routes, 597 of 600 presses and all 42 flat and
+moving-deck jumps crossed the transform threshold on the first update.
+Each LAN run had one press at (-13.333335, 92.99823) that took two or
+three updates. The first sweep moved less than 0.001 pixel there. The
+same small movement occurred with the pre-preview binary and in solo
+play. The threshold remains 0.01 pixel for lateral movement.
+
+A final 200-press control on the delayed route used the slice 12 binary
+with the same FIFO settings after compilation finished. At 99.4 ms
+median RTT it took two updates at p50 and p95. Compositor time was
+109.6/130.4 ms, compared with 91.5/99.6 ms with the preview. These are
+separate runs on one virtual display. The difference in p95 includes
+how the input and capture phases lined up with presentation.
