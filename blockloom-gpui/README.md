@@ -76,22 +76,46 @@ for merges.
   changes alone. Finish partially staged files in your Git client.
 - **History** lists commits reachable from the current branch. Select one
   for its full message, author, file summary and a bounded patch preview.
-- **Branches** lets you create and switch to a branch, rename the current
-  branch, switch to another local branch or preview merging it into yours.
-  Stop Play and co-editing first. Switching and merging need a clean
-  project and reload the startup scene with an empty undo history.
-- **Merge** shows the incoming changes. Click a conflicting path to compare
-  the two versions. Choose the entire current or incoming file for each
-  conflict, including deletions. Cancel leaves the working files and index
-  alone. Finishing checks the combined project before advancing the branch.
-  A fast-forward reuses the incoming commit. A divergent merge records
-  both parents.
+- **Branches** creates, renames and switches local branches. **Delete**
+  asks for confirmation and only removes a local branch already merged
+  into yours. Git also protects branches in use by another worktree.
+- **Remotes** accepts HTTPS, SSH and absolute paths. Add a remote such as
+  `origin` and choose **Fetch** to refresh its branch list. **Track and
+  switch** creates a local branch for a fetched branch. **Remove** drops
+  the local connection and tracking references, leaving the server intact.
+- **Pull** fetches and previews the same branch name on the chosen remote.
+  To merge a different fetched branch, click **Merge** beside it. **Push**
+  shows the commit, branch and destination before sending. If the server
+  rejects the update, fetch and review its changes. There is no force push.
 
-The panel works locally in one repository per game. It disables Git hooks.
-Use your Git client for hook-dependent workflows, remotes, deleting branches,
-complex rename conflicts and hand-editing a combined file. Close the editor
-before changing branches or merging externally. A merge started outside
-Blockloom must also be finished or aborted outside it.
+Stop Play and co-editing before changing branches. Switching and merging
+need a clean project and reload the startup scene with an empty undo history.
+Use Git's credential manager or SSH agent. Keep passwords and tokens out
+of remote URLs. The editor disables Git hooks, so use an external client
+for hook-dependent workflows, including Git LFS uploads.
+
+### Resolving merges
+
+Click a conflicting path to compare the versions. Choose a whole file or
+open **Edit** for a text conflict. Review the current, incoming and base
+text for each hunk. Use one as a starting point or type your own result.
+**Save and next** moves through the conflicts. **Apply edits** records the
+file in the preview. Non-conflicting lines around the hunks stay intact.
+Binary files, LFS pointers and inputs over 2 MiB use whole-file choices.
+
+For a rename, choose the destination under **Save as**. If both sides
+renamed a file differently, **Keep both** preserves each branch's version
+under its own name. If two files converged on one name, it restores the
+original names when they are free. Review asset indexes and references
+together with the move.
+
+**Cancel** discards the preview. **Finish merge** checks the resolved
+project before advancing the branch. A fast-forward reuses the incoming
+commit. A divergent merge records both parents. For overlapping tree
+collisions the panel cannot represent, close the editor and use your Git
+client. Finish or abort externally started merges there too.
+
+### What to track
 
 Commit `project.blockloom`, `assets/`, `assets.index`, `plugins.json`,
 `plugins.lock` and `terrain/` when present. Keep asset moves together with

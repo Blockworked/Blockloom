@@ -166,6 +166,7 @@ pub fn start(
                 }
             });
         let (observed, observations) = mpsc::channel();
+        let (transferred, transfers) = mpsc::channel();
         let mut messages = Vec::new();
         match backend
             .frontend_state()
@@ -198,6 +199,9 @@ pub fn start(
                     Ok(message) => messages.push(message),
                     Err(e) => error = Some(e.to_string()),
                 }
+            }
+            if problems.is_none() {
+                problems = transfers.try_recv().ok();
             }
             if build.is_none() {
                 build = platforms.try_recv().ok();
@@ -318,6 +322,16 @@ pub fn start(
                 }
                 Ok((cmd @ ("project_git" | "init_project_git"), args)) => {
                     let token = args["token"].as_u64().unwrap_or_default();
+                    if cmd == "project_git"
+                        && matches!(args["action"].as_str(), Some("fetch" | "pull" | "push"))
+                    {
+                        let worker = backend.clone();
+                        let sent = transferred.clone();
+                        std::thread::spawn(move || {
+                            let _ = sent.send((token, worker.dispatch("project_git", args)));
+                        });
+                        continue;
+                    }
                     let result = if cmd == "init_project_git" {
                         backend
                             .dispatch(cmd, args.clone())

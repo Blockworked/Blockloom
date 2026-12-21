@@ -1,8 +1,12 @@
 //! Review saved changes, browse local history and resolve a proposed merge.
+mod remotes;
+mod resolution;
 use super::*;
 use blockstitch_gpui::controls::StitchControl;
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
+use remotes::Remote;
+use resolution::{Draft, Text};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +20,7 @@ pub(super) struct Response {
     preview: Option<Preview>,
     detail: Option<String>,
     notice: String,
+    source_remote: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -25,6 +30,7 @@ struct Review {
     stamp: String,
     changes: Vec<Change>,
     branches: Vec<Branch>,
+    remotes: Vec<Remote>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +64,9 @@ struct Conflict {
     path: String,
     current: bool,
     incoming: bool,
+    destinations: Vec<String>,
+    originals: Vec<String>,
+    text: Option<Text>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +74,7 @@ enum Tab {
     Changes,
     History,
     Branches,
+    Remotes,
 }
 
 pub(super) struct Panel {
@@ -77,7 +87,13 @@ pub(super) struct Panel {
     limit: usize,
     selected: BTreeSet<String>,
     preview: Option<Preview>,
-    choices: BTreeMap<String, String>,
+    choices: BTreeMap<String, Value>,
+    draft: Option<Draft>,
+    result: Entity<StitchControl>,
+    remote_name: Entity<StitchControl>,
+    url: Entity<StitchControl>,
+    source_remote: Option<String>,
+    confirm: Option<(String, Value)>,
     detail: Option<String>,
     notice: String,
     error: Option<String>,
@@ -106,8 +122,40 @@ impl Panel {
         };
         let message = input("Commit message", 260.);
         let name = input("New branch name", 190.);
+        let remote_name = input("Remote name", 110.);
+        let url = input("Repository URL or path", 232.);
+        let result = cx.new(|cx| {
+            let mut field = StitchControl::new(
+                Control::Field(Field {
+                    enabled: true,
+                    multiline: true,
+                    mono: true,
+                    ..Default::default()
+                }),
+                kit.clone(),
+                window,
+                cx,
+            );
+            field.set_accessible_name(Some("Resolved hunk".into()), cx);
+            field
+        });
+        cx.subscribe(
+            &result,
+            |_, _, event: &blockstitch_gpui::controls::ControlEvent, cx| {
+                if matches!(event, blockstitch_gpui::controls::ControlEvent::Edited(_)) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         Self {
             kit,
+            remote_name,
+            url,
+            result,
+            source_remote: None,
+            confirm: None,
+            draft: None,
             message,
             name,
             tab: Tab::Changes,
@@ -124,6 +172,10 @@ impl Panel {
         }
     }
 
+    pub(super) fn can_refresh(&self) -> bool {
+        !self.busy && self.preview.is_none() && self.confirm.is_none()
+    }
+
     pub(super) fn editing(&self, window: &Window, cx: &App) -> bool {
         self.message.focus_handle(cx).is_focused(window)
             || self.name.focus_handle(cx).is_focused(window)
@@ -136,6 +188,11 @@ impl Panel {
             self.selected.clear();
         }
         match response.notice.as_str() {
+            "Remote added" => {
+                self.url.update(cx, |field, cx| field.set_text("", cx));
+                self.remote_name
+                    .update(cx, |field, cx| field.set_text("", cx));
+            }
             "Committed" => self.message.update(cx, |input, cx| input.set_text("", cx)),
             "Branch created" | "Branch renamed" => {
                 self.name.update(cx, |input, cx| input.set_text("", cx))
@@ -146,6 +203,9 @@ impl Panel {
         self.history = response.history;
         self.notice = response.notice;
         if response.detail.is_none() {
+            self.confirm = None;
+            self.draft = None;
+            self.source_remote = response.source_remote;
             self.preview = response.preview;
             self.choices.clear();
         }
@@ -269,7 +329,7 @@ impl Panel {
                             })),
                     );
             } else {
-                row = row.child(self.muted(format!("{path}   ·   Review separately in Git")));
+                row = row.child(self.muted(format!("{path}   -   Review separately in Git")));
             }
             list = list.child(row);
         }
@@ -382,6 +442,13 @@ impl Panel {
             if branch.name == self.review.branch {
                 row = row.child(self.muted("Current branch"));
             } else {
+                let question = format!(
+                    "Delete local branch {} at {}? Only merged branches can be deleted.",
+                    branch.name,
+                    &branch.id[..8]
+                );
+                let delete = json!({"action":"delete","name":branch.name,"target":branch.id,"confirm":branch.name});
+                row = row.child(self.ask(("delete", i), "Delete…", question, delete, cx));
                 for (action, label) in [("switch", "Switch"), ("preview", "Merge…")] {
                     let args = json!({"action":action,"name":branch.name,"target":branch.id});
                     row = row.child(self.button((action, i), label, false).on_click(cx.listener(
@@ -397,13 +464,22 @@ impl Panel {
     }
 
     fn merge(&self, preview: &Preview, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let ready = self.choices.len() == preview.conflicts.len();
+        let ready = preview.conflicts.iter().all(|file| {
+            self.choices.get(&file.path).is_some_and(|v| {
+                v["destination"].is_string() && (v["side"].is_string() || v["edits"].is_array())
+            })
+        });
         let finish = if preview.fast_forward {
             "Fast-forward"
         } else {
             "Finish merge"
         };
-        let title = format!("Merge {} into {}", preview.name, self.review.branch);
+        let source = self
+            .source_remote
+            .as_ref()
+            .map(|r| format!("{r}/{}", preview.name))
+            .unwrap_or_else(|| preview.name.clone());
+        let title = format!("Merge {} into {}", source, self.review.branch);
         let bar = self
             .bar()
             .child(div().flex_1().truncate().child(title))
@@ -425,6 +501,7 @@ impl Panel {
                                 let request = json!({
                                     "action":"merge",
                                     "name":plan.name,
+                                    "remote":this.source_remote,
                                     "target":plan.target,
                                     "choices":this.choices
                                 });
@@ -440,47 +517,11 @@ impl Panel {
                     "No file conflicts. Blockloom will check the result before applying it.",
                 ));
         } else {
-            list = list.child(
-                self.muted("Choose one whole version of each file. Click a path to compare."),
-            );
+            list =
+                list.child(self.muted("Choose a version or edit hunks. Click a path to compare."));
         }
         for (i, file) in preview.conflicts.iter().enumerate() {
-            let args = json!({"action":"compare","file":file.path,"name":preview.name,"target":preview.target});
-            let mut row = div().flex().items_center().gap_1().h(px(30.)).child(
-                self.button(("compare", i), file.path.clone(), false)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .on_click(cx.listener(move |this, _, _, cx| this.request(args.clone(), cx))),
-            );
-            for (side, label) in [
-                (
-                    "current",
-                    if file.current {
-                        "Keep current"
-                    } else {
-                        "Current deletion"
-                    },
-                ),
-                (
-                    "incoming",
-                    if file.incoming {
-                        "Use incoming"
-                    } else {
-                        "Incoming deletion"
-                    },
-                ),
-            ] {
-                let path = file.path.clone();
-                let chosen = self.choices.get(&path).is_some_and(|s| s == side);
-                row = row.child(self.button((side, i), label, chosen).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.choices.insert(path.clone(), side.into());
-                        cx.notify();
-                    },
-                )));
-            }
-            list = list.child(row);
+            list = list.child(self.conflict_row(i, file, preview, cx));
         }
         if f64::from(window.viewport_size().width) < 800. {
             list = list.child(
@@ -496,12 +537,19 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((question, args)) = &self.confirm {
+            return self.confirmation(question, args, cx);
+        }
+        if let Some(draft) = &self.draft {
+            return self.edit_hunk(draft, window, cx);
+        }
         let mut tabs = self.bar();
         if self.preview.is_none() {
             for (tab, label) in [
                 (Tab::Changes, "Changes"),
                 (Tab::History, "History"),
                 (Tab::Branches, "Branches"),
+                (Tab::Remotes, "Remotes"),
             ] {
                 tabs = tabs.child(self.button(label, label, self.tab == tab).on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -540,6 +588,7 @@ impl Render for Panel {
                 Tab::Changes => self.changes(window, cx),
                 Tab::History => self.history(window, cx),
                 Tab::Branches => self.branches(window, cx),
+                Tab::Remotes => self.remotes(window, cx),
             }
         };
         let detail = self
@@ -551,6 +600,9 @@ impl Render for Panel {
                 "Select files to commit. Click a path to review its saved changes. Refresh after editing."
             }
             Tab::History => "Select a commit to see its author, message and changes.",
+            Tab::Remotes => {
+                "Fetch updates remote branches. Pull fetches and previews the current branch. Push sends committed changes after confirmation. Use Git’s configured credentials."
+            }
             Tab::Branches => {
                 "Switch and merge require a clean project. Both reload the game and clear undo history."
             }

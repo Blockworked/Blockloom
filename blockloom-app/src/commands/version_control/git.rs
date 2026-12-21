@@ -143,7 +143,9 @@ impl Git<'_> {
             "--no-renames",
             "--untracked-files=all",
         ])?;
+        let remotes = remote::list(self)?;
         let mut digest = Sha256::new();
+        digest.update(json!(remotes).to_string());
         digest.update(format!("{branch}\0{head}\0{status}"));
         let mut changes = Vec::new();
         for entry in status.split_terminator('\0') {
@@ -186,6 +188,7 @@ impl Git<'_> {
             branch,
             head,
             branches,
+            remotes,
             changes,
             stamp: format!("{:x}", digest.finalize()),
         })
@@ -207,7 +210,9 @@ impl Git<'_> {
         Ok(log
             .split_terminator('\0')
             .collect::<Vec<_>>()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|r| json!({"id":r[0],"author":r[1],"date":r[2],"subject":r[3]}))
             .collect())
     }
@@ -290,6 +295,7 @@ pub(super) struct Review {
     pub branch: String,
     pub head: String,
     pub branches: Vec<Value>,
+    pub remotes: Vec<Value>,
     pub changes: Vec<Change>,
     pub stamp: String,
 }

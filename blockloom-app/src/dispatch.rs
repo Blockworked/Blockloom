@@ -74,7 +74,7 @@ impl Backend {
                 )?);
             }
             "project_git" => {
-                if matches!(args["action"].as_str(), Some("switch" | "merge"))
+                if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
                     && (self.builds.running()? || self.runtime_builds.running()?)
                 {
                     return Err(

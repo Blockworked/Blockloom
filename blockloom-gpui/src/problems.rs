@@ -91,6 +91,7 @@ impl Problems {
     ) -> Self {
         let controls = git.then(|| {
             let panel = cx.new(|cx| git::Panel::new(kit.clone(), window, cx));
+            cx.observe(&panel, |_, _, cx| cx.notify()).detach();
             cx.subscribe(&panel, |_, _, request: &git::Request, cx| {
                 cx.emit(Action::Git(request.0.clone()))
             })
@@ -166,7 +167,7 @@ impl Problems {
                         "parent" => "Git in parent folder",
                         _ => "No Git repository",
                     };
-                    self.summary = format!("{status}   ·   {}", self.summary);
+                    self.summary = format!("{status}   -   {}", self.summary);
                 }
                 if self.rows != rows {
                     self.scroll.reset(rows.len());
@@ -297,14 +298,21 @@ impl Render for Problems {
                             })),
                     )
                 })
-                .child(
-                    self.button("Refresh")
-                        .child("Refresh")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirming = false;
-                            cx.emit(Action::Refresh);
-                            cx.notify();
-                        })),
+                .when(
+                    self.controls
+                        .as_ref()
+                        .is_none_or(|view| view.read(cx).can_refresh()),
+                    |bar| {
+                        bar.child(
+                            self.button("Refresh")
+                                .child("Refresh")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirming = false;
+                                    cx.emit(Action::Refresh);
+                                    cx.notify();
+                                })),
+                        )
+                    },
                 )
                 .child(
                     self.button("Close problems")

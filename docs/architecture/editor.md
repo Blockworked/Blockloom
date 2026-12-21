@@ -21,8 +21,10 @@ Quit drains queued commands and closes the project before shutting down.
 
 The Git toolbar button and Version control command open the Problems
 panel in Git mode. Its child in `src/problems/git.rs` holds file selections,
-history, branch controls and merge choices. Refresh checks saved files on
-the command worker. Reply tokens distinguish panel and project changes.
+history, branch controls, remote confirmations and merge choices. The hunk
+editor keeps drafts in memory. Fetch, pull preview and push run on a
+separate thread and return through the same panel reply queue. Refresh
+checks saved files on the command worker. Reply tokens distinguish panel and project changes.
 Set up Git requires confirmation. The editor blocks input during checkout
 and resets the canvas, inspector, game view and other project panels on
 reload, even when the folder path stays the same. See

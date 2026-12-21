@@ -1,6 +1,7 @@
 //! Saved-folder validation and local Git operations for the open project.
 mod git;
 mod merge;
+mod remote;
 use super::{lock, problems::Problem, project_dir};
 use crate::state::SharedState;
 use blockloom_core::{checkout, process::background_command, project, sync};
@@ -266,13 +267,25 @@ fn reload(s: &mut AppState, app: &AppHandle, dir: &Path) -> Result<(), String> {
 }
 
 fn branch_target<'a>(review: &'a Review, args: &Value) -> Result<(&'a str, &'a str), String> {
-    let branch = review
-        .branches
+    let branches = if let Some(remote) = args["remote"].as_str() {
+        review
+            .remotes
+            .iter()
+            .find(|r| r["name"] == remote)
+            .and_then(|r| r["branches"].as_array())
+            .ok_or(STALE)?
+    } else {
+        &review.branches
+    };
+    let branch = branches
         .iter()
         .find(|b| b["name"] == args["name"] && b["id"] == args["target"])
         .ok_or(STALE)?;
     let name = branch["name"].as_str().ok_or(STALE)?;
-    if name == review.branch || name.starts_with('-') || review.head.is_empty() {
+    if (args["remote"].is_null() && name == review.branch)
+        || name.starts_with('-')
+        || review.head.is_empty()
+    {
         return Err("Cannot change branches: commit first and choose another local branch".into());
     }
     Ok((name, branch["id"].as_str().ok_or(STALE)?))
@@ -355,6 +368,7 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
     let mut detail = None;
     let mut reloaded = false;
     let mut notice = "";
+    let mut source_remote = None;
     let limit = args["limit"].as_u64().unwrap_or(50).clamp(1, 5000) as usize;
     if action != "status" {
         if args["stamp"] != review.stamp {
@@ -405,6 +419,77 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                 commit_selected(git, index, &review, &args, state, &folder)?;
                 notice = "Committed";
             }
+            "delete" => {
+                if !args["remote"].is_null() {
+                    return Err(STALE.into());
+                }
+                let (name, id) = branch_target(&review, &args)?;
+                if args["confirm"] != name
+                    || !git
+                        .output(&["merge-base", "--is-ancestor", id, &review.head])?
+                        .status
+                        .success()
+                {
+                    return Err(
+                        "Cannot delete branch: confirm the name and merge its commits first".into(),
+                    );
+                }
+                git.run(&["branch", "-d", "--", name])?;
+                notice = "Branch deleted";
+            }
+            "add_remote" | "remove_remote" => {
+                remote::configure(git, &review, &args, action == "add_remote")?;
+                notice = if action == "add_remote" {
+                    "Remote added"
+                } else {
+                    "Remote removed"
+                };
+            }
+            "fetch" | "push" | "pull" => {
+                let name = args["remote"].as_str().ok_or(STALE)?;
+                if action == "pull" && (!review.changes.is_empty() || review.head.is_empty()) {
+                    return Err("Cannot pull: commit local changes first".into());
+                }
+                drop(s);
+                remote::transfer(git, &review, name, action == "push", &args["confirm"])?;
+                s = lock(state)?;
+                if project_dir(&s)? != path {
+                    return Err(STALE.into());
+                }
+                let updated = git.review()?;
+                if updated.branch != review.branch || updated.head != review.head {
+                    return Err(STALE.into());
+                }
+                review = updated;
+                notice = if action == "push" {
+                    "Pushed"
+                } else {
+                    "Fetched"
+                };
+                if action == "pull" {
+                    ready(&s, &dir)?;
+                    let remote = review
+                        .remotes
+                        .iter()
+                        .find(|r| r["name"] == name)
+                        .ok_or(STALE)?;
+                    let tip = remote["branches"]
+                        .as_array()
+                        .and_then(|b| b.iter().find(|b| b["name"] == review.branch))
+                        .and_then(|b| b["id"].as_str())
+                        .ok_or("Remote branch missing: refresh and choose a fetched branch")?;
+                    if git
+                        .output(&["merge-base", "--is-ancestor", tip, &review.head])?
+                        .status
+                        .success()
+                    {
+                        notice = "Already up to date";
+                    } else {
+                        source_remote = Some(name);
+                        preview = Some(merge::preview(git, &review.head, &review.branch, tip)?);
+                    }
+                }
+            }
             "create" | "rename" => {
                 let name = args["name"].as_str().unwrap_or_default().trim();
                 if name.starts_with('-')
@@ -433,7 +518,13 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                     notice = "Branch renamed";
                 }
             }
-            "switch" | "preview" | "merge" | "compare" => {
+            "switch" | "track" | "preview" | "merge" | "compare" => {
+                source_remote = args["remote"].as_str();
+                if (action == "switch" && source_remote.is_some())
+                    || (action == "track" && source_remote.is_none())
+                {
+                    return Err(STALE.into());
+                }
                 let (name, target) = branch_target(&review, &args)?;
                 if !review.changes.is_empty() {
                     return Err(
@@ -442,7 +533,11 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                 }
                 if action == "compare" {
                     let path = args["file"].as_str().ok_or(STALE)?;
-                    detail = Some(git.patch(&["diff", &review.head, target, "--", path])?);
+                    detail = Some(merge::preview(git, &review.head, name, target)?.compare(
+                        git,
+                        &review.head,
+                        path,
+                    )?);
                 } else if action == "preview" {
                     preview = Some(merge::preview(git, &review.head, name, target)?);
                 } else {
@@ -451,7 +546,6 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                         let plan = merge::preview(git, &review.head, name, target)?;
                         plan.resolve(
                             index,
-                            &review.head,
                             &serde_json::from_value(args["choices"].clone())
                                 .map_err(|_| "Missing choices: review the merge again")?,
                         )?;
@@ -469,7 +563,8 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                         return Err(STALE.into());
                     }
                     if let Some(plan) = plan {
-                        let commit = plan.finish(index, &review.head, &review.branch)?;
+                        let commit =
+                            plan.finish(index, &review.head, &review.branch, source_remote)?;
                         git.run(&[
                             "merge",
                             "--ff-only",
@@ -479,6 +574,17 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
                             &commit,
                         ])?;
                         notice = "Merged";
+                    } else if let Some(remote) = source_remote {
+                        let tracking = format!("refs/remotes/{remote}/{name}");
+                        git.run(&[
+                            "switch",
+                            "--no-overwrite-ignore",
+                            "--track",
+                            "-c",
+                            name,
+                            &tracking,
+                        ])?;
+                        notice = "Tracking remote branch";
                     } else {
                         git.run(&["switch", "--no-guess", "--no-overwrite-ignore", "--", name])?;
                         notice = "Branch switched";
@@ -498,6 +604,7 @@ pub(crate) fn run(state: &SharedState, app: &AppHandle, args: Value) -> Result<V
         "review":review,
         "history":git.history(&review.head,limit)?,
         "preview":preview,
+        "source_remote":source_remote,
         "detail":detail,
         "notice":notice,
         "reloaded":reloaded

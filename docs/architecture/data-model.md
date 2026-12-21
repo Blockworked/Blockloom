@@ -58,12 +58,24 @@ and checkout let the validator check just the selected commit, a target
 branch, or the resolved merge. The final path-limited commit preserves
 unrelated staging.
 
-Git computes merges with `merge-tree --write-tree`. Each conflicting path
-needs a choice from one of the two reviewed commits. Unsupported tree
-conflicts stop the operation. The live index and working tree see no
+Git computes merges with `merge-tree --write-tree -z`. Stage entries
+identify the base and side blobs even when a file moved. A rename to two
+different paths requires reading each branch's original blob because Git
+may put conflict text at both destinations. Resolution only accepts paths
+derived from the preview. For manual edits, `merge-file --diff3` separates
+editable hunks from fixed text. The backend recomputes the merge, splices
+in the edited hunks and writes the resulting blob to the temporary index.
+Unsupported tree conflicts stop the operation. The live checkout sees no
 conflict markers. After validation the backend fast-forwards to the target
-or a two-parent commit, reloads the project under the existing owner lock,
-bumps the folder revision and publishes a full snapshot.
+or a two-parent commit, reloads under the existing owner lock, bumps the
+folder revision and publishes a full snapshot.
+
+Fetch updates the selected remote's tracking refs. Pull uses a fetched tip
+as the merge target and rechecks it on acceptance. Push uses the reviewed
+commit ID and explicit same-name destination. Remote addresses and tips
+participate in the review digest. Network transfers release the editor
+state lock. Local branch deletion checks ancestry before asking Git for a
+non-forced deletion.
 
 ## Resource database
 

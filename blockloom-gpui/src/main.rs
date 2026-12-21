@@ -591,7 +591,8 @@ impl Editor {
                         }
                         Action::Git(args) => {
                             this.problems_query += 1;
-                            if matches!(args["action"].as_str(), Some("switch" | "merge")) {
+                            if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
+                            {
                                 this.checkout_pending = Some(this.problems_query);
                                 this.focus.focus(window, cx);
                                 cx.notify();
