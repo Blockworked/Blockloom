@@ -37,22 +37,27 @@ async function hostedGame() {
         cache: retrying ? "reload" : "default",
       });
       if (!response.ok) throw Error("Missing game files: upload the complete Web build");
-      const reader = response.body.getReader();
       const bytes = new Uint8Array(part.bytes);
       let at = 0;
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        active();
-        bytes.set(value, at);
-        at += value.length;
-        progress(value.length);
-      }
+      // Inflate as bytes arrive. Do not use any file until the complete pack verifies.
+      const input = response.body.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          active();
+          if (at + chunk.length > bytes.length) throw Error("Game files changed: reload the page");
+          bytes.set(chunk, at);
+          at += chunk.length;
+          progress(chunk.length);
+          controller.enqueue(chunk);
+        }
+      }), { signal: abort.signal });
+      const files = await decodeArchive(input, 512 * 1024 * 1024).catch(error => {
+        if (at < part.bytes) throw Error("Incomplete game files: reload the page");
+        throw error;
+      });
       if (at !== part.bytes) throw Error("Incomplete game files: reload the page");
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
       const hash = Array.from(digest, (x) => x.toString(16).padStart(2, "0")).join("");
       if (!part.file.endsWith(hash + ".pack")) throw Error("Game files changed: reload the page");
-      const files = await decodeArchive(new Blob([bytes]), 512 * 1024 * 1024);
       // A creator archive must never replace the registered engine or its worker glue.
       if (
         part === manifest.opening &&
@@ -62,9 +67,12 @@ async function hostedGame() {
         throw Error("Invalid opening pack: rebuild the game");
       }
       return files;
+    } catch (error) {
+      // Cancelling a completed response can abort the parent's pending cache write.
+      abort.abort();
+      throw error;
     } finally {
       clearTimeout(timeout);
-      abort.abort();
     }
   }
 
@@ -166,14 +174,15 @@ async function hostedGame() {
       "Loading " + Math.floor((100 * received) / (manifest.player.bytes + manifest.opening.bytes)) + "%";
   };
   const [engine, opening] = await Promise.all([
-    download(manifest.player, progress),
+    download(manifest.player, progress).then(preparePlayer),
     download(manifest.opening, progress),
   ]);
   play.textContent = "Starting player…";
   // Only predict a destination when there is one possible remaining pack.
   if (scenes.size === 1) load(scenes.keys().next().value);
   return {
-    files: Object.assign(engine, opening),
+    engine,
+    files: opening,
     dependencies: scenes.size ? dependencies : null,
     start(module, worker) {
       if (!scenes.size) return;

@@ -193,6 +193,8 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
   background: #1b212c; color: #e8ecf3; border-radius: 8px; font: 16px system-ui, sans-serif; }
 #scene-loading.blocking { inset: 0; border-radius: 0; }
 #scene-loading button { font: inherit; padding: 6px 12px; cursor: pointer; }
+#mouse-hint { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none;
+  background: #1b212c; color: #e8ecf3; padding: 8px 12px; border-radius: 8px; font: 14px system-ui, sans-serif; }
 #problem { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 12px 16px;
   background: #3a1414; color: #ffd7d7; font: 14px sans-serif; white-space: pre-wrap;
   border: 1px solid #a33; border-radius: 8px; display: none; }
@@ -201,6 +203,7 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
 <body>
 <div id="stage"><canvas id="blockloom-canvas" tabindex="0"></canvas></div>
 <div id="cover"><h1>{{TITLE}}</h1><button id="play" disabled>Loading…</button></div>
+<div id="mouse-hint" role="status" hidden>Click the game to capture the mouse</div>
 <div id="problem"></div>
 <script type="application/octet-stream" id="blockloom-data">{{DATA}}</script>
 <script type="module">
@@ -213,6 +216,29 @@ const problem = (message) => {
 };
 window.addEventListener("error", (event) => problem(event.message));
 window.addEventListener("unhandledrejection", (event) => problem(String(event.reason)));
+
+// The runtime also calls this on scene changes, outside a user gesture.
+function mouseCapture(canvas) {
+  const request = canvas.requestPointerLock?.bind(canvas);
+  const hint = document.getElementById("mouse-hint");
+  let timer;
+  function released() {
+    clearTimeout(timer);
+    hint.hidden = !!document.pointerLockElement || !matchMedia("(any-pointer: fine)").matches;
+    if (!hint.hidden) timer = setTimeout(() => { hint.hidden = true; }, 4000);
+  }
+  document.addEventListener("pointerlockchange", released);
+  document.addEventListener("pointerlockerror", released);
+  canvas.requestPointerLock = async () => {
+    if (!request || !matchMedia("(any-pointer: fine)").matches) return;
+    try {
+      await request();
+    } catch {
+      // Escape can block immediate recapture. The runtime retries on the next click.
+      released();
+    }
+  };
+}
 
 // The integrated server's worker: the same player module, stepping the
 // simulation on a timer and posting each tick (see `web_server.rs`).
@@ -292,10 +318,10 @@ onmessage = async (event) => {
 async function unpack() {
   const text = document.getElementById("blockloom-data").textContent.trim();
   const gzipped = await (await fetch("data:application/octet-stream;base64," + text)).blob();
-  return decodeArchive(gzipped);
+  return decodeArchive(gzipped.stream());
 }
 async function decodeArchive(gzipped, limit = Infinity) {
-  let stream = gzipped.stream().pipeThrough(new DecompressionStream("gzip"));
+  let stream = gzipped.pipeThrough(new DecompressionStream("gzip"));
   if (Number.isFinite(limit)) {
     stream = stream.pipeThrough(new TransformStream({
       transform(chunk, controller) {
@@ -322,6 +348,17 @@ async function decodeArchive(gzipped, limit = Infinity) {
   return files;
 }
 
+async function preparePlayer(files) {
+  const glue = URL.createObjectURL(new Blob([files["player.js"]], { type: "text/javascript" }));
+  try {
+    const [player, module] = await Promise.all([import(glue), WebAssembly.compile(files["player.wasm"])]);
+    await player.default({ module_or_path: module });
+    return { player, module, workerGlue: files["player-worker.js"].slice() };
+  } finally {
+    URL.revokeObjectURL(glue);
+  }
+}
+
 try {
   // The player renders through WebGPU; say so plainly rather than failing
   // somewhere inside it.
@@ -332,32 +369,30 @@ try {
   }
   const hosted = typeof hostedGame === "function" ? await hostedGame() : null;
   const files = hosted ? hosted.files : await unpack();
-  const glue = URL.createObjectURL(new Blob([files["player.js"]], { type: "text/javascript" }));
-  const player = await import(glue);
-  // Compiled once: the page draws with it and its server's worker runs it.
-  const module = await WebAssembly.compile(files["player.wasm"]);
-  await player.default({ module_or_path: module });
+  const { player, module, workerGlue } = hosted ? hosted.engine : await preparePlayer(files);
   const pack = new TextDecoder().decode(files["game/game.pack"]);
   // Game files by their path in the game folder; script libraries compiled
   // here, since a large module can't be compiled synchronously.
   const game = {};
   const scripts = {};
+  const compiling = [];
   for (const [name, data] of Object.entries(files)) {
     if (!name.startsWith("game/")) continue;
     const path = name.slice(5);
     if (path === "__proto__") throw Error("Invalid game path: rebuild the project");
     if (path.startsWith(".blockloom/build/") && path.endsWith(".wasm")) {
-      scripts[path] = await WebAssembly.compile(data);
+      compiling.push(WebAssembly.compile(data).then(module => { scripts[path] = module; }));
     } else if (path !== "game.pack") {
       game[path] = data;
     }
   }
+  await Promise.all(compiling);
   // The game runs on an integrated server in a worker; this page draws it.
   // A browser that can't start one plays it on the page instead.
   let server = null;
   try {
     // A classic worker: one from a page opened from disk can't import modules.
-    const source = URL.createObjectURL(new Blob([files["player-worker.js"], WORKER], { type: "text/javascript" }));
+    const source = URL.createObjectURL(new Blob([workerGlue, WORKER], { type: "text/javascript" }));
     server = new Worker(source);
     server.postMessage({ kind: "init", module, files: game, scripts, dependencies: hosted?.dependencies });
   } catch (error) {
@@ -372,6 +407,7 @@ try {
     play.disabled = true;
     play.textContent = "Preparing scene…";
     const canvas = document.getElementById("blockloom-canvas");
+    mouseCapture(canvas);
     canvas.focus();
     // A project runtime adds its engine plugins first.
     if (player.register_engine_modules) player.register_engine_modules();
