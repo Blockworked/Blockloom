@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from presentation import report, settled
+from presentation import presentation_time, report, settled
 
 
 TRACE = """092 adapter Vulkan DiscreteGpu Test
@@ -27,7 +27,9 @@ TRACE = """092 adapter Vulkan DiscreteGpu Test
 class PresentationTest(unittest.TestCase):
     def measure(self, trace=TRACE, **kwargs):
         pulse = dict(kind="jump", key="space", start=20_000_000, release=70_000_000,
-                     visible=60_000_000, samples=[[44_000_000, 480, -267], [60_000_000, 481, -259]])
+                     presented=55_000_000, visible=60_000_000,
+                     samples=[[44_000_000, 480, -267, 39_000_000],
+                              [60_000_000, 481, -259, 55_000_000]])
         pulse.update(kwargs)
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "probe.log"
@@ -40,11 +42,23 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(result["capture_gap_ms"], [16, 16])
         self.assertEqual(result["jump"], dict(n=1, frames=[2, 2], keyboard_ms=[5, 5],
                                               draw_ms=[22, 22], submit_ms=[25, 25],
-                                              visible_ms=[40, 40]))
+                                              presented_ms=[35, 35], visible_ms=[40, 40],
+                                              input_to_draw_ms=[17, 17], draw_to_submit_ms=[3, 3],
+                                              submit_to_present_ms=[10, 10], capture_ms=[5, 5]))
+        self.assertEqual(result["frame_gap_ms"], [16, 16])
+
+    def test_compositor_clock(self):
+        for event in (b"ext_image_copy_capture_frame_v1#8.presentation_time",
+                      b"zwlr_screencopy_frame_v1@2.ready"):
+            stamp = event + b"(0, 20, 100)"
+            self.assertEqual(presentation_time(stamp, 20_000_000_200), 20_000_000_100)
+            for bad in (b"", stamp + stamp, event + b"(1, 20, 100)"):
+                with self.assertRaises(RuntimeError):
+                    presentation_time(bad, 20_000_000_200)
 
     def test_rejects_stale_pixels_and_mismatched_events(self):
         with self.assertRaises(RuntimeError):
-            self.measure(visible=44_000_000)
+            self.measure(presented=44_000_000)
         with self.assertRaises(RuntimeError):
             self.measure(key="d")
         with self.assertRaises(RuntimeError):
@@ -56,11 +70,11 @@ class PresentationTest(unittest.TestCase):
             log.write_text("092 draw 1 10 5 93 0.08\n" + "092 draw 2 20 0 93 0.08\n" * 5)
 
             def captures():
-                yield 0, 480, -267
+                yield 0, 480, -267, 0
                 with log.open("a") as stream:
                     stream.write("092 draw 7 70 0 93 0.08\n")
-                yield 1, 485, -267
-                yield 2, 480, -267
+                yield 1, 485, -267, 0
+                yield 2, 480, -267, 0
 
             with patch("presentation.capture", side_effect=captures()) as read:
                 self.assertEqual(settled({}, log, False), (480, -267))

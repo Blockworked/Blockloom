@@ -2,9 +2,11 @@
 
 use super::*;
 use bevy::diagnostic::DiagnosticsStore;
+use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::{
     Extract, ExtractSchedule, Render, RenderApp, RenderSystems, renderer::RenderAdapterInfo,
 };
+use bevy::window::PresentMode;
 use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
 use blockloom_core::value::Value;
 use blockloom_protocol::EditorMessage;
@@ -217,21 +219,41 @@ fn desktop_presentation() {
     let mut app = App::new();
     let mut vulkan = bevy::render::renderer::raw_vulkan_init::RawVulkanInitSettings::default();
     crate::display::add_vulkan_extensions(&mut vulkan);
-    app.insert_resource(vulkan).add_plugins(
-        DefaultPlugins
-            .set(bevy::winit::WinitPlugin {
-                run_on_any_thread: true,
-            })
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Blockloom study 092".into(),
-                    resolution: (960, 540).into(),
-                    ..default()
-                }),
+    let present_mode = match std::env::var("BLOCKLOOM_PRESENT_MODE").unwrap().as_str() {
+        "fifo" => PresentMode::Fifo,
+        "mailbox" => PresentMode::Mailbox,
+        "immediate" => PresentMode::Immediate,
+        mode => panic!("unknown presentation mode {mode}"),
+    };
+    let latency = std::env::var("BLOCKLOOM_PRESENT_LATENCY")
+        .unwrap()
+        .parse::<std::num::NonZeroU32>()
+        .unwrap();
+    let mut plugins = DefaultPlugins
+        .set(bevy::winit::WinitPlugin {
+            run_on_any_thread: true,
+        })
+        .set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Blockloom study 092".into(),
+                present_mode,
+                desired_maximum_frame_latency: Some(latency),
+                resolution: (960, 540).into(),
                 ..default()
-            })
-            .set(crate::asset_plugin()),
-    );
+            }),
+            ..default()
+        })
+        .set(crate::asset_plugin());
+    if std::env::var("BLOCKLOOM_PRESENT_PIPELINE").unwrap() == "off" {
+        plugins = plugins.disable::<PipelinedRenderingPlugin>();
+    }
+    app.insert_resource(vulkan).add_plugins(plugins);
+    let pipeline = if app.is_plugin_added::<PipelinedRenderingPlugin>() {
+        "on"
+    } else {
+        "off"
+    };
+    eprintln!("092 config {present_mode:?} {latency} {pipeline}");
     app.insert_resource(crate::hdr::HdrPolicy {
         allow: false,
         windowed: true,

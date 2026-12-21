@@ -568,3 +568,60 @@ as well as upward motion.
 | Loopback | 60.0 | 58.0 | 117.4 | 113.6 |
 | Delayed | 59.1 | 57.8 | 115.7 | 113.0 |
 | Delayed with loss | 60.0 | 59.7 | 114.3 | 113.7 |
+
+### Desktop presentation sweep (study 092, slice 12)
+
+Use the release probe and private display from slice 11. The observer
+reads the presentation timestamp for each image from grim's Wayland
+client trace. This requires ext-image-copy-capture or wlr-screencopy
+with a monotonic clock. `presented_ms` measures time from the key request
+to the first captured compositor frame with motion. `visible_ms` includes
+delivery of that image to the observer. `capture_ms` measures the interval
+between those timestamps for each press. Missed frames still affect both
+observations. Neither measurement includes physical scanout.
+
+```sh
+python3 scripts/presentation.py "$probe" --out /tmp/loom-sweep \
+    --sweep --routes shaped --presses 30 --walks 2 --jumps 0
+```
+
+`--sweep` tries FIFO, Mailbox and Immediate with both requested queue
+depths and both Bevy pipeline settings. Each combination has its own
+directory. For a single configuration use `--mode fifo --latency 2
+--pipeline on` (the Bevy defaults) or change those arguments. The
+driver can clamp the desired maximum latency. Check the logs for skipped
+presentation modes. `frame_gap_ms` measures the interval between main
+world updates, including updates where the player was at rest.
+
+On the slice 11 machine, each supported configuration ran 30 movement
+presses and two held walks over the delayed route. Bevy reported that
+Mailbox fell back to Immediate, so those four runs are excluded. Some
+Immediate runs overlapped compilation. The table shows p50/p95 in ms
+from key request to compositor presentation, and changes per second
+observed during steady walking.
+
+| Mode | Depth requested | Pipeline | Updates/s | Presentation | Observed changes/s |
+|---|---|---|---|---|---|
+| FIFO | 2 | On | 60.2 | 107.5/129.3 | 55.5 |
+| FIFO | 2 | Off | 60.5 | 93.9/113.1 | 59.4 |
+| FIFO | 1 | On | 60.6 | 109.4/128.3 | 59.1 |
+| FIFO | 1 | Off | 60.3 | 93.5/113.4 | 52.9 |
+| Immediate | 2 | On | 278.0 | 37.5/57.9 | 56.5 |
+| Immediate | 2 | Off | 159.1 | 46.7/84.0 | 59.6 |
+| Immediate | 1 | On | 268.6 | 36.8/64.7 | 57.6 |
+| Immediate | 1 | Off | 187.4 | 36.2/65.3 | 51.0 |
+
+The FIFO follow-up held the desired depth at two and ran 200 presses
+and seven walks per setting. Turning off pipelining reduced p95 from
+131.7 to 114.7 ms at the compositor and from 137.4 to 120.5 ms at the
+observer. Median draw to submission fell from 26.8 to 11.4 ms. Submission
+to presentation stayed near 46.7 ms and capture delivery took another
+6.0 to 6.3 ms. The two runs averaged 59.5 and 60.0 updates/s with 57.0
+and 56.5 observed position changes/s. Other builds and tests were active.
+
+Keep the player defaults. The FIFO saving was just under a full 60 Hz
+frame in the short run and just over in the longer run. Disabling
+pipelining also reduced uncapped throughput in both Immediate comparisons.
+Immediate itself can tear and rendered several times per refresh here.
+This small 2D course cannot establish the cost of serial rendering in
+heavier scenes.

@@ -177,6 +177,14 @@ They describe the workload across the run. A separate observer reads the
 compositor's pixels, so the render thread can continue without waiting for
 a screenshot or a GPU fence. See [desktop presentation](../multiplayer-lan.md#desktop-presentation-study-092-slice-11).
 
+For a presentation sweep the test window explicitly requests a present
+mode and desired maximum frame latency. The probe can also disable Bevy's
+`PipelinedRenderingPlugin` before the app starts. The Linux observer pairs
+each changed image with its Wayland presentation timestamp from grim's
+client trace. It reports the remaining readback and process time separately.
+The surface can clamp the requested queue depth. A present mode fallback
+skips that configuration.
+
 ## Loading and streaming
 
 `blockloom-runtime/src/streaming.rs`. `StreamingCells` is the one cell system:
