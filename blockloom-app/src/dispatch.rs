@@ -88,6 +88,7 @@ impl Backend {
                 return to_json(commands::version_control::initialize(
                     &self.state,
                     arg(&args, "path")?,
+                    arg(&args, "objectFormat")?,
                 )?);
             }
             "build_job_status" => return to_json(self.builds.status(arg(&args, "id")?)?),

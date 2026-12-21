@@ -10,7 +10,7 @@ use std::rc::Rc;
 pub(super) enum Action {
     Close,
     Refresh,
-    Initialize,
+    Initialize(Option<&'static str>),
     Git(Value),
     Reveal(String),
 }
@@ -73,6 +73,7 @@ pub(super) struct Problems {
     controls: Option<Entity<git::Panel>>,
     checks: bool,
     confirming: bool,
+    object_format: Option<&'static str>,
     kit: Rc<Kit>,
     rows: Vec<Problem>,
     summary: String,
@@ -105,6 +106,7 @@ impl Problems {
             git,
             repository: String::new(),
             confirming: false,
+            object_format: None,
             rows: vec![],
             summary: String::new(),
             error: None,
@@ -198,6 +200,36 @@ impl Problems {
             .tab_index(0)
             .focus_visible(move |s| s.bg(hover).text_color(focus))
             .hover(move |s| s.bg(hover))
+    }
+
+    fn format_picker(&self, cx: &mut Context<Self>) -> Div {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child("Git object format");
+        for (value, label) in [
+            (None, "Git default"),
+            (Some("sha1"), "SHA-1"),
+            (Some("sha256"), "SHA-256"),
+        ] {
+            let selected = self.object_format == value;
+            row = row.child(
+                self.button(label)
+                    .aria_label(label)
+                    .gap_1()
+                    .when(selected, |b| b.bg(self.kit.c("selection")))
+                    .child(div().size(px(14.)).when(selected, |icon| {
+                        icon.child(frame::icon(&self.kit, "check", 14., "accent"))
+                    }))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.object_format = value;
+                        cx.notify();
+                    })),
+            );
+        }
+        row
     }
 
     fn row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -323,6 +355,10 @@ impl Render for Problems {
         let body = if self.confirming {
             body.flex().flex_col().justify_center().items_center().gap_2().px_3()
                 .child("Create a local Git repository on main?")
+                .child(self.format_picker(cx))
+                .child(div().whitespace_normal().text_color(kit.c("textDim")).child(
+                    "Use the same format as your remote. This choice is fixed after setup."
+                ))
                 .child(div().whitespace_normal().text_color(kit.c("textDim")).child(
                     "Blockloom will add .gitignore and .gitattributes. Nothing will be staged, committed or uploaded."
                 ))
@@ -336,7 +372,7 @@ impl Render for Problems {
                             this.confirming = false;
                             this.repository.clear();
                             this.summary = "Setting up Git…".into();
-                            cx.emit(Action::Initialize);
+                            cx.emit(Action::Initialize(this.object_format));
                             cx.notify();
                         }))))
                 .into_any_element()

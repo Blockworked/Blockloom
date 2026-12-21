@@ -117,6 +117,11 @@ impl Git<'_> {
             .strip_prefix("refs/heads/")
             .ok_or("Invalid HEAD: check the local branch")?
             .to_owned();
+        // An unborn branch has no object ID to infer the format from.
+        let object_format = self
+            .run(&["rev-parse", "--show-object-format=storage"])?
+            .trim()
+            .to_owned();
         let mut branches = Vec::new();
         let mut head = String::new();
         for line in self
@@ -145,6 +150,7 @@ impl Git<'_> {
         ])?;
         let remotes = remote::list(self)?;
         let mut digest = Sha256::new();
+        digest.update(object_format.as_bytes());
         digest.update(json!(remotes).to_string());
         digest.update(format!("{branch}\0{head}\0{status}"));
         let mut changes = Vec::new();
@@ -185,6 +191,7 @@ impl Git<'_> {
             });
         }
         Ok(Review {
+            object_format,
             branch,
             head,
             branches,
@@ -292,6 +299,7 @@ pub(super) struct Change {
 
 #[derive(Serialize)]
 pub(super) struct Review {
+    pub object_format: String,
     pub branch: String,
     pub head: String,
     pub branches: Vec<Value>,

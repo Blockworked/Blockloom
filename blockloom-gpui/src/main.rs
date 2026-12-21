@@ -602,11 +602,12 @@ impl Editor {
                             args["path"] = this.state["project_path"].clone();
                             this.request("project_git", args, cx);
                         }
-                        Action::Initialize => {
+                        Action::Initialize(object_format) => {
                             this.problems_query += 1;
                             this.request(
                                 "init_project_git",
                                 json!({
+                                    "objectFormat": object_format,
                                     "token": this.problems_query,
                                     "path": this.state["project_path"]
                                 }),

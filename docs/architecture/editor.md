@@ -25,7 +25,9 @@ history, branch controls, remote confirmations and merge choices. The hunk
 editor keeps drafts in memory. Fetch, pull preview and push run on a
 separate thread and return through the same panel reply queue. Refresh
 checks saved files on the command worker. Reply tokens distinguish panel and project changes.
-Set up Git requires confirmation. The editor blocks input during checkout
+Set up Git offers Git's default, SHA-1 or SHA-256 before confirmation.
+The Git panel shows the repository's format beside the branch.
+The editor blocks input during checkout
 and resets the canvas, inspector, game view and other project panels on
 reload, even when the folder path stays the same. See
 [Version control](../../blockloom-gpui/README.md#version-control).

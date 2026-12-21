@@ -47,19 +47,29 @@ fn lines(name: &str, side: &str) -> String {
 #[test]
 fn hunk_edits_and_renames_survive_a_round_trip_through_a_remote() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
     unsafe {
-        std::env::set_var("BLOCKLOOM_DATA_DIR", root.join("data"));
+        std::env::set_var("BLOCKLOOM_DATA_DIR", temp.path().join("data"));
         std::env::set_var("BLOCKLOOM_PLUGINS_OFFLINE", "1");
         std::env::set_var("TZ", "America/Chicago");
     }
+    for format in ["sha1", "sha256"] {
+        let root = temp.path().join(format);
+        fs::create_dir(&root).unwrap();
+        round_trip(&root, format);
+    }
+}
+
+fn round_trip(root: &Path, format: &str) {
     let backend = Backend::start(AppHandle::new(|_| {}));
     let dir = root.join("Forest");
     backend
         .dispatch("create_project", json!({"name":"Forest","location":root}))
         .unwrap();
     backend
-        .dispatch("init_project_git", json!({"path":dir}))
+        .dispatch(
+            "init_project_git",
+            json!({"path":dir,"objectFormat":format}),
+        )
         .unwrap();
     identity(&dir);
     let status = || {
@@ -68,6 +78,11 @@ fn hunk_edits_and_renames_survive_a_round_trip_through_a_remote() {
             .unwrap()["git"]["review"]
             .clone()
     };
+    assert_eq!(status()["object_format"], format);
+    assert_eq!(
+        git(&dir, &["rev-parse", "--show-object-format"]).trim(),
+        format
+    );
     let act = |mut args: Value| {
         let review = status();
         args["path"] = json!(dir);
@@ -90,8 +105,18 @@ fn hunk_edits_and_renames_survive_a_round_trip_through_a_remote() {
     for path in ["chapter", "song", "one", "two", "removed"] {
         fs::write(dir.join(path), lines(path, "base")).unwrap();
     }
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "-m", "Game"]);
+    let files: Vec<_> = status()["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["selectable"] == true)
+        .map(|f| f["path"].clone())
+        .collect();
+    let first = act(json!({"action":"commit","message":"Game","files":files})).unwrap();
+    let id = first["history"][0]["id"].as_str().unwrap();
+    assert_eq!(id.len(), if format == "sha256" { 64 } else { 40 });
+    assert_eq!(first["review"]["head"], id);
+    act(json!({"action":"show","id":id})).unwrap();
     act(json!({"action":"create","name":"river"})).unwrap();
     git(&dir, &["mv", "maps", "levels"]);
     git(&dir, &["mv", "chapter", "chapter-river"]);
@@ -179,7 +204,17 @@ fn hunk_edits_and_renames_survive_a_round_trip_through_a_remote() {
     assert_eq!(status()["branches"].as_array().unwrap().len(), 1);
 
     let bare = root.join("shared.git");
-    git(root, &["init", "--bare", "-b", "main", "shared.git"]);
+    git(
+        root,
+        &[
+            "init",
+            "--bare",
+            &format!("--object-format={format}"),
+            "-b",
+            "main",
+            "shared.git",
+        ],
+    );
     for invalid in [
         "ext::anything",
         "https://user@example.invalid/game",

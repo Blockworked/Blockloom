@@ -53,6 +53,9 @@ without consulting `plugins.local.json` or the machine's plugin cache. The comma
 does not run Git. Repository detection looks for a `.git` entry in the
 project or an ancestor. The separate `init_project_git` command requires the
 open owner's folder and creates a local repository and two policy files.
+It passes the optional `objectFormat` (`sha1` or `sha256`) to Git at creation.
+Omitting it respects Git's configured default. Reviews read the storage format
+from Git even before the first commit and include it in the review digest.
 
 `project_git` uses the system Git executable in the open project root.
 Review records the branch, HEAD, status and a digest of saved changes.

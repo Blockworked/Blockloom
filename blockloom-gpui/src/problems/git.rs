@@ -25,6 +25,7 @@ pub(super) struct Response {
 
 #[derive(Deserialize, Default)]
 struct Review {
+    object_format: String,
     branch: String,
     head: String,
     stamp: String,
@@ -567,9 +568,21 @@ impl Render for Panel {
                 div()
                     .px_2()
                     .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.review.branch.clone()),
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.review.branch.clone()),
+                    )
+                    .child(self.muted(match self.review.object_format.as_str() {
+                        "sha256" => "SHA-256",
+                        "sha1" => "SHA-1",
+                        _ => "",
+                    })),
             )
             .child(
                 self.muted(
@@ -601,7 +614,7 @@ impl Render for Panel {
             }
             Tab::History => "Select a commit to see its author, message and changes.",
             Tab::Remotes => {
-                "Fetch updates remote branches. Pull fetches and previews the current branch. Push sends committed changes after confirmation. Use Git’s configured credentials."
+                "Use a remote with the same Git object format. Fetch updates remote branches. Pull previews changes to the current branch. Push sends commits after confirmation using Git’s configured credentials."
             }
             Tab::Branches => {
                 "Switch and merge require a clean project. Both reload the game and clear undo history."

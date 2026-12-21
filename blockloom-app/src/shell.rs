@@ -1910,12 +1910,19 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "init-project-git",
         cmd: "init_project_git",
         aliases: &["init_project_git"],
-        summary: "Initialize local Git on main with Blockloom rules. Supply the open project folder. Nothing is staged or uploaded.",
-        args: &[ArgSpec {
-            name: "path",
-            ty: "string",
-            required: true,
-        }],
+        summary: "Initialize local Git on main in the open project folder. Set objectFormat to sha1 or sha256, or omit it for Git's default. Nothing is staged or uploaded.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "objectFormat",
+                ty: "string",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "problems",

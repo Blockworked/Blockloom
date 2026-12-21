@@ -65,6 +65,12 @@ Open a project and click **Git** in the toolbar. On narrow windows, press
 Ctrl+K (Cmd+K on macOS) and search for **Git**. Save your edits first.
 **Refresh** reads the saved folder. **Checks** lists project errors and warnings.
 Use **Set up Git** to start a local repository on `main` in the game folder.
+Choose **Git default**, **SHA-1** or **SHA-256** for the new repository.
+Use the same format when creating a remote. Git shows the active format
+beside the branch name. Changing formats requires migrating history, which
+changes commit IDs and invalidates existing signatures. The editor leaves
+existing repositories in their original format.
+
 Git must be on PATH. The editor creates `.gitignore` and `.gitattributes`
 only in a project outside an existing repository with neither file present.
 Set your Git name and email before the first commit. Use Git 2.38 or newer

@@ -132,6 +132,16 @@ fn clone_reopen_and_detect_a_clean_merge_that_broke_a_scene_switch() {
     );
     assert!(!dir.join(".git").exists());
     fs::remove_file(dir.join(".gitignore")).unwrap();
+    assert!(
+        backend
+            .dispatch(
+                "init_project_git",
+                json!({"path":dir,"objectFormat":"bogus"})
+            )
+            .is_err()
+    );
+    assert!(!dir.join(".git").exists());
+    assert!(!dir.join(".gitignore").exists());
     let report = run("init_project_git", json!({"path":dir}));
     assert_eq!(report["repository"], "project");
     assert_eq!(report["valid"], true, "{report}");

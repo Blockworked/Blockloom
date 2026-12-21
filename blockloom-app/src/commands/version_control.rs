@@ -204,7 +204,17 @@ fn create_policy(dir: &Path, name: &str, contents: &str) -> Result<(), String> {
         .map_err(|e| format!("Cannot finish {name} ({e}): check disk space and review the file"))
 }
 
-pub(crate) fn initialize(state: &SharedState, expected: PathBuf) -> Result<Report, String> {
+pub(crate) fn initialize(
+    state: &SharedState,
+    expected: PathBuf,
+    object_format: Option<String>,
+) -> Result<Report, String> {
+    let format = match object_format.as_deref() {
+        None => None,
+        Some("sha1") => Some("--object-format=sha1"),
+        Some("sha256") => Some("--object-format=sha256"),
+        Some(_) => return Err("Unknown Git object format: choose sha1 or sha256".into()),
+    };
     let dir = {
         let s = lock(state)?;
         let dir = project_dir(&s)?;
@@ -235,6 +245,7 @@ pub(crate) fn initialize(state: &SharedState, expected: PathBuf) -> Result<Repor
     }
     let output = git::command(&dir)
         .args(["init", "--quiet", "--template=", "--initial-branch=main"])
+        .args(format)
         .output()
         .map_err(|e| format!("Cannot start Git ({e}): install Git and check PATH"))?;
     if !output.status.success() {
