@@ -259,11 +259,12 @@ fires once each.
 `server::follow` turns a world into a client: `Engine::authority` goes false,
 so `fire` queues events in `Engine::forwarded` for the server, the physics
 pipelines stay off, and `simulation::is_authority` keeps the blocks, scripts,
-plugin gameplay stages, saves, motors and the controller from running. The
+plugin gameplay stages, saves and authoritative motor updates off the client. The
 rest of the fixed step still runs on the server's effects (`take_ticks` puts
 them in `PendingEffects` after `Sample`), so clones, looks, sounds and the
 interface happen on the client the way they did on the server, and
-`pose_from_server` then puts every actor where the server left it. Player-owned motors take their input once a tick in
+`pose_from_server` applies the poses except for predicted translation.
+Player-owned motors take their input once a tick in
 `motor::latch_tick_input`, after LAN seats are fed: guests' players
 everywhere, and player 1 too on a world without frames of its own (no
 `FrameLatch`), with presses as per-tick edges of `held`. A
@@ -273,6 +274,15 @@ turns with its own seat's view (`SeatViews::for_motor`). LAN guests reach the
 same server through `lan/native.rs`, which the simulation half registers, and
 a guest's world follows the host through `lan/remote.rs`, the other
 `ServerLink`; its camera follows its seat's actor (`player_camera::seat_actor`).
+
+The native integrated link numbers each input frame. The server coalesces
+frames as usual and returns the last consumed frame number, Jump held
+state and the first player motor's state in `SeatAck`. When the client has
+a newer frame, `Prediction::preview` runs one motor step from that baseline
+using the latest input. Repeated fixed ticks without a reply start from
+the same baseline. A frame the server already consumed uses its pose
+directly. Only the server fires events. Worker messages stay unnumbered.
+
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
 `ServerLink::sample_tick`), numbered, so the host applies it tick by tick and
 each snapshot says which tick it had reached and where that left the seat's

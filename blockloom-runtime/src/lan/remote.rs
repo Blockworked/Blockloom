@@ -764,9 +764,23 @@ mod tests {
         use std::time::{Duration, Instant};
 
         const FRAME: Duration = Duration::from_micros(16_667);
-        /// Frames a held move is watched for redraws: short, since the
-        /// arena stops a long walk.
-        const HELD: u32 = 24;
+        #[derive(Clone, Copy)]
+        pub struct Timing {
+            rest: u32,
+            held: u32,
+            phase_step: Duration,
+        }
+
+        pub const WALK: Timing = Timing {
+            rest: 30,
+            held: 24,
+            phase_step: Duration::ZERO,
+        };
+        const PULSE: Timing = Timing {
+            rest: 6,
+            held: 5,
+            phase_step: Duration::from_millis(1),
+        };
 
         /// What one way of playing measured over a few presses.
         pub struct Hop {
@@ -831,12 +845,17 @@ mod tests {
         pub fn measure(
             trials: usize,
             paced: bool,
+            timing: Timing,
             mut frame: impl FnMut(f32) -> Option<(f32, bool)>,
         ) -> Hop {
             let mut next = Instant::now();
-            let mut step = |held: f32| {
+            let mut step = |held: f32, shift: bool| {
                 if paced {
                     next += FRAME;
+                    // Sweep the phase relative to the server while at rest.
+                    if shift {
+                        next += timing.phase_step;
+                    }
                     let now = Instant::now();
                     if next > now {
                         std::thread::sleep(next - now);
@@ -854,8 +873,8 @@ mod tests {
                 let mut still = 0;
                 let mut last = f32::NAN;
                 let mut waited = 0;
-                while still < 30 {
-                    let (x, shown) = step(0.0).unwrap_or((f32::NAN, false));
+                while still < timing.rest {
+                    let (x, shown) = step(0.0, waited == 0).unwrap_or((f32::NAN, false));
                     still = if shown && x == last { still + 1 } else { 0 };
                     last = x;
                     waited += 1;
@@ -864,7 +883,7 @@ mod tests {
                 let mut n = 0;
                 loop {
                     n += 1;
-                    let (x, _) = step(way).unwrap();
+                    let (x, _) = step(way, false).unwrap();
                     if (x - last).abs() > 1e-3 {
                         last = x;
                         break;
@@ -872,8 +891,8 @@ mod tests {
                     assert!(n < 600, "the press never moved the actor");
                 }
                 frames.push(n);
-                for _ in 0..HELD {
-                    let (x, _) = step(way).unwrap();
+                for _ in 0..timing.held {
+                    let (x, _) = step(way, false).unwrap();
                     if x != last {
                         redraws += 1;
                         last = x;
@@ -882,39 +901,44 @@ mod tests {
             }
             Hop {
                 frames,
-                redraws_per_second: f64::from(redraws) * 60.0 / (f64::from(HELD) * trials as f64),
+                redraws_per_second: f64::from(redraws) * 60.0
+                    / (f64::from(timing.held) * trials as f64),
             }
         }
 
-        /// This world simulating itself (`BLOCKLOOM_SERVER=direct`).
-        pub fn direct(trials: usize) -> Hop {
+        pub fn local(trials: usize, integrated: bool) -> Hop {
             let project = co_op();
             let id = actor_id(&project, "Player");
-            blockloom_core::value::register_blockloom_operators();
-            let (_e, incoming) = std::sync::mpsc::channel();
-            let mut engine = Engine::new(incoming, Mode::TwoD);
-            engine.vm.load(&project);
-            engine.project = project;
-            let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
-            measure(trials, false, |x| {
-                hold(x);
-                world.update();
-                drawn(&mut world, &id)
-            })
+            run(project, id, trials, integrated, WALK)
         }
 
-        /// Solo play: this world following its own integrated server.
-        pub fn solo(trials: usize) -> Hop {
-            let project = co_op();
-            let id = actor_id(&project, "Player");
-            let server = crate::server::IntegratedServer::start(project.clone(), Mode::TwoD);
+        pub fn pulses(integrated: bool) -> Hop {
+            // Ground braking isolates each press without a wall stopping the player.
+            let (project, id) = super::super::oracle::course(Mode::TwoD, 0);
+            run(project, id, 200, integrated, PULSE)
+        }
+
+        fn run(
+            project: Project,
+            id: String,
+            trials: usize,
+            integrated: bool,
+            timing: Timing,
+        ) -> Hop {
             blockloom_core::value::register_blockloom_operators();
             let (_e, incoming) = std::sync::mpsc::channel();
             let mut engine = Engine::new(incoming, Mode::TwoD);
+            let server = integrated
+                .then(|| crate::server::IntegratedServer::start(project.clone(), Mode::TwoD));
+            if !integrated {
+                engine.vm.load(&project);
+            }
             engine.project = project;
             let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
-            crate::server::follow(&mut world, server);
-            measure(trials, true, |x| {
+            if let Some(server) = server {
+                crate::server::follow(&mut world, server);
+            }
+            measure(trials, integrated, timing, |x| {
                 hold(x);
                 world.update();
                 drawn(&mut world, &id)
@@ -942,7 +966,7 @@ mod tests {
             engine.project = project;
             let mut world = crate::simulation::headless(engine, Mode::TwoD, true);
             crate::server::follow(&mut world, remote);
-            measure(trials, true, |x| {
+            measure(trials, true, WALK, |x| {
                 hold(x);
                 world.update();
                 drawn(&mut world, &id)
@@ -954,7 +978,7 @@ mod tests {
     /// the reference every other way of playing is held to.
     #[test]
     fn a_direct_world_moves_on_the_frame_of_the_press() {
-        let got = hop::direct(3);
+        let got = hop::local(3, false);
         assert_eq!(got.frames, vec![1, 1, 1]);
         assert!(got.redraws_per_second > 55.0, "{}", got.redraws_per_second);
     }
@@ -983,7 +1007,7 @@ mod tests {
         let mut world =
             crate::simulation::headless(engine, blockloom_core::scene::Mode::TwoD, true);
         crate::server::follow(&mut world, remote);
-        let got = hop::measure(3, true, |x| {
+        let got = hop::measure(3, true, hop::WALK, |x| {
             hop::hold(x);
             world.update();
             hop::drawn(&mut world, &id)
@@ -1125,6 +1149,26 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "real-time integrated server"]
+    fn integrated_solo_latency() {
+        let measure = |label: &str, mut hop: hop::Hop| {
+            hop.frames.sort_unstable();
+            let p95 = hop.frames[(hop.frames.len() * 95).div_ceil(100) - 1];
+            eprintln!(
+                "{label}: median={} p95={p95} redraws/s={:.1}",
+                hop.median(),
+                hop.redraws_per_second
+            );
+            assert!(hop.redraws_per_second >= 55.);
+            p95
+        };
+        let direct = measure("direct", hop::pulses(false));
+        let solo = measure("integrated", hop::pulses(true));
+        assert_eq!(direct, 1);
+        assert!(solo <= direct + 1);
+    }
+
     /// The table step 0 of study 092 asks for. Real time and loopback, so
     /// slow and noisy:
     /// `cargo test -p blockloom-runtime --lib -- --ignored --nocapture key_to_motion`
@@ -1143,8 +1187,8 @@ mod tests {
             );
         };
         eprintln!("way of playing         median  min  max  redraws/s  (frames at 60 Hz)");
-        row("direct", hop::direct(trials));
-        row("integrated solo", hop::solo(trials));
+        row("direct", hop::local(trials, false));
+        row("integrated solo", hop::local(trials, true));
         for (rtt, loss) in [(0, 0.0), (50, 0.0), (100, 0.0), (100, 0.01)] {
             row(
                 &format!("guest {rtt} ms {:.0}% loss", loss * 100.0),

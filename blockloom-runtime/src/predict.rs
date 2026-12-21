@@ -1,7 +1,7 @@
-//! A LAN guest's own player, moved on the tick its key goes down rather than
-//! a round trip later (research study 092).
+//! Local player prediction (research study 092). Native solo previews at most
+//! one pending input frame. LAN guests keep a history for replay.
 //!
-//! Only the guest's own [`MotorOwner::Player`] motor is predicted: the motor's
+//! Only the local [`MotorOwner::Player`] motor is predicted. The motor's
 //! plan and settle are pure, so the guest runs the same motor through its own
 //! copy of the level with the input it sends. Every snapshot says which of
 //! those ticks the host had applied and where they left the motor; the guest
@@ -128,7 +128,7 @@ impl Ride {
 pub struct Prediction {
     steps: VecDeque<Step>,
     jump_held: bool,
-    /// The newest snapshot's word on this guest, not yet rewound to.
+    /// LAN consumes each snapshot once. Solo keeps its latest baseline.
     ack: Option<SeatAck>,
     /// The actor predicted this tick.
     actor: Option<String>,
@@ -181,6 +181,23 @@ impl Prediction {
         self.steps.push_back(step);
         while self.steps.len() > KEPT {
             self.steps.pop_front();
+        }
+    }
+
+    /// The integrated server coalesces input frames. Always start from its
+    /// last pose, even when several fixed ticks pass without a reply.
+    pub(crate) fn preview(&mut self, frame: u64, input: SeatStep) {
+        self.steps.clear();
+        if let Some(ack) = &self.ack
+            && frame > ack.input_tick
+        {
+            self.steps.push_back(Step {
+                tick: frame,
+                input,
+                jump_pressed: input.jump_held && !ack.jump_held,
+                ride: None,
+                playback: None,
+            });
         }
     }
 
@@ -244,14 +261,14 @@ pub fn rewind(
     {
         p.correction = None;
     }
-    if !engine.running || engine.paused || engine.rebuild || p.seat == 0 || p.steps.is_empty() {
+    if !engine.running || engine.paused || engine.rebuild || p.steps.is_empty() {
         p.actor = None;
         return;
     }
-    let Some(ack) = p.ack.take() else {
+    let Some(ack) = p.ack.as_ref() else {
         return;
     };
-    let snap = p.actor.take().is_none();
+    let snap = p.actor.take().is_none() || p.seat == 0;
     let actor = &ack.actor;
     if own_motor(p.seat).as_ref() != Some(actor) {
         return;
@@ -273,14 +290,17 @@ pub fn rewind(
         *transform = server.transform;
         physics.0 = server.transform;
         p.offset = Vec3::ZERO;
-        p.snapped = true;
+        p.snapped = p.seat != 0;
     } else {
         p.rewound_from = Some(transform.translation);
         transform.translation = server.transform.translation;
         physics.0.translation = server.transform.translation;
     }
     p.steps.retain(|s| s.tick > ack.input_tick);
-    p.actor = Some(ack.actor);
+    p.actor = Some(ack.actor.clone());
+    if p.seat != 0 {
+        p.ack = None;
+    }
 }
 
 /// Runs the predicted motor: every unacknowledged tick again after a rewind,
@@ -455,7 +475,9 @@ pub mod refresh {
                     &mut $rapier::plugin::context::RapierRigidBodySet,
                 )>,
             ) {
-                if following.prediction.predicted().is_none() {
+                // Keep solo queries ready even on frames the server already saw.
+                let prediction = &following.prediction;
+                if prediction.predicted().is_none() && prediction.ack.is_none() {
                     return;
                 }
                 for (mut simulation, mut colliders, mut bodies) in &mut contexts {

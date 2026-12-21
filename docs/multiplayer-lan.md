@@ -250,9 +250,9 @@ transport's seeded impairment. Measured 2026-12-17 on the build container,
 | Guest, 100 ms | 18 (17 to 19) | 5 |
 | Guest, 100 ms, 1% loss | 19 (15 to 19) | 5 |
 
-Solo play pays two frames for its server thread; a guest pays the round trip
-plus host and client ticks, and sees a new pose once an acknowledgement comes
-back, so movement steps at a few redraws a second. The quick test
+In this baseline, solo play paid two frames for its server thread. A guest
+waited for the round trip plus host and client ticks, and saw a new pose
+once an acknowledgement came back. The quick test
 `a_direct_world_moves_on_the_frame_of_the_press` holds the direct row.
 
 ### Guest prediction (study 092)
@@ -406,3 +406,27 @@ reference position relative to the deck during steady riding and settle
 within 1 mm of the host. All 18 cases passed on Linux loopback. The test
 uses a translating actor. It does not cover plugin platforms or rewind
 the collision world.
+
+### Integrated solo latency (study 092, slice 8)
+
+The native drawing world previews the latest input for its first
+player-owned motor when the integrated server has yet to consume that
+frame. The preview starts from the last server pose and motor state and
+advances at most one tick, even if the server stalls. Jump uses the held
+state the server consumed. Blocks, scripts, sounds and hits still run
+through the authority. The web worker and LAN input format are unchanged.
+
+Run the headless measurements with
+`CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib -- --ignored --nocapture integrated_solo_latency key_to_motion`.
+The first test alternates 200 presses on the flat part of the 2D course,
+waiting for six still frames between presses and shifting the client clock
+by 1 ms during each rest. The p95 limit is one extra frame over direct
+play. The second test repeats the original seven longer walks in the
+co-op template. Both count the first changed transform at 60 Hz. Neither
+measures GPU presentation or physical input latency.
+
+On Linux on 2026-12-21, the 200 presses measured one frame for direct
+play and two for integrated solo at both median and p95. Held movement
+updated 60.0 and 58.6 times per simulated second respectively. In the
+seven-walk test, solo went from three frames before the change to two
+after it. Direct play and every LAN case stayed at one frame.

@@ -18,7 +18,7 @@ const TICKS: usize = 20 * 60;
 const WALK: usize = 30;
 const RUN: usize = 360;
 
-fn course(mode: Mode, player: u8) -> (Project, String) {
+pub(super) fn course(mode: Mode, player: u8) -> (Project, String) {
     let u = mode.units_per_metre();
     let mut project = Project::starter("Prediction", mode);
     project.actors.clear();
@@ -811,5 +811,93 @@ fn moving_platform_oracle_matrix() {
                 }
             }
         });
+    }
+}
+
+#[test]
+fn solo_previews_only_the_latest_frame_once_from_each_baseline() {
+    use crate::motor::SeatStep;
+    use crate::server::{ActorPose, ClientInput, SeatAck, ServerLink, ServerTick};
+
+    // Hold back replies while the client keeps sending frames.
+    struct Local {
+        frame: u64,
+        baseline: ServerTick,
+    }
+
+    impl ServerLink for Local {
+        fn ticks(&mut self) -> Vec<ServerTick> {
+            match self.frame {
+                2 => vec![self.baseline.clone()],
+                6 | 7 => {
+                    let mut tick = self.baseline.clone();
+                    let seat = tick.seat.as_mut().unwrap();
+                    seat.input_tick = 6;
+                    seat.jump_held = true;
+                    vec![tick]
+                }
+                _ => vec![],
+            }
+        }
+
+        fn local_input(&self) -> Option<(u64, SeatStep)> {
+            Some((
+                self.frame,
+                SeatStep {
+                    jump_held: true,
+                    ..Default::default()
+                },
+            ))
+        }
+
+        fn send(&mut self, _: ClientInput) {
+            self.frame += 1;
+        }
+
+        fn editor(&mut self, _: blockloom_protocol::EditorMessage) {}
+
+        fn is_running(&self) -> bool {
+            true
+        }
+    }
+
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        let (mut app, id) = direct(mode);
+        let at = drawn(&app, &id);
+        let baseline = ServerTick {
+            poses: vec![ActorPose {
+                id: id.clone(),
+                transform: Transform::from_translation(at),
+                visible: true,
+            }],
+            seat: Some(SeatAck {
+                actor: id.clone(),
+                input_tick: 1,
+                motor: motor::save_state(&id).unwrap(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        Keys {
+            jump: true,
+            ..Default::default()
+        }
+        .play(&mut app);
+        let jumped = drawn(&app, &id);
+        assert!(jumped.y > at.y);
+        crate::server::follow(&mut app, Local { frame: 2, baseline });
+        for _ in 2..6 {
+            Keys::default().play(&mut app);
+            assert_eq!(drawn(&app, &id), jumped);
+            assert!(motor::take_events().is_empty());
+        }
+        // Already consumed, then still held on the next frame.
+        Keys::default().play(&mut app);
+        assert_eq!(prediction(&app).predicted(), None);
+        assert_eq!(drawn(&app, &id), at);
+        Keys::default().play(&mut app);
+        assert_eq!(prediction(&app).predicted(), Some(id.as_str()));
+        assert_eq!(drawn(&app, &id), at);
+        assert!(!pose(&app, &id).jump);
     }
 }
