@@ -17,7 +17,7 @@ engine = []
 
 [dependencies]
 # The project runtime patches these to the engine build it links against.
-blockloom-engine = "0.0.2"
-blockloom-plugin-sdk = "0.0.2"
-blockloom-plugin-api = "0.0.2"
+blockloom-engine = "0.0.1"
+blockloom-plugin-sdk = "0.0.1"
+blockloom-plugin-api = "0.0.1"
 serde = { version = "1", features = ["derive"] }

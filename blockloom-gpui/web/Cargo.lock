@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-collab"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockstitch-core",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-collab-web"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-collab",
  "blockloom-core",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-core"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -907,14 +907,14 @@ dependencies = [
 
 [[package]]
 name = "blockloom-example-palette"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-plugin-sdk",
 ]
 
 [[package]]
 name = "blockloom-plugin-api"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "semver",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-plugin-gpu"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-plugin-api",
  "naga 30.0.1",
@@ -932,7 +932,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-plugin-host"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "blockloom-plugin-api",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-plugin-sdk"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-plugin-api",
  "serde_json",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-protocol"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockloom-plugin-api",
@@ -971,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-schema-derive"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-script-host"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-core",
  "blockloom-plugin-api",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-ui"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "accesskit",
  "blockloom-core",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-voxel"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-sdk",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "blockloom-web"
-version = "0.0.2"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "blockloom-core",

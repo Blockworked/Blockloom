@@ -11,7 +11,7 @@
   "sdk": "^0.0",
   "capabilities": ["native-execution"],
   "runtime": {
-    "adapter": {"engine_build": "0.0.2", "crate_dir": "engine"}
+    "adapter": {"engine_build": "0.0.1", "crate_dir": "engine"}
   },
   "contributions": []
 }
