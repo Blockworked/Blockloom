@@ -46,7 +46,10 @@ Dynamic block values and plugin-defined references still need a playtest.
 
 The app's `validate_project` dispatch runs before the owner heartbeat and
 live reload. It accepts a folder without opening it and adds plugin lock
-checks and local cache warnings without installing dependencies. The command
+checks and local cache warnings without installing dependencies. Development
+packages must use a relative path inside the project. The validator verifies
+the package files, ID, version and content hash against the selected checkout,
+without consulting `plugins.local.json` or the machine's plugin cache. The command
 does not run Git. Repository detection looks for a `.git` entry in the
 project or an ancestor. The separate `init_project_git` command requires the
 open owner's folder and creates a local repository and two policy files.

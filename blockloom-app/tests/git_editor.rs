@@ -77,6 +77,19 @@ fn review_commit_switch_and_resolve_without_mutating_the_live_game_during_previe
     assert!(act(json!({"action":"create","name":"-bad"})).is_err());
     assert!(act(json!({"action":"commit","message":"Partial","files":["assets.index"]})).is_err());
     assert!(git(&dir, &["ls-files"]).is_empty());
+    check_bundled_plugin(&dir, &backend);
+    // The package is complete on disk but one payload file is missing from the selection.
+    let files: Vec<_> = status()["review"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["selectable"] == true && f["path"] != "plugins/com.example.world/data.txt")
+        .map(|f| f["path"].clone())
+        .collect();
+    let error =
+        act(json!({"action":"commit","message":"Incomplete package","files":files})).unwrap_err();
+    assert!(error.contains("plugins/com.example.world"), "{error}");
+    assert!(git(&dir, &["ls-files"]).is_empty());
     let initial = commit("Start game");
     assert_eq!(initial["history"][0]["subject"], "Start game");
     assert_eq!(initial["review"]["changes"], json!([]));
@@ -198,4 +211,55 @@ fn review_commit_switch_and_resolve_without_mutating_the_live_game_during_previe
             .contains("Lily")
     );
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}
+
+fn check_bundled_plugin(dir: &Path, backend: &Backend) {
+    let folder = "plugins/com.example.world";
+    let plugin = dir.join(folder);
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.json"),
+        json!({
+            "format":1,"id":"com.example.world","name":"World","version":"1.0.0","engine":">=0.0.1"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(plugin.join("data.txt"), "terrain").unwrap();
+    blockloom_plugin_host::package::seal(&plugin).unwrap();
+    let hash = blockloom_plugin_host::package::Package::load(&plugin)
+        .unwrap()
+        .content_hash;
+    let write_lock = |path: &str, hash: &str| {
+        let source = format!("path:{path}");
+        let dependencies = json!({"plugins": {
+            "com.example.world": {"version": "*", "source": source}
+        }});
+        let lock = json!({"packages": [{
+            "id": "com.example.world", "version": "1.0.0", "source": source,
+            "dev": true, "hash": hash
+        }]});
+        fs::write(dir.join("plugins.json"), dependencies.to_string()).unwrap();
+        fs::write(dir.join("plugins.lock"), lock.to_string()).unwrap();
+    };
+    let validate = || backend.dispatch("validate_project", json!({})).unwrap();
+    for outside in [
+        "../Garden/plugins/com.example.world",
+        plugin.to_str().unwrap(),
+    ] {
+        write_lock(outside, &hash);
+        assert_eq!(validate()["valid"], false);
+    }
+    #[cfg(unix)]
+    {
+        let alias = dir.join("linked-plugin");
+        std::os::unix::fs::symlink(&plugin, &alias).unwrap();
+        write_lock("linked-plugin", &hash);
+        assert_eq!(validate()["valid"], false);
+        fs::remove_file(alias).unwrap();
+    }
+    write_lock(folder, &"0".repeat(64));
+    assert_eq!(validate()["valid"], false);
+    write_lock(folder, &hash);
+    assert_eq!(validate()["issues"], json!([]));
 }

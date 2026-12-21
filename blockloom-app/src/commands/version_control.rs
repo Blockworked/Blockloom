@@ -7,7 +7,9 @@ use crate::state::SharedState;
 use blockloom_core::{checkout, process::background_command, project, sync};
 use blockloom_plugin_host::{
     cache, install,
-    lock::{LOCK_FILE, PLUGINS_FILE, ProjectPlugins},
+    lock::{LOCK_FILE, LockedPackage, PLUGINS_FILE, ProjectPlugins},
+    package::Package,
+    source::Source,
 };
 use serde::Serialize;
 use std::{
@@ -120,8 +122,8 @@ fn check_plugins(dir: &Path, issues: &mut Vec<Problem>) {
     }
     let cache = cache::Cache::new(cache::default_root());
     for package in lock.packages {
-        let id = package.id;
-        if blockloom_plugin_api::id::validate_plugin_id(&id).is_err()
+        let id = &package.id;
+        if blockloom_plugin_api::id::validate_plugin_id(id).is_err()
             || package.hash.len() != 64
             || !package.hash.bytes().all(|c| c.is_ascii_hexdigit())
         {
@@ -131,12 +133,10 @@ fn check_plugins(dir: &Path, issues: &mut Vec<Problem>) {
                 format!("Invalid package ID or content hash for {id}: restore plugins.lock"),
             );
         } else if package.dev {
-            report(
-                LOCK_FILE,
-                "error",
-                format!("{id} uses a local override: lock a shared package before committing"),
-            );
-        } else if cache.get(&id, &package.version, &package.hash).is_none() {
+            if let Err(message) = check_bundled_plugin(dir, &package) {
+                report(LOCK_FILE, "error", message);
+            }
+        } else if cache.get(id, &package.version, &package.hash).is_none() {
             report(
                 LOCK_FILE,
                 "warning",
@@ -147,6 +147,53 @@ fn check_plugins(dir: &Path, issues: &mut Vec<Problem>) {
             );
         }
     }
+}
+
+// A development lock can travel with the game if the checkout contains the exact package.
+fn check_bundled_plugin(dir: &Path, locked: &LockedPackage) -> Result<(), String> {
+    let id = &locked.id;
+    let external = || {
+        format!(
+            "{id} uses a machine-specific override: copy the plugin into the project and sync its relative path in Plugins"
+        )
+    };
+    let Source::Path(path) = &locked.source else {
+        return Err(external());
+    };
+    let relative = path.to_str().ok_or_else(external)?;
+    if blockloom_plugin_api::id::validate_package_path(relative).is_err()
+        || relative
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(".git"))
+    {
+        return Err(external());
+    }
+
+    // Check each directory and the manifest before Package::load opens any file.
+    let mut root = dir.to_owned();
+    let missing =
+        || format!("{id} is incomplete: include the entire {relative} folder with plugins.lock");
+    for part in relative.split('/') {
+        root.push(part);
+        if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+            return Err(missing());
+        }
+    }
+    if !fs::symlink_metadata(root.join("plugin.json")).is_ok_and(|m| m.is_file()) {
+        return Err(missing());
+    }
+    let package = Package::load(&root).map_err(|e| {
+        format!("{id} failed verification: include all files in {relative} or reseal the plugin and sync it ({e})")
+    })?;
+    if package.manifest.id != *id
+        || package.manifest.version != locked.version
+        || package.content_hash != locked.hash
+    {
+        return Err(format!(
+            "{id} differs from plugins.lock: sync the plugin and include {relative} and plugins.lock together"
+        ));
+    }
+    Ok(())
 }
 
 fn create_policy(dir: &Path, name: &str, contents: &str) -> Result<(), String> {

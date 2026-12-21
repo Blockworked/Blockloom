@@ -125,6 +125,11 @@ signing keys and exports before staging. Keep generated builds outside
 the project. Large binary assets can use Git LFS. Keep scene and index
 files as text.
 
+If you develop a plugin inside the game, use a project-relative path such as
+`path:plugins/com.example.world`. Select the entire plugin folder together
+with `plugins.json` and `plugins.lock`. Keep `plugins.local.json` private.
+After changing plugin files, reseal the package and sync it before committing.
+
 In a fresh clone, fetch any LFS objects, then check the folder before opening it.
 
 ```sh
