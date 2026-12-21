@@ -9,6 +9,7 @@ from math import ceil
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -31,7 +32,7 @@ def wait_for(process, condition, log, timeout=60):
 
 
 @contextmanager
-def display(out):
+def display(out, editor=False):
     # Never inherit a seat or inject keys on the user's display.
     with tempfile.TemporaryDirectory(prefix="loom-display-") as tmp:
         root = Path(tmp)
@@ -44,9 +45,10 @@ def display(out):
         env.update(ALSA_CONFIG_PATH=str(audio), XDG_RUNTIME_DIR=tmp, WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1",
                    WLR_LIBINPUT_NO_DEVICES="1", BLOCKLOOM_DATA_DIR=tmp)
         config = root / "config"
-        config.write_text("output HEADLESS-1 mode 960x540@60Hz\ndefault_border none\n"
+        mode = "1280x900" if editor else "960x540"
+        config.write_text(f"output HEADLESS-1 mode {mode}@60Hz\ndefault_border none\n"
                           "seat seat0 fallback true\nxwayland force\n"
-                          'exec printenv DISPLAY WAYLAND_DISPLAY > "$XDG_RUNTIME_DIR/displays"\n')
+                          'exec printenv DISPLAY WAYLAND_DISPLAY SWAYSOCK > "$XDG_RUNTIME_DIR/displays"\n')
         path = root / "displays"
         log = out / "sway.log"
         with log.open("w") as stream:
@@ -54,11 +56,12 @@ def display(out):
                                        "-c", str(config)], start_new_session=True, env=env,
                                       stdout=stream, stderr=subprocess.STDOUT)
         try:
-            wait_for(server, lambda: path.exists() and len(path.read_text().split()) == 2, log)
-            x, wayland = path.read_text().split()
-            if not x.startswith(":") or not (root / wayland).is_socket():
+            wait_for(server, lambda: path.exists() and len(path.read_text().split()) == 3, log)
+            x, wayland, socket = path.read_text().split()
+            if (not x.startswith(":") or not (root / wayland).is_socket()
+                    or Path(socket).parent != root or not Path(socket).is_socket()):
                 raise RuntimeError("Private compositor did not start")
-            env.update(DISPLAY=x, WAYLAND_DISPLAY=wayland)
+            env.update(DISPLAY=x, WAYLAND_DISPLAY=wayland, SWAYSOCK=socket)
             yield env
         finally:
             if server.poll() is None:
@@ -80,21 +83,24 @@ def presentation_time(trace, observed):
     return presented
 
 
-def capture(env):
-    frame = subprocess.run(["grim", "-t", "ppm", "-g", "0,0 960x300", "-"],
+def capture(env, editor=False):
+    # Stay inside the 816 x 738 Game pane, clear of the inspector and swatches.
+    area = "248,140 768x400" if editor else "0,0 960x300"
+    frame = subprocess.run(["grim", "-t", "ppm", "-g", area, "-"],
                            timeout=3, env=dict(env, WAYLAND_DEBUG="client"),
                            capture_output=True, check=True)
     observed = clock()
     presented = presentation_time(frame.stderr, observed)
     raw = frame.stdout
-    header = b"P6\n960 300\n255\n"
+    width, height = (768, 400) if editor else (960, 300)
+    header = f"P6\n{width} {height}\n255\n".encode()
     if not raw.startswith(header):
         raise RuntimeError("Unexpected compositor output size")
-    rgb = Image.frombytes("RGB", (960, 300), raw[len(header):])
+    rgb = Image.frombytes("RGB", (width, height), raw[len(header):])
     # Only the runner is magenta. Ignore partially covered edge pixels.
     mask = ImageChops.subtract(rgb.getchannel("R"), rgb.getchannel("G"))
     box = mask.point(lambda p: 255 if p > 130 else 0).getbbox()
-    if box is None or not 65 <= box[2] - box[0] <= 75:
+    if box is None or not 65 <= box[2] - box[0] <= 75 or not 170 <= box[3] - box[1] <= 190:
         raise RuntimeError(f"Could not identify the runner on the private display ({box})")
     return observed, (box[0] + box[2]) / 2, -box[3], presented
 
@@ -103,31 +109,32 @@ def key(env, action, name):
     subprocess.run(["xdotool", action, "--delay", "0", name], env=env, check=True, timeout=3)
 
 
-def settled(env, log, deck):
+def settled(env, log, deck, origin=None):
+    center, ground = origin or (480, -267)
     # A wall-clock rest alone can end mid-brake if the game stalls.
     deadline = time.monotonic() + 5
     with log.open("rb") as stream:
         while time.monotonic() < deadline:
-            _, x, y, _ = capture(env)
+            _, x, y, _ = capture(env, origin is not None)
             stream.seek(max(0, os.fstat(stream.fileno()).st_size - 4096))
             draws = [line.split() for line in stream.read().splitlines()
                      if line.startswith(b"092 draw ")]
             if len(draws) < 6 or len(draws[-1]) != 7:
                 continue
             positions = [float(f[4]) for f in draws[-6:]]
-            if any(abs(float(f[5]) - 93) > 0.05 for f in draws[-6:]) or y != -267:
+            if any(abs(float(f[5]) - 93) > 0.05 for f in draws[-6:]) or y != ground:
                 continue
             if deck or (max(positions) - min(positions) < 0.01
-                        and abs(x - 480 - positions[-1]) <= 1):
+                        and abs(x - center - positions[-1]) <= 1):
                 return x, y
     raise RuntimeError(f"Runner did not settle. Check {log}")
 
 
-def pulse(env, log, kind, index):
+def pulse(env, log, kind, index, origin=None):
     # Phase-shift the injection and use the current position to stay in view.
-    x, y = settled(env, log, kind == "deck")
+    x, y = settled(env, log, kind == "deck", origin)
     jump = kind in ("jump", "deck")
-    name = "space" if jump else ("a" if x > 480 else "d")
+    name = "space" if jump else ("a" if x > (origin or (480,))[0] else "d")
     sign = -1 if name == "a" else 1
     time.sleep(((index * 7) % 17) / 1000)
     start = clock()
@@ -137,7 +144,7 @@ def pulse(env, log, kind, index):
     release = None
     try:
         while True:
-            now, sx, sy, presented = capture(env)
+            now, sx, sy, presented = capture(env, origin is not None)
             samples.append([now, sx, sy, presented])
             change = sy - y if jump else (sx - x) * sign
             if now - start >= hold * NS and change >= 1:
@@ -163,6 +170,8 @@ def percentiles(values):
 
 def report(log, pulses):
     frames, keys, submits, rtts = [], [], {}, []
+    pipe, streams, requests = [], [], []
+    editor = None
     adapter = None
     ready = False
     for line in log.read_text(errors="replace").splitlines():
@@ -171,6 +180,16 @@ def report(log, pulses):
         _, event, *data = line.split()
         if event == "ready":
             ready = True
+        elif event == "editor":
+            if editor:
+                raise RuntimeError("The editor restarted its runtime during the measurement")
+            editor = data[0]
+        elif event == "pipe" and data[1] in ("KeyA", "KeyD", "Space"):
+            pipe.append((int(data[0]), data[1]))
+        elif event == "request":
+            requests.append(int(data[0]))
+        elif event == "stream":
+            streams.append(tuple(map(int, data)))
         elif event == "adapter":
             adapter = " ".join(data)
         elif event == "draw":
@@ -184,12 +203,19 @@ def report(log, pulses):
             rtts.append(float(data[1]))
     if not adapter or "Cpu" in adapter or len(keys) != len(pulses):
         raise RuntimeError(f"Check {log} for adapter {adapter}, {len(keys)}/{len(pulses)} keys")
-    for pulse, (frame, at, name) in zip(pulses, keys):
+    if editor and len(pipe) != len(keys):
+        raise RuntimeError(f"Missing or duplicate forwarded input in {log}")
+    for i, (pulse, (frame, at, name)) in enumerate(zip(pulses, keys)):
         axis = 3 if name == "space" else 2
         sign = -1 if name == "a" else 1
         start = pulse["start"]
         if pulse["key"] != name or not start <= at <= pulse["presented"] <= pulse["visible"]:
             raise RuntimeError(f"Input and capture disagree for {name} at {start}")
+        if editor:
+            received, code = pipe[i]
+            if code != {"a": "KeyA", "d": "KeyD", "space": "Space"}[name] or not start <= received <= at:
+                raise RuntimeError(f"Incorrect forwarded {name} at {start}")
+            pulse["pipe"] = received
         base = next(f[axis] for f in reversed(frames) if f[0] < frame)
         # Ignore subpixel height corrections while a platform is moving.
         threshold = 0.5 if name == "space" else 0.01
@@ -204,6 +230,18 @@ def report(log, pulses):
         raise RuntimeError("Too few frames during input")
     fps = (len(active) - 1) * NS / (active[-1][1] - active[0][1])
     result = {"adapter": adapter, "fps": round(fps, 1)}
+    if editor:
+        result["editor"] = editor
+    if editor == "mjpeg":
+        active_requests = [t for t in requests if pulses[0]["start"] <= t <= pulses[-1]["release"]]
+        waits = [(t - encoded) / 1e6 for t, encoded in streams
+                 if pulses[0]["start"] <= t <= pulses[-1]["visible"]]
+        if not waits or min(waits) < 0 or not active_requests:
+            raise RuntimeError("Missing or invalid MJPEG frame events")
+        if len(active_requests) > 1:
+            result["capture_interval_ms"] = percentiles(
+                (b - a) / 1e6 for a, b in zip(active_requests, active_requests[1:]))
+        result["encoded_to_stream_ms"] = percentiles(waits)
     result["frame_gap_ms"] = percentiles((b[1] - a[1]) / 1e6 for a, b in zip(active, active[1:]))
     gpu = [f[4] for f in active if f[4] >= 0]
     if gpu:
@@ -219,6 +257,8 @@ def report(log, pulses):
     for kind in sorted({p["kind"] for p in pulses}):
         rows = [p for p in pulses if p["kind"] == kind]
         result[kind] = {"n": len(rows), "frames": percentiles(p["frames"] for p in rows)}
+        if editor:
+            result[kind]["pipe_ms"] = percentiles((p["pipe"] - p["start"]) / 1e6 for p in rows)
         if kind == "walk":
             # Exclude onset and braking from the sustained motion rate.
             changed = duration = visible = sampled = 0
@@ -245,6 +285,44 @@ def report(log, pulses):
     return result
 
 
+def disable_repeat(env):
+    # A long render stall or walk can cross X11's repeat delay.
+    import ctypes
+    x11 = ctypes.CDLL("libX11.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    display = ctypes.c_void_p(x11.XOpenDisplay(env["DISPLAY"].encode()))
+    if not display:
+        raise RuntimeError("Could not connect to the private X server")
+    x11.XAutoRepeatOff(display)
+    x11.XCloseDisplay(display)
+
+
+def editor_command(args, game, label, stream):
+    # runtime_path() resolves beside the actual executable, including symlinks.
+    root = Path(game["XDG_RUNTIME_DIR"])
+    editor = root / "blockloom"
+    if not editor.exists():
+        shutil.copy2(args.editor, editor)
+        child = root / "blockloom-runtime"
+        child.write_text("""#!/bin/sh
+unset BLOCKLOOM_PRESENT_FD
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--frames-fd" ]; then export BLOCKLOOM_PRESENT_FD="$2"; fi
+    shift
+done
+exec "$BLOCKLOOM_PRESENT_BINARY" editor_presentation --ignored --nocapture --quiet
+""")
+        child.chmod(0o700)
+    game.update(BLOCKLOOM_PRESENT_PROJECT=str(root / label),
+                BLOCKLOOM_PRESENT_BINARY=str(args.binary), BLOCKLOOM_GPUI_TRACE="1")
+    game.pop("BLOCKLOOM_GPUI_MJPEG", None)
+    if args.view == "mjpeg":
+        game["BLOCKLOOM_GPUI_MJPEG"] = "1"
+    subprocess.run([args.binary, "editor_presentation", "--ignored", "--nocapture"],
+                   check=True, env=game, stdout=stream, stderr=subprocess.STDOUT, timeout=30)
+    return [editor, "--project", game["BLOCKLOOM_PRESENT_PROJECT"]]
+
+
 def run(args, env, route, deck, out, mode, latency, pipeline):
     label = route + ("-deck" if deck else "")
     log = out / (label + ".log")
@@ -258,35 +336,58 @@ def run(args, env, route, deck, out, mode, latency, pipeline):
     if deck:
         game["BLOCKLOOM_PRESENT_DECK"] = "1"
     with log.open("w") as stream:
-        player = subprocess.Popen([args.binary, "desktop_presentation", "--ignored", "--nocapture"],
-                                  env=game, stdout=stream, stderr=subprocess.STDOUT)
+        command = (editor_command(args, game, label, stream) if args.editor else
+                   [args.binary, "desktop_presentation", "--ignored", "--nocapture"])
+        player = subprocess.Popen(command, env=game, start_new_session=True,
+                                  stdout=stream, stderr=subprocess.STDOUT)
     try:
+        if args.editor:
+            wait_for(player, lambda: subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--pid", str(player.pid)],
+                env=env, capture_output=True).returncode == 0, log)
+            disable_repeat(env)
+            time.sleep(1)
+            key(env, "key", "F5")
         wait_for(player, lambda: "092 ready" in log.read_text(errors="replace"), log)
         trace = log.read_text(errors="replace")
-        if f"092 config {mode.title()} {latency} {pipeline}" not in trace:
+        if args.editor:
+            if (f"092 editor {args.view}" not in trace or trace.count("092 editor ") != 1 or
+                    (args.view == "native" and "X11 EGL imported" not in trace)):
+                raise RuntimeError(f"Game view did not use {args.view}: check {log}")
+        elif f"092 config {mode.title()} {latency} {pipeline}" not in trace:
             raise RuntimeError(f"Presentation settings did not match: check {log}")
-        if "requested but not available. Falling back to" in trace:
+        elif "requested but not available. Falling back to" in trace:
             print(f"Skipping unsupported {mode} on this display. See {log}", flush=True)
             return False
         time.sleep(0.3)
+        origin = None
+        if args.editor:
+            _, center, ground, _ = capture(env, True)
+            origin = (center, ground)
         kinds = ["deck"] * args.jumps if deck else (
             ["move"] * args.presses + ["walk"] * args.walks + ["jump"] * args.jumps)
         pulses = []
         for i, kind in enumerate(kinds):
-            pulses.append(pulse(env, log, kind, i))
+            pulses.append(pulse(env, log, kind, i, origin))
             if (i + 1) % 50 == 0:
                 print(f"{label}  {i+1}/{len(kinds)}", flush=True)
-        key(env, "key", "Escape")
+        if args.editor:
+            subprocess.run(["swaymsg", "-q", f"[pid={player.pid}]", "kill"], env=env, check=True)
+        else:
+            key(env, "key", "Escape")
         if player.wait(timeout=45):
             raise RuntimeError(f"Player did not exit cleanly. Check {log}")
     finally:
         if player.poll() is None:
-            player.kill()
+            os.killpg(player.pid, signal.SIGKILL)
             player.wait()
     path = out / (label + ".json")
     path.write_text(json.dumps(pulses))
     result = report(log, pulses)
-    result.update(mode=mode, latency=latency, pipeline=pipeline)
+    if args.editor:
+        result.update(origin=origin)
+    else:
+        result.update(mode=mode, latency=latency, pipeline=pipeline)
     if route in ("lan", "shaped", "loss") and "rtt_ms" not in result:
         raise RuntimeError(f"No peer RTT in {log}")
     path.write_text(json.dumps(dict(summary=result, pulses=pulses)))
@@ -297,6 +398,8 @@ def run(args, env, route, deck, out, mode, latency, pipeline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="blockloom-runtime library test executable")
+    parser.add_argument("--editor", type=Path, help="open the fixture in this GPUI editor")
+    parser.add_argument("--view", choices=("native", "mjpeg"), default="native")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--routes", choices=ROUTES, nargs="+", default=ROUTES)
     parser.add_argument("--presses", type=int, default=200)
@@ -312,7 +415,13 @@ def main():
         parser.error("Use at least one press and nonnegative walk and jump counts")
     args.binary = args.binary.resolve(strict=True)
     args.out.mkdir(parents=True, exist_ok=True)
-    with display(args.out) as env:
+    if not args.editor and args.view != "native":
+        parser.error("MJPEG requires --editor")
+    if args.editor:
+        args.editor = args.editor.resolve(strict=True)
+        if args.sweep or (args.mode, args.latency, args.pipeline) != ("fifo", 2, "on"):
+            parser.error("The editor controls its own presentation settings")
+    with display(args.out, bool(args.editor)) as env:
         configs = product(modes, (2, 1), ("on", "off")) if args.sweep else [
             (args.mode, args.latency, args.pipeline)]
         for mode, latency, pipeline in configs:

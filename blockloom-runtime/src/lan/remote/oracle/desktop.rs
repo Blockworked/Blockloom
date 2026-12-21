@@ -16,7 +16,7 @@ use std::sync::{
 };
 
 // The observer timestamps input and compositor reads on this same clock.
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -148,6 +148,7 @@ fn join(
 ) -> std::thread::JoinHandle<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
+        crate::bridge::mark_server_thread();
         let (mut host, _editor, target) =
             open_host_with(&project, Impairment::one_way(rtt, loss, 1));
         tx.send(target).unwrap();
@@ -186,27 +187,9 @@ fn desktop_presentation() {
         return;
     };
     blockloom_core::init();
-    let network = match route.as_str() {
-        "direct" | "solo" => None,
-        "lan" => Some((0, 0.)),
-        "shaped" => Some((50, 0.)),
-        "loss" => Some((100, 0.05)),
-        _ => panic!("unknown route {route}"),
-    };
-    assert_eq!(crate::server::integrated(), route == "solo");
+    let network = route_settings(&route);
     let mode = Mode::TwoD;
-    let (mut project, runner) = course(mode, u8::from(network.is_some()));
-    let actor = project.active_scene_mut().actor_mut(&runner).unwrap();
-    let Visual::Rect { size, .. } = actor.visual().unwrap() else {
-        unreachable!()
-    };
-    actor.components.set_visual(Visual::Rect {
-        color: "#ff0080".into(),
-        size: *size,
-    });
-    if std::env::var_os("BLOCKLOOM_PRESENT_DECK").is_some() {
-        moving_deck(&mut project);
-    }
+    let (project, runner) = fixture(network.is_some());
     let (tx, rx) = std::sync::mpsc::channel();
     tx.send(EditorMessage::Load {
         project: Box::new(project.clone()),
@@ -259,23 +242,111 @@ fn desktop_presentation() {
         windowed: true,
     });
     crate::add_world(&mut app, mode, engine);
+    observe(&mut app, project, runner, network);
+    app.add_systems(PreUpdate, keyboard.after(bevy::input::InputSystems));
+    let status = app.run();
+    assert_eq!(status, AppExit::Success);
+}
+
+fn route_settings(route: &str) -> Option<(u64, f64)> {
+    let network = match route {
+        "direct" | "solo" => None,
+        "lan" => Some((0, 0.)),
+        "shaped" => Some((50, 0.)),
+        "loss" => Some((100, 0.05)),
+        _ => panic!("unknown route {route}"),
+    };
+    assert_eq!(crate::server::integrated(), route == "solo");
+    network
+}
+
+fn fixture(lan: bool) -> (Project, String) {
+    let mode = Mode::TwoD;
+    let (mut project, runner) = course(mode, u8::from(lan));
+    let actor = project.active_scene_mut().actor_mut(&runner).unwrap();
+    let Visual::Rect { size, .. } = actor.visual().unwrap() else {
+        unreachable!()
+    };
+    actor.components.set_visual(Visual::Rect {
+        color: "#ff0080".into(),
+        size: *size,
+    });
+    if std::env::var_os("BLOCKLOOM_PRESENT_DECK").is_some() {
+        moving_deck(&mut project);
+    }
+    (project, runner)
+}
+
+struct Host(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.take().unwrap().join().unwrap();
+    }
+}
+
+fn observe(app: &mut App, project: Project, runner: String, network: Option<(u64, f64)>) {
     let stop = Arc::new(AtomicBool::new(false));
-    let host = network.map(|(rtt, loss)| join(&mut app, project, rtt, loss, stop.clone()));
+    let host = network.map(|(rtt, loss)| join(app, project, rtt, loss, stop.clone()));
+    if let Some(thread) = host {
+        app.insert_non_send(Host(stop, Some(thread)));
+    }
     app.init_resource::<Frame>()
         .insert_resource(Probe {
             runner,
             start: Instant::now(),
             ready: 0,
         })
-        .add_systems(PreUpdate, keyboard.after(bevy::input::InputSystems))
         .add_systems(Last, draw);
     app.sub_app_mut(RenderApp)
         .add_systems(ExtractSchedule, extract)
         .add_systems(Render, submitted.in_set(RenderSystems::Cleanup));
-    let status = app.run();
-    stop.store(true, Ordering::Relaxed);
-    if let Some(host) = host {
-        host.join().unwrap();
+}
+
+// Only the ignored editor child sets this, on the thread building its world.
+thread_local! {
+    static EDITOR: std::cell::RefCell<Option<Project>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn observe_editor(app: &mut App) {
+    let Some(project) = EDITOR.take() else { return };
+    let runner = project
+        .actors
+        .iter()
+        .find(|a| a.name == "Runner")
+        .unwrap()
+        .id
+        .clone();
+    let network = route_settings(&std::env::var("BLOCKLOOM_PRESENT_ROUTE").unwrap());
+    observe(app, project, runner, network);
+    app.add_systems(Update, keyboard.after(crate::preview::drain_preview_inputs));
+}
+
+#[test]
+#[ignore = "run scripts/presentation.py --editor on a private Linux display"]
+fn editor_presentation() {
+    use blockloom_core::project::{read_project_dir, save_project};
+    let Some(path) = std::env::var_os("BLOCKLOOM_PRESENT_PROJECT") else {
+        return;
+    };
+    let dir = std::path::Path::new(&path);
+    blockloom_core::init();
+    let route = std::env::var("BLOCKLOOM_PRESENT_ROUTE").unwrap();
+    if !dir.exists() {
+        let (project, _) = fixture(route_settings(&route).is_some());
+        std::fs::create_dir(dir).unwrap();
+        save_project(&project, dir).unwrap();
+        return;
     }
-    assert_eq!(status, AppExit::Success);
+    EDITOR.set(Some(read_project_dir(dir).unwrap()));
+    // Keep libtest's header separate from protocol lines on stdout.
+    println!();
+    if let Ok(fd) = std::env::var("BLOCKLOOM_PRESENT_FD") {
+        eprintln!("092 editor native");
+        crate::embed::run_child(fd.parse().unwrap(), Mode::TwoD);
+    } else {
+        eprintln!("092 editor mjpeg");
+        crate::preview::run_offscreen(Mode::TwoD, Engine::new(crate::bridge::listen(), Mode::TwoD));
+    }
 }

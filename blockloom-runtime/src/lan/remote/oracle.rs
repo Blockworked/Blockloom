@@ -1,6 +1,6 @@
 //! Study 092. Play one fixed-tick recording directly and through a seated LAN guest.
 #[cfg(target_os = "linux")]
-mod desktop;
+pub(super) mod desktop;
 mod latency;
 mod stress;
 

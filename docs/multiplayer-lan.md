@@ -677,3 +677,56 @@ median RTT it took two updates at p50 and p95. Compositor time was
 109.6/130.4 ms, compared with 91.5/99.6 ms with the preview. These are
 separate runs on one virtual display. The difference in p95 includes
 how the input and capture phases lined up with presentation.
+
+### Embedded Game view (study 092, slice 14)
+
+Use the Linux tools from slice 11, plus `swaymsg` and an Xwayland display
+with EGL dma-buf import. Build the editor and the runtime test executable
+from the same checkout. Set `probe` as in slice 11.
+
+```sh
+CARGO_INCREMENTAL=0 cargo build --locked --release -p blockloom
+python3 scripts/presentation.py "$probe" --editor target/release/blockloom \
+    --view native --out /tmp/loom-native
+python3 scripts/presentation.py "$probe" --editor target/release/blockloom \
+    --view mjpeg --out /tmp/loom-mjpeg
+```
+
+The driver opens a temporary project in a copy of the GPUI editor on
+a private 1280 by 900 display at 60 Hz. F5 starts Play. The child beside
+that editor runs the ignored `editor_presentation` test with the editor's
+stdin, stdout and frame socket. It uses the usual windowless world and
+the same course as the desktop probe. On LAN routes the test connects
+the child to a local host with the selected impairment. This exercises
+guest play inside the editor without testing invite entry or discovery.
+
+`pipe_ms` starts at the synthetic key request and ends when the runtime
+reads the editor's forwarded key. `keyboard_ms` ends after the preview
+input system updates Bevy's keys. The transform and submission measurements
+use the same frame numbers as slice 11. `presented_ms` ends at the first
+captured compositor frame showing motion in the Game pane. The driver
+rejects a runtime restart, a missing key or an unexpected fallback. For
+MJPEG, `capture_interval_ms` measures successive screenshot requests.
+`encoded_to_stream_ms` measures the wait from encoding each transmitted
+image to starting its HTTP write. These samples include changes during
+braking and landing. They do not measure the time to decode or paint.
+
+On 2026-12-21 the delayed route used the slice 11 GPUs, with an 816 by
+738 Game pane. The native X11 view imported three linear dma-bufs. Both
+runs used 200 presses, seven walks and seven jumps on each surface.
+All 400 presses and all 28 jumps moved on the update that processed the
+key. Times below are p50/p95 in milliseconds from the key request, except
+for RTT. The last column counts observed position changes per second
+during held walks. Capture can miss frames. Compilation overlapped the runs.
+
+| View | RTT | Child input pipe | Transform | Submission | Presentation | Changes/s |
+|---|---|---|---|---|---|---|
+| Native | 100.3/107.5 | 2.2/4.0 | 14.3/24.4 | 18.0/29.3 | 66.8/90.2 | 38.1 |
+| MJPEG | 101.4/107.6 | 2.3/4.8 | 15.2/30.9 | 18.7/33.5 | 181.8/246.8 | 9.5 |
+
+Flat and moving-platform jumps reached the compositor in 64.0/77.5 and
+65.0/81.9 ms on native, 154.3/182.6 and 166.5/184.8 ms on MJPEG.
+MJPEG requested captures 117.1/127.2 ms apart and each encoded frame
+waited 31.2/61.0 ms to start transmission. An earlier run hit a long
+stall and X11 generated three repeats for one held key. The observer
+rejected it. The private editor display now disables keyboard repeat.

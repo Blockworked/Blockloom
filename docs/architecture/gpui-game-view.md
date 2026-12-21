@@ -257,3 +257,12 @@ p50/p95 input-to-paint time, CPU, RSS and GPU memory over a minute at 720p
 and 1080p against Qt on the same hardware. Reject stale frames, growing
 queues or memory that grows across restarts. Use measured frame cost at
 the target refresh rate to decide whether to pursue native import.
+
+## Measuring input through presentation
+
+[Study 092](../multiplayer-lan.md#embedded-game-view-study-092-slice-14)
+runs the release editor with a disposable project and an instrumented
+child on private Xwayland. Use `scripts/presentation.py --editor` with
+`--view native` for the GPU ring or `--view mjpeg` for the fallback.
+The observer checks the selected path and matches each forwarded key
+to the runtime update, render submission and visible player movement.

@@ -62,6 +62,13 @@ pub fn listen() -> Receiver<EditorMessage> {
                     let Ok(line) = line else { break };
                     match decode::<EditorMessage>(&line) {
                         Some(Ok(message)) => {
+                            #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+                            if let EditorMessage::PreviewInput {
+                                input: blockloom_protocol::PreviewInput::Key { down: true, code },
+                            } = &message
+                            {
+                                eprintln!("092 pipe {} {code}", crate::lan::remote::probe_time());
+                            }
                             if tx.send(message).is_err() {
                                 break;
                             }

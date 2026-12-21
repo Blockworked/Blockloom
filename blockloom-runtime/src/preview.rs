@@ -31,6 +31,8 @@ pub struct LatestFrame(pub Arc<Mutex<Option<EncodedFrame>>>);
 
 #[derive(Clone)]
 pub struct EncodedFrame {
+    #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+    encoded: i64,
     jpeg: Vec<u8>,
     layout: String,
 }
@@ -257,6 +259,12 @@ fn serve_stream(stream: &mut std::net::TcpStream, frames: &LatestFrame) {
                 last_layout = frame.layout.clone();
                 last_len = jpeg.len();
                 last_hash = hash;
+                #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+                eprintln!(
+                    "092 stream {} {}",
+                    crate::lan::remote::probe_time(),
+                    frame.encoded
+                );
                 if write_frame(stream, jpeg, &frame.layout).is_err() {
                     return;
                 }
@@ -805,6 +813,8 @@ pub fn capture_preview_frame(
     if !capture_due(&state) {
         return;
     }
+    #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+    eprintln!("092 request {}", crate::lan::remote::probe_time());
     // Reserve the slot up front so at most one capture is in flight: the
     // observer publishes on completion, and screenshots lag a frame behind.
     state.next_capture = Instant::now() + CAPTURE_INTERVAL;
@@ -833,6 +843,8 @@ fn on_screenshot(
         let layout = captures.get(trigger.entity).ok().and_then(|v| v.0.as_ref());
         if let Ok(mut guard) = state.frames.0.lock() {
             *guard = Some(EncodedFrame {
+                #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+                encoded: crate::lan::remote::probe_time(),
                 jpeg,
                 layout: layout
                     .and_then(|v| serde_json::to_string(v).ok())

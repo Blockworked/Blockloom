@@ -47,6 +47,29 @@ class PresentationTest(unittest.TestCase):
                                               submit_to_present_ms=[10, 10], capture_ms=[5, 5]))
         self.assertEqual(result["frame_gap_ms"], [16, 16])
 
+    def test_editor_requires_one_forwarded_key_before_the_runtime_press(self):
+        trace = TRACE + "092 editor native\n092 pipe 23000000 Space\n"
+        self.assertEqual(self.measure(trace)["jump"]["pipe_ms"], [3, 3])
+        for bad in (trace.replace("Space", "KeyA"), trace.replace("23000000", "27000000"),
+                    trace + "092 pipe 23500000 Space\n", trace + "092 editor mjpeg\n",
+                    TRACE + "092 editor native\n"):
+            with self.assertRaises(RuntimeError):
+                self.measure(bad)
+
+    def test_stream_wait_is_for_the_frame_that_was_sent(self):
+        trace = TRACE + """092 editor mjpeg
+092 pipe 23000000 Space
+092 request 24000000
+092 request 44000000
+092 stream 51000000 39000000
+"""
+        result = self.measure(trace)
+        self.assertEqual(result["capture_interval_ms"], [20, 20])
+        self.assertEqual(result["encoded_to_stream_ms"], [12, 12])
+        for bad in (trace.replace("39000000", "55000000"), trace.replace("stream", "other")):
+            with self.assertRaises(RuntimeError):
+                self.measure(bad)
+
     def test_compositor_clock(self):
         for event in (b"ext_image_copy_capture_frame_v1#8.presentation_time",
                       b"zwlr_screencopy_frame_v1@2.ready"):

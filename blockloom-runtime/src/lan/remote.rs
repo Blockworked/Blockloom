@@ -5,6 +5,8 @@
 mod motion;
 #[cfg(test)]
 mod oracle;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use oracle::desktop::{now as probe_time, observe_editor};
 
 use crate::server::{ActorPose, ClientInput, Roster, SeatAck, SeatView, ServerLink, ServerTick};
 use bevy::prelude::*;

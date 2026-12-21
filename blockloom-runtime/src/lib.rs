@@ -1052,6 +1052,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 .run_if(is_3d),
         );
     }
+    #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+    lan::remote::observe_editor(app);
 }
 
 fn announce_ready() {
