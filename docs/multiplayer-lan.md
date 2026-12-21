@@ -762,6 +762,97 @@ miss brief changes between captures.
 
 The native control repeated all 221 inputs at 99.2 ms median RTT on the
 flat course. Movement reached the compositor in 66.8/86.2 ms, flat jumps
-in 68.3/81.0 ms and moving-platform jumps in 64.5/77.9 ms. The control
+in 68.2/81.0 ms and moving-platform jumps in 64.5/77.9 ms. The control
 showed 39.5 changes per second during walks. The native code did not
 change between runs.
+
+### Study 092 closeout (slice 16)
+
+Use the release runtime test executable from slice 11 for the fast tests
+and the ten real-time runs. Keep the display probes separate. The two
+editor commands in slice 14 and the desktop command in slice 11 use the
+default counts below. Use a separate output directory for each path.
+
+```sh
+"$probe" lan:: server:: predict:: motor:: preview:: --test-threads=1
+"$probe" lan::remote:: --ignored --skip oracle::desktop:: --nocapture --test-threads=1
+CARGO_INCREMENTAL=0 cargo test --locked --release -p blockloom-net --lib --test lan --test loopback
+CARGO_INCREMENTAL=0 cargo test --locked --release -p blockloom-net --test loopback -- --ignored --nocapture matrix
+python3 -B scripts/test-presentation.py
+python3 -B scripts/check-presentation.py desktop /tmp/loom-presentation
+python3 -B scripts/check-presentation.py native /tmp/loom-native
+python3 -B scripts/check-presentation.py mjpeg /tmp/loom-mjpeg
+just prune-target
+```
+
+The checker requires five routes per path with 200 taps, seven walks,
+seven flat jumps and seven moving-platform jumps each. It recomputes
+the report from the runtime log, finds the first changed capture again,
+and checks event order and measured RTT ordering. Integrated solo must
+take no more updates than direct play at p95. LAN movement and jumps
+must change the transform on the first update at p95. Compositor times
+and walk cadence are measurements specific to this machine.
+
+The headless tests compare the standard 2D and 3D motors to direct play
+over nine combinations of nominal 0/50/100 ms RTT and 0/1/5 percent
+loss, with jitter and duplication as in slice 4. They check reconciliation,
+correction bounds, teleports, seat changes, single delivery of jump
+events, moving supports and collisions. The remote actor oracle checks
+interpolation at its delayed playback time in the 2D co-op template.
+
+The 200-press headless phase run measured one update at p50 and p95 on
+all five routes. On delayed LAN, median RTT was 99.2 ms. Median time to
+the authority pose was 101.1 ms and to reliable snapshot receipt was
+250.9 ms. The drawing transform changed within 0.64 ms at p95 after the
+headless input edge. All three LAN phase runs reported zero correction
+on flat ground and 38.4 to 39.8 distinct authority pose ticks per second.
+
+On 2026-12-21 all 37 focused runtime tests, ten real-time runtime tests
+and 31 transport checks passed on Linux. The largest remote actor error
+at the requested playback tick was 0.581 pixels, with a largest step of
+4.206 pixels against a direct peak of four.
+
+The desktop rows recheck the saved slice 13 captures. Native and MJPEG
+are fresh runs of the slice 15 editor and runtime probe. Each path covers
+1,105 inputs. Some runs overlapped compilation or headless tests. The
+desktop and Game pane have different sizes and presentation paths.
+RTT is the flat run's median in ms. Move and jump columns show p50/p95
+in ms from the synthetic key request to the first captured compositor
+frame showing motion. The last column counts observed position changes
+per second over short walking intervals. It can miss frames or count a
+change near each boundary.
+
+| View | Route | RTT | Move | Jump | Moving platform jump | Changes/s |
+|---|---|---|---|---|---|---|
+| Desktop | Direct | n/a | 107.6/114.9 | 107.5/114.7 | 107.8/114.5 | 59.3 |
+| Desktop | Integrated solo | n/a | 99.8/114.0 | 91.4/97.9 | 91.1/95.5 | 58.3 |
+| Desktop | Loopback | 16.7 | 92.0/99.0 | 92.4/98.7 | 92.0/97.1 | 59.2 |
+| Desktop | Delayed | 99.2 | 91.5/99.6 | 89.9/97.2 | 91.6/98.1 | 59.3 |
+| Desktop | Delayed with loss | 152.6 | 91.3/98.7 | 91.3/98.5 | 91.5/98.3 | 58.7 |
+| Native | Direct | n/a | 82.9/103.9 | 81.1/93.6 | 85.2/97.9 | 37.5 |
+| Native | Integrated solo | n/a | 77.4/100.3 | 67.7/93.2 | 66.2/88.7 | 39.1 |
+| Native | Loopback | 16.7 | 66.3/89.5 | 68.8/88.9 | 65.5/77.6 | 39.7 |
+| Native | Delayed | 99.2 | 66.8/86.2 | 68.2/81.0 | 64.5/77.9 | 39.5 |
+| Native | Delayed with loss | 153.1 | 67.1/86.1 | 64.0/78.2 | 66.2/81.3 | 34.4 |
+| MJPEG | Direct | n/a | 122.2/150.8 | 134.6/149.9 | 119.7/144.3 | 15.6 |
+| MJPEG | Integrated solo | n/a | 105.5/135.3 | 117.5/134.6 | 103.8/135.1 | 14.8 |
+| MJPEG | Loopback | 16.8 | 103.7/148.1 | 103.4/134.1 | 103.3/153.3 | 14.0 |
+| MJPEG | Delayed | 102.7 | 103.7/143.3 | 102.1/150.4 | 86.7/152.5 | 13.9 |
+| MJPEG | Delayed with loss | 153.3 | 117.6/138.9 | 102.5/134.9 | 104.2/119.7 | 14.8 |
+
+Across the three LAN routes, 599 of 600 native taps, all 600 MJPEG taps
+and all 84 editor jumps crossed the 0.01 pixel transform threshold on
+the update that read the key. One native loopback tap moved 0.000259
+pixels on that update and crossed the threshold on update three.
+The desktop traces had 597 of 600 taps and all 42 jumps on update one.
+A separate smoke test used the release editor and runtime with no test
+hooks. Both editor paths showed movement in the requested direction
+for three inputs before a resize and three more after it.
+
+This closes study 092 for the standard guest motor on the tested LAN
+routes. At p95 the guest moved on the first update, including on a
+moving platform, and integrated solo took no extra updates for taps.
+MJPEG capture and display still add visible delay. The measurements
+cover synthetic input through a private Linux compositor on one machine.
+Physical keyboard and monitor latency, two-machine play, WAN, browser
+and rendered 3D timing remain unmeasured.

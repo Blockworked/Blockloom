@@ -266,3 +266,5 @@ child on private Xwayland. Use `scripts/presentation.py --editor` with
 `--view native` for the GPU ring or `--view mjpeg` for the fallback.
 The observer checks the selected path and matches each forwarded key
 to the runtime update, render submission and visible player movement.
+The [closeout check](../multiplayer-lan.md#study-092-closeout-slice-16)
+replays saved measurements without starting a display.
