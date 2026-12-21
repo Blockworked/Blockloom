@@ -26,17 +26,18 @@ jobs:
     secrets: inherit
   publish:
     needs: build
+    environment: loom-canary
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           pattern: packages-*
@@ -44,7 +45,25 @@ jobs:
           merge-multiple: true
       - name: Combine release catalogs
         run: python scripts/release-catalog.py artifacts
+      - uses: actions/download-artifact@v7
+        with:
+          name: loom-engine
+          path: loom-stage/engines
+      - name: Check the player in every editor archive
+        run: python scripts/loom-engine.py check loom-stage --packages artifacts
+      - name: Prepare the R2 client
+        run: |
+          python -m venv .r2
+          .r2/bin/python -m pip install boto3==1.40.76
+      - name: Register and verify the player on Loom Canary
+        env:
+          LOOM_ACCOUNT_ID: ${{ vars.LOOM_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.LOOM_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.LOOM_R2_SECRET_ACCESS_KEY }}
+        run: .r2/bin/python scripts/loom-engine.py register loom-stage
       - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           args=()
           if [[ "$RELEASE_TAG" == *-* ]]; then args+=(--prerelease); fi

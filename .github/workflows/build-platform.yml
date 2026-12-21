@@ -9,9 +9,6 @@ on:
       deployment-target:
         type: string
         default: ''
-      shipping:
-        type: boolean
-        default: false
       tag:
         type: string
         default: ''
@@ -25,43 +22,8 @@ env:
   MACOSX_DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
 
 jobs:
-  compile:
-    name: Build ${{ matrix.component }}
-    strategy:
-      fail-fast: false
-      matrix:
-        component: [editor, native, web]
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: ./.github/actions/package-setup
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: packages-${{ inputs.os }}-${{ matrix.component }}-${{ inputs.shipping }}
-      - name: Build component
-        env:
-          SHIPPING: ${{ inputs.shipping }}
-          COMPONENT: ${{ matrix.component }}
-        run: |
-          args=()
-          if [ "$SHIPPING" = true ]; then args+=(--shipping); fi
-          python scripts/ci-build.py --component "$COMPONENT" "${args[@]}"
-      - uses: actions/upload-artifact@v6
-        with:
-          name: build-${{ inputs.os }}-${{ matrix.component }}
-          path: build-output.tar
-          if-no-files-found: error
-          retention-days: 1
-
   packages:
     name: Package editor and Hub
-    needs: compile
     runs-on: ${{ inputs.os }}
     timeout-minutes: 60
     defaults:
@@ -70,23 +32,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
       - uses: ./.github/actions/package-setup
-      - name: Install bundled Android Rust targets
-        run: rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Install bundled Android and Web Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android wasm32-unknown-unknown
       - uses: actions/download-artifact@v7
         with:
           pattern: build-${{ inputs.os }}-*
           path: build-outputs
+      - uses: actions/download-artifact@v7
+        with:
+          name: web-player
+          path: build-outputs/web-player
       - name: Collect compiled outputs
         run: |
-          for component in editor native web; do
+          tar -xf build-outputs/web-player/build-output.tar
+          for component in editor native; do
             tar -xf "build-outputs/build-${{ inputs.os }}-$component/build-output.tar"
           done
       - name: Service and packaging tests
         run: |
           python scripts/test-replace.py
           python scripts/test-package-release.py
+          python scripts/test-loom-engine.py
       - name: Check the standalone GPUI Hub without a display
         run: python scripts/test-gpui-hub.py
       # Signed only for a tagged release with the certificates set as
@@ -139,5 +107,25 @@ jobs:
         with:
           name: packages-${{ inputs.os }}
           path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check out the reviewed Loom launcher tools
+        if: inputs.tag != '' && runner.os == 'Linux'
+        uses: actions/checkout@v7
+        with:
+          repository: Blockworked/blockworked.com
+          ref: aa54952e8d2fcb630ac15b13c5a51a17255a66ea
+          path: loom-site
+          sparse-checkout: apps/loom/scripts
+          persist-credentials: false
+      - name: Stage the shared player with the release exporter
+        if: inputs.tag != '' && runner.os == 'Linux'
+        run: python scripts/loom-engine.py stage loom-stage
+      - uses: actions/upload-artifact@v6
+        if: inputs.tag != '' && runner.os == 'Linux'
+        with:
+          name: loom-engine
+          path: loom-stage/engines/*
           if-no-files-found: error
           retention-days: 14

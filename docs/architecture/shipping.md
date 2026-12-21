@@ -121,6 +121,41 @@ set `BLOCKLOOM_ENGINE_KIT` to its extracted `engine` directory and run
 
 Linux builds aren't signed; the catalog's SHA-256 is what the Hub checks.
 
+### Loom Canary registration
+
+The Linux, macOS and Windows editors ship one Linux-built Web player and
+each includes the Rust `wasm32-unknown-unknown` standard library. For a tag,
+the Linux packaging job runs its release shell on a new empty project.
+The pinned Loom staging tool combines the tagged loader with the reviewed
+site bridge. Update the site revision in `build-platform.yml` when the bridge
+changes. The `loom-engine` artifact contains just the pack and launcher.
+
+Before the first release, configure the `loom-canary` GitHub environment.
+Limit access to trusted release refs and review manual dispatches. Set
+`LOOM_ACCOUNT_ID` as an environment variable and store `LOOM_R2_ACCESS_KEY_ID`
+and `LOOM_R2_SECRET_ACCESS_KEY` as environment secrets. Use a dedicated Object
+Read & Write credential scoped to the `blockloom-projects-canary` bucket.
+That bucket also contains private games. Keep the credential out of build jobs.
+
+After catalog verification, Release compares the pack with the WebAssembly
+and JS in all three ZIPs and checks for Web Rust libraries. It creates missing
+objects under `engines/`, then verifies the player bytes, frame and nonce at
+`https://loom.canary.blockworked.com`. A failed check stops publication.
+Reruns reuse identical objects and can complete a partial upload. Different
+bytes at an existing key stop the release. Review launcher-only changes for
+the effect on games that already use that player before updating the frame
+manually. Retain older hashes for existing releases.
+
+For a read-only check, extract the trusted workflow's `loom-engine` artifact
+into `loom-stage/engines`. The second command needs the combined catalog and
+editor archives in `artifacts`. The third checks the live Canary endpoints.
+
+```sh
+python scripts/test-loom-engine.py
+python scripts/loom-engine.py check loom-stage --packages artifacts
+python scripts/loom-engine.py verify loom-stage
+```
+
 ## The web player
 
 By default the Web target (`wasm32-unknown-unknown`) makes one `.html` holding

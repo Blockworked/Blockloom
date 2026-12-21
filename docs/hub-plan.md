@@ -270,13 +270,12 @@ Progress reports copied files and MiB. Prepared candidates and final private
 payloads are promoted by rename instead of copying the entire installation again.
 The candidate is retained during final installation for retry after failures.
 
-`build-artifacts.yml` and `release.yml` share `build-packages.yml`. Each platform
-builds the editor and web player concurrently using `replace.run_builds`. Shipping
-also builds the native player concurrently with `dist`; web uses `dist` too.
-Dependencies and wasm-bindgen are fetched before compilation, then builds run
-offline. CI never performs a system installation. Windows, Linux and macOS jobs
-run independently. Artifacts include Qt and the pinned Rust toolchain, including
-wasm and optional Android targets. The Hub archive requires Python 3.11+ on PATH.
+`build-artifacts.yml` and `release.yml` share `build-packages.yml`. The editor
+and native player compile separately per platform. Every package uses the same
+Linux-built Web player. Shipping builds use `dist` for both players. Each editor
+archive includes the pinned Rust toolchain with Web and Android targets.
+Release [checks the packaged players and registers the engine on Loom Canary](architecture/shipping.md#loom-canary-registration)
+before publishing the catalog. CI never performs a system installation.
 Windows builds use the `windows-2025-vs2026` runner and select Visual Studio 18.0
 (2026) explicitly. Qt's prebuilt kit is named `win64_msvc2022_64`.
 Linux packages require Ubuntu 24.04-compatible system libraries; macOS packages

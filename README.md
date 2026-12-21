@@ -70,12 +70,13 @@ Changing a project's editor offers a ZIP backup, enabled by default. Backups
 preserve the old editor selection and project files under the Hub's `backups`
 folder; Show backup opens that folder after the change.
 
-Build artifacts runs the editor/workspace, native player and web player on
-separate runners for each of Windows, Linux and macOS, then collects their
-outputs in a packaging job per platform. Each build has its own Cargo cache.
+The Build artifacts workflow compiles the editor and native player separately for Windows,
+Linux and macOS. All three packaging jobs share one Web player built on Linux.
+Each build has its own Cargo cache.
 Release runs for `X.Y.Z` tags matching the workspace version, or a manual
 existing-tag dispatch. It builds native and web players with the `dist` profile,
-then publishes editor/Hub archives and `blockloom-catalog.json`. Editor archives
+[registers the shared player on Loom Canary](docs/architecture/shipping.md#loom-canary-registration),
+then publishes editor and Hub archives and `blockloom-catalog.json`. Editor archives
 include the GPUI editor, the pinned Rust compiler, web support and optional Android Rust targets.
 The standalone GPUI Hub includes its own project and installation service.
 macOS packages target macOS 27 using GitHub's `xcode-27` runner.
