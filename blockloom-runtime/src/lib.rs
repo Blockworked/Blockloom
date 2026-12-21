@@ -157,6 +157,8 @@ mod weather2d;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 #[cfg(target_arch = "wasm32")]
+mod web_rays;
+#[cfg(target_arch = "wasm32")]
 mod web_server;
 /// For a project runtime's own wasm exports.
 #[cfg(target_arch = "wasm32")]
@@ -648,6 +650,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         // pairs (dim2/dim3) run side by side; each no-ops on the other side.
         use bevy::camera::visibility::VisibilitySystems;
         // 3D-only rendering registrations (no-op with no 3D content).
+        #[cfg(target_arch = "wasm32")]
+        web_rays::register(app);
         batching::register(app);
         culling::register(app);
         probes::register(app);

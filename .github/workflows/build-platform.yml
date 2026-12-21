@@ -115,7 +115,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: Blockworked/blockworked.com
-          ref: b505cc47146976813cc5926640b745da3a3842aa
+          ref: 71d765b9aae68b20e3e342f0d01aabbda9e00c40
           path: loom-site
           sparse-checkout: apps/loom/scripts
           persist-credentials: false

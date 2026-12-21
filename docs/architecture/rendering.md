@@ -10,6 +10,10 @@ masks the standard sampling flags so the projection shader applies each
 map once. This fits 16 sampled textures in the fragment stage while keeping
 normal and depth bindings available. Native layouts keep their own slots.
 
+Web ray tracing uses a separate pass with its own storage buffers for
+geometry and voxel cells. It reads the camera depth without adding texture
+bindings to the forward material shaders.
+
 ## Instancing and batching
 
 `blockloom-runtime/src/batching.rs`, 3D only. A plain surface (no graph

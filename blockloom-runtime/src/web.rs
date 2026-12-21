@@ -280,10 +280,20 @@ pub(crate) fn want_pointer_lock(wanted: bool) {
                 canvas.request_pointer_lock();
             }
         });
-    } else if pointer_locked()
-        && let Some(document) = web_sys::window().and_then(|window| window.document())
-    {
-        document.exit_pointer_lock();
+    } else {
+        // The embedding page can own the lock after a fullscreen focus change.
+        CANVAS.with_borrow(|canvas| {
+            if let Some(canvas) = canvas
+                && let Ok(event) = web_sys::Event::new("blockloom-unlock")
+            {
+                let _ = canvas.dispatch_event(&event);
+            }
+        });
+        if pointer_locked()
+            && let Some(document) = web_sys::window().and_then(|window| window.document())
+        {
+            document.exit_pointer_lock();
+        }
     }
 }
 

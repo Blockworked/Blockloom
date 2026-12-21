@@ -25,6 +25,8 @@ pub(crate) mod horizon;
 mod motion;
 use crate::pack;
 mod play;
+#[cfg(target_arch = "wasm32")]
+mod rays;
 mod room;
 mod ui;
 mod view;
@@ -50,6 +52,8 @@ fn emit(e: Effect) {
 }
 pub fn install(app: &mut App) {
     horizon::install(app);
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(blockloom_engine::bevy::prelude::Update, rays::publish);
     daylight::install(app);
     controls::install(app);
     hand::install(app);
@@ -816,6 +820,12 @@ impl Game {
                 self.fleet.reset_poses(w, &self.slot);
             }
             self.update_view(s, w);
+            #[cfg(target_arch = "wasm32")]
+            rays::update(
+                w,
+                self.slot.position,
+                s.atmosphere.ray_tracing && self.active.is_some(),
+            );
             let playing = self.screen == Screen::Game;
             let broken = std::mem::take(&mut self.fleet.broken);
             if playing && broken > 0 {

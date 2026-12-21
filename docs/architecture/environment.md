@@ -557,7 +557,16 @@ reference on error, leak, ghosting, response and flicker.
 
 ## Ray-traced lighting
 
-`blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default
+The WebGPU player uses `web_rays.rs` and `shaders/web_rays.wesl`. It keeps
+the rasterized primary surface and traces secondary rays in world space.
+A tree of instances points to cached triangle trees. Moving an actor updates
+its transform without rebuilding the local mesh. The scene budget is 512
+instances and 120,000 unique triangles. Engine plugins can also supply a
+local `WebRayGrid`. Off-camera geometry can reflect light into view.
+The web pass bounds ray travel and bounce counts and does not run the
+desktop path tracer or its denoiser.
+
+On desktop, `blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default
 `ray_tracing` cargo feature (Bevy Solari, pinned with Bevy).
 `Lighting::ray_tracing` (`RayTracingSettings`) turns it on; `turn ray
 tracing`, `set GI bounces to` and `set GI samples to` (and a script's

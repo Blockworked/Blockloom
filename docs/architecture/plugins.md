@@ -2,6 +2,14 @@
 
 The plugin platform: api, host, SDK, modules, blocks, scene tools, services, engine plugins and the voxel plugin. Split out of `CLAUDE.md`; the index there lists every page.
 
+## Web ray tracing
+
+Engine plugins can insert a `WebRayGrid` resource for packed terrain without
+CPU mesh positions. Cairnlight gathers a 48 by 48 by 48 block volume near
+the camera, including color and emission. It refreshes the volume when
+the camera crosses an eight-block boundary or the world changes, and
+removes it when tracing stops.
+
 ## Web asset declarations
 
 A plugin may declare `"web_assets": {"shared": ["assets/textures"]}`

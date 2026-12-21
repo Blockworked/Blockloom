@@ -195,8 +195,9 @@ luminance passes). `start_game` mounts the files in `blockloom_core::vfs`,
 which every direct read a web run can reach goes through (`vfs::read` rather
 than `std::fs::read`), and `web::GameFiles` serves the same table to Bevy's
 asset server; the game folder is the empty path. Saves go to localStorage,
-pointer lock is asked for on a click on the canvas (`web::want_pointer_lock`),
-and the canvas follows its parent's size. The opening cover stays up until
+and the canvas follows its parent's size. When a game opens a menu,
+`web::want_pointer_lock` releases canvas capture and dispatches
+`blockloom-unlock` so the host can release capture on the iframe too. The opening cover stays up until
 `web::game_ready` reports that the world's warm-up has finished. The engine
 waits for asset loads and render pipelines, with the usual ten-second warm-up
 limit. `just web-smoke` checks actor positions through `web::game_actors`.

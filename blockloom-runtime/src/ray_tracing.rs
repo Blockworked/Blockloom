@@ -196,7 +196,7 @@ pub struct RayTracingRun {
 }
 
 /// What the project and this run ask for.
-fn wanted(project: &RayTracingSettings, run: &RayTracingRun) -> RayTracingSettings {
+pub(crate) fn wanted(project: &RayTracingSettings, run: &RayTracingRun) -> RayTracingSettings {
     let mut settings = project.clone().sanitized();
     if let Some(enabled) = run.enabled {
         settings.enabled = enabled;
@@ -238,7 +238,7 @@ fn unavailable(device: Option<&RenderDevice>, mode: Mode) -> Option<String> {
     if mode != Mode::ThreeD {
         return Some("ray tracing is for 3D worlds".into());
     }
-    if !cfg!(feature = "ray_tracing") {
+    if !cfg!(any(feature = "ray_tracing", target_arch = "wasm32")) {
         return Some("this build of Blockloom leaves ray tracing out".into());
     }
     let device = device?;
@@ -342,7 +342,7 @@ pub fn apply_ray_tracing(
     // The G-buffer is what Solari lights and screen-space reflections read,
     // so opaque surfaces go deferred while either is on. Touching every
     // material re-prepares it in the new way.
-    let wants_deferred = active || environment.post.ssr.enabled;
+    let wants_deferred = (cfg!(feature = "ray_tracing") && active) || environment.post.ssr.enabled;
     if *deferred != wants_deferred {
         *deferred = wants_deferred;
         *method = if wants_deferred {
@@ -356,7 +356,7 @@ pub fn apply_ray_tracing(
 
     // Solari replaces shadow maps with traced shadows.
     for mut sun in &mut suns {
-        let maps = !(active || path_tracing);
+        let maps = !(cfg!(feature = "ray_tracing") && (active || path_tracing));
         if sun.shadow_maps_enabled != maps {
             sun.shadow_maps_enabled = maps;
         }
@@ -465,7 +465,7 @@ pub fn update_traced_ambient(
     mut ambient: ResMut<TracedAmbient>,
     mut images: ResMut<Assets<Image>>,
 ) {
-    if !(state.active || state.path_tracing) {
+    if !cfg!(feature = "ray_tracing") || !(state.active || state.path_tracing) {
         if ambient.light.is_some() {
             ambient.light = None;
         }
