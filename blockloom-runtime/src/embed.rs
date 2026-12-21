@@ -213,7 +213,19 @@ fn paced(mut app: App, frames: &FrameExchange) -> AppExit {
             return exit;
         }
         let wait_start = std::time::Instant::now();
-        seen = frames.wait_presented(seen, PACE_TIMEOUT);
+        #[cfg(target_os = "linux")]
+        {
+            seen = frames.wait_with_poll(seen, PACE_TIMEOUT, || {
+                let _ = app
+                    .world()
+                    .resource::<RenderDevice>()
+                    .poll(wgpu::PollType::Poll);
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            seen = frames.wait_presented(seen, PACE_TIMEOUT);
+        }
         let wait_ms = wait_start.elapsed().as_secs_f64() * 1000.0;
         if let Some(mut pace) = app
             .world_mut()
@@ -273,6 +285,12 @@ pub struct ShmFrame {
     pub pixels: Option<Arc<Vec<u8>>>,
 }
 
+#[derive(Default)]
+struct Presentation {
+    count: u64,
+    pending: usize,
+}
+
 /// The hand-off between the world, which draws into slots, and the viewer,
 /// which shows the newest finished one and says which it is still reading.
 /// Outlives any one world, so a restart keeps the same viewer.
@@ -282,7 +300,7 @@ pub struct FrameExchange {
     shm: Mutex<ShmFrame>,
     wake: Box<dyn Fn() + Send + Sync>,
     /// How many frames the view has put on screen, and its waiter.
-    presented: Mutex<u64>,
+    presented: Mutex<Presentation>,
     shown: Condvar,
     offer: Mutex<Offer>,
     wanted: Mutex<Viewport>,
@@ -331,7 +349,7 @@ impl FrameExchange {
             ring: Mutex::new(Ring::default()),
             shm: Mutex::new(ShmFrame::default()),
             wake: Box::new(wake),
-            presented: Mutex::new(0),
+            presented: Mutex::default(),
             shown: Condvar::new(),
             offer: Mutex::new(Offer::default()),
             wanted: Mutex::new(Viewport::default()),
@@ -449,8 +467,8 @@ impl FrameExchange {
     /// The view just put a frame on screen: time for the world's next one.
     /// Any thread.
     pub fn presented(&self) {
-        if let Ok(mut count) = self.presented.lock() {
-            *count += 1;
+        if let Ok(mut state) = self.presented.lock() {
+            state.count += 1;
         }
         self.shown.notify_all();
         #[cfg(target_os = "linux")]
@@ -458,22 +476,60 @@ impl FrameExchange {
     }
 
     fn presented_count(&self) -> u64 {
-        self.presented.lock().map_or(0, |count| *count)
+        self.presented.lock().map_or(0, |state| state.count)
     }
 
-    /// Blocks until a frame past `seen` is presented, or `timeout` passes.
-    /// Answers the count now, so a present during the update isn't waited on.
+    // The last GPU callback may need another poll while the main loop sleeps.
+    #[cfg(target_os = "linux")]
+    fn submitted(&self) {
+        if let Ok(mut state) = self.presented.lock() {
+            state.pending += 1;
+        }
+        self.shown.notify_one();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn completed(&self) {
+        if let Ok(mut state) = self.presented.lock() {
+            state.pending -= 1;
+        }
+    }
+
+    #[cfg(any(test, not(target_os = "linux")))]
     fn wait_presented(&self, seen: u64, timeout: Duration) -> u64 {
-        let Ok(count) = self.presented.lock() else {
+        self.wait_with_poll(seen, timeout, || {})
+    }
+
+    fn wait_with_poll(&self, seen: u64, timeout: Duration, mut poll: impl FnMut()) -> u64 {
+        let start = std::time::Instant::now();
+        let Ok(mut state) = self.presented.lock() else {
             return seen;
         };
-        match self
-            .shown
-            .wait_timeout_while(count, timeout, |count| *count == seen)
-        {
-            Ok((count, _)) => *count,
-            Err(_) => seen,
+        while state.count == seen {
+            let Some(remaining) = timeout.checked_sub(start.elapsed()) else {
+                break;
+            };
+            // Keep the render queue pipelined. A fence wait can delay earlier frames.
+            let interval = if state.pending > 0 {
+                remaining.min(Duration::from_millis(1))
+            } else {
+                remaining
+            };
+            let Ok((next, elapsed)) = self.shown.wait_timeout(state, interval) else {
+                return seen;
+            };
+            state = next;
+            if state.count == seen && state.pending > 0 && elapsed.timed_out() {
+                // Completion callbacks take this lock too.
+                drop(state);
+                poll();
+                let Ok(next) = self.presented.lock() else {
+                    return seen;
+                };
+                state = next;
+            }
         }
+        state.count
     }
 
     /// The current ring, or none while no world is drawing.
@@ -1131,7 +1187,9 @@ fn finish_frame(
         if let Some(index) = index {
             let (exchange, generation) = (copy.exchange.clone(), copy.generation);
             let layout = design.0.clone();
+            exchange.submitted();
             queue.on_submitted_work_done(move || {
+                exchange.completed();
                 exchange.finished_with_layout(generation, index, layout)
             });
         }
@@ -2043,6 +2101,58 @@ mod tests {
                 160. * scale * dpi
             );
         }
+    }
+
+    #[test]
+    fn a_delayed_gpu_frame_can_present_without_another_update() {
+        let exchange = FrameExchange::new(|| {});
+        let seen = exchange.presented_count();
+        let render = exchange.clone();
+        let submit = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            render.submitted();
+        });
+        let count = exchange.wait_with_poll(seen, Duration::from_secs(2), || {
+            exchange.completed();
+            exchange.presented();
+        });
+        submit.join().unwrap();
+        assert_eq!(count, seen + 1);
+    }
+
+    #[test]
+    fn a_finished_frame_skips_the_fence_and_a_hidden_view_still_times_out() {
+        let exchange = FrameExchange::new(|| {});
+        exchange.submitted();
+        exchange.presented();
+        let count = exchange.wait_with_poll(0, PACE_TIMEOUT, || panic!("already presented"));
+        assert_eq!(count, 1);
+        let mut polls = 0;
+        let next = exchange.wait_with_poll(count, Duration::from_millis(10), || {
+            exchange.completed();
+            polls += 1;
+        });
+        assert_eq!(next, count);
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn polling_stops_on_the_first_present_even_with_more_work_in_flight() {
+        let exchange = FrameExchange::new(|| {});
+        exchange.submitted();
+        exchange.submitted();
+        let mut polls = 0;
+        for seen in 0..2 {
+            let count = exchange.wait_with_poll(seen, Duration::from_secs(2), || {
+                polls += 1;
+                if polls >= 2 {
+                    exchange.completed();
+                    exchange.presented();
+                }
+            });
+            assert_eq!(count, seen + 1);
+        }
+        assert_eq!(polls, 3);
     }
 
     #[test]

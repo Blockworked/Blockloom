@@ -3077,7 +3077,7 @@
         {"name": "ey", "type": "number", "default": 0},
         {"name": "ez", "type": "number", "default": 0},
         {"name": "px", "type": "number", "default": 0.5},
-        {"name": "py", "type": "number", "default": 1.9},
+        {"name": "py", "type": "number", "default": 2.0},
         {"name": "pz", "type": "number", "default": 0.5}
       ],
       "action": {

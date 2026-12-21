@@ -31,25 +31,20 @@ const fn action(id: Text, title: Text, group: Text, icon: Text) -> Action {
 const INSPECT: Text = "Diagnostics";
 pub(super) const ACTIONS: &[Action] = &[
     action("save_project", "Save project", "File", "save"),
-    action(
-        "editor.build",
-        "Build a standalone game…",
-        "File",
-        "package",
-    ),
+    action("editor.build", "Build a standalone game", "File", "package"),
     action(
         "editor.projectSettings",
-        "Project settings…",
+        "Project settings",
         "File",
         "settings",
     ),
-    action("editor.publish", "Publish to Loom…", "File", "upload"),
-    action("editor.appSettings", "App settings…", "Edit", "settings"),
-    action("editor.import", "Import a game…", "File", "upload"),
-    action("editor.export", "Export this project…", "File", "download"),
+    action("editor.publish", "Publish to Loom", "File", "upload"),
+    action("editor.appSettings", "App settings", "Edit", "settings"),
+    action("editor.import", "Import a game", "File", "upload"),
+    action("editor.export", "Export this project", "File", "download"),
     action("close_project", "All projects", "File", "folder-open"),
-    action("editor.shareEdit", "Share for editing…", "File", "radio"),
-    action("editor.joinEdit", "Join a shared project…", "File", "link"),
+    action("editor.shareEdit", "Share for editing", "File", "radio"),
+    action("editor.joinEdit", "Join a shared project", "File", "link"),
     action("stop_edit", "Stop editing together", "File", "unplug"),
     action("undo", "Undo", "Edit", "undo-2"),
     action("redo", "Redo", "Edit", "redo-2"),
@@ -59,11 +54,11 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.showDevices", "Devices", "View", "smartphone"),
     action("editor.split", "Game beside the code", "View", "columns-2"),
     action("editor.assets", "Assets", "View", "folder"),
-    action("editor.scripts", "Rust scripts…", "Actor", "code"),
-    action("editor.material", "Material…", "Actor", "palette"),
-    action("editor.terrain", "Terrain…", "Actor", "mountain"),
-    action("editor.lighting", "Lighting…", "Scene", "sun"),
-    action("editor.plugins", "Plugins…", "Project", "plug-zap"),
+    action("editor.scripts", "Rust scripts", "Actor", "code"),
+    action("editor.material", "Material", "Actor", "palette"),
+    action("editor.terrain", "Terrain", "Actor", "mountain"),
+    action("editor.lighting", "Lighting", "Scene", "sun"),
+    action("editor.plugins", "Plugins", "Project", "plug-zap"),
     action("editor.runLog", "Run log", "View", "scroll"),
     action(
         "editor.versionControl",
@@ -79,13 +74,8 @@ pub(super) const ACTIONS: &[Action] = &[
     action("step_project", "Advance one tick", "Run", "step-forward"),
     action("run_tests", "Run playmode tests", "Run", "flask-conical"),
     action("close_runtime", "Close game", "Run", "monitor-x"),
-    action("editor.palette", "Command palette…", "Edit", "search"),
-    action(
-        "editor.shortcuts",
-        "Keyboard shortcuts…",
-        "Edit",
-        "keyboard",
-    ),
+    action("editor.palette", "Command palette", "Edit", "search"),
+    action("editor.shortcuts", "Keyboard shortcuts", "Edit", "keyboard"),
     // Only expose queries that can run without arguments or an extra confirmation.
     action("physics_check", "Check physics", INSPECT, "activity"),
     action(
@@ -105,7 +95,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("list_locales", "List project languages", INSPECT, "globe"),
 ];
 
-fn enabled(id: &str, state: &Value, game: bool) -> bool {
+pub(crate) fn enabled(id: &str, state: &Value, game: bool) -> bool {
     let running = state["running"] == true;
     match id {
         "editor.publish" => crate::publish::enabled() && !running,
@@ -513,7 +503,7 @@ impl Picker {
             .px_2()
             .gap_3()
             .rounded(px(5.))
-            .when(idx == self.selected, |d| d.bg(kit.c("selection")))
+            .when(idx == self.selected, |d| d.bg(kit.c("hover")))
             .when(!live, |d| d.opacity(0.45))
             .when(live, |d| {
                 d.cursor_pointer()

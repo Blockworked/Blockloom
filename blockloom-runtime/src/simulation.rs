@@ -250,8 +250,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .run_if(is_authority)
                 .after(crate::plugin_meshes::PluginReadbackSet),
             world::apply_parenting,
-            dim2::record_poses,
-            dim3::record_poses,
+            // Both recorders visit all poses. Advancing twice loses the previous step.
+            dim2::record_poses.run_if(crate::is_2d),
+            dim3::record_poses.run_if(crate::is_3d),
             dim2::track_contacts.run_if(crate::is_2d),
             dim3::track_contacts.run_if(crate::is_3d),
             crate::record::record,
@@ -575,6 +576,25 @@ mod tests {
                 .iter(app.world())
                 .count();
             assert_eq!(actors, 2);
+        }
+    }
+
+    #[test]
+    fn pose_history_advances_once_per_fixed_step() {
+        use crate::engine::{PhysicsPose, PrevPose};
+        for mode in [Mode::TwoD, Mode::ThreeD] {
+            let mut app = headless_built(mover(mode, 2.), mode, None);
+            for _ in 0..4 {
+                app.update();
+            }
+            let mut query = app
+                .world_mut()
+                .query_filtered::<(&PhysicsPose, &PrevPose), With<crate::engine::ActorId>>();
+            let before = query.single(app.world()).unwrap().0.0.translation;
+            app.update();
+            let (current, previous) = query.single(app.world()).unwrap();
+            assert_eq!(previous.0.translation, before);
+            assert_ne!(current.0.translation, before);
         }
     }
 

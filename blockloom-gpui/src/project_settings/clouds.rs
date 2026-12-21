@@ -283,7 +283,7 @@ impl Panel {
                 .child(div().w(px(136.)).child(item.label.clone()))
                 .child(input.clone());
             if matches!(item.key.as_str(), "flow_map" | "coverage_texture") {
-                let browse = frame::button(&self.kit, "Browse…", false)
+                let browse = frame::button(&self.kit, "Browse", false)
                     .on_click(cx.listener(move |this, _, _, cx| this.choose_image(id, cx)));
                 body = body.child(line.child(browse));
                 body = body.child(

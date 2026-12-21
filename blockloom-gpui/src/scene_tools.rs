@@ -330,7 +330,7 @@ impl Form {
                 Kind::Choice(items) => Control::Combo(Combo {
                     model: items.iter().map(|s| s.to_string()).collect(),
                     current_index: items.iter().position(|s| s == text).unwrap_or(usize::MAX),
-                    placeholder_text: "Choose…".into(),
+                    placeholder_text: "Choose".into(),
                     enabled: true,
                     ..Default::default()
                 }),
@@ -407,7 +407,9 @@ impl Render for Form {
                     .p_2()
                     .cursor_pointer()
                     .when(i == self.page, |v| {
-                        v.bg(kit.c("selection")).text_color(kit.c("accent"))
+                        v.bg(kit.c("hover"))
+                            .border_color(kit.c("textDim"))
+                            .text_color(kit.c("text"))
                     })
                     .when(i != self.page, |v| v.hover(move |h| h.bg(hover)))
                     .child(div().truncate().child(page.name.clone()))
@@ -496,7 +498,7 @@ impl Render for Form {
                                 )
                             })
                             .when(matches!(p.kind, Kind::Path), |v| {
-                                v.child(frame::button(kit, "Browse…", false).on_click(
+                                v.child(frame::button(kit, "Browse", false).on_click(
                                     cx.listener(move |this, _, _, cx| this.browse(i, cx)),
                                 ))
                             }),

@@ -289,7 +289,12 @@ mod tests {
 
     #[test]
     fn a_hearing_step_starts_at_the_default_loudness_and_stays_in_range() {
-        let part = brain(BrainSpec::default());
+        let part = brain(BrainSpec {
+            tree: BehaviorNode::Selector {
+                children: vec![BehaviorNode::Idle],
+            },
+            ..Default::default()
+        });
         let heard = change(&part, "/tree/children/0/node", json!("Hears target")).unwrap();
         assert_eq!(
             heard.form(false).value["tree"]["children"][0],

@@ -152,7 +152,7 @@ impl Editor {
                     .gap_2()
                     .child("Select an actor with terrain.")
                     .when(self.state["selected_actor"].is_string(), |d| {
-                        d.child(crate::frame::button(kit, "Add terrain…", false).on_click(
+                        d.child(crate::frame::button(kit, "Add terrain", false).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.run_action("editor.terrain", window, cx)
                             }),
@@ -216,7 +216,9 @@ impl Editor {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .when(op == b.op, |d| {
-                        d.bg(kit.c("selection")).text_color(kit.c("accent"))
+                        d.bg(kit.c("hover"))
+                            .border_color(kit.c("textDim"))
+                            .text_color(kit.c("text"))
                     })
                     .when(op != b.op, |d| d.hover(move |s| s.bg(hover)))
                     .child(label)

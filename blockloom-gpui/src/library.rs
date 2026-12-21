@@ -514,7 +514,7 @@ impl Editor {
             },
             MenuItem::separator(),
             MenuItem {
-                text: "Delete project folder…".into(),
+                text: "Delete project folder".into(),
                 enabled: true,
                 danger: true,
                 ..Default::default()
@@ -559,7 +559,7 @@ impl Editor {
         let available = entry["available"] == true;
         let three_d = entry["mode"] == "ThreeD";
         let (status, warning) = status(entry);
-        let accent = kit.c("accent");
+        let accent = kit.c("textDim");
         let hover = kit.c("hover");
         let full_path = path.clone();
         let full_status = status.clone();
@@ -776,16 +776,28 @@ impl Editor {
             .p_6()
             .text_size(px(13.))
             .when(self.state["runtime_available"] != true, |page| {
-                let note =
-                    "Game runtime missing. Place blockloom-runtime beside the editor to use Play.";
                 page.child(
                     div()
-                        .bg(kit.c("warningBackground"))
-                        .border_1()
-                        .border_color(kit.c("warningBorder"))
-                        .p_2()
-                        .rounded(px(6.))
-                        .child(note),
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .pb_3()
+                        .border_b_1()
+                        .border_color(kit.c("borderSoft"))
+                        .child(icon(kit, "triangle-alert"))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Play unavailable"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .text_color(kit.c("textDim"))
+                                .child("Place blockloom-runtime beside the editor to enable Play."),
+                        ),
                 )
             })
             .child(actions)

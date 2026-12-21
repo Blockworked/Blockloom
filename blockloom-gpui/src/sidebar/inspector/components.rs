@@ -1,6 +1,6 @@
 //! Actor components without a dedicated editor use their native registry fields.
 mod model;
-use super::{Inspector, appearance::selected};
+use super::{Control, ControlEvent, Field, Inspector, StitchControl, appearance::selected};
 use crate::{frame, plugins::picker, workspace::tool};
 use blockloom_app::Backend;
 use blockloom_core::components::ActorComponent;
@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 pub(super) struct Panel {
     pub open: bool,
+    search: Option<Entity<StitchControl>>,
+    query: String,
     scope: Value,
     parts: Value,
     active: Option<Detail>,
@@ -83,6 +85,8 @@ impl Inspector {
                 scope,
                 parts: json!({}),
                 open: false,
+                search: None,
+                query: String::new(),
                 active: None,
                 pending: None,
                 picker: cx.new(|_| picker::Picker::inspector(self.kit.clone(), state)),
@@ -184,29 +188,85 @@ impl Inspector {
     }
 
     pub(super) fn component_header(&self, header: Stateful<Div>, cx: &Context<Self>) -> Div {
-        let row = div()
-            .flex()
-            .items_center()
-            .flex_none()
-            .gap_1()
-            .child(header.flex_1().min_w_0());
-        let Some(p) = &self.components else {
+        let row = div().flex_none().flex().flex_col().gap_1().child(header);
+        let Some(panel) = &self.components else {
             return row;
         };
-        let active = p.open && self.expanded;
+        if !self.expanded {
+            return row;
+        }
+        let active = panel.open;
+        let kit = &self.kit;
+        let hover = kit.c("hover");
+        let label = if active { "Done" } else { "Add component" };
         row.child(
-            frame::button(&self.kit, if active { "Done" } else { "Components" }, false)
+            div()
+                .id("component-toggle")
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .cursor_pointer()
+                .h(px(30.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(kit.c("border"))
+                .bg(kit.c("panelRaised"))
+                .hover(move |s| s.bg(hover))
                 .text_size(px(12.))
-                .h(px(26.))
-                .px_1()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = &mut this.components {
-                        this.expanded = true;
-                        p.open = !active;
-                        p.pending = None;
-                        p.active = None;
-                        cx.notify();
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(frame::icon(
+                    kit,
+                    if active { "check" } else { "plus" },
+                    14.,
+                    "textDim",
+                ))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(panel) = &mut this.components else {
+                        return;
+                    };
+                    panel.open = !active;
+                    panel.pending = None;
+                    panel.active = None;
+                    panel.search = None;
+                    panel.query.clear();
+                    if !active {
+                        let search = cx.new(|cx| {
+                            let mut field = StitchControl::new(
+                                Control::Field(Field {
+                                    placeholder_text: "Find a component".into(),
+                                    enabled: true,
+                                    font_size: Some(12.),
+                                    ..Default::default()
+                                }),
+                                this.kit.clone(),
+                                window,
+                                cx,
+                            );
+                            field.size = Some((Self::WIDTH - 24., 28.));
+                            field.set_accessible_name(Some("Find a component".into()), cx);
+                            field
+                        });
+                        cx.subscribe(&search, |this, source, event: &ControlEvent, cx| {
+                            if let ControlEvent::Edited(text) = event
+                                && let Some(p) = &mut this.components
+                                && p.search.as_ref() == Some(&source)
+                            {
+                                p.query = text.trim().to_lowercase();
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        search.focus_handle(cx).focus(window, cx);
+                        panel.search = Some(search);
+                    } else {
+                        this.focus.focus(window, cx);
                     }
+                    cx.notify();
                 })),
         )
     }
@@ -282,18 +342,78 @@ impl Panel {
                     .child(self.picker.clone()),
             );
         }
-        for &(group, items) in GROUPS {
+        let panel = panel.children(self.search.clone());
+        let heading = |title: &'static str| {
+            div()
+                .flex_none()
+                .py_1()
+                .text_color(kit.c("textDim"))
+                .child(title)
+        };
+        let matches = |name: &str, group: &str| {
+            name.to_lowercase().contains(&self.query) || group.to_lowercase().contains(&self.query)
+        };
+        let mut found = false;
+        let mut choices = inspector.additions();
+        if let Some(actor) = inspector.selected.as_ref().filter(|a| a.render.is_none()) {
+            choices.push(("Render", actor.add_render()));
+        }
+        for (label, command) in choices {
+            let group = match label {
+                "Brain" => "Behavior",
+                "Render" => "Appearance",
+                _ => "Physics",
+            };
+            if !matches(label, group) {
+                continue;
+            }
+            if !found {
+                list = list.child(heading("Actor components"));
+            }
+            found = true;
+            let hover = kit.c("hover");
+            let scope = self.scope.clone();
             list = list.child(
                 div()
+                    .id(label)
+                    .role(Role::Button)
+                    .aria_label(format!("Add {label}"))
+                    .tab_index(0)
                     .flex_none()
-                    .py_1()
-                    .text_color(kit.c("textDim"))
-                    .child(group),
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .h(px(29.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(div().flex_1().child(label))
+                    .child(frame::icon(kit, "plus", 15., "textDim"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(panel) = &mut this.components
+                            && panel.scope == scope
+                            && panel.open
+                        {
+                            panel.open = false;
+                            panel.search = None;
+                            this.focus.focus(window, cx);
+                            cx.emit(command.clone());
+                            cx.notify();
+                        }
+                    })),
             );
+        }
+        for &(group, items) in GROUPS {
+            let mut first = true;
             for &(tag, label) in items {
-                if !available(tag, inspector.three_d) {
+                if !available(tag, inspector.three_d) || !matches(label, group) {
                     continue;
                 }
+                if first {
+                    list = list.child(heading(group));
+                    first = false;
+                }
+                found = true;
                 let held = !self.parts[tag].is_null();
                 let args = json!({"scope":self.scope,"tag":tag,"action":"add"});
                 let hover = kit.c("hover");
@@ -329,6 +449,13 @@ impl Panel {
                         })),
                 );
             }
+        }
+        if !found {
+            list = list.child(
+                div()
+                    .text_color(kit.c("textDim"))
+                    .child("No matching components"),
+            );
         }
         panel.child(list)
     }

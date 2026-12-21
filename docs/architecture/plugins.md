@@ -326,6 +326,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
   `UV_1`, the array is filled once every source image settles, at the
   maximum width and height across sources, with missing layers white.
+  In forward rendering, optional `lighting_texels` on a texture array
+  sets lighting samples per UV tile along each axis. Zero or omitted keeps
+  continuous lighting. The grid follows the surface as it moves and rotates.
   Stacks above 256 MiB scale down and log a warning. Filling touches every
   `ArrayMaterial` on that array so each is prepared again, since a material
   made while the array was white would keep drawing flat vertex colors; the
@@ -349,7 +352,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   collider's body, so a character standing on it takes it as its support and
   `motor.rs` carries it by the motion of the contact point, turning and all
   (`carry_through`). Dynamic bodies also carry `PluginBody`, and only
-  kinematic bodies accept `mesh_pose`.
+  kinematic bodies accept `mesh_pose`. Kinematic meshes share actor pose
+  interpolation. Mesh readback uses the settled pose. Steps over five metres
+  reset the blend. An engine plugin can deliver its actor effects after
+  `FixedPluginStep` and before `apply_common` to move a rider in the same tick.
 
   A mesh with `member: {incarnation, shape_revision, grid_origin?, sockets?,
   center_of_mass?}` is a stable plugin member. A later mesh with the same name

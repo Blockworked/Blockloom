@@ -173,8 +173,9 @@ impl Plugins {
             choices = choices.child(
                 frame::button(&self.kit, template.label(), false)
                     .when(template == self.draft.template, |b| {
-                        b.bg(self.kit.c("selection"))
-                            .text_color(self.kit.c("accent"))
+                        b.bg(self.kit.c("hover"))
+                            .border_color(self.kit.c("textDim"))
+                            .text_color(self.kit.c("text"))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.draft.template = template;
@@ -189,7 +190,7 @@ impl Plugins {
             .items_center()
             .child(self.draft.parent.clone())
             .child(
-                frame::button(&self.kit, "Browse…", false)
+                frame::button(&self.kit, "Browse", false)
                     .on_click(cx.listener(|this, _, _, cx| this.browse(true, cx))),
             );
         body.child(heading("Template"))

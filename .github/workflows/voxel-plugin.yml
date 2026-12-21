@@ -1,0 +1,60 @@
+name: Deploy voxel plugin
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'plugins/voxel/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voxel-plugin-catalog
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Debug info makes a Bevy target dir too big for the runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  deploy:
+    if: github.repository == 'Blockworked/Blockloom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/package-setup
+      - run: bash scripts/prepare-patched-deps.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: voxel-plugin
+      - name: Seal and pack the voxel plugin
+        run: just voxel-plugin-archive
+      - name: Deploy to the Blockworked plugin catalog
+        env:
+          CATALOG_TOKEN: ${{ secrets.BLOCKWORKED_CATALOG_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CATALOG_TOKEN" ]]; then
+            echo "Missing repository secret BLOCKWORKED_CATALOG_TOKEN." >&2
+            exit 1
+          fi
+          manifest=plugins/voxel/package/plugin.json
+          read -r slug version < <(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["id"], d["version"])' "$manifest")
+          archive="target/plugins/voxel-registry/archives/${slug}-${version}.zip"
+          test -f "$archive"
+          curl --silent --show-error --fail-with-body \
+            --request POST \
+            --header "Authorization: Bearer $CATALOG_TOKEN" \
+            --form "slug=$slug" \
+            --form "version=$version" \
+            --form "plugin=@$archive;type=application/zip" \
+            --form "repository=https://github.com/Blockworked/Blockloom" \
+            "https://community.blockworked.com/api/v1/catalog/plugins"
+          echo

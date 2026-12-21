@@ -888,8 +888,12 @@ pub fn is_scene_asset(relative: &str) -> bool {
 /// Reads one scene asset file.
 pub fn read_scene_file(path: &Path) -> Result<Scene, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file: SceneFile =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: SceneFile = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "{}: {e}. The file was not changed: open the project with the Blockloom build that saved it, or restore a backup copy.",
+            path.display()
+        )
+    })?;
     Ok(Scene::from_file(file))
 }
 

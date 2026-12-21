@@ -280,7 +280,7 @@ impl Editor {
                 };
                 let identity = key(entry);
                 let tip = format!(
-                    "{} - {}  {}",
+                    "{} / {}  {}",
                     title,
                     text(&entry["plugin"]),
                     text(&schema["description"])
@@ -310,7 +310,9 @@ impl Editor {
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .when(selected, |s| {
-                            s.bg(kit.c("selection")).text_color(kit.c("accent"))
+                            s.bg(kit.c("hover"))
+                                .border_color(kit.c("textDim"))
+                                .text_color(kit.c("text"))
                         })
                         .child(title)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -332,7 +334,7 @@ impl Editor {
             let entry = &tools.tools[i];
             let tool = &entry["tool"];
             let help = format!(
-                "{} - {}  {}",
+                "{} / {}  {}",
                 text(&entry["plugin"]),
                 if tool["drag"] == true {
                     "Drag to apply"

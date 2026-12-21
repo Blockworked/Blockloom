@@ -99,7 +99,7 @@ impl Action {
                 },
             ));
         };
-        add(Self::Rename, "Rename…", "pencil");
+        add(Self::Rename, "Rename", "pencil");
         add(Self::Duplicate, "Duplicate", "copy");
         if let Some(visible) = actor.visible {
             add(
@@ -114,7 +114,7 @@ impl Action {
         if !cfg!(target_arch = "wasm32") && !actor.prefab {
             add(Self::SavePrefab, "Save as prefab", "package");
         }
-        add(Self::Delete, "Delete…", "trash-2");
+        add(Self::Delete, "Delete", "trash-2");
         entries.insert(entries.len() - 1, (None, MenuItem::separator()));
         entries
     }
@@ -444,7 +444,9 @@ impl Actors {
         });
     }
     pub fn sync(&mut self, state: &Value, changed: bool, cx: &mut Context<Self>) {
-        self.running = state["running"] == true;
+        let running = state["running"] == true || state["paused"] == true;
+        let playback_changed = self.running != running;
+        self.running = running;
         let selection = state["selected_actor"].as_str();
         let selection_changed = self.selected.as_deref() != selection;
         if selection_changed {
@@ -458,7 +460,7 @@ impl Actors {
                 .map(Actor::read)
                 .collect();
             self.refresh();
-        } else if selection_changed {
+        } else if selection_changed || playback_changed {
             self.find_selection();
         } else {
             return;
@@ -615,7 +617,9 @@ impl Actors {
             .pl(px(4. + row.depth.min(6) as f32 * 16.))
             .pr_2()
             .cursor_pointer()
-            .when(selected, |r| r.bg(kit.c("selection")))
+            .when(selected, |r| {
+                r.bg(kit.c("hover")).font_weight(FontWeight::SEMIBOLD)
+            })
             .when(!selected, |r| r.hover(move |s| s.bg(hover)))
             .child(branch)
             .child(
@@ -637,6 +641,28 @@ impl Actors {
                     })
                     .child(actor.name.clone()),
             )
+            .when(selected, |row| {
+                let target = menu_id.clone();
+                row.child(
+                    div()
+                        .id("actor-actions")
+                        .role(Role::Button)
+                        .aria_label("Actor actions")
+                        .tab_index(0)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.))
+                        .rounded(px(4.))
+                        .hover(move |s| s.bg(hover))
+                        .child(icon(kit, "ellipsis"))
+                        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu(&target, e.position(), window, cx);
+                        })),
+                )
+            })
             .when(actor.prefab, |row| row.child(icon(kit, "package")))
             .when(cx.has_active_drag(), |row| {
                 if cfg!(target_arch = "wasm32") {
@@ -664,6 +690,12 @@ impl Actors {
 impl Render for Actors {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
+        let title = div()
+            .id("actors-heading")
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("Actors");
+        #[cfg(not(target_arch = "wasm32"))]
+        let title = crate::workspace::handle(title, crate::workspace::Pane::Actors, kit);
         let mut panel = div()
             .flex()
             .flex_col()
@@ -674,16 +706,16 @@ impl Render for Actors {
             .gap_2()
             .bg(kit.c("panel"))
             .text_size(px(13.))
-            .child(self.search.clone())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .pl_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Actors"))
+                    .child(title)
                     .child(self.add.clone()),
-            );
+            )
+            .child(self.search.clone());
         if self.visible.is_empty() {
             panel = panel.child(div().flex_1().p_2().text_color(kit.c("textDim")).child(
                 if self.query.trim().is_empty() {
@@ -720,38 +752,6 @@ impl Render for Actors {
                         )
                         .size_full(),
                     ),
-            );
-        }
-        if let Some(row) = self.selected_row {
-            let actor = &self.actors[self.visible[row].index];
-            let id = &actor.id;
-            let hover = kit.c("hover");
-            let action = |label: &'static str, action: Action| {
-                let id = id.clone();
-                div()
-                    .id(label)
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_1()
-                    .h(px(29.))
-                    .cursor_pointer()
-                    .bg(kit.c("panelRaised"))
-                    .hover(move |s| s.bg(hover))
-                    .when(action == Action::Delete, |s| s.text_color(kit.c("danger")))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.activate(&id, action, cx);
-                    }))
-            };
-            panel = panel.child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(action("Rename", Action::Rename))
-                    .child(action("Duplicate", Action::Duplicate))
-                    .child(action("Delete", Action::Delete)),
             );
         }
         panel.children(self.menu.clone())

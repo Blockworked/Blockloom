@@ -289,6 +289,11 @@ impl Plugins {
         }
         let mut previous = std::mem::take(&mut data.cards);
         for ty in rows(&state["plugins"]["types"]) {
+            if let Some(key) = &self.solo
+                && (ty["kind"] != "resource" || !key.uses_resource(state, text(&ty["name"])))
+            {
+                continue;
+            }
             if ty["kind"] == "component" && data.actor.is_empty() {
                 continue;
             }
@@ -327,7 +332,7 @@ impl Plugins {
             });
             data.cards.push(Card {
                 name: format!(
-                    "{}  -  {}",
+                    "{}  /  {}",
                     text(&ty["displayName"]),
                     text(&ty["pluginName"])
                 ),

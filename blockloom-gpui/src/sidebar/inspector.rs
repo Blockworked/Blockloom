@@ -384,7 +384,8 @@ impl Render for Inspector {
             .flex()
             .flex_col()
             .bg(kit.c("panel"))
-            .p_3()
+            .px_3()
+            .py_2()
             .gap_2()
             .text_size(px(13.));
         let Some(actor) = &self.selected else {
@@ -427,14 +428,31 @@ impl Render for Inspector {
                 cx.notify();
             }));
         #[cfg(not(target_arch = "wasm32"))]
-        let header = self.component_header(header, cx);
+        let header = self.component_header(
+            crate::workspace::handle(header, crate::workspace::Pane::Inspector, kit),
+            cx,
+        );
         let panel = panel.child(header);
         if !self.expanded {
             return panel;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(components) = self.components.as_ref().filter(|p| p.open) {
-            return components.view(panel, self, window, cx);
+            return components.view(
+                panel.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && let Some(p) = &mut this.components
+                    {
+                        p.open = false;
+                        this.focus.focus(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                })),
+                self,
+                window,
+                cx,
+            );
         }
         let body = div()
             .id("inspector-fields")
@@ -511,24 +529,27 @@ impl Render for Inspector {
             let row = row.children(self.appearance_toggle(cx));
             body = body.child(row);
         } else {
-            let command = actor.add_render();
-            body = body.child(
-                div()
-                    .id("add-render")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(28.))
-                    .cursor_pointer()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(kit.c("border"))
-                    .bg(kit.c("panelRaised"))
-                    .hover(move |s| s.bg(hover))
-                    .child("Add Render component")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
-            );
+            #[cfg(target_arch = "wasm32")]
+            {
+                let command = actor.add_render();
+                body = body.child(
+                    div()
+                        .id("add-render")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(28.))
+                        .cursor_pointer()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(kit.c("border"))
+                        .bg(kit.c("panelRaised"))
+                        .hover(move |s| s.bg(hover))
+                        .child("Add Render component")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(command.clone()))),
+                );
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.appearance_controls(body, actor.render.is_none(), cx);
@@ -539,23 +560,17 @@ impl Render for Inspector {
         #[cfg(not(target_arch = "wasm32"))]
         let body = {
             let mut tools = div().flex_none().flex().flex_wrap().gap_1();
-            for (name, action) in [
-                ("Rust script", "editor.scripts"),
-                ("Material", "editor.material"),
-                ("Terrain", "editor.terrain"),
-                ("Lighting", "editor.lighting"),
+            for (name, glyph, action) in [
+                ("Rust script", "file-code", "editor.scripts"),
+                ("Material", "palette", "editor.material"),
             ] {
                 tools = tools.child(
-                    crate::frame::button(kit, name, false)
-                        .h(px(28.))
-                        .px_2()
-                        .text_size(px(12.))
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(("_gpui_open", json!(action)))),
-                        ),
+                    crate::workspace::tool(kit, name, glyph, false, true).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(("_gpui_open", json!(action)))),
+                    ),
                 );
             }
-            body.child(tools)
+            body.when(self.components.is_some(), |b| b.child(tools))
         };
         panel.child(body)
     }

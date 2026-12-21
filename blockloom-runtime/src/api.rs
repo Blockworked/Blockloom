@@ -10,6 +10,7 @@ pub use blockloom_core;
 
 pub use crate::engine::{ActorId, Dimension, PendingEffects, PluginComponents, SceneDocument};
 pub use crate::module::{AddModule, Modules, RunState, WorldRebuilt};
+pub use crate::simulation::SimStep::PluginFixed as FixedPluginStep;
 pub use crate::world::{SimulationSet, WorldCamera, apply_common, clear_effects};
 pub use blockloom_plugin_api::record::PluginRecord;
 

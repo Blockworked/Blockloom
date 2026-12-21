@@ -308,7 +308,7 @@ fn engine_plan_always_offers_a_build_action_or_a_specific_reason() {
                 assert!(plan.invariant_holds());
                 assert_eq!(
                     plan.kit_summary.as_deref(),
-                    Some("Engine kit - Blockloom 0.9.0 - rustc 1.90.0")
+                    Some("Engine kit / Blockloom 0.9.0 / rustc 1.90.0")
                 );
             }
             "stale" => {

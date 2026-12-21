@@ -1,5 +1,5 @@
 // A standard surface whose base color also reads one layer of a texture
-// array: uv_a tiles, uv_b.x names the layer.
+// array: uv_a tiles, uv_b.x names the layer, uv_b.y sets the lighting grid.
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
@@ -28,6 +28,22 @@ fn texel(in: VertexOutput) -> vec4<f32> {
         color = textureSample(layers, layers_sampler, in.uv, i32(round(in.uv_b.x)));
     }
     return color;
+}
+
+// Project the UV texel centre back onto the face, including rotated and mirrored tiles.
+@if(!PREPASS_PIPELINE && VERTEX_UVS_A && VERTEX_UVS_B)
+fn light_position(p: vec3<f32>, uv: vec2<f32>, count: f32) -> vec3<f32> {
+    let dx = dpdxFine(uv);
+    let dy = dpdyFine(uv);
+    let px = dpdxFine(p);
+    let py = dpdyFine(p);
+    let det = dx.x * dy.y - dx.y * dy.x;
+    let n = round(count);
+    if n < 1.0 || abs(det) < 1e-12 { return p; }
+    let offset = (vec2<f32>(0.5) - fract(uv * n)) / n;
+    let x = offset.x * dy.y - offset.y * dy.x;
+    let y = offset.y * dx.x - offset.x * dx.y;
+    return p + (px * x + py * y) / det;
 }
 
 // The depth-only prepass, with shadows: a cutout still cuts its holes.
@@ -75,7 +91,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         return out;
     }
     @if(!PREPASS_PIPELINE || DEFERRED_PREPASS) {
-        var pbr = pbr_input_from_standard_material(in, is_front);
+        var lit = in;
+        @if(!PREPASS_PIPELINE && VERTEX_UVS_A && VERTEX_UVS_B) {
+            lit.world_position = vec4<f32>(light_position(in.world_position.xyz, in.uv, in.uv_b.y), 1.0);
+        }
+        var pbr = pbr_input_from_standard_material(lit, is_front);
         pbr.material.base_color *= texel(in);
         pbr.material.base_color = alpha_discard(pbr.material.flags, pbr.material.alpha_cutoff, pbr.material.base_color);
         @if(PREPASS_PIPELINE) {

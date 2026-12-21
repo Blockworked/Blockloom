@@ -196,6 +196,27 @@ impl Plugins {
         let panels = &mut self.panels;
         panels.playing = state["running"] == true || state["paused"] == true;
         let definitions = rows(&state["plugins"]["panels"]);
+        let definitions = if let Some(key) = &self.solo {
+            definitions
+                .iter()
+                .find(|p| key.matches(p))
+                .map(std::slice::from_ref)
+                .unwrap_or_default()
+        } else {
+            definitions
+        };
+        // The group owns tab order. Only a panel host builds editable forms.
+        if self.solo.is_none() {
+            panels.selected = panels
+                .definitions
+                .get(panels.selected)
+                .map(super::PanelKey::of)
+                .and_then(|key| definitions.iter().position(|p| key.matches(p)))
+                .unwrap_or(0);
+            panels.definitions = definitions.to_vec();
+            cx.notify();
+            return;
+        }
         let mut previous = std::mem::take(&mut panels.drafts);
         for (i, panel) in definitions.iter().enumerate() {
             let before = panels.definitions.iter().position(|p| p == panel);
@@ -331,6 +352,8 @@ impl Plugins {
                     group.w_full().flex_row().flex_wrap().gap_1().py_1()
                 });
             if self.dialog.is_some() {
+                let key = super::PanelKey::of(panel);
+                let out = self.floating.contains(&key);
                 group = group.child(
                     div()
                         .flex()
@@ -343,17 +366,39 @@ impl Plugins {
                                 .child(heading(title.to_owned()))
                                 .child(self.note(owner.to_owned(), false)),
                         )
-                        .when(!selected, |row| {
+                        .when(!selected && !out, |row| {
                             row.child(frame::button(kit, "Open", false).on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.panels.selected = i;
+                                    cx.emit(super::Action::Select);
                                     this.message.clear();
                                     this.error.clear();
                                     cx.notify();
                                 },
                             )))
-                        }),
+                        })
+                        .child(
+                            frame::button(kit, if out { "Dock" } else { "Detach" }, false)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(if out {
+                                        super::Action::Return(key.clone())
+                                    } else {
+                                        super::Action::Detach(key.clone())
+                                    });
+                                })),
+                        ),
                 );
+                if selected && !out {
+                    group = group.child(
+                        div()
+                            .h(px(300.))
+                            .flex()
+                            .flex_col()
+                            .children(self.active_view.clone()),
+                    );
+                }
+                body = body.child(group);
+                continue;
             }
             if selected {
                 let description = text(&panel["panel"]["description"]);

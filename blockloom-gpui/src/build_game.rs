@@ -588,7 +588,7 @@ impl Render for BuildForm {
                                 .gap_2()
                                 .child(self.folder.clone())
                                 .child(
-                                    frame::button(kit, "Browse…", false)
+                                    frame::button(kit, "Browse", false)
                                         .on_click(cx.listener(|this, _, _, cx| this.browse(cx))),
                                 ),
                         );

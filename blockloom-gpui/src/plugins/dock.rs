@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     assets::{Assets, references},
     run_log,
-    workspace::tool,
+    workspace::{DockItem, PLUGIN_WIDTH, Pane, Slot, handle, tool},
 };
 use blockstitch_gpui::list_scroll::ListScroll;
 
@@ -34,10 +34,19 @@ impl Editor {
         {
             return body;
         }
+        self.new_plugin_body(window, cx)
+    }
+
+    pub(super) fn new_plugin_body(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Plugins> {
         let body = cx.new(|cx| Plugins::new(self, dialog_width(window) - 44., window, cx));
         cx.subscribe_in(&body, window, |this, body, action: &Action, window, cx| {
             let docked = this.plugin_dock.as_ref() == Some(body);
             if !docked
+                && !this.plugin_views.values().any(|v| v == body)
                 && !this
                     .modal
                     .as_ref()
@@ -52,28 +61,36 @@ impl Editor {
                     this.dismiss_dialog(window, cx);
                     this.mount_plugin_dock(body.clone(), window, cx);
                 }
+                Action::Move(slot) => this.set_plugin_slot(*slot, cx),
+                Action::Detach(key) => {
+                    if key.title(&this.state).is_some() {
+                        this.panel_host(key, window, cx);
+                        this.open_tool(DockItem::Panel(key.clone()), None, cx);
+                    }
+                }
+                Action::Return(key) => {
+                    this.dismiss_dialog(window, cx);
+                    this.dock_panel(key, cx);
+                }
+                Action::Select => cx.notify(),
                 Action::Undock => this.open_plugins(window, cx),
                 Action::ShowData => body.update(cx, |panel, cx| {
                     panel.load_data(&this.state, cx);
                     if panel.page == Page::Panels {
                         panel.load_panels(&this.state, cx);
+                        cx.emit(Action::Select);
                     }
                 }),
                 Action::Request(name, args) => {
-                    if let Some(token) = args["_plugins"].as_u64()
-                        && let Some(request) = body.read(cx).pending.get(&token)
-                        && !request.current(&this.state)
-                    {
-                        body.update(cx, |panel, cx| {
-                            panel.receive(
-                                token,
-                                Err("Plugin data changed. Refresh and try again.".into()),
-                                cx,
-                            )
-                        });
+                    let Some(token) = args["_plugins"].as_u64() else {
                         return;
+                    };
+                    match this.panel_args(body, token, args, cx) {
+                        Ok(args) => this.request(name, args, cx),
+                        Err(error) => {
+                            body.update(cx, |panel, cx| panel.receive(token, Err(error), cx))
+                        }
                     }
-                    this.request(name, args.clone(), cx)
                 }
             }
         })
@@ -85,6 +102,7 @@ impl Editor {
         if self.modal.is_some() || self.state["project"].is_null() {
             return;
         }
+        self.dock_plugins(cx);
         let width = dialog_width(window);
         let height = (f64::from(window.viewport_size().height) - 2. * frame::inset(window) - 132.)
             .clamp(200., 530.);
@@ -131,6 +149,7 @@ impl Editor {
             if body.read(cx).applying() {
                 return;
             }
+            self.dock_plugins(cx);
             self.parked_plugins = self.plugin_dock.take();
             if self.workspace.game_shown()
                 && let Some(game) = &self.game
@@ -141,6 +160,16 @@ impl Editor {
             }
             cx.notify();
         } else if self.has_plugin_panels() {
+            if self.available_panel().is_none() {
+                self.open_plugins(window, cx);
+                if let Some(manager) = self.modal.as_ref().and_then(|m| m.plugin_manager()) {
+                    manager.update(cx, |p, cx| {
+                        p.page = Page::Panels;
+                        p.load_panels(&self.state, cx);
+                    });
+                }
+                return;
+            }
             let body = self.plugin_body(window, cx);
             self.mount_plugin_dock(body, window, cx);
         }
@@ -152,10 +181,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_problems();
-        self.run_log = None;
-        self.assets = None;
-        self.profiler = None;
+        let width = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
+        if self.workspace.plugin_slot.fits(width) == Slot::Tray {
+            self.clear_tray();
+        }
         body.update(cx, |panel, cx| {
             panel.dialog = None;
             panel.page = Page::Panels;
@@ -167,8 +196,30 @@ impl Editor {
     }
 
     pub(crate) fn sync_plugin_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.return_panel(window, cx);
+        if self.plugin_dock.is_some() && self.available_panel().is_none() {
+            self.dock_plugins(cx);
+            self.parked_plugins = self.plugin_dock.take();
+        }
+        let width = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
+        let slot = if self.plugins_detached() || self.plugin_dock.is_none() {
+            Slot::Tray
+        } else {
+            self.workspace.plugin_slot.fits(width)
+        };
+        self.workspace.sync_slot(slot);
+        if let Some(panel) = &self.plugin_dock
+            && panel.read(cx).slot != slot
+        {
+            panel.update(cx, |panel, cx| {
+                panel.slot = slot;
+                cx.notify();
+            });
+        }
         // The other trays share this slot. Park drafts and keep reply routing alive.
-        if self.plugin_dock.is_some()
+        if slot == Slot::Tray
+            && !self.plugins_detached()
+            && self.plugin_dock.is_some()
             && (self.assets.is_some()
                 || self.run_log.is_some()
                 || self.profiler.is_some()
@@ -181,6 +232,7 @@ impl Editor {
             {
                 self.focus.focus(window, cx);
             }
+            self.dock_plugins(cx);
             self.parked_plugins = self.plugin_dock.take();
         }
         if let Some(panel) = self.plugin_dock.as_ref().or(self.parked_plugins.as_ref())
@@ -191,6 +243,7 @@ impl Editor {
                 panel.sync_dock(&self.state, cx);
             });
         }
+        self.sync_panel_hosts(window, cx);
     }
 }
 
@@ -206,7 +259,7 @@ fn has_asset(field: &Value) -> bool {
 
 impl Plugins {
     pub(super) fn assets_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        if !matches!(self.page, Page::Panels | Page::Data)
+        if (self.solo.is_none() && self.page != Page::Data)
             || self.review.is_some()
             || !self.pending.is_empty()
             || (self.assets.is_none()
@@ -251,14 +304,20 @@ impl Plugins {
     }
 
     pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
-        self.records.focus.contains_focused(window, cx) && !self.records.focus.is_focused(window)
+        (self.records.focus.contains_focused(window, cx) && !self.records.focus.is_focused(window))
+            || self
+                .active_view
+                .as_ref()
+                .is_some_and(|view| view.read(cx).editing(window, cx))
     }
 
     pub(crate) fn sync_dock(&mut self, state: &Value, cx: &mut Context<Self>) {
         if self.panels.playing && (state["running"] == true || state["paused"] == true) {
             return;
         }
-        self.load_data(state, cx);
+        if self.solo.is_some() {
+            self.load_data(state, cx);
+        }
         self.load_panels(state, cx);
     }
 
@@ -275,7 +334,7 @@ impl Plugins {
         }
     }
 
-    fn retheme(&mut self, editor: &Editor, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn retheme(&mut self, editor: &Editor, window: &mut Window, cx: &mut Context<Self>) {
         let mut fresh = Self::new(editor, dialog_width(window) - 44., window, cx);
         for (old, new) in [
             (&self.search, &fresh.search),
@@ -309,12 +368,13 @@ impl Plugins {
     }
 
     pub(super) fn dock_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let width = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
-        let available = self.form_width(width);
-        let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
-        self.resize_forms(column.map_or(available - 16., |w| w + 16.).max(240.), cx);
+        let full = f64::from(window.viewport_size().width) - 2. * frame::inset(window);
+        let side = !self.detached && self.slot != Slot::Tray;
+        let width = if side { PLUGIN_WIDTH } else { full };
+        if self.solo.is_some() {
+            return self.panel_content(self.embedded_width.unwrap_or(width), window, cx);
+        }
         let kit = &self.kit;
-        let hover = kit.c("hover");
         let mut tabs = div()
             .id("plugin-tabs")
             .flex_1()
@@ -323,31 +383,35 @@ impl Plugins {
             .gap_1()
             .overflow_x_scroll();
         for (i, panel) in self.panels.definitions.iter().enumerate() {
+            if self.floating.iter().any(|key| key.matches(panel)) {
+                continue;
+            }
             let title = text(&panel["panel"]["title"]).to_owned();
             let owner = text(&panel["plugin"]).to_owned();
             tabs = tabs.child(
-                div()
-                    .id(("plugin-tab", i))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(29.))
-                    .px_2()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .when(i == self.panels.selected, |s| {
-                        s.bg(kit.c("selection")).text_color(kit.c("accent"))
-                    })
-                    .child(title)
-                    .child(div().text_color(kit.c("textDim")).child(owner))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.panels.selected = i;
-                        this.error.clear();
-                        this.message.clear();
-                        cx.notify();
-                    })),
+                handle(
+                    crate::workspace::tab(kit, ("plugin-tab", i), i == self.panels.selected),
+                    Pane::Plugins,
+                    kit,
+                )
+                .aria_label(format!("{title}, {owner}"))
+                .h(px(32.))
+                .child(title)
+                .when(width >= 600., |s| {
+                    s.child(
+                        div()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(kit.c("textDim"))
+                            .child(owner),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.panels.selected = i;
+                    cx.emit(Action::Select);
+                    this.error.clear();
+                    this.message.clear();
+                    cx.notify();
+                })),
             );
         }
         let bar = div()
@@ -357,41 +421,47 @@ impl Plugins {
             .flex_none()
             .gap_1()
             .child(tabs)
-            .when(width >= 820. && !self.message.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .max_w(relative(0.48))
-                        .truncate()
-                        .text_color(kit.c("textDim"))
-                        .text_size(px(12.))
-                        .child(self.message.clone()),
-                )
-            })
-            .children(self.assets_button(cx))
+            .when_some(
+                self.selected_key().filter(|_| self.active_view.is_some()),
+                |bar, key| {
+                    bar.child(
+                        tool(kit, "Detach selected panel", "external-link", false, false).on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(Action::Detach(key.clone()))),
+                        ),
+                    )
+                },
+            )
+            .when(
+                !self.detached && Slot::Left.fits(full) != Slot::Tray,
+                |mut bar| {
+                    for (slot, title, icon) in [
+                        (Slot::Left, "Move to left sidebar", "arrow-left"),
+                        (Slot::Tray, "Move to bottom tray", "chevron-down"),
+                        (Slot::Right, "Move to right sidebar", "arrow-right"),
+                    ] {
+                        if self.slot != slot {
+                            bar = bar.child(tool(kit, title, icon, false, false).on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(Action::Move(slot))),
+                            ));
+                        }
+                    }
+                    bar
+                },
+            )
             .child(
-                tool(kit, "Undock", "maximize", false, true)
+                tool(kit, "Manage plugins", "puzzle", false, false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Undock))),
             )
             .child(
                 tool(kit, "Close plugin panels", "x", false, false)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
             );
-        let mut body = div().w_full().flex().flex_col().gap_1();
-        if !self.error.is_empty() {
-            body = body.child(div().text_color(kit.c("danger")).child(self.error.clone()));
-        }
-        if width < 820. && !self.message.is_empty() {
-            body = body.child(self.note(self.message.clone(), false));
-        }
-        if self.pending.is_empty() {
-            body = self.panels_view(body, column, cx);
-        } else {
-            body = body.child(self.note("Applying plugin changes…", false));
-        }
         div()
             .relative()
-            .track_focus(&self.records.focus)
-            .h(px(run_log::height(window) as f32))
+            .when(self.detached || side, |s| s.h_full())
+            .when(!self.detached && !side, |s| {
+                s.h(px(run_log::height(window) as f32))
+            })
             .w_full()
             .flex_none()
             .bg(kit.c("panel"))
@@ -404,6 +474,40 @@ impl Plugins {
             .text_size(px(13.))
             .overflow_hidden()
             .child(bar)
+            .children(self.active_view.clone())
+    }
+
+    fn panel_content(&mut self, width: f64, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if width < 500. {
+            self.assets = None;
+        }
+        let available = self.form_width(width);
+        let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
+        self.resize_forms(column.map_or(available - 16., |w| w + 16.).max(240.), cx);
+        let kit = &self.kit;
+        let mut body = div().w_full().flex().flex_col().gap_1();
+        if !self.error.is_empty() {
+            body = body.child(div().text_color(kit.c("danger")).child(self.error.clone()));
+        }
+        if !self.message.is_empty() {
+            body = body.child(self.note(self.message.clone(), false));
+        }
+        if self.pending.is_empty() {
+            body = self.panels_view(body, column, cx);
+        } else {
+            body = body.child(self.note("Applying plugin changes…", false));
+        }
+        div()
+            .relative()
+            .track_focus(&self.records.focus)
+            .w_full()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .text_size(px(13.))
+            .when(width >= 500., |d| d.children(self.assets_button(cx)))
             .child(
                 self.with_assets(
                     div()

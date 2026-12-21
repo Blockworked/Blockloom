@@ -282,7 +282,9 @@ impl Editor {
                             .px_2()
                             .py_1()
                             .when(mode == d.view, |s| {
-                                s.bg(kit.c("selection")).text_color(kit.c("accent"))
+                                s.bg(kit.c("hover"))
+                                    .border_color(kit.c("textDim"))
+                                    .text_color(kit.c("text"))
                             })
                             .when(mode != d.view, |s| s.hover(move |h| h.bg(hover)))
                             .child(label)

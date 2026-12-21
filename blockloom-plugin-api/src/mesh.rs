@@ -264,6 +264,9 @@ pub struct MeshSubmission {
     /// Repeat a single pixel-art tile without smoothing its texels.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tile_texture: bool,
+    /// Forward lighting samples per texture-array UV tile. Zero keeps continuous lighting.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lighting_texels: u16,
 }
 
 impl From<MeshData> for MeshSubmission {
@@ -271,6 +274,7 @@ impl From<MeshData> for MeshSubmission {
         Self {
             data,
             tile_texture: false,
+            lighting_texels: 0,
         }
     }
 }
@@ -651,6 +655,20 @@ impl MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_lighting_is_opt_in() {
+        let plain = serde_json::to_value(triangle()).unwrap();
+        let mut draw: MeshSubmission = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(draw.lighting_texels, 0);
+        assert_eq!(serde_json::to_value(&draw).unwrap(), plain);
+        draw.lighting_texels = 16;
+        let saved = serde_json::to_value(&draw).unwrap();
+        assert_eq!(
+            serde_json::from_value::<MeshSubmission>(saved).unwrap(),
+            draw
+        );
+    }
 
     fn triangle() -> MeshData {
         MeshData {

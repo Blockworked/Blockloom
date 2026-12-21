@@ -8,6 +8,7 @@ pub(super) fn button(kind: AssetKind) -> Option<(&'static str, &'static str)> {
     match kind {
         AssetKind::Prefab => Some(("Place in scene", "package")),
         AssetKind::Material => Some(("Use on selected actor", "palette")),
+        AssetKind::Lighting => Some(("Use in open scene", "sun")),
         AssetKind::Environment => Some(("Use in open scene", "cloud")),
         _ => None,
     }
@@ -48,8 +49,12 @@ pub(crate) fn apply(backend: &Backend, args: Value) -> Result<Value, String> {
             "assign_material",
             json!({"path":path,"actorId":args["actorId"]}),
         ),
+        AssetKind::Lighting => backend.dispatch(
+            "set_scene_lighting_asset",
+            json!({"path":path,"sceneId":args["scene"]}),
+        ),
         AssetKind::Environment => backend.dispatch("assign_environment", json!({"path":path})),
-        _ => Err("Select a prefab, material or environment.".into()),
+        _ => Err("Select a prefab, material, lighting or environment asset.".into()),
     }
 }
 

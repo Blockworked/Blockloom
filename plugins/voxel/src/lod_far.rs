@@ -505,8 +505,8 @@ fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshSubmission
         };
         mesh.check()?;
         meshes.push(MeshSubmission {
-            data: mesh,
             tile_texture: group.tile_texture,
+            ..MeshSubmission::from(mesh)
         });
     }
     Ok(meshes)

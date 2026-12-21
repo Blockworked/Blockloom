@@ -344,7 +344,7 @@ pub fn simple_header(kit: &Kit, moving: Rc<std::cell::Cell<bool>>, window: &Wind
 
 #[path = "frame_controls.rs"]
 mod controls;
-pub use controls::{button, icon, kit};
+pub use controls::{action_button, button, icon, kit};
 
 pub fn options(title: &str, id: &str, cx: &App) -> WindowOptions {
     let linux = cfg!(target_os = "linux");

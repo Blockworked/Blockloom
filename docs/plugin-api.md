@@ -414,3 +414,11 @@ dialog's Browse page and resolve through the default `blockworked` registry
 at `https://community.blockworked.com/api/catalog/v1/plugins`. The Community
 server checks the manifest and files, stores the archive by hash and serves
 the same `index.json` registry view.
+
+Pushing `plugins/voxel/**` to `master` runs the `Deploy voxel plugin`
+workflow, which seals, packs and deploys the voxel plugin to that catalog
+under the official Blockworked account. Bump the version in
+`plugins/voxel/package/plugin.json` before pushing: the same version and
+bytes is a no-op, different bytes under an existing version fail. The
+workflow uses the repository secret `BLOCKWORKED_CATALOG_TOKEN`, matching
+the Community Worker's `PLUGIN_DEPLOY_TOKEN` secret.

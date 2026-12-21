@@ -95,7 +95,7 @@ impl Launcher {
             }))
         };
         let browse = self.pick_directory(
-            "Browse…",
+            "Browse",
             |this, path, cx| {
                 if let Some(draft) = &this.hub.creation {
                     draft

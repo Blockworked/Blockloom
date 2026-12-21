@@ -180,7 +180,9 @@ first. Apply the changes before starting the next play session.
 Use the command palette to export the project or Ctrl+O to import a
 `.blockloom` archive.
 
-Open **Assets** in the bottom row or press Ctrl+Shift+A.
+The bottom tray keeps **Assets**, **Run log**, **Problems**, **Profiler** and **Git**
+in view. Click a tab to open it and click again to collapse it. Ctrl+Shift+A
+also toggles Assets.
 Double-click a folder or scene to open it. Search looks through the
 whole project. Select a row to copy its path, show it in the file
 manager, rename it or check references before deleting. Drag onto a
@@ -192,7 +194,11 @@ preview WAV, OGG, FLAC or MP3. Escape stops a preview. Select an HDR file
 to adjust its exposure bias from -16 to 16 EV.
 
 Select a prefab to **Place in scene**, a material to **Use on selected
-actor**, or an environment to **Use in open scene**. Stop playback first.
+actor**, or an environment or lighting file to **Use in open scene**.
+Stop playback first. In Project settings, open Lighting and click **Lighting
+asset** to search the project. Select **Scene lighting** to unlink the file
+and keep the current values. Apply the link separately from changes to
+individual lighting settings.
 **Plugin imports** shows the status of each imported source. Update stale
 imports in bulk or confirm a single reimport to replace generated files
 you edited by hand.
@@ -201,7 +207,7 @@ Select a PNG or JPEG to preview it. **Inspect import** shows how the
 pipeline processes it. Use **Change role** to set its purpose, then
 **Reimport** to process that image again.
 
-Open Plugins with Ctrl+Shift+X to inspect installed packages, check
+Click **Plugins** beside **Window** or press Ctrl+Shift+X to inspect packages, check
 diagnostics or preview a package change. For a local plugin, choose
 Add plugin and select the folder containing `plugin.json`. Review
 its identity and permissions before installing. Only add plugins
@@ -221,12 +227,21 @@ Choose **Assets** in **Project data** or **Panels** to show project files
 beside the form. Search by path, then drag a file onto a matching asset
 field. Blue marks a valid drop and red marks an incompatible file.
 Press Escape to cancel. Save the form to keep the reference. The file
-stays in its original folder. Docked panels have the same Assets button.
+stays in its original folder. Wider panel docks have the same Assets button.
 
 **Panels** shows the text, resource fields and commands a plugin contributes.
 Save any resource edits before running a panel command. Review its arguments
 and click Run to execute it. Choose **Dock** to keep the panel below the
-editor while you work. **Undock** moves the same form back into Plugins.
+editor while you work. The puzzle icon takes you back to Plugins.
+Drag a plugin tab onto a sidebar or the bottom tab strip to move the group.
+The arrows in the panel header also move the group. On narrow windows it
+returns to the bottom tray. The external link icon opens just the selected
+panel in a separate window. You can also choose **Detach** next to a panel
+in **Plugins** under **Panels**. Each panel has its own controls and command
+results. Moving a panel keeps its current edits. Detaching the last panel
+closes the empty group. Use **Dock** in its window or the **Window** menu
+to bring one back. Choose **Detach Plugin panels** in **Window** to move
+the whole group together.
 In a 3D scene, **Plugin tools** in Game lists installed scene tools and
 overlays. Select a tool to edit its options before using it in the scene.
 
@@ -240,10 +255,20 @@ or Ctrl to zoom around the pointer. A mouse wheel step moves the canvas
 by the same distance as a list. A touchpad can pan in both directions
 at once, including while dragging a block.
 
-Use Actors to hide or show the tree. Search by name or component to find
+Use **Window** to show, hide or detach Actors, Inspector or Plugin panels.
+Drag the Actors or Inspector heading onto the opposite sidebar to swap them,
+or choose **Swap sidebars**. Select **Dock** in a detached window to bring it
+back. Blockloom remembers the active view, split, open tray, sidebar sizes
+and visibility, plugin placement and detached windows for each project
+folder on this computer. Window positioning depends on your desktop.
+Save your edits before closing the project. The layout only stores panel
+placement and visibility. **Window** > **Reset layout** returns to Code,
+closes the tray and separate windows, and restores the default sidebars.
+
+Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an
 actor, onto an edge to reorder it, or into empty space to return it to the
-top level. Right-click an actor to rename, duplicate, hide, show or
+top level. Right-click an actor or open its row menu to rename, duplicate, hide, show or
 delete it, move it to the top level or save it as a prefab.
 Use the inspector on the right to edit its transform, visibility, 2D draw layer,
 Rigidbody and colliders. You can edit older Body components in place or
@@ -254,9 +279,11 @@ Revert one field or all the selected actor's overrides. Applying to the
 prefab replaces the shared file and updates its other instances. Unpack
 keeps the entire instance as independent actors.
 
-With playback stopped, select **Components** in the inspector header.
-Click a plus to add a component and open its settings. Click an existing
-component to edit it. The list reflects the scene dimension, with 2D
+With playback stopped, choose **Add component** in the Inspector and search
+by name or category. Click a plus to add a component. Expand an attached
+physics component to edit or remove it. Upgrade legacy physics before
+adding a Rigidbody or collider. A Rigidbody enables constraints.
+Click an existing component in the picker to edit it. The list reflects the scene dimension, with 2D
 lights and conveyor belts in 2D, and light probes and fracture in 3D.
 Open **Advanced** for nested properties such as environment overrides.
 Use the back arrow to choose another component or **Done** to return

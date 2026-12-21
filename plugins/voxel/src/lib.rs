@@ -3261,7 +3261,7 @@ impl Plugin for Voxel {
                 };
                 let offset = [
                     number_or("px", 0.5)?,
-                    number_or("py", 1.9)?,
+                    number_or("py", 2.0)?,
                     number_or("pz", 0.5)?,
                 ];
                 let exit = [

@@ -1295,6 +1295,15 @@ mod voxel_integration_tests {
     }
 
     fn setup_voxel_machine(app: &mut App, with_stop: bool, target: f32) {
+        setup_voxel_machine_limited(app, with_stop, target, None);
+    }
+
+    fn setup_voxel_machine_limited(
+        app: &mut App,
+        with_stop: bool,
+        target: f32,
+        limit: Option<(f32, f32)>,
+    ) {
         for x in 0..4 {
             for z in 0..4 {
                 act(app, "set", json!({"x":x,"y":1,"z":z,"material":"stone"}));
@@ -1344,11 +1353,12 @@ mod voxel_integration_tests {
             "assembly_socket",
             json!({"id":deck,"name":"bearing","x":0,"y":0,"z":2,"px":0.0,"py":0.5,"pz":2.5,"ax":0.0,"ay":0.0,"az":1.0}),
         );
-        act(
-            app,
-            "assembly_join",
-            json!({"a":deck,"socket_a":"bearing","b":chassis,"socket_b":"base","name":"lift","kind":"hinge"}),
-        );
+        let mut join = json!({"a":deck,"socket_a":"bearing","b":chassis,"socket_b":"base","name":"lift","kind":"hinge"});
+        if let Some((min, max)) = limit {
+            join["min"] = json!(min);
+            join["max"] = json!(max);
+        }
+        act(app, "assembly_join", join);
         let joint = query(app, "assembly_joints", &json!({}))["joints"][0]["id"]
             .as_u64()
             .unwrap();
@@ -2149,6 +2159,33 @@ mod voxel_integration_tests {
             reversed < stalled - 0.12,
             "reversing after clearing the stop must turn back: {stalled} -> {reversed}"
         );
+        let status = query(&mut app, "pilot_status", &json!({}));
+        assert_eq!(status["state"], "driving", "{status}");
+        assert_eq!(status["blocked"], false);
+    }
+
+    #[test]
+    fn a_seated_pilot_reports_blocked_at_the_hinge_limit_and_clears_when_reversing() {
+        let (mut app, player) = voxel_app_with_rider(Some([9.5, 7.0, 9.5]));
+        let player = player.unwrap();
+        setup_voxel_machine_limited(&mut app, false, 0.0, Some((-5.0, 25.0)));
+        add_seat(&mut app, "driver", [1, 0, 1], [0.0, 0.0, -2.5]);
+        let status = mount_driver(&mut app, &player);
+        let lease = status["lease"].as_u64().unwrap();
+        let seq = drive_pilot_for(&mut app, &player, lease, 1, 40.0, 120);
+        let joints = query(&mut app, "assembly_joints", &json!({}));
+        let position = joints["joints"][0]["state"]["position"].as_f64().unwrap();
+        assert!(
+            (position - 25.0).abs() < 1.0,
+            "the motor should reach the upper hinge limit: {position}"
+        );
+        let status = query(&mut app, "pilot_status", &json!({}));
+        assert_eq!(status["state"], "blocked", "{status}");
+        assert_eq!(status["blocked"], true);
+        let blocked = query(&mut app, "pilot_blocked", &json!({"actor":player}));
+        assert_eq!(blocked["value"], true, "{blocked}");
+
+        drive_pilot_for(&mut app, &player, lease, seq, -40.0, 35);
         let status = query(&mut app, "pilot_status", &json!({}));
         assert_eq!(status["state"], "driving", "{status}");
         assert_eq!(status["blocked"], false);

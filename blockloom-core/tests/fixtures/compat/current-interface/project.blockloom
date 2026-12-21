@@ -1,0 +1,14 @@
+{
+  "id": "compat-project",
+  "name": "Compat",
+  "active_scene": "compat-scene",
+  "default_scene": "compat-scene",
+  "scenes": [
+    {
+      "id": "compat-scene",
+      "name": "Scene 1",
+      "path": "assets/scenes/Scene 1.blockscene",
+      "mode": "TwoD"
+    }
+  ]
+}

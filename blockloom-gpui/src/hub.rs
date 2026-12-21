@@ -308,7 +308,7 @@ impl Launcher {
                     frame::button(&self.kit, "New project", true)
                         .on_click(cx.listener(|this, _, _, cx| this.hub_run(Job::New, cx))),
                 )
-                .child(self.hub_pick("Add existing project…", Job::Remember, cx))
+                .child(self.hub_pick("Add existing project", Job::Remember, cx))
                 .child(div().flex_1())
                 .child(field),
         );
@@ -336,7 +336,7 @@ impl Launcher {
             } else {
                 let old = PathBuf::from(path);
                 row = row.child(self.hub_pick(
-                    "Locate folder…",
+                    "Locate folder",
                     move |new| Job::Relocate(old.clone(), new),
                     cx,
                 ));
@@ -366,8 +366,8 @@ impl Launcher {
         let mut view = div().child(
             actions()
                 .child(self.hub_button("Get a release", Job::Show(Screen::Releases), cx))
-                .child(self.hub_pick("Import release bundle…", Job::Import, cx))
-                .child(self.hub_pick("Add local repository…", Job::Register, cx)),
+                .child(self.hub_pick("Import release bundle", Job::Import, cx))
+                .child(self.hub_pick("Add local repository", Job::Register, cx)),
         );
         if list.is_empty() {
             view =

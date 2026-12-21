@@ -367,7 +367,9 @@ impl Scripts {
                     .truncate()
                     .hover(move |s| s.bg(hover))
                     .when(i == self.index, |b| {
-                        b.bg(kit.c("selection")).text_color(kit.c("accent"))
+                        b.bg(kit.c("hover"))
+                            .border_color(kit.c("textDim"))
+                            .text_color(kit.c("text"))
                     })
                     .child(path.trim_start_matches("assets/scripts/").to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {

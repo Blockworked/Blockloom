@@ -495,6 +495,12 @@ voxel-plugin:
     cp -r plugins/voxel/src target/plugins/com.blockworked.voxel/engine/src
     cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.voxel'
 
+# Stage, seal and pack the voxel plugin into a folder registry at
+# target/plugins/voxel-registry, ready to upload to the plugin catalog.
+voxel-plugin-archive: voxel-plugin
+    rm -rf target/plugins/voxel-registry
+    cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-publish path=target/plugins/com.blockworked.voxel registry=target/plugins/voxel-registry'
+
 # The SDK example plugin (com.example.tally) as a sealed portable package in
 # target/plugins/, ready for `plugin-install source=path:...`.
 example-plugin:

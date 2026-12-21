@@ -189,7 +189,7 @@ impl Settings {
             );
         }
         let mut bar = row().child(
-            frame::button(kit, "Link file…", false)
+            frame::button(kit, "Link file", false)
                 .on_click(cx.listener(|this, _, _, cx| this.pick_environment(cx))),
         );
         if env.three_d {

@@ -119,7 +119,30 @@ Rapier, and sends every live particle's position, size, color and turn in
 the frame. Loom's `src/particles3d.js` builds one quad per particle on the
 CPU with the native soft dot.
 
-The native inspector in `src/sidebar/inspector/components.rs` loads one
+The desktop editor keeps the bottom tab strip visible even when its tray is
+closed. `src/workspace/docking.rs` moves Actors, Inspector, the plugin group
+and individual plugin panels between the editor and native GPUI windows.
+Each window borrows its view through a weak editor reference. Releasing
+the editor or switching projects closes its tool windows. Side docks
+reserve canvas space before calculating the Code and Game split. Narrow
+windows fold the plugin group into the tray.
+
+`src/plugins/windows.rs` keys live panel hosts by plugin ID and declared
+panel name. The manager, dock and detached window share a panel host, so
+moving a panel keeps its forms, picker and in-flight requests. The editor
+routes each reply by request token. Removed panels lose their windows
+and stale window requests cannot reopen after a reset.
+
+`src/workspace/layout.rs` saves workspace choices and window bounds under
+`layouts/v1` in the local data directory, keyed by a hash of the project
+path. Writes are atomic and debounced. Leaving a project flushes a pending
+write. Layouts exclude form contents and commands. A missing or unreadable
+layout uses the defaults. Restoration skips unavailable tools and checks
+window bounds against the attached displays before opening them.
+
+The Inspector's Add component picker filters the component registry by
+dimension and combines it with the actor's available physics, behavior and
+render commands. The native inspector in `src/sidebar/inspector/components.rs` loads one
 component schema on demand. Its property form maps fixed-size arrays to
 named axes. The worker checks the project, scene, selected actor and
 playback state, then merges only changed fields into the latest component.
@@ -131,6 +154,10 @@ the backend's existing component commands and undo history.
 and user overrides. The palette sends a fixed set of diagnostic queries
 to the Run log. Each accepts an empty argument list. Project settings
 in `src/project_settings.rs` keep drafts in the dialog until Apply.
+The Lighting picker lists project lighting files off the UI thread. Apply
+checks the scene and file and dispatches `set_scene_lighting_asset` with
+the scene ID. Selecting Scene lighting unlinks the file. The Assets tray
+offers the same command via its checked assignment worker.
 
 The Assets panel verifies the project, scene and material target on its
 worker before placing prefabs or assigning shared assets. Plugin status

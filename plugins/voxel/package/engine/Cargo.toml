@@ -2,7 +2,7 @@
 # ../../src beside this manifest when it stages the package.
 [package]
 name = "blockloom-voxel"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 license = "MIT"
 description = "VOXEL as an engine-tier plugin: cube and smooth worlds linked into a project's runtime."
@@ -21,3 +21,6 @@ blockloom-engine = "0.0.1"
 blockloom-plugin-sdk = "0.0.1"
 blockloom-plugin-api = "0.0.1"
 serde = { version = "1", features = ["derive"] }
+
+# Standalone: path-installed engine plugins live under a project folder that has its own Cargo.toml.
+[workspace]

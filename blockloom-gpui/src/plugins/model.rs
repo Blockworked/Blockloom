@@ -504,11 +504,11 @@ pub(super) fn engine_kit_summary(engine: &Value) -> Option<String> {
     Some(match kind {
         "kit" => {
             if !version.is_empty() && !rustc.is_empty() {
-                format!("Engine kit - Blockloom {version} - {rustc}")
+                format!("Engine kit / Blockloom {version} / {rustc}")
             } else if !version.is_empty() {
-                format!("Engine kit - Blockloom {version}")
+                format!("Engine kit / Blockloom {version}")
             } else if !rustc.is_empty() {
-                format!("Engine kit - rustc {rustc}")
+                format!("Engine kit / rustc {rustc}")
             } else {
                 "Engine kit".into()
             }
@@ -715,7 +715,7 @@ pub(super) fn diagnostics(value: &Value) -> Vec<String> {
         for (id, data) in entries {
             let total = data["totalMs"].as_f64().unwrap_or_default();
             let errors = data["errors"].as_u64().unwrap_or_default();
-            let mut line = format!("{side} - {id}   {total:.1} ms in calls, {errors} errors");
+            let mut line = format!("{side} / {id}   {total:.1} ms in calls, {errors} errors");
             if let Some((op, ms, count)) = data["calls"]
                 .as_object()
                 .into_iter()

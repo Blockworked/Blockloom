@@ -34,6 +34,12 @@ couldn't import, it falls back to a linear system-memory ring the frame is
 copied into, which NVIDIA only samples as an external texture, so the view
 copies it again through a small shader into a plain texture.
 
+While waiting for the view, the Linux pacing loop polls the GPU once per
+millisecond if a shared frame still needs its completion callback. Each
+poll delivers completed frames without waiting for later submissions.
+Once all callbacks have run, the loop sleeps until the viewer acknowledges
+presentation or the original 50 ms deadline expires.
+
 Status (positions, variables) and the run log reach QML through their own
 `statusJson` and `logJson`, not the whole state snapshot - re-evaluating every
 binding on each status or `say` stuttered the view. `AppState::push_log`
@@ -210,7 +216,9 @@ on the same tick. And the simulation runs Bevy's `mark_dirty_trees` in
 `FixedPostUpdate` before Rapier's transform propagation, which otherwise skips
 every tree Bevy hasn't marked since the last frame: a kinematic parent (any
 actor with collider children) moved twice in one frame would sync last frame's
-pose. `record_poses` and the recorder run after Rapier's writeback.
+pose. Only the active dimension advances pose history after Rapier's
+writeback. Both recorders visit every pose, so running both in one step
+would erase the previous sample needed for interpolation.
 
 `rebuild_world` itself is registered by `add_simulation`, in `Update` under
 `world::RebuildSet`; presentation gates that set (`rebuild_ready`, a 2D world

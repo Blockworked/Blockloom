@@ -79,6 +79,7 @@ struct Editor {
     assets: Option<Entity<assets::Assets>>,
     plugin_dock: Option<Entity<plugins::Plugins>>,
     parked_plugins: Option<Entity<plugins::Plugins>>,
+    plugin_views: std::collections::HashMap<plugins::PanelKey, Entity<plugins::Plugins>>,
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
     watching_metrics: bool,
@@ -210,8 +211,12 @@ impl Editor {
                                 }
                             }
                             Some(backend::PanelReply::Plugins(token, result)) => {
-                                if let Some(panel) =
-                                    this.plugin_dock.as_ref().or(this.parked_plugins.as_ref())
+                                if let Some(panel) = this
+                                    .plugin_views
+                                    .values()
+                                    .find(|p| p.read(cx).awaiting(token))
+                                    .or(this.plugin_dock.as_ref())
+                                    .or(this.parked_plugins.as_ref())
                                 {
                                     panel.update(cx, |panel, cx| panel.receive(token, result, cx));
                                 } else if let Some(modal) = &this.modal {
@@ -258,6 +263,7 @@ impl Editor {
                             this.library = Default::default();
                             this.interface = Default::default();
                             this.devices = Default::default();
+                            this.reset_dock(cx);
                             this.workspace = Workspace::default();
                             this.modal = None;
                             this.close_game(window, cx);
@@ -267,6 +273,7 @@ impl Editor {
                             this.assets = None;
                             this.plugin_dock = None;
                             this.parked_plugins = None;
+                            this.plugin_views.clear();
                             this.run_log = None;
                             this.profiler = None;
                             if changed_project {
@@ -274,9 +281,7 @@ impl Editor {
                             }
                             this.focus.focus(window, cx);
                         }
-                        if let Some(panel) = &this.plugin_dock {
-                            panel.update(cx, |panel, cx| panel.sync_dock(&this.state, cx));
-                        }
+                        this.refresh_plugin_views(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -330,6 +335,7 @@ impl Editor {
             assets: None,
             plugin_dock: None,
             parked_plugins: None,
+            plugin_views: Default::default(),
             run_log: None,
             profiler: None,
             watching_metrics: false,
@@ -756,8 +762,10 @@ impl Render for Editor {
                 self.open_problems(panel.read(cx).git, window, cx);
             }
         }
-        self.sync_plugin_tray(window, cx);
         let open = !self.state["project"].is_null();
+        if open {
+            self.restore_layout(window, cx);
+        }
         let watch = self.profiler.is_some() || self.inspecting_blend();
         if self.watching_metrics != watch {
             self.watching_metrics = watch;
@@ -820,6 +828,11 @@ impl Render for Editor {
             }
             self.dirty.actors = false;
         }
+        if open {
+            self.restore_windows(window, cx);
+            self.sync_plugin_tray(window, cx);
+            self.save_layout(cx);
+        }
         if sync_canvas {
             self.dirty.canvas = false;
             self.sync_actor(window, cx);
@@ -858,7 +871,7 @@ impl Render for Editor {
         {
             let log_height = if let Some(panel) = &self.problems {
                 panel.read(cx).height(window)
-            } else if self.plugin_dock.is_some()
+            } else if self.docked_plugins().is_some()
                 || self.assets.is_some()
                 || self.run_log.is_some()
                 || self.profiler.is_some()
@@ -933,7 +946,7 @@ impl Render for Editor {
                     .child(self.project(&layout, window, cx)),
             )
             .child(self.tray_tabs(cx))
-            .children(self.plugin_dock.clone())
+            .children(self.docked_plugins())
             .children(self.assets.clone())
             .children(self.run_log.clone())
             .children(self.profiler.clone())

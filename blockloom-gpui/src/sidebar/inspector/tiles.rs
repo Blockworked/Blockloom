@@ -472,11 +472,11 @@ impl Inspector {
                     .flex_wrap()
                     .gap_1()
                     .child(
-                        button("Image…")
+                        button("Image")
                             .on_click(cx.listener(|this, _, _, cx| this.choose_tiles(false, cx))),
                     )
                     .child(
-                        button("Import Tiled…")
+                        button("Import Tiled")
                             .on_click(cx.listener(|this, _, _, cx| this.choose_tiles(true, cx))),
                     ),
             )

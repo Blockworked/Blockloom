@@ -114,7 +114,7 @@ impl Editor {
                 )
                 .when(status.available && d.form.is_none(), |r| {
                     r.child(
-                        self.device_button("Create…", available, false, cx, |this, w, cx| {
+                        self.device_button("Create", available, false, cx, |this, w, cx| {
                             this.edit_avd(None, w, cx)
                         }),
                     )
@@ -159,7 +159,7 @@ impl Editor {
                     )
                     .when(!form.deleting && form.original.is_some(), |r| {
                         r.child(
-                            self.device_button("Delete…", available, false, cx, |this, _, _| {
+                            self.device_button("Delete", available, false, cx, |this, _, _| {
                                 if let Some(form) = &mut this.devices.form {
                                     form.deleting = true;
                                 }
@@ -284,7 +284,7 @@ impl Editor {
                     ))
                     .when(!running && !starting, |r| {
                         r.child(self.device_button(
-                            "Edit…",
+                            "Edit",
                             available,
                             false,
                             cx,
@@ -414,7 +414,7 @@ impl Editor {
         if let Some(job) = &d.build {
             body = body.child(self.device_button(
                 if job.cancel {
-                    "Cancelling…"
+                    "Cancelling"
                 } else {
                     "Cancel deployment"
                 },

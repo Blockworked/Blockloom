@@ -677,6 +677,11 @@ pub fn observe(world: &mut World) {
         .unwrap_or(0.0)
         .abs()
         .max(status["force"].as_f64().unwrap_or(0.0).abs()) as f32;
+    let limit_push = world.joints.get(&active.joint).is_some_and(|joint| {
+        joint.limit_enabled
+            && ((active.target > 0.0 && position >= joint.limit_max - 1.0)
+                || (active.target < 0.0 && position <= joint.limit_min + 1.0))
+    });
     let stalled = if !enabled {
         false
     } else {
@@ -688,7 +693,7 @@ pub fn observe(world: &mut World) {
                     false
                 } else {
                     let progress = speed * active.target.signum();
-                    progress < wanted * 0.2 + 0.15 && load > 0.001
+                    progress < wanted * 0.2 + 0.15 && (load > 0.001 || limit_push)
                 }
             }
             JointMotorMode::Position => {

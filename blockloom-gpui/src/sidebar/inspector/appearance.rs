@@ -366,7 +366,9 @@ impl Inspector {
                     .flex_1()
                     .min_w_0()
                     .when(section == tab, |s| {
-                        s.bg(kit.c("selection")).text_color(kit.c("accent"))
+                        s.bg(kit.c("hover"))
+                            .border_color(kit.c("textDim"))
+                            .text_color(kit.c("text"))
                     })
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.open_appearance(Some(section), cx)),
@@ -406,9 +408,9 @@ impl Inspector {
             Tab::Look if source["path"].is_string() => {
                 body = body.child(choose(
                     if self.three_d {
-                        "Choose model…"
+                        "Choose model"
                     } else {
-                        "Choose image…"
+                        "Choose image"
                     },
                     "/path".into(),
                 ));
@@ -416,9 +418,9 @@ impl Inspector {
             Tab::Sprite => {
                 body = body.child(
                     row()
-                        .child(choose("Palette…", "/palette".into()))
+                        .child(choose("Palette", "/palette".into()))
                         .when(source["stack"].is_object(), |s| {
-                            s.child(choose("Slices…", "/stack/image".into()))
+                            s.child(choose("Slices", "/stack/image".into()))
                         }),
                 );
             }
@@ -440,9 +442,9 @@ impl Inspector {
                 body = body.child(buttons);
                 if clips && !self.three_d && !item.is_null() {
                     let pickers = row()
-                        .child(choose("Sheet…", format!("/clips/{}/sheet", p.index)))
+                        .child(choose("Sheet", format!("/clips/{}/sheet", p.index)))
                         .when(item["sheet"].is_null(), |s| {
-                            s.child(choose("Frames…", format!("/clips/{}/frames", p.index)))
+                            s.child(choose("Frames", format!("/clips/{}/frames", p.index)))
                         });
                     body = body.child(pickers).child(hint(
                         "Use commas between paths and times. Enter markers as 2:step, 5:step.",

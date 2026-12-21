@@ -429,7 +429,7 @@ impl Render for InputPage {
                 for (label, edit) in [
                     ("New action", Edit::New),
                     ("Rename", Edit::Rename),
-                    ("Delete…", Edit::Delete),
+                    ("Delete", Edit::Delete),
                 ] {
                     tools = tools.child(frame::button(kit, label, false).on_click(
                         cx.listener(move |this, _, window, cx| this.begin(edit, window, cx)),
@@ -455,7 +455,9 @@ impl Render for InputPage {
                     directions = directions.child(
                         frame::button(kit, side.label(), false)
                             .when(self.side == side, |b| {
-                                b.bg(kit.c("selection")).text_color(kit.c("accent"))
+                                b.bg(kit.c("hover"))
+                                    .border_color(kit.c("textDim"))
+                                    .text_color(kit.c("text"))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.pending(cx) {

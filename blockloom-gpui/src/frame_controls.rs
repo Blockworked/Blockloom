@@ -2,7 +2,7 @@
 use blockstitch_gpui::{controls::Kit, paint_list, scene::Item};
 use gpui::{AnyElement, App, canvas, prelude::*, px};
 #[cfg(not(target_arch = "wasm32"))]
-use gpui::{Div, Stateful, div, white};
+use gpui::{Div, Stateful, div};
 use std::rc::Rc;
 
 pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
@@ -24,10 +24,27 @@ pub fn kit(cx: &App, dark: bool) -> Rc<Kit> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn button(kit: &Kit, label: &'static str, primary: bool) -> Stateful<Div> {
-    let hover = kit.c(if primary { "accentHover" } else { "hover" });
-    let accent = kit.c("accent");
+    action_button(kit, label, label, primary, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn action_button(
+    kit: &Kit,
+    id: impl Into<gpui::SharedString>,
+    label: &'static str,
+    primary: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    let hover = if primary {
+        kit.c("text").opacity(0.88)
+    } else {
+        kit.c("hover")
+    };
+    let focus = kit.c("textDim");
     div()
-        .id(label)
+        .id(id.into())
+        .role(gpui::Role::Button)
+        .aria_label(label)
         .flex()
         .items_center()
         .justify_center()
@@ -38,13 +55,21 @@ pub fn button(kit: &Kit, label: &'static str, primary: bool) -> Stateful<Div> {
         .text_size(px(13.))
         .rounded(px(6.))
         .border_1()
-        .border_color(kit.c(if primary { "accent" } else { "border" }))
-        .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
-        .when(primary, |b| b.text_color(white()))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .focus_visible(move |s| s.border_color(if primary { white() } else { accent }))
-        .tab_index(0)
+        .border_color(kit.c(if primary { "text" } else { "border" }))
+        .bg(kit.c(if primary { "text" } else { "panelRaised" }))
+        .when(primary, |b| {
+            b.text_color(kit.c("panel"))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+        })
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .focus_visible(move |s| s.border_color(focus))
+                .tab_index(0)
+        })
+        .when(!enabled, |b| {
+            b.opacity(0.4).cursor(gpui::CursorStyle::Arrow)
+        })
         .child(label)
 }
 

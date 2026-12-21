@@ -1,5 +1,8 @@
 //! Shared editor chrome. Switching tabs keeps the same document and game session.
 mod brush;
+mod docking;
+mod layout;
+pub(crate) use docking::{DockItem, PLUGIN_WIDTH, Pane, Slot, handle};
 mod diagnostics;
 mod plugin_tools;
 mod scenes;
@@ -17,11 +20,11 @@ use serde_json::{Value, json};
 use std::rc::Rc;
 
 pub const HEADER: f64 = frame::HEADER as f64;
-pub const TABS: f64 = 40.;
+pub const TABS: f64 = 36.;
 pub const TRAY: f64 = 32.;
 const DIVIDER: f64 = 6.;
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
     #[default]
     Code,
@@ -45,13 +48,22 @@ pub struct Workspace {
     actors: Option<bool>,
     inspector: Option<bool>,
     palette: Option<bool>,
+    dock: docking::Dock,
+    layout: layout::Session,
+    pub(crate) plugin_slot: Slot,
     scene: Scene,
     scene_popup: Option<scenes::Popup>,
 }
 
 impl Workspace {
+    pub(crate) fn sync_slot(&mut self, slot: Slot) {
+        self.dock.plugin_slot = slot;
+    }
+
     pub fn popup_open(&self) -> bool {
-        self.scene_popup.is_some() || self.scene.diagnostics.menu.is_some()
+        self.dock.menu.is_some()
+            || self.scene_popup.is_some()
+            || self.scene.diagnostics.menu.is_some()
     }
     pub fn editor_shown(&self) -> bool {
         matches!(self.tab, Tab::Code | Tab::Game)
@@ -80,29 +92,56 @@ pub struct Panels {
 
 impl Panels {
     pub fn new(width: f64, ws: &Workspace, actors: &SidebarWidth, palette: &SidebarWidth) -> Self {
+        let full = width;
+        let width = if ws.dock.plugin_slot == Slot::Tray {
+            full
+        } else {
+            full - PLUGIN_WIDTH
+        };
         let both = ws.game_shown() && ws.code_shown();
         let right = sidebar::Inspector::WIDTH;
         let min_center = if both { 470. } else { 370. };
-        let inspector = ws.editor_shown()
+        let inspector = !ws.dock.out(Pane::Inspector)
+            && ws.editor_shown()
             && ws
                 .inspector
                 .unwrap_or(width >= if both { 1320. } else { 980. })
             && width >= min_center + right;
         let available = width - if inspector { right } else { 0. };
         let actor_limits = (208., (available - min_center).clamp(208., 480.));
-        let actors = if ws.editor_shown()
+        let actors = if !ws.dock.out(Pane::Actors)
+            && ws.editor_shown()
             && ws.actors.unwrap_or(!both || width >= 920.)
             && available >= min_center + 208.
         {
-            actors.width(f64::from(sidebar::WIDTH), actor_limits.0, actor_limits.1)
+            // The right sidebar grows as the splitter moves left.
+            if ws.dock.flipped {
+                -ws.dock.right_width.width(
+                    ws.layout.widths.right.unwrap_or(-f64::from(sidebar::WIDTH)),
+                    -actor_limits.1,
+                    -actor_limits.0,
+                )
+            } else {
+                actors.width(
+                    ws.layout.widths.left.unwrap_or(f64::from(sidebar::WIDTH)),
+                    actor_limits.0,
+                    actor_limits.1,
+                )
+            }
         } else {
             0.
         };
         let center = available - actors;
         let code_limits = (220., (center - DIVIDER - 220.).max(220.));
         let code = if both {
-            ws.split_width
-                .width((center * 0.56).round(), code_limits.0, code_limits.1)
+            ws.split_width.width(
+                ws.layout
+                    .widths
+                    .split
+                    .unwrap_or_else(|| (center * 0.56).round()),
+                code_limits.0,
+                code_limits.1,
+            )
         } else if ws.code_shown() {
             center
         } else {
@@ -118,7 +157,10 @@ impl Panels {
         let palette_limits = (190., (code - 180.).clamp(190., 600.));
         let palette = if code >= 370. && ws.palette.unwrap_or(!both || code >= 490.) {
             palette.width(
-                (code * 0.42).round().min(304.),
+                ws.layout
+                    .widths
+                    .palette
+                    .unwrap_or_else(|| (code * 0.42).round().min(304.)),
                 palette_limits.0,
                 palette_limits.1,
             )
@@ -136,7 +178,7 @@ impl Panels {
             code_limits,
             game,
             center,
-            width,
+            width: full,
         }
     }
 }
@@ -180,20 +222,46 @@ pub(super) fn tool(
         .cursor_pointer()
         .text_size(px(12.))
         .when(selected, |s| {
-            s.bg(kit.c("selection")).text_color(kit.c("accent"))
+            s.bg(kit.c("hover"))
+                .text_color(kit.c("text"))
+                .font_weight(FontWeight::SEMIBOLD)
         })
         .hover(move |s| s.bg(hover))
-        .child(frame::icon(
-            kit,
-            glyph,
-            16.,
-            if selected { "accent" } else { "text" },
-        ))
+        .child(frame::icon(kit, glyph, 16., "text"))
         .when(text, |s| s.px_2().child(label))
         .when(!text, |s| {
             s.w(px(30.))
                 .tooltip(move |_, cx| cx.new(|_| Tip(theme.clone(), label)).into())
         })
+}
+
+pub(crate) fn tab(kit: &Kit, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    let hover = kit.c("hover");
+    let focus = kit.c("textDim");
+    div()
+        .id(id)
+        .role(Role::Button)
+        .tab_index(0)
+        .h_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px_3()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .text_color(kit.c(if active { "text" } else { "textDim" }))
+        .border_t_2()
+        .border_color(if active {
+            kit.c("text")
+        } else {
+            transparent_black().into()
+        })
+        .when(active, |s| {
+            s.bg(kit.c("panelRaised")).font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(!active, |s| s.hover(move |s| s.bg(hover)))
+        .focus_visible(move |s| s.border_color(focus))
 }
 
 fn divider(kit: &Kit) -> Div {
@@ -409,7 +477,7 @@ impl Editor {
                 let label = if coedit["joined"] == true {
                     "Editing together"
                 } else {
-                    "Joining…"
+                    "Joining"
                 };
                 row.child(tool(kit, label, "link", true, true))
                     .child(button("Leave", "unplug", "stop_edit"))
@@ -487,10 +555,10 @@ impl Editor {
                 row.child(
                     tool(
                         kit,
-                        "Publish to Loom…",
+                        "Publish to Loom",
                         "upload",
                         false,
-                        window.viewport_size().width >= px(920.),
+                        window.viewport_size().width >= px(1240.),
                     )
                     .when(self.state["running"] == true, |b| {
                         b.opacity(0.38).cursor(CursorStyle::Arrow)
@@ -501,7 +569,9 @@ impl Editor {
                 )
             })
             .child(divider(kit));
-        row = self.coedit_tools(row, cx);
+        if window.viewport_size().width >= px(1120.) {
+            row = self.coedit_tools(row, cx);
+        }
         if self.game.is_some() {
             row = row.child(tool(kit, "Close game", "monitor-x", false, false).on_click(
                 cx.listener(|this, _, window, cx| {
@@ -534,7 +604,7 @@ impl Editor {
         let hover = if running {
             kit.c("dangerBorder")
         } else {
-            kit.c("accentHover")
+            kit.c("text").opacity(0.88)
         };
         let play = div()
             .id(label)
@@ -551,18 +621,18 @@ impl Editor {
             .cursor_pointer()
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .bg(kit.c(if running {
-                "dangerBackground"
+            .bg(kit.c(if running { "dangerBackground" } else { "text" }))
+            .text_color(if running {
+                kit.c("danger")
             } else {
-                "accent"
-            }))
-            .text_color(if running { kit.c("danger") } else { white() })
+                kit.c("panel")
+            })
             .hover(move |s| s.bg(hover))
             .child(frame::icon(
                 kit,
                 if running { "square" } else { "play" },
                 15.,
-                if running { "danger" } else { "#ffffff" },
+                if running { "danger" } else { "panel" },
             ))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -577,7 +647,6 @@ impl Editor {
 
     fn tabs(&self, layout: &Panels, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let hover = kit.c("hover");
         let mut row = div()
             .flex_none()
             .h(px(TABS as f32))
@@ -594,29 +663,14 @@ impl Editor {
                     && self.workspace.editor_shown()
                     && matches!(tab, Tab::Game | Tab::Code));
             row = row.child(
-                div()
-                    .id(label)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
+                self::tab(kit, label, active)
+                    .aria_label(label)
                     .px(px(if layout.width < 780. { 7. } else { 12. }))
-                    .cursor_pointer()
-                    .text_color(kit.c(if active { "text" } else { "textDim" }))
-                    .border_b_2()
-                    .border_color(if active {
-                        kit.c("accent")
-                    } else {
-                        transparent_black().into()
-                    })
-                    .when(active, |s| s.font_weight(FontWeight::SEMIBOLD))
-                    .hover(move |s| s.bg(hover))
                     .child(frame::icon(
                         kit,
                         glyph,
                         16.,
-                        if active { "accent" } else { "textDim" },
+                        if active { "text" } else { "textDim" },
                     ))
                     .child(label)
                     .on_click(
@@ -647,38 +701,30 @@ impl Editor {
                 )),
             );
         }
-        row = row.child(
-            tool(kit, "AI", "plug-zap", false, layout.width >= 970.)
-                .on_click(cx.listener(|this, _, window, cx| this.open_mcp(window, cx))),
-        );
-        row = self.scene_selector(row, layout.width, cx);
-        row = row.child(divider(kit));
-        if self.workspace.editor_shown() && (!self.workspace.split || layout.width >= 710.) {
-            let tree = layout.actors > 0.;
-            let inspector = layout.inspector;
-            let layout_narrow = layout.width < if self.workspace.split { 918. } else { 818. };
-            row = row
-                .child(
-                    tool(kit, "Actors", "panel-left", tree, false).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.workspace.actors = Some(!tree);
-                            if !tree && inspector && layout_narrow {
-                                this.workspace.inspector = None;
-                            }
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    tool(kit, "Inspector", "sliders-horizontal", inspector, false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.workspace.inspector = Some(!inspector);
-                            cx.notify();
-                        }),
-                    ),
-                );
+        if layout.width >= 750. {
+            row = row.child(
+                tool(kit, "AI", "plug-zap", false, layout.width >= 970.)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_mcp(window, cx))),
+            );
         }
-        row
+        row = self.scene_selector(row, layout.width, cx);
+        row.child(divider(kit))
+            .child(
+                tool(kit, "Plugins", "puzzle", false, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_plugins(window, cx))),
+            )
+            .child(
+                tool(
+                    kit,
+                    "Window",
+                    "chevron-down",
+                    self.workspace.dock.menu.is_some(),
+                    true,
+                )
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    this.window_menu(event.position(), window, cx);
+                })),
+            )
     }
 
     pub(super) fn tray_tabs(&self, cx: &Context<Self>) -> Div {
@@ -714,34 +760,9 @@ impl Editor {
             ),
         ] {
             let tone = if active { "text" } else { "textDim" };
-            let hover = kit.c("hover");
-            let focus = kit.c("accent");
             row = row.child(
-                div()
-                    .id(id)
-                    .role(Role::Button)
-                    .tab_index(0)
+                tab(kit, id, active)
                     .aria_label(title)
-                    .h_full()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px_3()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .text_color(kit.c(tone))
-                    .border_t_2()
-                    .border_color(if active {
-                        kit.c("text")
-                    } else {
-                        transparent_black().into()
-                    })
-                    .when(active, |s| {
-                        s.bg(kit.c("panelRaised")).font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .hover(move |s| s.bg(hover))
-                    .focus_visible(move |s| s.border_color(focus))
                     .child(frame::icon(kit, glyph, 14., tone))
                     .child(title)
                     .on_click(
@@ -761,7 +782,7 @@ impl Editor {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_plugin_dock(window, cx))),
             );
         }
-        row
+        self.drop_zone(row, Slot::Tray, cx)
     }
 
     fn view_options(&self, text: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -907,13 +928,17 @@ impl Editor {
                 .top_0()
                 .bottom_0()
                 .w(px(layout.palette as f32))
-                .child(self.palette_width.handle(
-                    layout.palette,
-                    layout.palette_limits,
-                    kit.c("accent"),
-                    |editor| &mut editor.palette_width,
-                    cx,
-                )),
+                .child(
+                    self.palette_width
+                        .handle(
+                            layout.palette,
+                            layout.palette_limits,
+                            kit.c("accent"),
+                            |editor| &mut editor.palette_width,
+                            cx,
+                        )
+                        .capture_any_mouse_down(layout::reset_width(cx, |w| &mut w.palette)),
+                ),
         )
     }
 
@@ -991,6 +1016,7 @@ impl Editor {
         let visible = self.workspace.game_shown()
             && self.modal.is_none()
             && self.workspace.scene_popup.is_none()
+            && self.workspace.dock.menu.is_none()
             && !(self.workspace.scene.diagnostics.menu.is_some()
                 && self
                     .game
@@ -1016,13 +1042,20 @@ impl Editor {
                                 .relative()
                                 .flex_none()
                                 .bg(self.kit.c("borderSoft"))
-                                .child(self.workspace.split_width.handle(
-                                    layout.code,
-                                    layout.code_limits,
-                                    self.kit.c("accent"),
-                                    |editor| &mut editor.workspace.split_width,
-                                    cx,
-                                )),
+                                .child(
+                                    self.workspace
+                                        .split_width
+                                        .handle(
+                                            layout.code,
+                                            layout.code_limits,
+                                            self.kit.c("accent"),
+                                            |editor| &mut editor.workspace.split_width,
+                                            cx,
+                                        )
+                                        .capture_any_mouse_down(layout::reset_width(cx, |w| {
+                                            &mut w.split
+                                        })),
+                                ),
                         );
                     }
                 }
@@ -1033,26 +1066,8 @@ impl Editor {
             }
         };
         let mut row = div().flex().flex_1().min_h_0().w_full();
-        if layout.actors > 0.
-            && let Some(panel) = &self.actors
-        {
-            row = row.child(
-                div()
-                    .relative()
-                    .h_full()
-                    .w(px(layout.actors as f32))
-                    .flex_none()
-                    .child(panel.clone().cached(StyleRefinement::default().size_full()))
-                    .child(self.actor_width.handle(
-                        layout.actors,
-                        layout.actor_limits,
-                        self.kit.c("accent"),
-                        |editor| &mut editor.actor_width,
-                        cx,
-                    )),
-            );
-        }
-        row = row.child(
+        let flipped = self.workspace.dock.flipped;
+        let mut center = Some(
             div()
                 .w(px(layout.center as f32))
                 .flex_none()
@@ -1060,10 +1075,78 @@ impl Editor {
                 .overflow_hidden()
                 .child(body),
         );
-        if layout.inspector
-            && let Some(panel) = &self.actors
-        {
-            row = row.child(panel.read(cx).inspector.clone());
+        for side in [Slot::Left, Slot::Right] {
+            if side == Slot::Right {
+                row = row.children(center.take());
+            }
+            let mut zone = div().flex().h_full().flex_none();
+            if self.workspace.dock.plugin_slot == side
+                && let Some(plugin) = &self.plugin_dock
+            {
+                zone = zone.child(
+                    div()
+                        .h_full()
+                        .w(px(PLUGIN_WIDTH as f32))
+                        .overflow_hidden()
+                        .child(plugin.clone()),
+                );
+            }
+            if let Some(panel) = &self.actors {
+                if (side == Slot::Left) != flipped {
+                    if layout.actors > 0. {
+                        zone = zone.child(
+                            div()
+                                .relative()
+                                .h_full()
+                                .w(px(layout.actors as f32))
+                                .flex_none()
+                                .child(panel.clone().cached(StyleRefinement::default().size_full()))
+                                .child(if flipped {
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(6.))
+                                        .child(
+                                            self.workspace
+                                                .dock
+                                                .right_width
+                                                .handle(
+                                                    -layout.actors,
+                                                    (
+                                                        -layout.actor_limits.1,
+                                                        -layout.actor_limits.0,
+                                                    ),
+                                                    self.kit.c("textDim"),
+                                                    |editor| &mut editor.workspace.dock.right_width,
+                                                    cx,
+                                                )
+                                                .capture_any_mouse_down(layout::reset_width(
+                                                    cx,
+                                                    |w| &mut w.right,
+                                                )),
+                                        )
+                                } else {
+                                    self.actor_width
+                                        .handle(
+                                            layout.actors,
+                                            layout.actor_limits,
+                                            self.kit.c("textDim"),
+                                            |editor| &mut editor.actor_width,
+                                            cx,
+                                        )
+                                        .capture_any_mouse_down(layout::reset_width(cx, |w| {
+                                            &mut w.left
+                                        }))
+                                }),
+                        );
+                    }
+                } else if layout.inspector {
+                    zone = zone.child(panel.read(cx).inspector.clone());
+                }
+            }
+            row = row.child(self.drop_zone(zone, side, cx));
         }
         let mut page = div()
             .relative()
@@ -1073,7 +1156,8 @@ impl Editor {
             .child(self.header(window, cx))
             .child(self.tabs(layout, cx))
             .children(self.error_row(window, cx))
-            .child(row);
+            .child(row)
+            .children(self.workspace.dock.menu.clone());
         if let Some(popup) = &self.workspace.scene_popup {
             page = page.child(popup.view());
         }
@@ -1120,6 +1204,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn side_dock_folds_before_it_crowds_the_canvas() {
+        use super::{PLUGIN_WIDTH, Slot};
+        let mut ws = Workspace {
+            split: true,
+            ..Default::default()
+        };
+        for w in [620., 855., 860., 1120., 1440., 1800.] {
+            let slot = Slot::Left.fits(w);
+            ws.sync_slot(slot);
+            let p = Panels::new(w, &ws, &Default::default(), &Default::default());
+            assert!(p.canvas >= 180. && p.game >= 220.);
+            let side = if slot == Slot::Tray { 0. } else { PLUGIN_WIDTH };
+            assert_eq!(
+                p.center + p.actors + if p.inspector { 240. } else { 0. } + side,
+                w
+            );
+        }
+    }
+
     #[test]
     fn brush_settings_round_trip_to_the_runtime_and_fall_back_in_2d() {
         use blockloom_core::terrain::sculpt::{Brush, BrushOp, BrushTarget};

@@ -619,7 +619,7 @@ impl Inspector {
         let kit = &self.kit;
         let hover = kit.c("hover");
         let mut legacy = false;
-        let mut rigidbody = false;
+
         let mut count = 0;
         let mut constraints = 0;
         for component in &actor.physics {
@@ -635,10 +635,7 @@ impl Inspector {
                     }
                     link.label(constraints)
                 }
-                Part::Rigidbody(_) => {
-                    rigidbody = true;
-                    "Rigidbody".to_owned()
-                }
+                Part::Rigidbody(_) => "Rigidbody".to_owned(),
                 Part::Body(_) => {
                     legacy = true;
                     "Body".to_owned()
@@ -698,21 +695,15 @@ impl Inspector {
                             }
                         })),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("remove-{}", component.key())))
-                        .role(Role::Button)
-                        .aria_label(format!("Remove {label}"))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .rounded(px(5.))
-                        .hover(move |s| s.bg(hover))
-                        .text_color(kit.c("danger"))
-                        .px_1()
-                        .py_1()
-                        .child("Remove")
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(remove.clone()))),
-                );
+                .when(card.expanded && self.components.is_some(), |row| {
+                    row.child(
+                        crate::workspace::tool(kit, "Remove component", "trash-2", false, false)
+                            .id(SharedString::from(format!("remove-{}", component.key())))
+                            .aria_label(format!("Remove {label}"))
+                            .tab_index(0)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(remove.clone()))),
+                    )
+                });
             body = body.child(header);
             if !card.expanded {
                 continue;
@@ -746,26 +737,6 @@ impl Inspector {
                 }
             }
         }
-        for (name, label) in [
-            (LinkKind::Brain, "Add brain"),
-            (LinkKind::Joint, "Add joint"),
-        ] {
-            if !actor
-                .physics
-                .iter()
-                .any(|p| matches!(p, Part::Linked(link) if link.kind == name))
-            {
-                body = body.child(action(kit, label, name.add(&actor.id, self.three_d), cx));
-            }
-        }
-        if rigidbody {
-            body = body.child(action(
-                kit,
-                "Add constraint",
-                LinkKind::Constraint.add(&actor.id, self.three_d),
-                cx,
-            ));
-        }
         if legacy {
             return body
                 .child(
@@ -780,21 +751,36 @@ impl Inspector {
                     cx,
                 ));
         }
-        if !rigidbody {
-            body = body.child(action(
-                kit,
-                "Add Rigidbody",
-                add(&actor.id, self.three_d, false),
-                cx,
-            ));
-        }
-        body.child(action(
-            kit,
-            "Add collider",
-            add(&actor.id, self.three_d, true),
-            cx,
-        ))
+        body
     }
+
+    pub(super) fn additions(&self) -> Vec<(&'static str, Command)> {
+        let Some(actor) = &self.selected else {
+            return vec![];
+        };
+        additions(&actor.id, self.three_d, &actor.physics)
+    }
+}
+
+fn additions(id: &str, three: bool, parts: &[Part]) -> Vec<(&'static str, Command)> {
+    let mut choices = vec![];
+    if !parts.iter().any(|p| matches!(p, Part::Body(_))) {
+        if parts.iter().any(|p| matches!(p, Part::Rigidbody(_))) {
+            choices.push(("Constraint", LinkKind::Constraint.add(id, three)));
+        } else {
+            choices.push(("Rigidbody", add(id, three, false)));
+        }
+        choices.push(("Collider", add(id, three, true)));
+    }
+    for (kind, label) in [(LinkKind::Joint, "Joint"), (LinkKind::Brain, "Brain")] {
+        if !parts
+            .iter()
+            .any(|p| matches!(p,Part::Linked(link) if link.kind == kind))
+        {
+            choices.push((label, kind.add(id, three)));
+        }
+    }
+    choices
 }
 
 fn action(
@@ -827,6 +813,22 @@ mod tests {
         assert!(changed.get(path).is_some(), "{path} must be visible");
         changed[path] = value;
         part.command("actor", &form.value, &changed).unwrap()
+    }
+
+    #[test]
+    fn choices_preserve_legacy_and_repeatable_physics_rules() {
+        let labels = |parts: &[Part]| {
+            super::additions("a", true, parts)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&[]), ["Rigidbody", "Collider", "Joint", "Brain"]);
+        assert_eq!(labels(&[Part::Body(json!({}))]), ["Joint", "Brain"]);
+        assert_eq!(
+            labels(&[Part::Rigidbody(json!({})), Part::Collider(json!({}))]),
+            ["Constraint", "Collider", "Joint", "Brain"]
+        );
     }
 
     #[test]

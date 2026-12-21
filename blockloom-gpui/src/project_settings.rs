@@ -3,6 +3,7 @@ mod actions;
 mod clouds;
 mod director;
 mod environment;
+mod lighting;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,7 @@ struct Settings {
     inputs: Vec<Input>,
     actions: Result<Entity<actions::InputPage>, String>,
     environment: environment::Asset,
+    lighting: Option<lighting::Picker>,
     clouds: Option<Entity<clouds::Panel>>,
     director: Option<Result<Entity<director::Panel>, String>>,
     director_source: Result<blockloom_core::director::Director, String>,
@@ -65,13 +67,14 @@ fn spec(setting: &Setting) -> Control {
             enabled: true,
             ..Default::default()
         }),
+        Kind::Lighting => field("", "Find a lighting asset"),
         Kind::Choice(options) => Control::Combo(Combo {
             model: options.iter().map(|(_, label)| label.clone()).collect(),
             current_index: options
                 .iter()
                 .position(|(id, _)| *id == setting.draft)
                 .unwrap_or(usize::MAX),
-            placeholder_text: "Select…".into(),
+            placeholder_text: "Select".into(),
             enabled: true,
             ..Default::default()
         }),
@@ -150,6 +153,7 @@ impl Settings {
                 })
             }),
             environment: environment::Asset::new(project),
+            lighting: None,
             clouds: (project["world"]["mode"] == "ThreeD").then(|| {
                 cx.new(|cx| {
                     clouds::Panel::new(
@@ -175,6 +179,7 @@ impl Settings {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.lighting = None;
         self.page = index;
         self.error.clear();
         self.inputs.clear();
@@ -206,7 +211,9 @@ impl Settings {
             body_width
         };
         for (id, setting) in self.pages[index].fields.iter().enumerate() {
-            let width = if matches!(setting.kind, Kind::Toggle) {
+            let width = if matches!(setting.kind, Kind::Lighting) {
+                body_width - 16.
+            } else if matches!(setting.kind, Kind::Toggle) {
                 46.
             } else if matches!(setting.key.as_str(), "icon" | "keystore") {
                 row_width - 92.
@@ -223,6 +230,15 @@ impl Settings {
             );
             cx.subscribe(&input, move |this, _, event: &ControlEvent, cx| {
                 let item = &mut this.pages[index].fields[id];
+                if matches!(item.kind, Kind::Lighting) {
+                    if let ControlEvent::Edited(text) = event
+                        && let Some(picker) = &mut this.lighting
+                    {
+                        picker.query = text.trim().to_lowercase();
+                        cx.notify();
+                    }
+                    return;
+                }
                 match event {
                     ControlEvent::Toggled(on) => item.draft = on.to_string(),
                     ControlEvent::Edited(text) => item.draft = text.clone(),
@@ -338,7 +354,10 @@ impl Settings {
                 Ok(cmds)
                     if editor.state["running"] == true
                         && !cmds.is_empty()
-                        && matches!(group, "director" | "weather" | "environment" | "layers") =>
+                        && (matches!(group, "director" | "weather" | "environment" | "layers")
+                            || cmds
+                                .iter()
+                                .any(|(name, _)| *name == "set_scene_lighting_asset")) =>
                 {
                     self.error = "Stop playback before editing the environment.".into();
                     cx.notify();
@@ -410,7 +429,7 @@ impl Render for Settings {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .when(active, |b| {
-                        b.bg(kit.c("selection")).font_weight(FontWeight::SEMIBOLD)
+                        b.bg(kit.c("hover")).font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |b| b.hover(move |s| s.bg(hover)))
                     .child(div().truncate().child(page.title.clone()))
@@ -509,6 +528,10 @@ impl Render for Settings {
             }
             let stacked = self.width - self.nav - 24. <= 360.;
             for (i, (item, input)) in page.fields.iter().zip(&self.inputs).enumerate() {
+                if matches!(item.kind, Kind::Lighting) {
+                    body = body.child(self.lighting_picker(i, item, input, window, cx));
+                    continue;
+                }
                 let label = div()
                     .flex_none()
                     .when(!stacked, |b| b.w(px(150.)))
@@ -520,7 +543,7 @@ impl Render for Settings {
                     .child(input.clone())
                     .when(matches!(item.key.as_str(), "icon" | "keystore"), |b| {
                         b.child(
-                            frame::button(kit, "Browse…", false)
+                            frame::button(kit, "Browse", false)
                                 .on_click(cx.listener(move |this, _, _, cx| this.browse(i, cx))),
                         )
                     });

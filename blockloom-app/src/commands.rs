@@ -3359,10 +3359,15 @@ pub(crate) fn run_tests(
     only: Option<String>,
     ticks: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    let project = lock(state)?
-        .project()
-        .cloned()
-        .ok_or("No project is open: open or create one on the Dashboard")?;
+    let (project, runtime, dir) = {
+        let s = lock(state)?;
+        let project = s
+            .project()
+            .cloned()
+            .ok_or("No project is open: open or create one on the Dashboard")?;
+        let runtime = project_runtime_for(&s)?.unwrap_or_else(blockloom_protocol::runtime_path);
+        (project, runtime, s.project_dir().map(Path::to_path_buf))
+    };
     let pack = blockloom_core::pack::GamePack::new(project);
     let text = serde_json::to_string(&pack).map_err(|e| e.to_string())?;
     let file = std::env::temp_dir().join(format!(
@@ -3373,9 +3378,11 @@ pub(crate) fn run_tests(
             .map_or(0, |d| d.as_nanos())
     ));
     std::fs::write(&file, text).map_err(|e| format!("couldn't write the test pack: {e}"))?;
-    let mut command =
-        blockloom_core::process::background_command(blockloom_protocol::runtime_path());
+    let mut command = blockloom_core::process::background_command(runtime);
     command.arg("--test").arg(&file);
+    if let Some(dir) = dir {
+        command.arg("--project-dir").arg(dir);
+    }
     if let Some(only) = only.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         command.arg("--name").arg(only);
     }

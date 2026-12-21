@@ -527,7 +527,7 @@ impl Picker {
             .cursor_pointer()
             .role(Role::Button)
             .aria_label(row.label.clone())
-            .when(active.selected == i, |d| d.bg(self.kit.c("selection")))
+            .when(active.selected == i, |d| d.bg(self.kit.c("hover")))
             .hover(move |s| s.bg(hover))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
             .when(row.label != value, |d| {

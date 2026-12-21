@@ -8,13 +8,13 @@
 //! meshes and sets go when the run ends. 3D only.
 
 use crate::bridge;
-use crate::engine::Engine;
+use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::plugins::MeshOp;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSocket};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshSocket, MeshSubmission};
 use blockloom_protocol::RuntimeMessage;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -170,7 +170,7 @@ impl PluginMeshes {
     }
 }
 
-pub(crate) fn bevy_mesh(data: &MeshData) -> Mesh {
+pub(crate) fn bevy_mesh(data: &MeshSubmission) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -192,15 +192,16 @@ pub(crate) fn bevy_mesh(data: &MeshData) -> Mesh {
         mesh = mesh
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs.as_chunks::<2>().0.to_vec());
     }
-    // A texture array's layer rides the second uv set.
+    // The second UV carries the layer and lighting grid without splitting batches.
     if !data.layers.is_empty() {
-        let layers: Vec<[f32; 2]> = data.layers.iter().map(|&l| [l as f32, 0.0]).collect();
+        let texels = f32::from(data.lighting_texels);
+        let layers: Vec<[f32; 2]> = data.layers.iter().map(|&l| [l as f32, texels]).collect();
         mesh = mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, layers);
     }
     mesh
 }
 
-fn raster_mesh(data: &MeshData) -> Mesh {
+fn raster_mesh(data: &MeshSubmission) -> Mesh {
     let Some(gpu) = &data.gpu else {
         return bevy_mesh(data);
     };
@@ -345,6 +346,7 @@ pub fn apply_poses(
         &mut Transform,
         Option<&mut rp::Velocity>,
         Option<&rp::RigidBody>,
+        Option<&mut PhysicsPose>,
     )>,
 ) {
     if !engine
@@ -363,7 +365,8 @@ pub fn apply_poses(
             continue;
         };
         let key = PluginBody::new(&plugin, &pose.name);
-        let Some((_, mut at, velocity, body)) = bodies.iter_mut().find(|(body, ..)| **body == key)
+        let Some((_, mut at, velocity, body, settled)) =
+            bodies.iter_mut().find(|(body, ..)| **body == key)
         else {
             rest.push(MeshOp::Pose { plugin, pose });
             continue;
@@ -373,6 +376,12 @@ pub fn apply_poses(
         }
         at.translation = Vec3::from(pose.position);
         at.rotation = Quat::from_array(pose.rotation).normalize();
+        // An origin shift or teleport must not draw a sweep across the map.
+        if let Some(mut settled) = settled
+            && settled.0.translation.distance_squared(at.translation) > 25.
+        {
+            settled.0 = *at;
+        }
         if let Some(mut v) = velocity {
             v.linear = Vec3::from(pose.velocity);
             v.angular = Vec3::from(pose.angular_velocity);
@@ -679,17 +688,24 @@ pub fn sync(
                     if authority != MemberAuthority::Dynamic
                         && let Some(body) = &mesh.body
                     {
-                        commands.entity(entity).insert((
-                            Transform {
-                                translation: Vec3::from(mesh.origin),
-                                rotation: Quat::from_array(body.rotation).normalize(),
-                                ..default()
-                            },
-                            rp::Velocity {
-                                linear: Vec3::from(body.velocity),
-                                angular: Vec3::from(body.angular_velocity),
-                            },
-                        ));
+                        let at = Transform {
+                            translation: Vec3::from(mesh.origin),
+                            rotation: Quat::from_array(body.rotation).normalize(),
+                            ..default()
+                        };
+                        commands
+                            .entity(entity)
+                            .queue(move |mut entity: EntityWorldMut| {
+                                // Shape edits can arrive after a new fixed pose in the same frame.
+                                if entity.get::<PhysicsPose>().is_some_and(|p| p.0 == at) {
+                                    return;
+                                }
+                                entity.insert((at, PhysicsPose(at), PrevPose(at)));
+                            });
+                        commands.entity(entity).insert(rp::Velocity {
+                            linear: Vec3::from(body.velocity),
+                            angular: Vec3::from(body.angular_velocity),
+                        });
                     }
                     if mesh.collider
                         && shape_changed
@@ -718,7 +734,14 @@ pub fn sync(
                         && let Some(shape) = collider(&mesh)
                     {
                         if let Some(body) = mesh.body.as_ref().filter(|b| b.kinematic) {
+                            let at = Transform {
+                                translation: Vec3::from(mesh.origin),
+                                rotation: Quat::from_array(body.rotation).normalize(),
+                                ..default()
+                            };
                             commands.entity(entity).insert((
+                                PhysicsPose(at),
+                                PrevPose(at),
                                 rp::RigidBody::KinematicPositionBased,
                                 shape,
                                 PluginBody::new(&plugin, &mesh.name),
@@ -820,6 +843,8 @@ pub fn sync(
                             if let Some(mut at) = entity.get_mut::<Transform>() {
                                 at.translation = Vec3::from(pose.position);
                                 at.rotation = Quat::from_array(pose.rotation).normalize();
+                                let at = *at;
+                                entity.insert((PhysicsPose(at), PrevPose(at)));
                             }
                             if let Some(mut v) = entity.get_mut::<rp::Velocity>() {
                                 v.linear = Vec3::from(pose.velocity);
@@ -957,14 +982,21 @@ pub fn sync(
 
 fn pose_map(
     state: &PluginMeshes,
-    query: &Query<(&Transform, Option<&rp::Velocity>)>,
+    query: &Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
     tick: u64,
+    fixed: bool,
 ) -> std::collections::BTreeMap<(String, String), serde_json::Value> {
     state
         .live
         .iter()
         .filter_map(|(key, entity)| {
-            let (pose, velocity) = query.get(*entity).ok()?;
+            let (drawn, velocity, settled) = query.get(*entity).ok()?;
+            // Fixed readback runs before the pose history advances.
+            let pose = if fixed {
+                drawn
+            } else {
+                settled.map_or(drawn, |p| &p.0)
+            };
             let mut value = serde_json::json!({
                 "position": pose.translation.to_array(),
                 "rotation": pose.rotation.to_array(),
@@ -984,8 +1016,11 @@ fn pose_map(
 
 /// Publish moving plugin mesh poses for checkpoints and continued editing.
 #[cfg(feature = "plugins")]
-pub fn publish_poses(state: Res<PluginMeshes>, query: Query<(&Transform, Option<&rp::Velocity>)>) {
-    let poses = pose_map(&state, &query, state.tick);
+pub fn publish_poses(
+    state: Res<PluginMeshes>,
+    query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
+) {
+    let poses = pose_map(&state, &query, state.tick, false);
     crate::plugin_services::publish_mesh_poses(poses);
 }
 
@@ -994,10 +1029,10 @@ pub fn publish_poses(state: Res<PluginMeshes>, query: Query<(&Transform, Option<
 pub fn publish_fixed_poses(
     _engine: NonSend<Engine>,
     mut state: ResMut<PluginMeshes>,
-    query: Query<(&Transform, Option<&rp::Velocity>)>,
+    query: Query<(&Transform, Option<&rp::Velocity>, Option<&PhysicsPose>)>,
 ) {
     state.tick = state.tick.wrapping_add(1);
-    let poses = pose_map(&state, &query, state.tick);
+    let poses = pose_map(&state, &query, state.tick, true);
     crate::plugin_services::publish_mesh_poses(poses);
 }
 
@@ -1359,7 +1394,7 @@ mod tests {
             quads: None,
         });
         mesh.check().unwrap();
-        let raster = raster_mesh(&mesh);
+        let raster = raster_mesh(&mesh.clone().into());
         assert_eq!(raster.count_vertices(), 24);
         assert!(raster.indices().is_none());
         let mut layouts = bevy::mesh::MeshVertexBufferLayouts::default();
@@ -1422,6 +1457,13 @@ mod tests {
         assert_eq!(at.translation, Vec3::new(2.0, 0.0, 3.0));
         assert!(at.rotation.angle_between(turn) < 1e-5);
         assert_eq!(v.linear, Vec3::new(4.0, 0.0, 0.0));
+        let (previous, current) = app
+            .world_mut()
+            .query::<(&PrevPose, &PhysicsPose)>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(previous.0, current.0);
+        assert_eq!(current.0.translation, Vec3::new(2., 0., 3.));
         let fixed: Vec<Vec3> = app
             .world_mut()
             .query_filtered::<&Transform, (With<PluginMesh>, Without<PluginBody>)>()
@@ -1465,7 +1507,12 @@ mod tests {
             mesh.layers = vec![1; 4];
             mesh
         };
-        push(&mut app, vec![put(layered("one")), put(layered("two"))]);
+        let mut second = put(layered("two"));
+        let MeshOp::Put { mesh, .. } = &mut second else {
+            unreachable!()
+        };
+        mesh.lighting_texels = 16;
+        push(&mut app, vec![put(layered("one")), second]);
         assert_eq!(
             count::<With<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>>(&mut app),
             2
@@ -1480,8 +1527,18 @@ mod tests {
         );
         let image = world.resource::<Assets<Image>>().iter().next().unwrap().1;
         assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 2);
-        let mesh = world.resource::<Assets<Mesh>>().iter().next().unwrap().1;
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
+        let mut grids = Vec::new();
+        for (_, mesh) in world.resource::<Assets<Mesh>>().iter() {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) =
+                mesh.attribute(Mesh::ATTRIBUTE_UV_1)
+            else {
+                panic!("missing array coordinates")
+            };
+            assert!(uv.iter().all(|v| *v == [1., uv[0][1]]));
+            grids.push(uv[0][1] as u16);
+        }
+        grids.sort_unstable();
+        assert_eq!(grids, [0, 16]);
     }
 
     #[test]

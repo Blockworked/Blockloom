@@ -434,9 +434,10 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
   project also needs that target's `std` and a linker for it. The web player
   is staged with `just web-player`, and web builds need the wasm target's
   `std` for scripts (rust-lld ships with it).
-- A web build loads whole before it starts: no streaming, and base64 costs a
-  third over the gzip'd parts. Blocks run on the VM there, and `scene
-  luminance`, GPU readbacks and the profiler behave as the browser allows.
+- The default single-file web build loads whole before it starts. Hosted
+  builds can stream scene media (see `docs/architecture/shipping.md`). Blocks
+  run on the VM there, and `scene luminance`, GPU readbacks and the profiler
+  behave as the browser allows.
 - Recursive statement-shaped custom blocks fall back to the VM because their
   loop counters still need to move onto each call frame.
 - A script needs its language's toolchain on the machine that presses Play

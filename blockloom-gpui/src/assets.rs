@@ -614,7 +614,7 @@ impl Assets {
                 glyph(entry.kind),
                 16.,
                 if folder || selected {
-                    "accent"
+                    "text"
                 } else {
                     "textDim"
                 },
@@ -631,7 +631,7 @@ impl Assets {
             .border_color(kit.c("borderSoft"))
             .gap_2()
             .cursor_pointer()
-            .when(selected, |row| row.bg(kit.c("selection")))
+            .when(selected, |row| row.bg(kit.c("hover")))
             .when(!selected, |row| row.hover(move |s| s.bg(hover)))
             .child(
                 div()

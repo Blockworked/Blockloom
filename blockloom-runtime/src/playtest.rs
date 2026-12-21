@@ -11,7 +11,9 @@ use bevy::prelude::*;
 use blockloom_core::blocks::InstructionKind;
 use blockloom_core::project::Project;
 use blockloom_core::vm::{Effect, Event};
+use blockloom_plugin_api::loadout::Loadout;
 use serde::Serialize;
+use std::path::{Path, PathBuf};
 
 /// Ten seconds at the default rate.
 pub const DEFAULT_TICKS: u64 = 600;
@@ -105,16 +107,40 @@ fn truthy(value: Option<&serde_json::Value>) -> bool {
     }
 }
 
+/// What a test world hosts from its project: plugin code and the folder
+/// plugin services read from.
+#[derive(Clone, Default)]
+struct TestHost {
+    loadout: Loadout,
+    project_dir: Option<PathBuf>,
+}
+
 /// Plays the test called `name` for at most `max_ticks` fixed ticks.
 pub fn run_test(project: &Project, name: &str, max_ticks: u64) -> TestOutcome {
+    run_test_with(project, name, max_ticks, TestHost::default())
+}
+
+fn run_test_with(project: &Project, name: &str, max_ticks: u64, host: TestHost) -> TestOutcome {
     blockloom_core::value::register_blockloom_operators();
     let mode = project.world.mode;
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mut engine = Engine::new(incoming, mode);
     engine.project = project.clone();
+    engine.project_dir = host.project_dir;
+    engine.plugins.loadout = host.loadout;
     let loaded = engine.project.clone();
     engine.vm.load(&loaded);
     let mut app = crate::simulation::headless(engine, mode, true);
+    // Engine plugin worlds need their meshes installed and posed like Play.
+    app.init_resource::<Assets<StandardMaterial>>();
+    app.add_systems(Update, crate::plugin_meshes::sync.run_if(crate::is_3d));
+    app.add_systems(
+        FixedUpdate,
+        crate::plugin_meshes::apply_poses
+            .run_if(crate::is_3d)
+            .after(SimStep::PluginFixed)
+            .before(SimStep::Common),
+    );
     app.init_resource::<Verdict>();
     app.add_systems(
         FixedUpdate,
@@ -146,11 +172,72 @@ pub fn run_test(project: &Project, name: &str, max_ticks: u64) -> TestOutcome {
 
 /// Runs `only` or every test, in order.
 pub fn run_tests(project: &Project, only: Option<&str>, max_ticks: u64) -> Vec<TestOutcome> {
+    run_tests_with(project, only, max_ticks, TestHost::default())
+}
+
+fn run_tests_with(
+    project: &Project,
+    only: Option<&str>,
+    max_ticks: u64,
+    host: TestHost,
+) -> Vec<TestOutcome> {
     test_names(project)
         .into_iter()
         .filter(|name| only.is_none_or(|only| only.trim() == name))
-        .map(|name| run_test(project, &name, max_ticks))
+        .map(|name| run_test_with(project, &name, max_ticks, host.clone()))
         .collect()
+}
+
+/// The plugin code a project folder locked, for tests run from that folder.
+/// Projects with no plugin files host nothing.
+fn project_host(dir: &Path) -> Result<TestHost, Vec<String>> {
+    let project_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    #[cfg(feature = "plugins")]
+    {
+        use blockloom_plugin_api::Version;
+        use blockloom_plugin_host::active::ActivePlugins;
+        use blockloom_plugin_host::cache::{self, Cache};
+        use blockloom_plugin_host::lock::ProjectPlugins;
+        let project = ProjectPlugins::new(&project_dir);
+        if !project.exists() {
+            return Ok(TestHost {
+                loadout: Loadout::default(),
+                project_dir: Some(project_dir),
+            });
+        }
+        let target = blockloom_core::build::host().map_or("unknown", |t| t.triple);
+        let engine = env!("CARGO_PKG_VERSION")
+            .parse()
+            .unwrap_or_else(|_| Version::new(0, 0, 0));
+        let active = ActivePlugins::load(
+            &project,
+            &Cache::new(cache::default_root()),
+            target,
+            &engine,
+        );
+        let problems: Vec<String> = active
+            .unavailable_code_plugins()
+            .into_iter()
+            .map(|problem| format!("{}: {}", problem.id, problem.message))
+            .collect();
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        // A project runtime linked its engine crates into this process; make
+        // their entries available before a world opens the loadout.
+        crate::api::link_engine_modules();
+        Ok(TestHost {
+            loadout: active.loadout(),
+            project_dir: Some(project_dir),
+        })
+    }
+    #[cfg(not(feature = "plugins"))]
+    {
+        Ok(TestHost {
+            loadout: Loadout::default(),
+            project_dir: Some(project_dir),
+        })
+    }
 }
 
 /// `blockloom-runtime --test <folder or pack file> [--name N] [--ticks N]`: one
@@ -183,10 +270,21 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    let plugin_dir = after("--project-dir")
+        .map(PathBuf::from)
+        .or_else(|| path.is_dir().then(|| path.to_path_buf()));
+    let host = match plugin_dir.as_deref().map(project_host) {
+        Some(Ok(host)) => host,
+        Some(Err(problems)) => {
+            eprintln!("{}", problems.join("\n"));
+            return 2;
+        }
+        None => TestHost::default(),
+    };
     let ticks = after("--ticks")
         .and_then(|t| t.parse().ok())
         .unwrap_or(DEFAULT_TICKS);
-    let outcomes = run_tests(&project, after("--name").map(String::as_str), ticks);
+    let outcomes = run_tests_with(&project, after("--name").map(String::as_str), ticks, host);
     if outcomes.is_empty() {
         eprintln!("no test called that: add a strand under \"when test runs\"");
         return 2;

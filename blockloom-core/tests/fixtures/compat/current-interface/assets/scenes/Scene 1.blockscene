@@ -1,0 +1,23 @@
+{
+  "id": "compat-scene",
+  "name": "Scene 1",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "TwoD"
+    },
+    {
+      "component": "Interface",
+      "screen": {
+        "version": 2,
+        "nodes": [],
+        "theme": "Dark",
+        "scale": "ConstantPixel",
+        "reference_size": [960.0, 720.0],
+        "safe_area": [0.0, 0.0, 0.0, 0.0]
+      }
+    }
+  ],
+  "actors": []
+}

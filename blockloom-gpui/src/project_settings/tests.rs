@@ -261,3 +261,25 @@ fn soft_stepped_bank_drafts_only_the_dials_it_changes() {
     .collect();
     assert_eq!(dials, ["1", "150", "0"]);
 }
+
+#[test]
+fn lighting_picker_loads_a_real_asset_and_targets_the_open_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = json!(Project::starter("Test", Mode::ThreeD));
+    let mut forms = pages(&project);
+    let page = edit(&mut forms, "world", "lighting.asset", "Dusk.blocklighting");
+    assert!(commands(page, &project, dir.path()).is_err());
+    let file = dir.path().join("Dusk.blocklighting");
+    std::fs::write(&file, "bad file").unwrap();
+    assert!(commands(page, &project, dir.path()).is_err());
+    std::fs::write(&file, "{}").unwrap();
+    assert_eq!(
+        commands(page, &project, dir.path()).unwrap(),
+        vec![(
+            "set_scene_lighting_asset",
+            json!({"sceneId":project["active_scene"],"path":"Dusk.blocklighting"})
+        )]
+    );
+    let page = edit(&mut forms, "world", "lighting.illuminance", "289");
+    assert!(commands(page, &project, dir.path()).is_err());
+}

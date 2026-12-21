@@ -8,43 +8,7 @@ pub(super) fn heading(value: impl Into<SharedString>) -> Div {
         .child(value.into())
 }
 
-fn action_button(
-    kit: &Kit,
-    id: impl Into<SharedString>,
-    label: &'static str,
-    primary: bool,
-    enabled: bool,
-) -> Stateful<Div> {
-    let hover = kit.c(if primary { "accentHover" } else { "hover" });
-    let accent = kit.c("accent");
-    let id: SharedString = id.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .flex_none()
-        .h(px(34.))
-        .px_3()
-        .text_size(px(13.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(kit.c(if primary { "accent" } else { "border" }))
-        .bg(kit.c(if primary { "accent" } else { "panelRaised" }))
-        .when(primary, |b| b.text_color(gpui::white()))
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .focus_visible(move |s| {
-                    s.border_color(if primary { gpui::white() } else { accent })
-                })
-                .tab_index(0)
-        })
-        .when(!enabled, |b| b.opacity(0.4).cursor(CursorStyle::Arrow))
-        .child(label)
-}
+use crate::frame::action_button;
 
 impl Plugins {
     pub(super) fn note(&self, message: impl Into<SharedString>, warning: bool) -> Div {
@@ -111,7 +75,7 @@ impl Plugins {
             .child(head)
             .child(self.note(
                 format!(
-                    "{id} - {} - {}",
+                    "{id} / {} / {}",
                     text(&package["tier"]),
                     text(&package["license"])
                 ),
@@ -194,7 +158,7 @@ impl Plugins {
         if !description.is_empty() {
             left = left.child(div().text_size(px(12.)).child(description.to_owned()));
         }
-        left = left.child(self.note(format!("{tier} - {perms}"), false));
+        left = left.child(self.note(format!("{tier} / {perms}"), false));
         if let Some(ver) = installed {
             let status = if ver.is_empty() {
                 "Installed".to_owned()
@@ -360,7 +324,7 @@ impl Plugins {
             .child(self.note(format!("Installed state   {installed_line}"), false))
             .child(heading("Permissions"))
             .child(self.note(capabilities, false))
-            .child(self.note(format!("{tier} - {perms}"), false));
+            .child(self.note(format!("{tier} / {perms}"), false));
         if !supported {
             detail = detail.child(self.note(
                 format!(
@@ -630,7 +594,7 @@ impl Plugins {
                 } else if self.runtime_detail.trim().is_empty() {
                     self.runtime_step.clone()
                 } else {
-                    format!("{} - {}", self.runtime_step, self.runtime_detail)
+                    format!("{} / {}", self.runtime_step, self.runtime_detail)
                 };
                 body = body.child(
                     div()
@@ -749,7 +713,7 @@ impl Plugins {
 
     fn developer(&self, mut body: Div, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let browse = frame::button(kit, "Browse…", false)
+        let browse = frame::button(kit, "Browse", false)
             .on_click(cx.listener(|this, _, _, cx| this.browse(false, cx)));
         body = body
             .child(heading("Add plugin"))
@@ -783,7 +747,7 @@ impl Render for Plugins {
         if self.dialog.is_none() {
             return self.dock_view(window, cx);
         }
-        if !matches!(self.page, Page::Panels | Page::Data) {
+        if self.page != Page::Data {
             self.assets = None;
         }
         self.resize_forms(self.form_width(self.dialog_width), cx);
@@ -807,10 +771,9 @@ impl Render for Plugins {
                 (Page::Developer, "Developer"),
             ] {
                 top = top.child(
-                    frame::button(kit, name, false)
-                        .when(page == self.page, |b| {
-                            b.bg(kit.c("selection")).text_color(kit.c("accent"))
-                        })
+                    crate::workspace::tab(kit, name, page == self.page)
+                        .h(px(32.))
+                        .child(name)
                         .when(!busy, |b| {
                             b.on_click(cx.listener(move |this, _, _, cx| {
                                 if this.page == page {
@@ -905,7 +868,7 @@ impl Render for Plugins {
                 Page::Data => self.data_view(body, cx),
                 Page::Developer => self.developer(body, cx),
             };
-            if self.page == Page::Panels && !rows(&self.listing["panels"]).is_empty() {
+            if self.page == Page::Panels && self.active_view.is_some() {
                 footer = footer.child(
                     frame::button(kit, "Dock", true)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Dock))),

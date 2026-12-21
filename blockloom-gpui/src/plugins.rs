@@ -2,6 +2,8 @@
 mod board;
 mod create;
 mod dock;
+mod windows;
+pub(crate) use windows::PanelKey;
 mod graphs;
 mod model;
 mod panels;
@@ -35,6 +37,10 @@ enum Action {
     ShowData,
     Dock,
     Undock,
+    Detach(PanelKey),
+    Return(PanelKey),
+    Select,
+    Move(crate::workspace::Slot),
     Close,
     Request(&'static str, Value),
 }
@@ -61,12 +67,18 @@ pub(crate) struct Plugins {
     assets: Option<Entity<crate::assets::Assets>>,
     dialog_width: f64,
     panels: panels::Panels,
+    solo: Option<PanelKey>,
+    active_view: Option<Entity<Plugins>>,
+    embedded_width: Option<f64>,
+    floating: Vec<PanelKey>,
     draft: create::Draft,
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
     search: Entity<StitchControl>,
     page: Page,
     dialog: Option<EntityId>,
+    pub(crate) detached: bool,
+    slot: crate::workspace::Slot,
     pending: HashMap<u64, Request>,
     listing: Value,
     catalog: model::Catalog,
@@ -156,6 +168,10 @@ impl Plugins {
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),
+            solo: None,
+            floating: vec![],
+            active_view: None,
+            embedded_width: None,
             folder: PathBuf::from(text(&editor.state["project_path"])),
             draft,
             source,
@@ -163,6 +179,8 @@ impl Plugins {
             search,
             page: Page::Browse,
             dialog: None,
+            detached: false,
+            slot: Default::default(),
             pending: HashMap::new(),
             listing: Value::Null,
             catalog: model::Catalog::default(),

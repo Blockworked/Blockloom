@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) enum Kind {
     Text,
+    Lighting,
     Toggle,
     Choice(Vec<(String, String)>),
     Number(f64, f64),
@@ -192,6 +193,15 @@ fn world_fields(
     path: &str,
     title: &str,
 ) {
+    if path == "lighting.asset" {
+        fields.push(Setting::new(
+            path,
+            "Lighting asset",
+            Kind::Lighting,
+            current,
+        ));
+        return;
+    }
     let kind = match schema["type"].as_str() {
         Some("struct") => {
             for child in schema["fields"].as_array().into_iter().flatten() {
@@ -729,6 +739,27 @@ pub(super) fn commands(
             ("set_android_settings", json!(changes))
         }
         "world" => {
+            if let Some(asset) = changes.get("lighting.asset") {
+                if changes.len() != 1 {
+                    return Err(
+                        "Apply the lighting asset separately from changes to its settings.".into(),
+                    );
+                }
+                let scene = project["active_scene"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("Select a scene and reopen Project settings.")?;
+                let path = asset.as_str().unwrap_or_default();
+                if !path.is_empty() {
+                    assets::read_lighting(folder, path).map_err(
+                        |_| "Cannot load this lighting asset: choose a valid project file.",
+                    )?;
+                }
+                return Ok(vec![(
+                    "set_scene_lighting_asset",
+                    json!({"sceneId":scene,"path":path}),
+                )]);
+            }
             let mut world: World =
                 serde_json::from_value(project["world"].clone()).map_err(|e| e.to_string())?;
             let mut commands = vec![];

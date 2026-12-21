@@ -178,9 +178,9 @@ fn rows(project: &Value, start: usize, height: f64) -> Vec<(Option<Action>, Menu
     }
     rows.push((None, MenuItem::separator()));
     for (action, label, icon, enabled) in [
-        (Action::Create("TwoD"), "New 2D scene…", "plus", true),
-        (Action::Create("ThreeD"), "New 3D scene…", "plus", true),
-        (Action::Rename, "Rename scene…", "pencil", true),
+        (Action::Create("TwoD"), "New 2D scene", "plus", true),
+        (Action::Create("ThreeD"), "New 3D scene", "plus", true),
+        (Action::Rename, "Rename scene", "pencil", true),
         (Action::Duplicate, "Duplicate scene", "copy", true),
         (
             Action::Default,
@@ -188,7 +188,7 @@ fn rows(project: &Value, start: usize, height: f64) -> Vec<(Option<Action>, Menu
             "house",
             project["default_scene"] != project["active_scene"],
         ),
-        (Action::Delete, "Delete scene…", "trash-2", scenes.len() > 1),
+        (Action::Delete, "Delete scene", "trash-2", scenes.len() > 1),
     ] {
         let mut row = item(label, icon, enabled);
         row.danger = action == Action::Delete;

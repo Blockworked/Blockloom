@@ -272,7 +272,7 @@ impl Editor {
                     .items_center()
                     .gap_2()
                     .child(draft.location.clone())
-                    .child(self.library_button("Browse…", false).on_click(cx.listener(
+                    .child(self.library_button("Browse", false).on_click(cx.listener(
                         move |this, _, _, cx| this.pick(Pick::Parent(location.clone()), cx),
                     ))),
             )
@@ -323,7 +323,7 @@ impl Editor {
             Form::New(draft) => {
                 body = body.child(self.new_project_fields(draft, cx));
                 footer = footer.child(
-                    self.library_button(if busy { "Creating…" } else { "Create" }, true)
+                    self.library_button(if busy { "Creating" } else { "Create" }, true)
                         .when(busy, |b| b.opacity(0.4).tab_stop(false))
                         .on_click(cx.listener(|this, _, _, cx| this.create_project(cx))),
                 );
