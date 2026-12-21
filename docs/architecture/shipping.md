@@ -144,7 +144,9 @@ objects under `engines/`, then verifies the player bytes, frame and nonce at
 Reruns reuse identical objects and can complete a partial upload. Different
 bytes at an existing key stop the release. Review launcher-only changes for
 the effect on games that already use that player before updating the frame
-manually. Retain older hashes for existing releases.
+manually. After verification the job switches `engines/current.json` to the
+verified filename and byte count and checks the public response. All starter
+games use this selection. Published builds still name their own pack.
 
 For a read-only check, extract the trusted workflow's `loom-engine` artifact
 into `loom-stage/engines`. The second command needs the combined catalog and

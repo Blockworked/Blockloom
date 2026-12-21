@@ -30,7 +30,10 @@ class Bucket:
             raise self.exceptions.NoSuchKey()
         return {"Body": io.BytesIO(self.objects[Key])}
 
-    def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch):
+    def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch=None):
+        if Bucket == loom.BUCKET and Key == "engines/current.json" and IfNoneMatch is None:
+            self.objects[Key] = Body
+            return
         if Bucket != loom.BUCKET or IfNoneMatch != "*" or Key in self.objects:
             raise AssertionError("unsafe write")
         self.objects[Key] = Body
@@ -104,6 +107,19 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting"):
             loom.register(client, *pair)
         self.assertNotIn(key, client.objects)
+
+    def test_examples_switch_only_after_verification(self):
+        client = Bucket()
+        current = "engines/current.json"
+        client.objects[current] = b"old"
+        with patch.object(loom, "verify", side_effect=ValueError("invalid launcher")):
+            with self.assertRaisesRegex(ValueError, "invalid launcher"):
+                loom.register_examples(client, *loom.pair(self.root))
+        self.assertEqual(client.objects[current], b"old")
+        expected = {"file": self.name, "bytes": len(self.data)}
+        with patch.object(loom, "verify"), patch.object(loom, "urlopen", return_value=io.BytesIO(json.dumps(expected).encode())):
+            loom.register_examples(client, *loom.pair(self.root))
+        self.assertEqual(json.loads(client.objects[current]), expected)
 
     def test_nonce_and_frame_must_match_the_served_policy(self):
         nonce = b"7" * 32

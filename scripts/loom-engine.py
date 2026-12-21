@@ -131,6 +131,19 @@ def verify(name, data, html):
     print("Verified", url)
 
 
+def register_examples(client, name, data, html):
+    register(client, name, data, html)
+    verify(name, data, html)
+    # Switch the starters only after the sandbox and player both work on Canary.
+    current = {"file": name, "bytes": len(data)}
+    client.put_object(Bucket=BUCKET, Key="engines/current.json", Body=json.dumps(current).encode(),
+                      ContentType="application/json")
+    request = Request(SITE + "/api/engines/current", headers={"User-Agent": "Blockloom-Release"})
+    with urlopen(request, timeout=30) as response:
+        if json.load(response) != current:
+            raise ValueError("Example player mismatch: check the Canary registry")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("stage", "check", "register", "verify"))
@@ -154,8 +167,8 @@ def main():
             raise ValueError("Missing R2 configuration: set the loom-canary account and credentials")
         client = boto3.client("s3", region_name="auto", endpoint_url=f"https://{account}.r2.cloudflarestorage.com",
                               config=Config(request_checksum_calculation="when_required"))
-        register(client, name, data, html)
-    if args.action in ("register", "verify"):
+        register_examples(client, name, data, html)
+    elif args.action == "verify":
         verify(name, data, html)
 
 
