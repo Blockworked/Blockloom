@@ -173,6 +173,10 @@ impl Motion {
         }
     }
 
+    pub(super) fn reset_tick(&self, actor: &str) -> Option<u64> {
+        self.tracks.get(actor).map(|track| track.reset_tick)
+    }
+
     pub(super) fn snapped(&self, actor: &str) -> bool {
         self.tracks.get(actor).is_some_and(|t| t.snapped)
     }

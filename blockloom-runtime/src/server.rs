@@ -145,6 +145,14 @@ pub trait ServerLink: Send {
     fn remote_pose(&self, _actor: &str, _dt: f32) -> Option<Transform> {
         None
     }
+    /// Reliable snapshot and remote playback times, in host ticks.
+    fn playback(&self) -> Option<(u64, f64)> {
+        None
+    }
+    /// Only carry across samples from the same spawn as the reliable baseline.
+    fn support_reset(&self, _actor: &str) -> Option<u64> {
+        None
+    }
     /// Whether this tick starts a fresh pose track, even for a short move.
     fn remote_reset(&self, _actor: &str) -> bool {
         false
@@ -541,7 +549,7 @@ fn send_tick(
 /// sends its own input back.
 #[derive(Resource)]
 pub struct Following {
-    server: std::sync::Mutex<Box<dyn ServerLink>>,
+    pub(crate) server: std::sync::Mutex<Box<dyn ServerLink>>,
     /// The newest tick's poses, applied after this world's own step.
     pub(crate) poses: Vec<ActorPose>,
     pub last_tick: u64,

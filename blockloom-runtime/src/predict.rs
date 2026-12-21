@@ -12,8 +12,8 @@
 
 use crate::controller::{ControllerAccess, ControllerEntities};
 use crate::engine::{Engine, PhysicsPose};
-use crate::motor::SeatStep;
-use crate::server::{Following, SeatAck};
+use crate::motor::{SeatStep, carry_through, support_velocity, turn_twist};
+use crate::server::{Following, SeatAck, ServerLink};
 use bevy::prelude::*;
 use blockloom_core::physics::controller as core_controller;
 use blockloom_core::physics::motor::{self, MotorOwner, MoveSpace};
@@ -26,11 +26,101 @@ const KEPT: usize = 120;
 const FADE: f32 = 12.0;
 
 /// One fixed tick of this guest's input, as the host's motor will read it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug)]
 struct Step {
     tick: u64,
     input: SeatStep,
     jump_pressed: bool,
+    ride: Option<Ride>,
+    playback: Option<f64>,
+}
+
+/// Replay the deck interval that was visible for this input, even if its
+/// datagrams have since fallen out of the playback buffer.
+#[derive(Debug)]
+struct Ride {
+    actor: String,
+    reset: u64,
+    before: Transform,
+    after: Transform,
+}
+
+impl Ride {
+    fn read(
+        actor: &str,
+        engine: &Engine,
+        poses: &Query<&PhysicsPose>,
+        link: &dyn ServerLink,
+        dt: f32,
+    ) -> Option<Self> {
+        let actor = motor::support_of(actor)?;
+        if link.remote_reset(&actor) {
+            return None;
+        }
+        let reset = link.support_reset(&actor)?;
+        let before = poses.get(*engine.entities.get(&actor)?).ok()?.0;
+        let after = link.remote_pose(&actor, dt)?;
+        Some(Self {
+            actor,
+            reset,
+            before,
+            after,
+        })
+    }
+
+    fn delta(from: Transform, to: Transform, at: Vec3) -> Vec3 {
+        carry_through(
+            (from.translation, from.rotation),
+            (to.translation, to.rotation),
+            at,
+        )
+        .0
+    }
+
+    fn carry(
+        &self,
+        actor: &str,
+        at: Vec3,
+        engine: &Engine,
+        dt: f32,
+        tick: u64,
+    ) -> Option<([f32; 3], motor::SupportSample)> {
+        let state = motor::state_of(actor)?;
+        if !state.grounded || state.support.as_ref() != Some(&self.actor) {
+            return None;
+        }
+        let mut delta = Self::delta(self.before, self.after, at);
+        let (omega, angle) = turn_twist(self.after.rotation * self.before.rotation.inverse(), dt);
+        if delta.length() > crate::lan::snap_distance(engine.project.world.mode)
+            || angle >= std::f32::consts::PI - 1e-4
+        {
+            return None;
+        }
+        let mut velocity = support_velocity(
+            self.before.translation,
+            self.after.translation,
+            at + delta,
+            omega,
+            dt,
+        );
+        if let Some(belt) = engine
+            .actor(&self.actor)
+            .and_then(|a| a.components.conveyor())
+        {
+            let [x, y] = belt.velocity(self.after.rotation.to_euler(EulerRot::ZYX).0);
+            let v = Vec3::new(x, y, 0.);
+            delta += v * dt;
+            velocity += v;
+        }
+        Some((
+            delta.to_array(),
+            motor::SupportSample {
+                episode: state.support_episode.max(1),
+                tick: state.support_tick.map_or(tick, |t| t.wrapping_add(1)),
+                velocity: velocity.to_array(),
+            },
+        ))
+    }
 }
 
 /// What a guest predicts of its own player, kept with its link.
@@ -81,6 +171,8 @@ impl Prediction {
             tick,
             input,
             jump_pressed: input.jump_held && !self.jump_held,
+            ride: None,
+            playback: None,
         };
         self.jump_held = input.jump_held;
         if self.steps.back().is_some_and(|s| s.tick + 1 != tick) {
@@ -199,7 +291,10 @@ pub fn drive(
     access: ControllerAccess,
     mut commands: Commands,
     transforms: Query<&Transform>,
+    poses: Query<&PhysicsPose>,
+    time: Res<Time<Fixed>>,
 ) {
+    let following = &mut *following;
     let p = &mut following.prediction;
     let Some(actor) = p.actor.clone() else {
         return;
@@ -211,6 +306,9 @@ pub fn drive(
         return;
     };
     let mode = access.mode();
+    let dt = time.timestep().as_secs_f32();
+    let link = following.server.lock().expect("server link");
+    let playback = link.playback();
     let own_yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
     let run = |step: &Step, position: Vec3| {
         let input = &step.input;
@@ -227,17 +325,43 @@ pub fn drive(
             MoveSpace::Actor => own_yaw,
             MoveSpace::Camera => input.yaw.unwrap_or(own_yaw),
         };
-        // Platforms the player stands on are the host's: no carry here.
+        let (carry, sample) = step
+            .ride
+            .as_ref()
+            .filter(|r| link.support_reset(&r.actor) == Some(r.reset))
+            .and_then(|r| r.carry(&actor, position, &engine, dt, step.tick))
+            .map_or(([0.; 3], None), |(delta, sample)| (delta, Some(sample)));
         let _ = access.scope_at(step.tick, Some(position), || {
-            motor::drive(&actor, yaw, [0.0; 3], None)
+            motor::drive(&actor, yaw, carry, sample)
         });
     };
-    let Some((newest, earlier)) = p.steps.make_contiguous().split_last() else {
+    let Some((newest, earlier)) = p.steps.make_contiguous().split_last_mut() else {
         return;
     };
     let mut replayed = transform.translation;
     if let Some(before) = p.rewound_from {
-        for step in earlier {
+        // The reliable rider and deck are a pair. Restore their relative
+        // position at the start of local playback before replaying input.
+        if let Some(ride) = earlier.first().and_then(|s| s.ride.as_ref())
+            && motor::support_of(&actor).as_ref() == Some(&ride.actor)
+            && link.support_reset(&ride.actor) == Some(ride.reset)
+            && let Some(deck) = following.poses.iter().find(|a| a.id == ride.actor)
+        {
+            replayed += Ride::delta(deck.transform, ride.before, replayed);
+        } else if let Some((tick, _)) = playback
+            && let Some(draw) = earlier.first().and_then(|step| step.playback)
+            && let Some(state) = motor::state_of(&actor)
+            && !state.grounded
+        {
+            // After takeoff only the inherited velocity spans the clock gap.
+            // A deck that turns or stops cannot pull a rider through the air.
+            let seconds = (draw - 1. - tick as f64) as f32 * dt;
+            let shift = Vec3::from(state.carrier) * seconds;
+            if shift.length() < crate::lan::snap_distance(mode) {
+                replayed += shift;
+            }
+        }
+        for step in earlier.iter() {
             run(step, replayed);
             replayed += Vec3::from(core_controller::take_pending_of(&actor));
         }
@@ -256,6 +380,8 @@ pub fn drive(
             Vec3::ZERO
         };
     }
+    newest.playback = playback.map(|(_, draw)| draw);
+    newest.ride = Ride::read(&actor, &engine, &poses, link.as_ref(), dt);
     run(newest, replayed);
     // The host announces what the motor met and did.
     let _ = motor::take_events();

@@ -855,6 +855,10 @@ impl LanHost {
     pub fn peer_stats(&self, id: u64) -> Option<crate::TransportStats> {
         self.server.peer_stats(PeerId(id))
     }
+    /// The last published pose, independent of any guest's acknowledgement.
+    pub fn last_actor(&self, id: &str) -> Option<&ActorState> {
+        self.latest.actors.get(id)
+    }
     /// Each seated guest's id and seat.
     pub fn seats(&self) -> Vec<(u64, u8)> {
         self.guests

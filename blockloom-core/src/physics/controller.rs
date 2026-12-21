@@ -686,6 +686,10 @@ pub fn service_info() -> Option<([f32; 3], f32, Mode, u64)> {
 /// How far a move would get, without making it: the sweep of `vector` from
 /// where the capsule stands now. Used for headroom before standing up.
 pub fn probe_move(actor: &str, vector: [f32; 3]) -> Option<[f32; 3]> {
+    probe(actor, vector).map(|outcome| outcome.effective)
+}
+
+pub(super) fn probe(actor: &str, vector: [f32; 3]) -> Option<StepOutcome> {
     let (service, _) = SERVICE.with(|slot| slot.get())?;
     // SAFETY: see `with_service`; the scope that set it is still running.
     let service: &dyn ControllerService = unsafe { &*service };
@@ -701,7 +705,7 @@ pub fn probe_move(actor: &str, vector: [f32; 3]) -> Option<[f32; 3]> {
         pending,
         dt: service.timestep(),
     };
-    service.step(&request).ok().map(|outcome| outcome.effective)
+    service.step(&request).ok()
 }
 
 /// The actors whose controllers made a move since the last call.

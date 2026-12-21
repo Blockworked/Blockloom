@@ -388,3 +388,21 @@ host received about 5.4 kB/s and sent 14.9 kB/s in 2D or 15.0 kB/s in 3D.
 Project capability tests cover legacy defaults, folder/wire/pack persistence,
 invalid limits and undo/redo. The runtime fixes the capability and maximum guest
 count at run start; opening LAN cannot exceed that limit.
+
+### Moving platforms (study 092, slice 7)
+
+The guest uses the platform it draws to carry its own player. Each input
+keeps the deck poses at the start and end of the tick. A rewind restores
+the rider relative to the deck before replay. Jumping inherits the deck's
+point velocity. The host carries the rider through gaps in input and moves
+the deck only once when two inputs arrive together.
+
+Run the real-time test with
+`CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib moving_platform_oracle_matrix -- --ignored --nocapture`.
+It compares a four-metre glide, jump and landing against direct play.
+In both dimensions across the nine network conditions the player must
+jump on frame 90, land on the reference tick, stay within 8 cm of the
+reference position relative to the deck during steady riding and settle
+within 1 mm of the host. All 18 cases passed on Linux loopback. The test
+uses a translating actor. It does not cover plugin platforms or rewind
+the collision world.

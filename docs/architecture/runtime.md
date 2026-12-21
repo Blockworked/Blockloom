@@ -313,6 +313,14 @@ linear and angular extrapolation. The link leaves the reliable poses intact
 for the predicted player's rewind. Only snapshots set visibility and the
 roster. Changing scene epoch or losing the link drops the histories.
 
+For a moving floor the host derives missing velocities from the last
+published pose. The guest records the supporting actor's playback interval
+with each input. A rewind aligns the reliable rider and deck with that
+interval before replay. Carry uses the same rigid transform and point
+velocity as direct play. In the air, only the inherited velocity accounts
+for the difference between the two clocks. A deck reset invalidates its old
+intervals. The guest never runs the script or physics that moves the deck.
+
 Every game runs this way, in the editor's Play and in built games, the web
 player included (its server is a Web Worker, see The web player in
 `shipping.md`); `BLOCKLOOM_SERVER=direct` runs the simulation in the drawing

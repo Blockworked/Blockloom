@@ -290,9 +290,11 @@ edit refuse a motor without a controller, a second motor, or bad numbers.
   its `Transform`, which `plugin_meshes::apply_poses` sets in the fixed step, between
   the plugin stage and the motor. A solver-owned dynamic `PluginBody` carries by its
   solved pose; its velocity is the next step, not the step just integrated, so it is
-  not treated as a stale declared sample. A grounded motor with no support yet pushes
-  into the floor until the sweep names one; once it has one it moves flat, since a push
-  held the capsule inside the skin and stalled flat sweeps.
+  not treated as a stale declared sample. When Rapier reports ground without a floor id,
+  a downward probe of two skin widths identifies the supporting actor without
+  moving the rider or raising hits. A rider with known support can move flat.
+  On a LAN host the deck carries a seated player even while input is late.
+  Catch-up steps share the point velocity and only the first gets the deck delta.
 - **Blocks**: `MotorAct` (steer, jump, let go of jump, sprint/crouch on and off, push,
   stop) and `SetMotor` ride the controller op channel (`"motor <op>"` through
   `controller::run_op`, so no ABI change); `MotorNumber`/`MotorText` read the motor

@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::{ActorId, Dimension, PhysicsPose, PrevPose};
+use crate::engine::{ActorId, Dimension, PhysicsPose};
 use bevy::prelude::*;
 use blockloom_net::ServerOptions;
 use blockloom_net::announce::{Announcer, Heard, Listener};
@@ -522,7 +522,6 @@ fn capture(
         &ActorId,
         &Transform,
         Option<&PhysicsPose>,
-        Option<&PrevPose>,
         &Visibility,
         Option<&bevy_rapier2d::prelude::Velocity>,
         Option<&bevy_rapier3d::prelude::Velocity>,
@@ -573,7 +572,7 @@ fn capture(
         ..Default::default()
     };
     let dt = time.timestep().as_secs_f32();
-    for (entity, reset, id, t, pose, previous, visible, v2, v3) in &actors {
+    for (entity, reset, id, t, pose, visible, v2, v3) in &actors {
         let Some(actor) = e.actor(&id.0) else {
             continue;
         };
@@ -598,13 +597,16 @@ fn capture(
             data[15] = v.angular;
         }
         // Motors and blocks can move an actor without setting Rapier velocity.
-        if let Some(prev) = previous.filter(|_| reset_tick != state.tick) {
-            let delta = t.translation - prev.0.translation;
+        if let Some(prev) = e.lan.host.as_ref().and_then(|host| host.last_actor(&id.0))
+            && prev.reset_tick == reset_tick
+        {
+            let delta = t.translation - Vec3::from_slice(&prev.pose[..3]);
             if data[10..13] == [0.; 3] && delta.length() <= super::snap_distance(dimension.0) {
                 data[10..13].copy_from_slice(&(delta / dt).to_array());
             }
-            if data[13..16] == [0.; 3] && t.rotation != prev.0.rotation {
-                let turn = (t.rotation * prev.0.rotation.inverse()).to_scaled_axis();
+            let rotation = Quat::from_slice(&prev.pose[3..7]);
+            if data[13..16] == [0.; 3] && t.rotation != rotation {
+                let turn = (t.rotation * rotation.inverse()).to_scaled_axis();
                 data[13..16].copy_from_slice(&(turn / dt).to_array());
             }
         }

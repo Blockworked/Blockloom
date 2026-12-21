@@ -219,6 +219,15 @@ impl ServerLink for RemoteServer {
         self.motion.pose(actor, dt)
     }
 
+    fn playback(&self) -> Option<(u64, f64)> {
+        Some((self.client.state()?.tick, self.motion.draw))
+    }
+
+    fn support_reset(&self, actor: &str) -> Option<u64> {
+        let reset = self.client.state()?.actors.get(actor)?.reset_tick;
+        (self.motion.reset_tick(actor)? == reset).then_some(reset)
+    }
+
     fn remote_reset(&self, actor: &str) -> bool {
         self.motion.snapped(actor)
     }

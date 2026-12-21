@@ -301,7 +301,18 @@ pub fn drive_motors(
             Some(steps) => {
                 let mut last = None;
                 let mut carry = info.carry;
+                // The deck keeps moving while a packet is late. Sweep the rider
+                // without spending a motor tick or repeating the last input.
+                if steps.is_empty() && carry != [0.; 3] {
+                    use blockloom_core::physics::controller::{MoveMode, move_call};
+                    access.scope(tick, || move_call(&actor, MoveMode::Move, carry));
+                }
                 let mut sample = info.sample;
+                if let Some(sample) = &mut sample
+                    && let Some(previous) = motor::state_of(&actor).and_then(|s| s.support_tick)
+                {
+                    sample.tick = previous.wrapping_add(1);
+                }
                 let mut position = transform.translation;
                 for (i, step) in steps.iter().enumerate() {
                     let was = seat_jump
@@ -322,7 +333,7 @@ pub fn drive_motors(
                         _ => yaw,
                     };
                     last = Some(access.scope_at(tick, Some(position), || {
-                        motor::drive(&actor, yaw, carry, sample.take())
+                        motor::drive(&actor, yaw, carry, sample)
                     }));
                     if i + 1 < steps.len() {
                         position += Vec3::from(
@@ -333,8 +344,18 @@ pub fn drive_motors(
                             trace.0.push((position, motor::state_of(&actor).unwrap()));
                         }
                     }
-                    // The platform moved once this host tick.
+                    // A second input can jump with the same deck velocity,
+                    // but only the first input gets the displacement.
                     carry = [0.0; 3];
+                    if i + 1 < steps.len()
+                        && let Some(s) = &mut sample
+                    {
+                        if motor::support_of(&actor) == before_support {
+                            s.tick = s.tick.wrapping_add(1);
+                        } else {
+                            sample = None;
+                        }
+                    }
                 }
                 if steps.len() > 1 {
                     crate::controller::commit_replay(&mut commands, entity, position);
@@ -437,7 +458,7 @@ fn support_pose(
     } else {
         let entity = engine.entities.get(support).copied()?;
         let (_, global) = transforms.get(entity).ok()?;
-        let (position, rotation, _) = global.to_scale_rotation_translation();
+        let (_, rotation, position) = global.to_scale_rotation_translation();
         Some(PoseSample {
             entity: Some(entity),
             position,
@@ -468,7 +489,7 @@ fn carry_of(
     tick: u64,
     dt: f32,
 ) -> CarryInfo {
-    const TELEPORT: f32 = 5.0;
+    let teleport = 5.0 * engine.project.world.mode.units_per_metre();
     let Some(support) = motor::support_of(actor) else {
         carried.remove(actor);
         return CarryInfo::default();
@@ -493,7 +514,7 @@ fn carry_of(
         );
         let turn = now_pose.rotation * before.rotation.inverse();
         let (omega, angle) = turn_twist(turn, dt);
-        let mut discontinuous = step.length() > TELEPORT || angle >= std::f32::consts::PI - 1.0e-4;
+        let mut discontinuous = step.length() > teleport || angle >= std::f32::consts::PI - 1.0e-4;
         if !now_pose.solver_owned
             && let (Some(linear), Some(angular)) = (now_pose.linear, now_pose.angular)
         {
@@ -520,10 +541,8 @@ fn carry_of(
         } else {
             delta = step;
             info.yaw = yaw;
-            let step_dt = dt.max(1.0e-4);
-            let pivot_velocity = (now_pose.position - before.position) / step_dt;
-            let moved = at + step;
-            let point_velocity = pivot_velocity + omega.cross(moved - now_pose.position);
+            let point_velocity =
+                support_velocity(before.position, now_pose.position, at + step, omega, dt);
             info.sample = Some(blockloom_core::physics::motor::SupportSample {
                 episode,
                 tick,
@@ -614,7 +633,11 @@ fn remember_support(
     );
 }
 
-fn turn_twist(turn: Quat, dt: f32) -> (Vec3, f32) {
+pub(crate) fn support_velocity(before: Vec3, now: Vec3, moved: Vec3, omega: Vec3, dt: f32) -> Vec3 {
+    (now - before) / dt.max(1.0e-4) + omega.cross(moved - now)
+}
+
+pub(crate) fn turn_twist(turn: Quat, dt: f32) -> (Vec3, f32) {
     let turn = turn.normalize();
     let turn = if turn.w < 0.0 {
         Quat::from_xyzw(-turn.x, -turn.y, -turn.z, -turn.w)
@@ -633,7 +656,7 @@ fn turn_twist(turn: Quat, dt: f32) -> (Vec3, f32) {
 
 /// How a point riding a support moves when the support goes from `before`
 /// to `now`, and the support's turn about up over that step.
-fn carry_through(before: (Vec3, Quat), now: (Vec3, Quat), at: Vec3) -> (Vec3, f32) {
+pub(crate) fn carry_through(before: (Vec3, Quat), now: (Vec3, Quat), at: Vec3) -> (Vec3, f32) {
     // A trip through deck space can round a stationary rider away from its pose.
     if before.1 == now.1 {
         return (now.0 - before.0, 0.0);

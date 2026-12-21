@@ -647,3 +647,169 @@ fn a_scene_switch_starts_prediction_from_the_new_runner() {
     }
     panic!("the new motor never took over");
 }
+
+fn glide(app: &mut App, deck: &str, u: f32) {
+    let mut target = drawn(app, deck);
+    target.x += 4. * u;
+    app.world_mut()
+        .resource_mut::<crate::engine::PendingEffects>()
+        .0
+        .push(blockloom_core::vm::Effect::Glide {
+            actor: deck.into(),
+            seconds: 4.,
+            target: target.to_array(),
+            easing: Default::default(),
+        });
+}
+
+fn rider_keys(i: usize) -> Keys {
+    Keys {
+        jump: (90..120).contains(&i),
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RideReference {
+    landing: usize,
+    before: f32,
+    after: f32,
+    end: f32,
+}
+
+fn direct_ride(mode: Mode) -> RideReference {
+    let (mut app, id) = direct(mode);
+    let deck = app
+        .world()
+        .non_send::<Engine>()
+        .project
+        .actors
+        .iter()
+        .find(|a| a.name == "Ledge")
+        .unwrap()
+        .id
+        .clone();
+    let u = mode.units_per_metre();
+    glide(&mut app, &deck, u);
+    let mut landed = None;
+    let mut relative = Vec::new();
+    for i in 0..270 {
+        rider_keys(i).play(&mut app);
+        let p = pose(&app, &id);
+        assert_eq!(p.jump, i == 90);
+        if i > 90 && p.grounded && landed.is_none() {
+            landed = Some(i);
+        }
+        relative.push((p.position.x - drawn(&app, &deck).x) / u);
+    }
+    let end = pose(&app, &id).position.x / u;
+    assert!((end - 4.).abs() < 0.15);
+    for range in [25..85, 180..230] {
+        let x = relative[range.start];
+        assert!(relative[range].iter().all(|y| (y - x).abs() < 0.001));
+    }
+    RideReference {
+        landing: landed.unwrap(),
+        before: relative[50],
+        after: relative[200],
+        end,
+    }
+}
+
+#[test]
+fn direct_platform_carries_the_rider_through_a_jump() {
+    for mode in [Mode::TwoD, Mode::ThreeD] {
+        assert!((125..=160).contains(&direct_ride(mode).landing));
+    }
+}
+
+fn ride_platform(mode: Mode, rtt: u64, loss: f64, reference: RideReference) {
+    let (project, id) = course(mode, 1);
+    let u = mode.units_per_metre();
+    let deck = project
+        .actors
+        .iter()
+        .find(|a| a.name == "Ledge")
+        .unwrap()
+        .id
+        .clone();
+    let (mut authority, mut host, mut guest, mut pace) = paired(project, rtt, loss);
+    glide(&mut host, &deck, u);
+    let mut slip = 0f32;
+    let mut gap = 0f32;
+    let mut updates = 0;
+    let mut jumps = vec![];
+    let mut landed = None;
+    let mut departure = 0.;
+    let mut host_departure = 0.;
+    let mut host_slip = 0f32;
+    for i in 0..330 {
+        pace();
+        let before = drawn(&guest, &id).x;
+        rider_keys(i).play(&mut guest);
+        let p = pose(&guest, &id);
+        if p.jump {
+            jumps.push(i);
+            departure = motor::state_of(&id).unwrap().carrier[0] / u;
+        }
+        if i > 90 && p.grounded && landed.is_none() {
+            landed = Some(i);
+        }
+        let x = drawn(&guest, &id).x;
+        let platform = drawn(&guest, &deck).x;
+        if (25..85).contains(&i) || (180..230).contains(&i) {
+            let expected = if i < 90 {
+                reference.before
+            } else {
+                reference.after
+            };
+            let error = (x - platform) / u - expected;
+            slip = slip.max(error.abs());
+            updates += usize::from(x > before);
+            gap = gap.max((x - before).abs() / u);
+            assert_eq!(motor::support_of(&id).as_deref(), Some(deck.as_str()));
+        }
+        authority.scope(|| {
+            Keys::default().play(&mut host);
+            let m = motor::state_of(&id).unwrap();
+            if !m.grounded && host_departure == 0. {
+                host_departure = m.carrier[0] / u;
+            }
+            if (25..85).contains(&i) || (180..230).contains(&i) {
+                let expected = if i < 90 {
+                    reference.before
+                } else {
+                    reference.after
+                };
+                host_slip = host_slip
+                    .max(((drawn(&host, &id).x - drawn(&host, &deck).x) / u - expected).abs());
+            }
+        });
+    }
+    let end = authority.scope(|| pose(&host, &id));
+    eprintln!(
+        "{mode:?} {rtt}ms loss={loss} slip={slip} host={host_slip} step={gap} updates={updates} departed={departure}/{host_departure} jumps={jumps:?} landed={landed:?} end={}",
+        end.position.x / u
+    );
+    assert_eq!(jumps, [90]);
+    assert_eq!(landed, Some(reference.landing));
+    assert!((departure - 1.).abs() < 0.25 && (host_departure - 1.).abs() < 0.01);
+    assert!(slip < 0.08 && host_slip < 0.05 && gap < 0.06 && updates >= 100);
+    assert!(end.grounded && (end.position.x / u - reference.end).abs() < 0.05);
+    assert!(pose(&guest, &id).position.distance(end.position) < u * 0.001);
+}
+
+#[test]
+#[ignore = "real-time loopback network matrix"]
+fn moving_platform_oracle_matrix() {
+    let cases = [Mode::TwoD, Mode::ThreeD].map(|mode| (mode, direct_ride(mode)));
+    for group in Impairment::matrix().collect::<Vec<_>>().chunks(3) {
+        std::thread::scope(|scope| {
+            for &(rtt, loss) in group {
+                for (mode, landing) in cases {
+                    scope.spawn(move || ride_platform(mode, rtt, loss, landing));
+                }
+            }
+        });
+    }
+}

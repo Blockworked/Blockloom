@@ -1263,6 +1263,25 @@ pub fn drive(
         if result.error.is_none() {
             let (more, snap) = t.state.settle(&t.spec, &result, &env, dt);
             events.extend(more);
+            // Rapier can report grounded inside the skin without naming the floor.
+            // Find it before the next tick rebases the rider's departure velocity.
+            if t.state.grounded
+                && t.state.support.is_none()
+                && let Some(probe) =
+                    controller::probe(actor, scale(up, -2. * controller_spec.skin_width))
+                && let Some(floor) = probe
+                    .hits
+                    .iter()
+                    .filter(|h| {
+                        CollisionFlags::classify(h.normal, up, controller_spec.slope_limit)
+                            == Surface::Floor
+                    })
+                    .max_by(|a, b| dot(a.normal, up).total_cmp(&dot(b.normal, up)))
+            {
+                t.state.support = Some(floor.actor.clone());
+                t.state.ground_normal = floor.normal;
+                t.state.slope = dot(floor.normal, up).clamp(-1., 1.).acos().to_degrees();
+            }
             if let Some(distance) = snap {
                 let down = controller::move_call(actor, MoveMode::Move, scale(up, -distance));
                 if down.grounded && down.error.is_none() {
