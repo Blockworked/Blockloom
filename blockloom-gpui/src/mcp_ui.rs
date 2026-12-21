@@ -488,7 +488,7 @@ impl Editor {
             panel
         });
         let spec = Dialog {
-            title: "AI · MCP server".into(),
+            title: "AI (MCP server)".into(),
             width,
             content_height: height,
             buttons: vec![("Done".into(), true)],

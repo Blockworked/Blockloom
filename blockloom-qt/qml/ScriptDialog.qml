@@ -22,7 +22,7 @@ StitchDialog {
     property int selectedCompletion: 0
     property string hoverDoc: ""
     readonly property var scriptStatus: (app.appState.script_statuses || {})[path] || null
-    title: actor ? actor.name + " · " + path : path
+    title: actor ? actor.name + " - " + path : path
     standardButtons: Dialog.NoButton
     width: Math.min(parent ? parent.width - 80 : 900, 900)
 

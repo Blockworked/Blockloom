@@ -22,7 +22,7 @@ fn trace_lines(status: &Value) -> impl Iterator<Item = (String, String, Vec<Stri
                 .into_iter()
                 .map(|step| {
                     format!(
-                        "{} · {} of {} → {}",
+                        "{} - {} of {} → {}",
                         step.volume,
                         percent(step.weight),
                         step.target,
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(rows[0].1, "100 → 75");
         assert_eq!(
             rows[0].2,
-            ["World · 25% of 200 → 125", "Cave · 50% of 25 → 75"]
+            ["World - 25% of 200 → 125", "Cave - 50% of 25 → 75"]
         );
     }
 }

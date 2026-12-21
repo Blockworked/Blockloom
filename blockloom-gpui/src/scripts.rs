@@ -125,7 +125,7 @@ impl Editor {
         let height = (f64::from(window.viewport_size().height) - 2. * frame::inset(window) - 128.)
             .clamp(240., 620.);
         let title = format!(
-            "Scripts · {}",
+            "Scripts - {}",
             target.name.chars().take(32).collect::<String>()
         );
         let body = cx.new(|cx| Scripts::new(target, self.kit.clone(), width - 44., window, cx));

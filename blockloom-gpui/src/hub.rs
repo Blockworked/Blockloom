@@ -42,7 +42,7 @@ fn text(value: &Value) -> &str {
 fn editor_name(editor: &Value) -> String {
     if editor["kind"] == "dev" {
         format!(
-            "{} · Development {}",
+            "{} - Development {}",
             text(&editor["name"]),
             text(&editor["version"])
         )

@@ -68,7 +68,7 @@ fn summary(v: &Value) -> String {
     for (key, field) in [("failed", "error"), ("skipped", "reason")] {
         if let Some(reason) = v[key][0][field].as_str() {
             message.push_str(&format!(
-                " · {} · {reason}",
+                " - {} - {reason}",
                 v[key][0]["path"].as_str().unwrap_or_default()
             ));
             break;

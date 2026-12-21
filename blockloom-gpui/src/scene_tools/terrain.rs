@@ -70,7 +70,7 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
             |label, key: &str, kind| field(label, &format!("/terrain/layers/{i}/{key}"), kind);
         let name = layer["name"].as_str().unwrap_or("Layer");
         pages.push(Page::new(
-            format!("{} · {name}", i + 1),
+            format!("{}. {name}", i + 1),
             vec![
                 item("Layer name", "name", Text),
                 item("Tint", "color", Color),
@@ -107,10 +107,10 @@ fn vegetation_pages(source: &Value, pages: &mut Vec<Page>) {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut legend = "Paint layer indices · -1 everywhere".to_string();
+    let mut legend = "Paint layer indices (-1 everywhere)".to_string();
     for (i, layer) in layers.iter().enumerate() {
         legend.push_str(&format!(
-            " · {i} {}",
+            ", {i} {}",
             layer["name"].as_str().unwrap_or("Layer")
         ));
     }
@@ -131,7 +131,7 @@ fn vegetation_pages(source: &Value, pages: &mut Vec<Page>) {
                 )
             } else {
                 (
-                    format!("{label} {} · {name}", i + 1),
+                    format!("{label} {}. {name}", i + 1),
                     "Keep this layer",
                     format!("Turn off Keep this layer to remove it. {legend}"),
                 )

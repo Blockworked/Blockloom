@@ -127,7 +127,7 @@ impl Assets {
                 ),
         );
         let description = format!(
-            "{} × {} px · {}",
+            "{} × {} px, {}",
             preview.width,
             preview.height,
             size_label(entry.size)
@@ -159,7 +159,7 @@ impl Assets {
                 .when(report.warnings.contains(&report.summary), |s| {
                     s.text_color(kit.c("warning"))
                 })
-                .child(format!("{} · {}", role_label(role), report.summary)),
+                .child(format!("{} - {}", role_label(role), report.summary)),
         );
         for warning in &report.warnings {
             if warning != &report.summary {

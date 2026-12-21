@@ -511,10 +511,10 @@ ApplicationWindow {
                                 Label { text: window.displayPath(modelData.path); color: Theme.textDim; elide: Text.ElideMiddle; Layout.fillWidth: true }
                                 Label {
                                     text: modelData.available
-                                        ? (modelData.mode === "ThreeD" ? "3D" : "2D") + "  ·  "
+                                        ? (modelData.mode === "ThreeD" ? "3D" : "2D") + "  -  "
                                             + (modelData.installation ? window.selection(modelData.installation)
                                                 : window.defaultEditor() ? "Will open with " + window.label(window.defaultEditor()) : "No editor chosen yet")
-                                            + "  ·  " + window.opened(modelData)
+                                            + "  -  " + window.opened(modelData)
                                         : window.opened(modelData)
                                     color: modelData.available && modelData.installation ? Theme.accent : Theme.textDim
                                     elide: Text.ElideRight
@@ -635,7 +635,7 @@ ApplicationWindow {
                                     text: modelData.status === "ready"
                                         ? (modelData.running ? "In use" : "Ready")
                                             + (Object.keys(modelData.tools).filter(t => t !== "rust").length > 0
-                                                ? "  ·  Android: " + Object.keys(modelData.tools).filter(t => t !== "rust").join(", ") : "")
+                                                ? "  -  Android: " + Object.keys(modelData.tools).filter(t => t !== "rust").join(", ") : "")
                                         : "Build this repository to create its installation."
                                     color: Theme.accent
                                     wrapMode: Text.Wrap
@@ -891,7 +891,7 @@ ApplicationWindow {
                         ColumnLayout {
                             Layout.fillWidth: true
                             Label { text: "Blockloom " + modelData.version; font.bold: true }
-                            Label { text: (modelData.channel || "release") + "  ·  " + (modelData.size / 1024 / 1024).toFixed(0) + " MiB"; color: Theme.textDim }
+                            Label { text: (modelData.channel || "release") + "  -  " + (modelData.size / 1024 / 1024).toFixed(0) + " MiB"; color: Theme.textDim }
                         }
                         HubButton {
                             text: modelData.installed ? "Installed" : "Install"

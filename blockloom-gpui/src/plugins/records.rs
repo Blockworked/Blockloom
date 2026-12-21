@@ -327,7 +327,7 @@ impl Plugins {
             });
             data.cards.push(Card {
                 name: format!(
-                    "{}  ·  {}",
+                    "{}  -  {}",
                     text(&ty["displayName"]),
                     text(&ty["pluginName"])
                 ),

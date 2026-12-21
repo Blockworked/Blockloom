@@ -22,6 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Reject middle dots in tracked text
+        shell: bash
+        run: |
+          if git grep -IlF $'\u00B7' --; then
+            echo "Middle dot found: use plain wording or a hyphen in the files above."
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
       # rust-toolchain.toml pins the version and its components.
       - run: rustup toolchain install
       - run: bash scripts/prepare-patched-deps.sh

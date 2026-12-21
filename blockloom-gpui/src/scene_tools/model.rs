@@ -188,7 +188,7 @@ impl Sheet {
                 _ => json!({"component":"Terrain","terrain":TerrainSpec::default()}),
             });
             (
-                format!("{target} · {}", selected["name"].as_str().unwrap_or(actor)),
+                format!("{target} - {}", selected["name"].as_str().unwrap_or(actor)),
                 Some(actor.to_owned()),
                 original,
                 source,

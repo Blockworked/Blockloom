@@ -403,7 +403,7 @@ impl Form {
             Intent::Public => "Publishing",
         };
         self.run(
-            format!("{message} {title} · local revision {revision}…"),
+            format!("{message} {title} - local revision {revision}…"),
             move || {
                 let project = blockloom_core::wire::from_wire(state["project"].take())?;
                 let mut copy = blockloom_app::loom_export::web_copy(&project, Some(&path))?;
@@ -580,7 +580,7 @@ impl Form {
                 self.committing = true;
                 self.run(
                     format!(
-                        "Publishing {} · Loom revision {}…",
+                        "Publishing {} - Loom revision {}…",
                         self.metadata(cx).0,
                         draft.revision
                     ),
@@ -727,7 +727,7 @@ impl Render for Form {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(format!("{label} · {}", account.name))
+                    .child(format!("{label} ({})", account.name))
                     .child(
                         div()
                             .flex()
@@ -776,10 +776,10 @@ impl Render for Form {
                     } else {
                         "Game details"
                     }))
-                    .child(format!("Title · {}/100", title.encode_utf16().count()))
+                    .child(format!("Title ({}/100)", title.encode_utf16().count()))
                     .child(self.title.clone())
                     .child(format!(
-                        "Description · {}/800",
+                        "Description ({}/800)",
                         description.encode_utf16().count()
                     ))
                     .child(self.description.clone());
@@ -941,7 +941,7 @@ impl Render for Form {
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(format!("Server · {label}"))
+                        .child(format!("Server ({label})"))
                         .when(Server::fixed().is_none(), |row| row.child(switch(kit, cx))),
                 )
                 .when_some(Server::fixed(), |body, _| {

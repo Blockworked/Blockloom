@@ -1318,7 +1318,7 @@ Item {
                     delegate: InspectorRow {
                         id: reverbBus
                         required property var modelData
-                        label: "Reverb · " + modelData.label
+                        label: "Reverb " + modelData.label
                         labelWidth: 110; Layout.fillWidth: true
                         SwitchField {
                             value: scapeSection.sc.reverb_buses.includes(reverbBus.modelData.value)

@@ -317,7 +317,7 @@ Rectangle {
                             active: root.selected === modelData.path || root.dropTarget === modelData.path
                             ToolTip.visible: tileHoverTip.hovered && !renaming
                             ToolTip.delay: 700
-                            ToolTip.text: modelData.path + (modelData.kind === "folder" ? "" : " · " + root.fileSize(modelData.size)) + (root.report(modelData) ? "\n" + root.report(modelData).summary : "") + (root.imported(modelData) ? "\n" + root.importText(root.imported(modelData)) : "") + (modelData.uses ? "\nUsed in " + modelData.uses + (modelData.uses === 1 ? " place" : " places") : "")
+                            ToolTip.text: modelData.path + (modelData.kind === "folder" ? "" : " - " + root.fileSize(modelData.size)) + (root.report(modelData) ? "\n" + root.report(modelData).summary : "") + (root.imported(modelData) ? "\n" + root.importText(root.imported(modelData)) : "") + (modelData.uses ? "\nUsed in " + modelData.uses + (modelData.uses === 1 ? " place" : " places") : "")
                             HoverHandler { id: tileHoverTip }
                             Image {
                                 id: thumb

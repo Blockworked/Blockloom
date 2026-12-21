@@ -111,7 +111,7 @@ impl Plugins {
             .child(head)
             .child(self.note(
                 format!(
-                    "{id} · {} · {}",
+                    "{id} - {} - {}",
                     text(&package["tier"]),
                     text(&package["license"])
                 ),
@@ -194,7 +194,7 @@ impl Plugins {
         if !description.is_empty() {
             left = left.child(div().text_size(px(12.)).child(description.to_owned()));
         }
-        left = left.child(self.note(format!("{tier} · {perms}"), false));
+        left = left.child(self.note(format!("{tier} - {perms}"), false));
         if let Some(ver) = installed {
             let status = if ver.is_empty() {
                 "Installed".to_owned()
@@ -360,7 +360,7 @@ impl Plugins {
             .child(self.note(format!("Installed state   {installed_line}"), false))
             .child(heading("Permissions"))
             .child(self.note(capabilities, false))
-            .child(self.note(format!("{tier} · {perms}"), false));
+            .child(self.note(format!("{tier} - {perms}"), false));
         if !supported {
             detail = detail.child(self.note(
                 format!(
@@ -630,7 +630,7 @@ impl Plugins {
                 } else if self.runtime_detail.trim().is_empty() {
                     self.runtime_step.clone()
                 } else {
-                    format!("{} · {}", self.runtime_step, self.runtime_detail)
+                    format!("{} - {}", self.runtime_step, self.runtime_detail)
                 };
                 body = body.child(
                     div()

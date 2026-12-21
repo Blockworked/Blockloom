@@ -146,7 +146,7 @@ Rectangle {
                 onImplicitWidthChanged: widest = Math.max(widest, implicitWidth)
                 Layout.preferredWidth: widest
                 color: Theme.textDim; font.pixelSize: 12; font.features: { "tnum": 1 }
-                text: root.appState.running ? "Running" + (root.appState.paused ? " (paused)" : "") + " · " + (root.app.status ? root.app.status.time : 0).toFixed(1) + "s" : "Not running"
+                text: root.appState.running ? "Running" + (root.appState.paused ? " (paused)" : "") + " for " + (root.app.status ? root.app.status.time : 0).toFixed(1) + "s" : "Not running"
             }
             Item { Layout.fillWidth: true }
             Repeater {

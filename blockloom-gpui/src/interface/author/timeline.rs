@@ -628,7 +628,7 @@ impl Designer {
         let mut item = row().w_full();
         if let Some(i) = track {
             let lane = &animation.tracks[i];
-            let name = format!("{} · {}", lane.widget, lane.property.name());
+            let name = format!("{} - {}", lane.widget, lane.property.name());
             item = item.child(div().w(px(122.)).flex_none().truncate().child(name));
             for (k, key) in lane.keys.iter().enumerate() {
                 let selected = t.selected == Some((i, k));

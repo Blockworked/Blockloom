@@ -64,7 +64,7 @@ Seen in the running app, not inferred.
    searchable list with icons (Layout, Controls, Display, Input). Keep drag
    to the canvas and click to add.
 6. **Hierarchy rows.** Kind icon, id, and hide/lock as `IconButton`s with
-   clear on/off states (the current `●`/`·`/emoji padlock is unreadable).
+   clear on/off states (the current dot and emoji padlock indicators are unreadable).
    Use the freed space: the tree currently has a large empty area under it
    while the palette is cramped.
 7. **Move per-selection actions out of the tree panel.** Align/distribute and

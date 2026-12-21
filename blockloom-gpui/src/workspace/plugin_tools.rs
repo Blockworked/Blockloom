@@ -280,7 +280,7 @@ impl Editor {
                 };
                 let identity = key(entry);
                 let tip = format!(
-                    "{} · {}  {}",
+                    "{} - {}  {}",
                     title,
                     text(&entry["plugin"]),
                     text(&schema["description"])
@@ -332,7 +332,7 @@ impl Editor {
             let entry = &tools.tools[i];
             let tool = &entry["tool"];
             let help = format!(
-                "{} · {}  {}",
+                "{} - {}  {}",
                 text(&entry["plugin"]),
                 if tool["drag"] == true {
                     "Drag to apply"

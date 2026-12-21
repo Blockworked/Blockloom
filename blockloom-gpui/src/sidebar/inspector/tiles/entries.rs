@@ -400,8 +400,8 @@ impl Inspector {
         };
         let Some(entry) = entry else { return row };
         let label = match &entry {
-            Entry::Animation(a) => format!("Tile {} · {} fps", a.tile, a.fps),
-            Entry::Region(r) => format!("Tile {} · {}", r.tile, r.kind.name()),
+            Entry::Animation(a) => format!("Tile {} ({} fps)", a.tile, a.fps),
+            Entry::Region(r) => format!("Tile {} ({})", r.tile, r.kind.name()),
         };
         let remove = command(
             &panel.scope,
