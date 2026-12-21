@@ -81,6 +81,11 @@ network - the `blockloom` rlib, then the script as a `cdylib` - cached in the
 project's `.blockloom/build` against the source, the toolchain and the ABI.
 There is no Cargo, so a script gets `std` and nothing else.
 
+For WebAssembly, both crates remap project paths to relative names and the
+toolchain directory to `/rust`. The cache stamps include the remapping version
+so a new export rebuilds older modules. This covers compiler-generated paths.
+A string a script author writes into a game stays as written.
+
 The editor compiles scripts on Play (`commands::build_scripts`) so rustc's
 errors land in the run log against the script's own line numbers; the runtime
 only ever loads what it finds. **Scripts therefore need `rustc` on the machine

@@ -300,10 +300,15 @@ pub fn toolchain_version() -> Result<String, String> {
 /// A linker for it is a third thing nothing here can check - that one shows
 /// up as rustc's own error when the build runs.
 pub fn target_installed(triple: &str) -> Result<(), String> {
+    target_sysroot(triple).map(|_| ())
+}
+
+fn target_sysroot(triple: &str) -> Result<PathBuf, String> {
     let output = crate::build_control::output(
         rustc_command()
             .arg("--print")
             .arg("target-libdir")
+            .args(["--print", "sysroot"])
             .arg("--target")
             .arg(triple),
     )
@@ -311,7 +316,10 @@ pub fn target_installed(triple: &str) -> Result<(), String> {
     if !output.status.success() {
         return Err(format!("rustc doesn't know the target {triple}"));
     }
-    let libdir = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let paths = String::from_utf8(output.stdout)
+        .map_err(|_| "Invalid Rust paths: install the toolchain in a UTF-8 directory")?;
+    let mut lines = paths.lines();
+    let libdir = lines.next().unwrap_or_default();
     if !Path::new(&libdir).is_dir() {
         let command = rustc_command();
         let toolchain = command
@@ -329,7 +337,11 @@ pub fn target_installed(triple: &str) -> Result<(), String> {
             "the standard library for {triple} isn't installed - `rustup target add {triple}{toolchain}`"
         ));
     }
-    Ok(())
+    lines
+        .next()
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "Missing rustc sysroot: check the script toolchain".into())
 }
 
 /// What a built library has to match to be reused: change any of it and the
@@ -339,10 +351,15 @@ fn stamp_for(toolchain: &str, target: Option<&str>, source: &str) -> String {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hash);
     format!(
-        "abi {}\n{}\ntarget {}\nsource {} bytes {:016x}\n",
+        "abi {}\n{}\ntarget {}\n{}source {} bytes {:016x}\n",
         abi::ABI_VERSION,
         toolchain,
         target.unwrap_or("host"),
+        if target.is_some_and(is_web) {
+            "remap 1\n"
+        } else {
+            ""
+        },
         source.len(),
         hash.finish()
     )
@@ -419,9 +436,7 @@ pub fn compile_for_with_linker(
     let source = std::fs::read_to_string(&source_path)
         .map_err(|e| format!("{}: {e}", source_path.display()))?;
     let toolchain = toolchain_version()?;
-    if let Some(triple) = target {
-        target_installed(triple)?;
-    }
+    let sysroot = target.map(target_sysroot).transpose()?;
 
     let build = build_dir_for(project_dir, target);
     std::fs::create_dir_all(&build).map_err(|e| format!("{}: {e}", build.display()))?;
@@ -459,24 +474,36 @@ pub fn compile_for_with_linker(
     // tree (a sibling `mod`, a `#[path]` anywhere) is in the stamp too.
     let dep_info = build.join(format!("{}.d", crate_name(relative)));
 
-    let rlib = build_prelude(&build, project_dir, &toolchain, target)?;
-    let mut command = rustc_command();
-    if let Some(triple) = target {
-        command.arg("--target").arg(triple);
-        if let Some(linker) = linker {
-            command
-                .arg("-C")
-                .arg(format!("linker={}", linker.display()));
+    // Both crates emit panic locations, including inlined standard library code.
+    let compiler = || {
+        let mut command = rustc_command();
+        if let (Some(triple), Some(root)) = (target, &sysroot) {
+            command.arg("--target").arg(triple);
+            if is_web(triple) {
+                let mut rust = root.as_os_str().to_owned();
+                rust.push("=/rust");
+                let mut project = project_dir.as_os_str().to_owned();
+                project.push("=");
+                command
+                    .arg("--remap-path-prefix")
+                    .arg(rust)
+                    .arg("--remap-path-prefix")
+                    .arg(project);
+            }
         }
-        // A page carries its scripts inside it; debug info would be most of
-        // each module. A panic's message names the script as the project
-        // does, not by where this machine keeps it.
-        if is_web(triple) {
-            command.arg("-C").arg("strip=symbols");
-            let mut prefix = project_dir.as_os_str().to_owned();
-            prefix.push(format!("{}=", std::path::MAIN_SEPARATOR));
-            command.arg("--remap-path-prefix").arg(prefix);
-        }
+        command
+    };
+    let rlib = build_prelude(&build, project_dir, &toolchain, target, compiler())?;
+    let mut command = compiler();
+    if target.is_some()
+        && let Some(linker) = linker
+    {
+        command
+            .arg("-C")
+            .arg(format!("linker={}", linker.display()));
+    }
+    if target.is_some_and(is_web) {
+        command.arg("-C").arg("strip=symbols");
     }
     let _ = std::fs::remove_file(&stamp);
     let status = crate::build_control::output(
@@ -594,6 +621,7 @@ fn build_prelude(
     project_dir: &Path,
     toolchain: &str,
     target: Option<&str>,
+    mut command: Command,
 ) -> Result<PathBuf, String> {
     let source_path = build.join("blockloom.rs");
     let rlib = build.join("libblockloom.rlib");
@@ -612,10 +640,6 @@ fn build_prelude(
     assembled.push_str(&symbols_source);
     std::fs::write(&source_path, assembled)
         .map_err(|e| format!("{}: {e}", source_path.display()))?;
-    let mut command = rustc_command();
-    if let Some(triple) = target {
-        command.arg("--target").arg(triple);
-    }
     let _ = std::fs::remove_file(&stamp);
     let status = crate::build_control::output(
         command
@@ -856,6 +880,12 @@ mod tests {
         let bytes = std::fs::read(&built).unwrap();
         assert_eq!(&bytes[..4], b"\0asm");
         let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        for root in [&dir, &target_sysroot(WEB).unwrap()] {
+            assert!(
+                !has(root.to_str().unwrap().as_bytes()),
+                "local path in Web script"
+            );
+        }
         // The three calls come in as imports, and the entry points go out.
         assert!(has(abi::WASM_MODULE.as_bytes()));
         assert!(has(abi::WASM_READ_NUMBER.as_bytes()));
@@ -864,6 +894,20 @@ mod tests {
         // And it carries a work budget the player fills before each call.
         assert!(has(abi::WASM_FUEL.as_bytes()));
         wasmparser::Validator::new().validate_all(&bytes).unwrap();
+
+        // Recreate a pre-remapping cache. Both the module and its rlib must rebuild.
+        let build = built.parent().unwrap();
+        for name in ["player.stamp", "blockloom.stamp"] {
+            let stamp = build.join(name);
+            let old = std::fs::read_to_string(&stamp)
+                .unwrap()
+                .replace("remap 1\n", "");
+            std::fs::write(stamp, old).unwrap();
+        }
+        std::fs::write(&built, b"stale").unwrap();
+        std::fs::write(build.join("libblockloom.rlib"), b"stale").unwrap();
+        compile_for(&dir, relative, Some(WEB)).unwrap();
+        assert_eq!(std::fs::read(built).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
