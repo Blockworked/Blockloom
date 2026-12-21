@@ -125,6 +125,19 @@ fn swing(seconds: f32, degrees: f32, phase: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A knee bent `degrees` back mid-swing, at `phase` of the cycle, and
+/// straight through the half of the cycle its foot is down.
+fn knee(seconds: f32, degrees: f32, phase: f32) -> Vec<(f32, f32)> {
+    (0..=4)
+        .map(|i| {
+            let t = i as f32 / 4.0;
+            let from_swing = (t - phase).rem_euclid(1.0);
+            let bent = from_swing.min(1.0 - from_swing) < 0.01;
+            (t * seconds, if bent { -degrees } else { 0.0 })
+        })
+        .collect()
+}
+
 fn clips() -> Vec<Clip> {
     let walk = 1.0;
     let run = 0.6;
@@ -144,20 +157,10 @@ fn clips() -> Vec<Clip> {
             keys: vec![
                 ("ThighL", swing(walk, 25.0, 0.0)),
                 ("ThighR", swing(walk, 25.0, 0.5)),
-                (
-                    "ShinL",
-                    swing(walk, 12.0, 0.25)
-                        .into_iter()
-                        .map(|(t, a)| (t, -a.abs()))
-                        .collect(),
-                ),
-                (
-                    "ShinR",
-                    swing(walk, 12.0, 0.75)
-                        .into_iter()
-                        .map(|(t, a)| (t, -a.abs()))
-                        .collect(),
-                ),
+                // Each knee bends only while its thigh swings forward, so
+                // the feet take turns on the ground.
+                ("ShinL", knee(walk, 30.0, 0.0)),
+                ("ShinR", knee(walk, 30.0, 0.5)),
                 ("ArmL", swing(walk, 20.0, 0.5)),
                 ("ArmR", swing(walk, 20.0, 0.0)),
             ],
