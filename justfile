@@ -492,6 +492,7 @@ voxel-plugin:
     rm -rf target/plugins/com.blockworked.voxel
     mkdir -p target/plugins
     cp -r plugins/voxel/package/. target/plugins/com.blockworked.voxel/
+    cp LICENSE target/plugins/com.blockworked.voxel/LICENSE
     cp -r plugins/voxel/src target/plugins/com.blockworked.voxel/engine/src
     cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.voxel'
 

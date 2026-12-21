@@ -28,6 +28,21 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Check VOXEL package metadata
+        run: |
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+
+          package = Path("plugins/voxel/package")
+          plugin = json.loads((package / "plugin.json").read_text())
+          engine = tomllib.loads((package / "engine/Cargo.toml").read_text())["package"]
+          workspace = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]
+          if not plugin["license"] == engine["license"] == workspace["license"]:
+              raise SystemExit("VOXEL license mismatch: match both package manifests to the workspace.")
+          if plugin["version"] != engine["version"]:
+              raise SystemExit("VOXEL version mismatch: update both package manifests.")
+          PY
       - uses: ./.github/actions/package-setup
       - run: bash scripts/prepare-patched-deps.sh
       - uses: Swatinem/rust-cache@v2
