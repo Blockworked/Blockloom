@@ -69,7 +69,7 @@ fn world_point(assembly: &Assembly, local: [f32; 3]) -> [f32; 3] {
     vec_add(assembly.position, rotate(assembly.rotation, local))
 }
 
-fn assembly_of<'a>(world: &'a World, id: u64) -> Result<&'a Assembly, Error> {
+fn assembly_of(world: &World, id: u64) -> Result<&Assembly, Error> {
     world
         .assemblies
         .get(&id)

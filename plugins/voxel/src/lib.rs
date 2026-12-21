@@ -13,7 +13,10 @@ pub mod engine;
 pub use engine::blockloom_module;
 mod assembly;
 mod blockworld;
+#[cfg(feature = "engine")]
+mod cairn;
 mod entities;
+mod pack;
 mod pilot;
 
 /// How many `blocks` definition lines a world may hold.
@@ -74,6 +77,9 @@ struct Settings {
     voxel_size: f64,
     origin: [f64; 3],
     preset: String,
+    cairnlight: bool,
+    packed_terrain: bool,
+    lighting_texels: u16,
     solid: bool,
     surface: Surface,
     palette_colors: Vec<String>,
@@ -174,6 +180,9 @@ impl Default for Settings {
             voxel_size: 1.0,
             origin: [0.0; 3],
             preset: "island".to_string(),
+            cairnlight: false,
+            packed_terrain: false,
+            lighting_texels: 0,
             solid: true,
             surface: Surface::Cubes,
             palette_colors: Vec::new(),
@@ -250,6 +259,7 @@ struct World {
     worldgen: worldgen::Worldgen,
     voxel: f32,
     origin: [f32; 3],
+    shift: [i32; 3],
     solid: bool,
     surface: Surface,
     seed: i64,
@@ -308,6 +318,8 @@ struct World {
 /// Multiplayer section sync: what changed since a guest last heard.
 #[derive(Default)]
 struct SectionSync {
+    // Room deltas include water and watchfires as well as individual clicks.
+    valley: Option<Vec<[i32; 4]>>,
     /// Bumped whenever the world is regenerated or restored, which drops
     /// every section a guest holds.
     generation: u64,
@@ -621,6 +633,9 @@ impl World {
         {
             return Err("invalid voxel fracture budgets or density".into());
         }
+        if settings.lighting_texels > 256 {
+            return Err("Invalid face lighting resolution: use 0 to 256 texels".into());
+        }
         if !settings.lod_distance.is_finite()
             || !(0.001..=1e9).contains(&settings.lod_distance)
             || !settings.lod_split_pixels.is_finite()
@@ -643,12 +658,15 @@ impl World {
             return Err("too many noise, biome or feature lines".into());
         }
         let registry = registry::Registry::parse(&settings.blocks)?;
-        let tick_rules = ticks::TickRules::new(&registry)?;
+        let mut tick_rules = ticks::TickRules::new(&registry)?;
+        tick_rules.seek_drops = settings.cairnlight;
         if settings.random_tick_speed > 64 || !(1..=65536).contains(&settings.tick_budget) {
             return Err("random_tick_speed is 0 to 64 and tick_budget 1 to 65536".into());
         }
-        let worldgen =
+        let mut worldgen =
             worldgen::Worldgen::parse(&settings.noise, &settings.biomes, &settings.features)?;
+        // Existing projects can use "foothills" as an ordinary noise layer name.
+        worldgen.allow_highlands = settings.packed_terrain;
         for biome in &worldgen.biomes {
             for name in [&biome.surface, &biome.subsurface] {
                 if registry.id_of(name).is_none() {
@@ -735,6 +753,7 @@ impl World {
             registry,
             worldgen,
             voxel: settings.voxel_size as f32,
+            shift: [0; 3],
             origin: settings.origin.map(|v| v as f32),
             solid: settings.solid,
             surface: settings.surface,
@@ -817,6 +836,15 @@ impl World {
             [0, 1, 2].map(|a| lo[a].min(hi[a])),
             [0, 1, 2].map(|a| lo[a].max(hi[a])),
         );
+        if let Some(edits) = &mut self.sync.valley {
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        edits.push([x, y, z, i32::from(self.grid.get([x, y, z]))]);
+                    }
+                }
+            }
+        }
         self.ticks.touch(&self.tick_rules, &self.grid, lo, hi);
         if self.entities.len() == 0 {
             return;
@@ -1101,8 +1129,9 @@ impl World {
     fn invoker_section(&self, point: [f64; 3]) -> [i32; 3] {
         let mut cell = [0, 1, 2].map(|a| {
             ((point[a] - f64::from(self.origin[a])) / f64::from(self.voxel)).floor() as i32
+                + self.shift[a]
         });
-        if self.grid.procedural_infinite() {
+        if !self.grid.endless() && self.grid.procedural_infinite() {
             // Load the ground first when an authored spawn is below the surface.
             if let Some(height) = self.grid.height_at(cell[0], cell[2]) {
                 cell[1] = cell[1].max(height);
@@ -1233,7 +1262,9 @@ impl World {
         }
         let mut effects = Vec::new();
         for gone in self.visible.difference(&next) {
-            self.distant.dirty(*gone);
+            if !self.distant.highlands {
+                self.distant.dirty(*gone);
+            }
             for (_, buffer, _) in self.gpu_buffers.remove(gone).unwrap_or_default() {
                 if let Some(buffer) = buffer {
                     effects.push(blockloom_plugin_sdk::gpu::free(&buffer));
@@ -1294,7 +1325,7 @@ impl World {
         b: [i32; 3],
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = (self.grid.min(), self.grid.max());
+        let (min, max) = self.grid.play_bounds();
         let lo = [0, 1, 2].map(|i| a[i].min(b[i]).max(min[i]));
         let hi = [0, 1, 2].map(|i| a[i].max(b[i]).min(max[i] - 1));
         check_edit_bounds(lo, hi)?;
@@ -1316,7 +1347,7 @@ impl World {
         radius: f64,
         material: crate::grid::Block,
     ) -> Result<u64, String> {
-        let (min, max) = (self.grid.min(), self.grid.max());
+        let (min, max) = self.grid.play_bounds();
         let reach = radius.ceil() as i32 + i32::from(self.surface == Surface::Smooth);
         let lo = [0, 1, 2].map(|i| (centre[i] - reach).max(min[i]));
         let hi = [0, 1, 2].map(|i| (centre[i] + reach).min(max[i] - 1));
@@ -1420,6 +1451,13 @@ impl World {
 
     fn visual_frame(&mut self, view: &Value, feedback: &Value) -> Vec<Value> {
         if self.settings.streamed && self.surface == Surface::Cubes {
+            #[cfg(feature = "engine")]
+            if self.packed_terrain() {
+                let mut distant = std::mem::take(&mut self.distant);
+                distant.highlands_frame(self);
+                self.distant = distant;
+                return Vec::new();
+            }
             if view.is_null() || self.settings.distant_chunks == 0 {
                 let effects = if self.distant.active() || self.settings.distant_chunks == 0 {
                     self.distant.clear()
@@ -1641,6 +1679,20 @@ impl World {
         out.into_iter().collect()
     }
 
+    fn packed_terrain(&self) -> bool {
+        cfg!(feature = "engine")
+            && self.settings.packed_terrain
+            && self.settings.streamed
+            && self.settings.distant_chunks > 0
+            && !self.preview
+            && self.surface == Surface::Cubes
+            && self.worldgen.highlands()
+            && self.grid.procedural_infinite()
+            && self.voxel == 1.
+            && matches!(self.grid.max()[1], 128 | 512 | worldgen::sky::HEIGHT)
+            && self.grid.plain_cubes()
+    }
+
     fn flush(&mut self) -> Vec<Value> {
         self.invalidate_lod_changes();
         let mut effects = Vec::new();
@@ -1673,6 +1725,12 @@ impl World {
             self.collision_ready.remove(chunk);
         }
         self.queue_tiles(dirty);
+        // Grid-driven characters query the same cells as the packed renderer.
+        if self.packed_terrain() && !self.solid {
+            self.pending.clear();
+            self.partial.clear();
+            return effects;
+        }
         // A section queued whole will be lit anyway; one queued for a few
         // tiles still needs the rest relit, on a later frame.
         self.relight
@@ -1739,7 +1797,12 @@ impl World {
                 true
             });
         }
-        let rules = Some(light::LightRules::new(&self.registry, &self.palette));
+        if work.is_empty() {
+            effects.extend(self.release_fragments());
+            return effects;
+        }
+        let packed = self.packed_terrain();
+        let rules = light::LightRules::new(&self.registry, &self.palette);
         let levels = water::Levels::new(&self.registry);
         let family = self.registry.families();
         let looks = Some(self.registry.looks()).filter(|l| !l.is_empty());
@@ -1792,9 +1855,7 @@ impl World {
                     });
                 names.extend(kept.cloned());
             }
-            let lit = rules
-                .as_ref()
-                .filter(|_| self.settings.lighting && self.surface == Surface::Cubes);
+            let lit = (self.settings.lighting && self.surface == Surface::Cubes).then_some(&rules);
             // A whole section shares one light field; a few tiles each
             // light their own, which is cheaper. A streamed section with
             // nothing solid meshes no tile, so it lights nothing either.
@@ -1822,9 +1883,9 @@ impl World {
             let colored = self.settings.colored_sun && !filters.is_empty();
             let tinted =
                 |grid: &grid::Grid, field: &light::LightField, base: [i32; 3], extent: [i32; 3]| {
-                    rules.as_ref().filter(|_| colored).map(|rules| {
+                    colored.then(|| {
                         light::SunTint::compute(
-                            grid, rules, &filters, field, daylight, sun, base, extent,
+                            grid, &rules, &filters, field, daylight, sun, base, extent,
                         )
                     })
                 };
@@ -1833,8 +1894,10 @@ impl World {
                 .and_then(|f| tinted(&self.grid, f, chunk.map(|c| c * SECTION), [SECTION; 3]));
             let shading = mesher::Shading {
                 light: field.as_ref().map(|f| (f, daylight)),
-                rules: rules.as_ref(),
+                rules: Some(&rules),
                 array: array.as_deref(),
+                texture_seed: (self.worldgen.highlands() && array.is_some() && looks.is_none())
+                    .then(|| worldgen::seed32(self.seed)),
                 family: Some(&family),
                 looks: looks.as_ref(),
                 sun: tint.as_ref(),
@@ -1866,8 +1929,8 @@ impl World {
             if !sliced {
                 self.pending.remove(&chunk);
             }
-            if start == 0 && self.surface == Surface::Cubes {
-                effects.push(self.cull_cells(chunk));
+            if start == 0 && self.surface == Surface::Cubes && !packed {
+                effects.push(self.cull_cells(chunk, &rules));
             }
             let mut next = start;
             let mut meshed = false;
@@ -1927,6 +1990,18 @@ impl World {
                             (Option<crate::grid::Block>, Option<String>),
                             mesher::Group,
                         > = match self.surface {
+                            Surface::Cubes if packed => {
+                                if !self.solid {
+                                    continue;
+                                }
+                                mesher::terrain_collider(
+                                    &self.grid,
+                                    &self.palette,
+                                    &self.registry,
+                                    base,
+                                    extent,
+                                )
+                            }
                             Surface::Cubes => mesher::mesh_region_with(
                                 &self.grid,
                                 &self.palette,
@@ -1962,21 +2037,24 @@ impl World {
                             };
                             let arrayed = texture.as_deref() == Some(mesher::ARRAY);
                             // GPU paths draw opaque surfaces only.
-                            let gpu =
-                                if texture.is_none() && group.uvs.is_empty() && blend.is_opaque() {
-                                    gpu_mesh::build(
-                                        self,
-                                        chunk,
-                                        index as u8,
-                                        base,
-                                        extent,
-                                        glow,
-                                        &group,
-                                        &mut effects,
-                                    )
-                                } else {
-                                    None
-                                };
+                            let gpu = if !packed
+                                && texture.is_none()
+                                && group.uvs.is_empty()
+                                && blend.is_opaque()
+                            {
+                                gpu_mesh::build(
+                                    self,
+                                    chunk,
+                                    index as u8,
+                                    base,
+                                    extent,
+                                    glow,
+                                    &group,
+                                    &mut effects,
+                                )
+                            } else {
+                                None
+                            };
                             let mesh = MeshData {
                                 name: name.clone(),
                                 positions: group.positions,
@@ -2008,12 +2086,12 @@ impl World {
                                 texture: group.texture.filter(|_| !arrayed),
                                 gpu,
                                 body: None,
-                                cull_cell: (self.surface == Surface::Cubes)
+                                cull_cell: (!packed && self.surface == Surface::Cubes)
                                     .then(|| base.map(|c| c.div_euclid(visibility::TILE))),
                             };
                             let effect = terrain_effect(&mesh, group.tile_texture);
                             effects.push(effect);
-                            if self.lod_publisher.active {
+                            if packed || self.lod_publisher.active {
                                 effects.push(
                                     json!({"effect":"mesh_visibility","name":name,"visible":false}),
                                 );
@@ -2057,8 +2135,13 @@ impl World {
     }
 
     /// Which faces air joins in each culling tile of a section.
-    fn cull_cells(&mut self, chunk: [i32; 3]) -> Value {
+    fn cull_cells(&mut self, chunk: [i32; 3], rules: &light::LightRules) -> Value {
+        let packed = self.grid.section(chunk);
+        let plain = self.settings.streamed && self.grid.plain_cubes();
         let blocks = |c: [i32; 3]| {
+            if plain {
+                return packed.is_some_and(|cells| !rules.is_clear(cells.get(grid::local(c))));
+            }
             self.grid.density(c) == -256
                 && self
                     .registry
@@ -2068,7 +2151,11 @@ impl World {
         let cells: Vec<_> = self
             .cull_tiles(chunk)
             .map(|t| {
-                let mask = visibility::face_pairs(t.map(|v| v * visibility::TILE), blocks);
+                let mask = if plain && packed.is_none() {
+                    blockloom_plugin_api::cull::OPEN
+                } else {
+                    visibility::face_pairs(t.map(|v| v * visibility::TILE), blocks)
+                };
                 [t[0], t[1], t[2], i32::from(mask)]
             })
             .collect();
@@ -2154,6 +2241,8 @@ type GpuBuffer = (u8, Option<String>, u32);
 
 #[derive(Default)]
 pub struct Voxel {
+    #[cfg(feature = "engine")]
+    game: Option<Box<cairn::Game>>,
     render_enabled: bool,
     world: Option<World>,
     invokers: Vec<String>,
@@ -2296,6 +2385,9 @@ impl Voxel {
         self.render_enabled = args["mode"].as_str() != Some("TwoD");
         let settings = settings_of(host, args)?;
         let mut world = World::new(&settings).map_err(Error::new)?;
+        if world.worldgen.highlands() {
+            world.registry.local_textures(host);
+        }
         world.lod_generation = self.lod_generation;
         if !settings.worldgen_file.is_empty() {
             read_asset(host, &settings.worldgen_file)
@@ -2397,6 +2489,11 @@ impl Voxel {
             world.grid.size()[2],
             world.published.len()
         );
+        #[cfg(feature = "engine")]
+        {
+            self.game = (settings.cairnlight && world.packed_terrain()).then(Box::default);
+            cairn::set_active(self.game.is_some());
+        }
         self.world = Some(world);
         effects.push(json!({"effect": "say", "text": line}));
         Ok(json!({ "effects": effects }))
@@ -3402,6 +3499,13 @@ impl Plugin for Voxel {
                 Ok(json!({"effects":world.flush()}))
             }
             "world.start" => self.start(host, &args),
+            #[cfg(feature = "engine")]
+            "cairn_action" => {
+                if let Some(game) = &mut self.game {
+                    game.click = Some(int(&args, "button")? as usize);
+                }
+                Ok(json!({}))
+            }
             "sync.sections" => {
                 let since = args["since"].as_u64().unwrap_or(0);
                 let generation = args["generation"].as_u64();
@@ -3533,6 +3637,14 @@ impl Plugin for Voxel {
             "hook.stream" => {
                 let mut points = Vec::new();
                 for actor in &self.invokers {
+                    // GoTo reaches the host a frame later. Read the new position with its own origin.
+                    #[cfg(feature = "engine")]
+                    if Some(actor) == self.invokers.first()
+                        && let Some(point) = self.game.as_ref().and_then(|g| g.viewer())
+                    {
+                        points.push(point);
+                        continue;
+                    }
                     if let Ok(value) = host.call_json("world.actor", &json!({"actor":actor}))
                         && let Ok(point) = serde_json_from::<[f64; 3]>(value["position"].clone())
                     {
@@ -3557,6 +3669,15 @@ impl Plugin for Voxel {
                 Ok(json!({"effects":effects}))
             }
             "world.stop" => {
+                #[cfg(feature = "engine")]
+                if let Some(game) = self.game.take() {
+                    cairn::set_active(false);
+                    if let Some(w) = &self.world
+                        && let Err(e) = game.save(host, w)
+                    {
+                        host.info(&format!("Could not save Cairnlight: {e:?}"));
+                    }
+                }
                 let mut effects = Vec::new();
                 if let Some(mut world) = self.world.take() {
                     let mut publisher = std::mem::take(&mut world.lod_publisher);
@@ -3645,7 +3766,9 @@ impl Plugin for Voxel {
                 Ok(json!({"effects":effects,"relighting":world.relight.len()}))
             }
             "hook.tick" => {
-                let world = self.world()?;
+                let Some(world) = &mut self.world else {
+                    return Ok(json!({}));
+                };
                 if world.preview {
                     return Ok(json!({"effects":[]}));
                 }
@@ -3653,7 +3776,22 @@ impl Plugin for Voxel {
                     .as_f64()
                     .filter(|dt| dt.is_finite() && *dt > 0.0 && *dt < 1.0)
                     .unwrap_or(1.0 / 60.0) as f32;
-                let mut effects = assembly::tick(world, dt);
+                #[cfg(feature = "engine")]
+                let (mut effects, step) = if let Some(game) = &mut self.game {
+                    if let Some(actor) = self.invokers.first() {
+                        game.step(host, world, actor, dt);
+                    }
+                    // Publish poses without integrating bodies twice.
+                    (
+                        game.assembly_effects(),
+                        if game.simulates_fleet() { 0. } else { dt },
+                    )
+                } else {
+                    (Vec::new(), dt)
+                };
+                #[cfg(not(feature = "engine"))]
+                let (mut effects, step) = (Vec::new(), dt);
+                effects.extend(assembly::tick(world, step));
                 effects.extend(world.tick());
                 Ok(json!({"effects":effects}))
             }
@@ -4560,6 +4698,21 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    #[test]
+    fn ordinary_noise_names_do_not_activate_the_highlands_or_game() {
+        let settings = Settings {
+            noise: vec!["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+            preset: "infinite".into(),
+            streamed: true,
+            distant_chunks: 48,
+            ..Settings::default()
+        };
+        let world = World::new(&settings).unwrap();
+        assert!(!world.worldgen.highlands());
+        assert!(!world.packed_terrain());
+        assert!(!world.settings.cairnlight);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 # ../../src beside this manifest when it stages the package.
 [package]
 name = "blockloom-voxel"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "VOXEL as an engine-tier plugin: cube and smooth worlds linked into a project's runtime."
@@ -13,9 +13,10 @@ path = "src/lib.rs"
 
 [features]
 default = ["engine"]
-engine = []
+engine = ["blockloom-plugin-sdk/linked"]
 
 [dependencies]
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32"] }
 # The project runtime patches these to the engine build it links against.
 blockloom-engine = "0.0.1"
 blockloom-plugin-sdk = "0.0.1"

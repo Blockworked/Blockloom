@@ -285,7 +285,6 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
     let a = start(store.clone());
     let block = |m: &NativeModule, x: i32, y: i32, z: i32, material: &str| {
         call(m, "set", json!({"x":x,"y":y,"z":z,"material":material}));
-        ()
     };
     for x in 0..4 {
         for z in 0..4 {
@@ -327,7 +326,7 @@ fn a_powered_hinge_keeps_identity_through_edits_and_saves() {
     let mesh = &switched["effects"][0];
     assert_eq!(mesh["collider_kind"], "compound");
     assert!(!mesh["collider_boxes"].as_array().unwrap().is_empty());
-    assert_eq!(mesh["body"]["kinematic"].as_bool().unwrap_or(false), false);
+    assert!(!mesh["body"]["kinematic"].as_bool().unwrap_or(false));
     assert_eq!(mesh["member"]["incarnation"], 2);
     assert_eq!(mesh["member"]["shape_revision"], 1);
     assert!(

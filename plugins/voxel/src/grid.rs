@@ -271,7 +271,7 @@ fn decoded_cell(section: SectionAddress, index: usize, width: i32) -> [i32; 3] {
     ]
 }
 
-fn local(cell: [i32; 3]) -> usize {
+pub(crate) fn local(cell: [i32; 3]) -> usize {
     let [x, y, z] = cell.map(|c| c.rem_euclid(SECTION) as usize);
     (z * SECTION as usize + y) * SECTION as usize + x
 }
@@ -330,21 +330,57 @@ impl Grid {
         [0, 1, 2].map(|a| self.min[a] + self.size[a])
     }
 
+    // Snapshot pages are checked before the generator is reattached.
+    pub(crate) fn endless(&self) -> bool {
+        self.size == [16384, crate::worldgen::sky::HEIGHT, 16384]
+            && self.procedural_infinite()
+            && self.worldgen.as_ref().is_none_or(|wg| wg.highlands())
+    }
+    // Keep the snapshot extent stable. Procedural pages are addressed independently.
+    pub(crate) fn play_bounds(&self) -> ([i32; 3], [i32; 3]) {
+        if self.endless() {
+            const LIMIT: i32 = 1 << 30;
+            ([-LIMIT, 0, -LIMIT], [LIMIT, self.size[1], LIMIT])
+        } else {
+            (self.min, self.max())
+        }
+    }
+
     /// The first section on each axis and one past the last.
     pub fn section_bounds(&self) -> ([i32; 3], [i32; 3]) {
-        let max = self.max();
+        let (min, max) = self.play_bounds();
         (
-            self.min.map(|m| m.div_euclid(SECTION)),
+            min.map(|m| m.div_euclid(SECTION)),
             max.map(|m| (m + SECTION - 1).div_euclid(SECTION)),
         )
     }
 
-    /// Every section address inside the bounds, x fastest.
+    /// Every section address inside the declared snapshot extent, x fastest.
     pub fn section_addresses(&self) -> impl Iterator<Item = SectionAddress> + use<> {
-        let (lo, hi) = self.section_bounds();
+        let lo = self.min.map(|m| m.div_euclid(SECTION));
+        let hi = self.max().map(|m| (m + SECTION - 1).div_euclid(SECTION));
         (lo[2]..hi[2]).flat_map(move |z| {
             (lo[1]..hi[1]).flat_map(move |y| (lo[0]..hi[0]).map(move |x| [x, y, z]))
         })
+    }
+
+    #[cfg(feature = "engine")]
+    pub(crate) fn edited_cells(&self) -> impl Iterator<Item = ([i32; 3], Block)> + '_ {
+        self.edits.iter().map(|(&p, &id)| (p, id))
+    }
+
+    #[cfg(feature = "engine")]
+    pub(crate) fn edited_block(&self, cell: [i32; 3]) -> Option<Block> {
+        self.edits.get(&cell).copied()
+    }
+
+    #[cfg(feature = "engine")]
+    pub(crate) fn horizon_edits(&self, x: i32, z: i32, width: i32) -> Vec<([i32; 3], Block)> {
+        self.edits
+            .range([x - 1, i32::MIN, i32::MIN]..[x + width + 1, i32::MIN, i32::MIN])
+            .filter(|(p, _)| (z - 1..=z + width).contains(&p[2]))
+            .map(|(&p, &b)| (p, b))
+            .collect()
     }
 
     pub fn authored_pages(&self) -> impl Iterator<Item = SectionAddress> + '_ {
@@ -618,7 +654,8 @@ impl Grid {
     }
 
     pub fn contains(&self, cell: [i32; 3]) -> bool {
-        (0..3).all(|a| (self.min[a]..self.min[a] + self.size[a]).contains(&cell[a]))
+        let (lo, hi) = self.play_bounds();
+        (0..3).all(|a| (lo[a]..hi[a]).contains(&cell[a]))
     }
 
     fn slot(&self, chunk: [i32; 3]) -> Option<()> {
@@ -626,6 +663,10 @@ impl Grid {
         (0..3)
             .all(|a| (lo[a]..hi[a]).contains(&chunk[a]))
             .then_some(())
+    }
+
+    pub(crate) fn plain_cubes(&self) -> bool {
+        self.shapes.is_empty() && self.block_shapes.is_empty() && self.densities.is_empty()
     }
 
     pub fn section(&self, chunk: [i32; 3]) -> Option<&Cells> {
@@ -671,8 +712,9 @@ impl Grid {
             (at[2] * width[1] + at[1]) * width[0] + at[0]
         };
         // Only cells inside the bounds hold anything.
-        let clip_lo = [0, 1, 2].map(|a| lo[a].max(self.min[a]));
-        let clip_hi = [0, 1, 2].map(|a| hi[a].min(self.min[a] + self.size[a]));
+        let (min, max) = self.play_bounds();
+        let clip_lo = [0, 1, 2].map(|a| lo[a].max(min[a]));
+        let clip_hi = [0, 1, 2].map(|a| hi[a].min(max[a]));
         if (0..3).any(|a| clip_lo[a] >= clip_hi[a]) {
             return out;
         }
@@ -727,10 +769,17 @@ impl Grid {
                     for z in a[2]..b[2] {
                         for x in a[0]..b[0] {
                             // One column lookup serves every height.
-                            let column = infinite.then(|| self.infinite_column(x, z)).flatten();
+                            let column = (infinite && a[1] < 512)
+                                .then(|| self.infinite_column(x, z))
+                                .flatten();
+                            let sky = (infinite && b[1] > 512)
+                                .then(|| self.sky_column(x, z))
+                                .flatten();
                             for y in a[1]..b[1] {
                                 let cell = [x, y, z];
-                                out[index(cell)] = if let Some(column) = &column {
+                                out[index(cell)] = if y >= 512 && infinite {
+                                    sky.as_ref().map_or(0, |s| s.sample(y))
+                                } else if let Some(column) = &column {
                                     column.sample(y)
                                 } else if let Some(page) = &page {
                                     page.get(local(cell)).copied().unwrap_or(0)
@@ -1578,6 +1627,12 @@ impl Grid {
         Some(column)
     }
 
+    fn sky_column(&self, x: i32, z: i32) -> Option<crate::worldgen::sky::Column> {
+        let (preset, seed) = self.generator.as_ref()?;
+        (preset == "infinite" && self.worldgen.as_ref()?.highlands() && self.max()[1] > 512)
+            .then(|| crate::worldgen::sky::column(crate::worldgen::seed32(*seed), x, z))
+    }
+
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
             if preset == "graph" {
@@ -1587,6 +1642,14 @@ impl Grid {
                     .unwrap_or(0);
             }
             if preset == "infinite" {
+                if cell[1] >= 512 {
+                    if !(1024..2048).contains(&cell[1]) {
+                        return 0;
+                    }
+                    return self
+                        .sky_column(cell[0], cell[2])
+                        .map_or(0, |c| c.sample(cell[1]));
+                }
                 return self
                     .infinite_column(cell[0], cell[2])
                     .map_or(0, |column| column.sample(cell[1]));
@@ -1700,6 +1763,12 @@ impl Grid {
         }
         self.sections.retain(|c, _| pages.contains(c));
         self.resident.retain(|c| pages.contains(c));
+        // Evict by location before the ordered map fills and churns its west edge.
+        let columns = self.columns.get_mut().unwrap();
+        if columns.len() > 3 * crate::worldgen::COLUMN_CACHE / 4 {
+            let keep: BTreeSet<_> = pages.iter().map(|p| [p[0], p[2]]).collect();
+            columns.retain(|p, _| keep.contains(&p.map(|v| v.div_euclid(SECTION))));
+        }
     }
 
     pub fn solid_cells(&self) -> Vec<([i32; 3], Block)> {
@@ -2170,7 +2239,7 @@ impl Grid {
 
     /// The highest solid cell in a column, if there is one.
     pub fn height_at(&self, x: i32, z: i32) -> Option<i32> {
-        let [lo, hi] = [self.min, self.max()];
+        let (lo, hi) = self.play_bounds();
         if x < lo[0] || z < lo[2] || x >= hi[0] || z >= hi[2] {
             return None;
         }
@@ -2181,8 +2250,12 @@ impl Grid {
             let base = if preset == "infinite" {
                 // The cached column knows its exact top, without the noise
                 // a bound would sample again.
-                self.infinite_column(x, z)
-                    .map_or(-1, |column| column.highest())
+                self.sky_column(x, z)
+                    .and_then(|c| c.top())
+                    .unwrap_or_else(|| {
+                        self.infinite_column(x, z)
+                            .map_or(-1, |column| column.highest())
+                    })
             } else {
                 crate::terrain::height_bound(self.size, preset, *seed, x, z)
             };

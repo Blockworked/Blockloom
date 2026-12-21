@@ -55,6 +55,7 @@ pub(crate) struct Shading<'a> {
     pub water: Option<&'a crate::water::Levels>,
     pub candidates: Option<&'a FaceRows>,
     pub ambient: Option<u8>,
+    pub texture_seed: Option<u32>,
 }
 
 impl Shading<'_> {
@@ -136,6 +137,10 @@ impl Shading<'_> {
 
     /// Whether neighbour `n` hides the face of block `m` it touches.
     fn hides(&self, m: crate::grid::Block, n: crate::grid::Block) -> bool {
+        // Alpha-tested foliage needs the next leaf behind a gap.
+        if m == crate::palette::LEAVES && n == m && self.rules.is_some_and(|r| r.is_clear(m)) {
+            return false;
+        }
         let kin = || {
             self.family
                 .is_some_and(|f| f.get(&n).is_some_and(|t| f.get(&m) == Some(t)))
@@ -308,6 +313,38 @@ pub(crate) fn mesh_region(
         .collect()
 }
 
+// Packed terrain already has a visual mesh. Merge collision across texture and block boundaries.
+pub(crate) fn terrain_collider(
+    grid: &Grid,
+    palette: &Palette,
+    registry: &crate::registry::Registry,
+    base: [i32; 3],
+    extent: [i32; 3],
+) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
+    let width = extent.map(|n| (n + 2) as usize);
+    let mut cells = grid.halo_cubes(base, extent);
+    for id in &mut cells {
+        *id = u16::from(*id != 0 && registry.get(*id).is_none_or(|d| d.collide));
+    }
+    let rows = FaceRows::new(&cells, width, None);
+    mesh_cubes_with(
+        palette,
+        None,
+        Shading {
+            candidates: Some(&rows),
+            ..Default::default()
+        },
+        base,
+        extent,
+        1.,
+        |cell| {
+            let at = [0, 1, 2].map(|a| (cell[a] - base[a] + 1) as usize);
+            cells[(at[2] * width[1] + at[1]) * width[0] + at[0]]
+        },
+        |_, _, _, _| false,
+    )
+}
+
 /// Same as `mesh_region`, with per-face block textures from the registry
 /// when given. Groups are keyed by glowing material and texture path, so
 /// faces with different textures never merge into one mesh.
@@ -350,14 +387,19 @@ pub(crate) fn mesh_region_lod(
         );
     }
     // Fluids draw at their surface below, not as cubes.
+    let mut has_water = false;
     if let Some(water) = shading.water {
         for material in &mut cells {
             if water.is_fluid(*material) {
+                has_water = true;
                 *material = 0;
             }
         }
     }
-    let candidates = stride.map(|_| FaceRows::new(&cells, width, shading.rules));
+    let candidates = width
+        .iter()
+        .all(|&n| n <= 34)
+        .then(|| FaceRows::new(&cells, width, shading.rules));
     let mut groups = mesh_cubes_with(
         palette,
         registry,
@@ -392,7 +434,7 @@ pub(crate) fn mesh_region_lod(
         false,
         &mut TupleGroups::Textured(&mut groups),
     );
-    if let Some(levels) = shading.water {
+    if let Some(levels) = shading.water.filter(|_| has_water || !grid.plain_cubes()) {
         water_faces(
             grid,
             palette,
@@ -406,7 +448,10 @@ pub(crate) fn mesh_region_lod(
         );
     }
     // Custom mesh models draw over their cell's cube faces.
-    if let Some(reg) = registry {
+    if let Some(reg) = registry.filter(|r| {
+        r.defs()
+            .any(|b| matches!(b.model, crate::registry::BlockModel::Mesh { .. }))
+    }) {
         emit_custom_models(
             palette,
             reg,
@@ -476,9 +521,26 @@ pub(crate) fn mesh_cubes_with(
         extent,
         material_at,
         covered,
-        |quad, material| {
+        |mut quad, material| {
             let def = registry.and_then(|reg| reg.get(material));
             let face = face_name(quad.axis, quad.sign);
+            let tile = def.and_then(|d| registry?.pack.tile(&d.name, face));
+            if let Some(tile) = tile
+                && let Some(m) = palette.get(material)
+            {
+                for i in 0..3 {
+                    quad.color[i] *= tile.tint[i] / m.color[i].max(0.001);
+                }
+            }
+            if shading.texture_seed.is_some() {
+                // Match the directional skylight in the distant terrain material.
+                let sky = match (quad.axis, quad.sign) {
+                    (1, 1) => 1.,
+                    (0, _) => 0.54,
+                    _ => 0.76,
+                };
+                quad.color = quad.color.map(|c| c * sky);
+            }
             let texture = def.and_then(|def| {
                 def.appearance
                     .as_ref()
@@ -486,7 +548,7 @@ pub(crate) fn mesh_cubes_with(
                     .and_then(|a| a.tile(face, quad.look))
                     .or_else(|| def.texture_face(face))
             });
-            face_group(
+            let g = face_group(
                 &mut groups,
                 palette,
                 def,
@@ -494,8 +556,28 @@ pub(crate) fn mesh_cubes_with(
                 texture,
                 shading.array,
                 4,
-            )
-            .push(&quad, voxel);
+            );
+            g.push(&quad, voxel);
+            if texture.is_some() && (tile.is_some() || shading.texture_seed.is_some()) {
+                let start = g.uvs.len() - 8;
+                for uv in g.uvs[start..].chunks_exact_mut(2) {
+                    if quad.axis == 0 {
+                        uv.swap(0, 1);
+                    }
+                    if quad.axis != 1 {
+                        uv[1] = -uv[1];
+                    }
+                    if shading.texture_seed.is_some() {
+                        let (u, v) = (uv[0], uv[1]);
+                        uv.copy_from_slice(&match quad.look {
+                            1 => [-v, u],
+                            2 => [-u, -v],
+                            3 => [v, -u],
+                            _ => [u, v],
+                        });
+                    }
+                }
+            }
         },
     );
     groups
@@ -527,7 +609,19 @@ fn water_faces(
                 let Some(look) = palette.get(id) else {
                     continue;
                 };
-                let color = shading.lit(look.color, cell);
+                let mut color = shading.lit(look.color, cell);
+                // Match the depth bands of the distant lake surface.
+                if id == 28
+                    && registry
+                        .and_then(|r| r.get(id))
+                        .is_some_and(|d| d.layer == crate::registry::Layer::Cutout)
+                {
+                    let deep = [3, 7]
+                        .into_iter()
+                        .filter(|d| levels.is_fluid(grid.get([cell[0], cell[1] - d, cell[2]])))
+                        .count();
+                    color = color.map(|v| v * (0.95 * (1. - 0.145 * deep as f32)));
+                }
                 let h = water.height;
                 // How low a face toward `d` reaches, or None where it is hidden.
                 let shown = |d: [i32; 3]| -> Option<f32> {
@@ -782,8 +876,15 @@ pub(crate) fn cube_quads(
                             && !covered(material, next, axis, -sign)
                         {
                             let level = u32::from(shading.level(next));
-                            let look =
-                                u32::from(shading.join(material, cell, axis, sign, &material_at));
+                            // Include orientation in the greedy merge key on unconnected terrain.
+                            let look = u32::from(match shading.texture_seed {
+                                Some(seed) => crate::pack::orientation(
+                                    seed,
+                                    cell,
+                                    crate::pack::turns(material, axis == 1 && sign > 0),
+                                ),
+                                None => shading.join(material, cell, axis, sign, &material_at),
+                            });
                             let tint = u32::from(shading.tint(next));
                             populated = true;
                             mask[j as usize * n + i as usize] =
@@ -1462,6 +1563,7 @@ mod tests {
         let shading = Shading {
             candidates: None,
             ambient: None,
+            texture_seed: None,
             light: None,
             rules: Some(&rules),
             array: None,
@@ -1622,6 +1724,49 @@ mod tests {
         assert_eq!(group.uvs.iter().cloned().fold(0.0, f32::max), 4.0);
         let top = group.normals.chunks(3).position(|n| n[1] == 1.0).unwrap();
         assert_eq!(group.layers[top], 2);
+    }
+
+    #[test]
+    fn seeded_uvs_are_independent_of_mesh_boundaries() {
+        let reg = crate::registry::Registry::parse(&[
+            r##"{"name":"stone","id":1,"textures":{"all":"stone.png"}}"##.into(),
+        ])
+        .unwrap();
+        let layers = reg.texture_layers();
+        let mesh = |x, width, seed| {
+            let groups = mesh_cubes_with(
+                &textured_palette(),
+                Some(&reg),
+                Shading {
+                    array: Some(&layers),
+                    texture_seed: Some(seed),
+                    ..Default::default()
+                },
+                [x, 4, 0],
+                [width, 1, 1],
+                1.,
+                |[_, y, _]| u16::from(y == 4),
+                |_, _, _, _| false,
+            );
+            let group = &groups[&(None, Some(ARRAY.to_owned()))];
+            let mut steps = Vec::new();
+            for (i, p) in group.positions.chunks_exact(12).enumerate() {
+                if group.normals[12 * i + 1] != 1. {
+                    continue;
+                }
+                let uv = &group.uvs[8 * i..];
+                let w = (p[6] - p[0]) as usize;
+                let step = [(uv[6] - uv[0]) / w as f32, (uv[7] - uv[1]) / w as f32];
+                assert_eq!(step[0].abs() + step[1].abs(), 1.);
+                steps.extend(std::iter::repeat_n(step, w));
+            }
+            steps
+        };
+        let whole = mesh(16, 32, 78);
+        assert_eq!(whole.len(), 32);
+        assert_eq!(whole, [mesh(16, 16, 78), mesh(32, 16, 78)].concat());
+        assert_ne!(whole, mesh(16, 32, 79));
+        assert!(whole.windows(2).any(|pair| pair[0] != pair[1]));
     }
 
     #[test]

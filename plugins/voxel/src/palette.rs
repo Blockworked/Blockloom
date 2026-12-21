@@ -2,6 +2,7 @@
 
 use blockloom_plugin_sdk::Value;
 
+#[derive(Clone)]
 pub struct Material {
     pub name: String,
     /// Scene-linear.
@@ -31,6 +32,7 @@ pub const WOOD: crate::grid::Block = 5;
 pub const LEAVES: crate::grid::Block = 6;
 pub const GLOW: crate::grid::Block = 7;
 
+#[derive(Clone)]
 pub struct Palette {
     materials: Vec<Material>,
 }

@@ -195,6 +195,20 @@
           "description": "Chunk pages meshed per tick per worker; generation stays budgeted across ticks so it never blocks a frame."
         },
         {
+          "name": "packed_terrain",
+          "type": "bool",
+          "default": false,
+          "description": "Draw streamed Highlands cubes together at near and far distances. Requires unit blocks, distant chunks and height 128, 512 or 3072."
+        },
+        {
+          "name": "lighting_texels",
+          "type": "int",
+          "min": 0,
+          "max": 256,
+          "default": 0,
+          "description": "Light samples across each packed terrain or textured assembly face in forward rendering. Match the texture width for pixel-aligned lighting. Zero uses continuous shading."
+        },
+        {
           "name": "lighting",
           "type": "bool",
           "default": false,
@@ -392,6 +406,12 @@
           "max_len": 64,
           "default": [],
           "description": "Modular features, one `feature <tree|rock|pond> biome <name|any> density <n> size <n> material <m>` line each."
+        },
+        {
+          "name": "cairnlight",
+          "type": "bool",
+          "default": false,
+          "description": "Run the Cairnlight sandbox, controls and Loom rooms. Requires the Cairnlight project assets and packed Highlands terrain."
         }
       ]
     }
@@ -3504,6 +3524,21 @@
         "do": "module",
         "op": "sun"
       }
+    },
+    {
+      "name": "cairn_action",
+      "summary": "Use a control in Cairnlight.",
+      "args": [
+        {
+          "name": "button",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "cairn_action"
+      }
     }
   ],
   "panels": [
@@ -5172,6 +5207,20 @@
         }
       ],
       "command": "set_daylight"
+    },
+    {
+      "type_id": "cairn_action",
+      "kind": "statement",
+      "category": "Cairnlight",
+      "label": "use menu control {button}",
+      "slots": [
+        {
+          "name": "button",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "command": "cairn_action"
     }
   ],
   "kernels": [

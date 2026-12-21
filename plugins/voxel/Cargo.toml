@@ -12,9 +12,10 @@ crate-type = ["cdylib", "rlib"]
 # Link directly into a Wasm host without exporting the standalone guest ABI.
 embedded = ["blockloom-plugin-sdk/linked"]
 # The engine-tier build: what a project runtime links (see package/engine).
-engine = ["dep:blockloom-engine"]
+engine = ["dep:blockloom-engine", "dep:rapier3d", "blockloom-plugin-sdk/linked"]
 
 [dependencies]
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32"], optional = true }
 blockloom-engine = { path = "../../blockloom-engine", optional = true }
 blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }

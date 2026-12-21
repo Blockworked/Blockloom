@@ -1037,7 +1037,7 @@ fn converted_edit_lines_load_from_a_blockworld_as_they_applied() {
     lines["edits"] = edits;
     let (bytes, sections, skipped) = blockloom_voxel::convert_edits(&lines).unwrap();
     assert_eq!(skipped.len(), 1, "{skipped:?}");
-    assert!(sections >= 1 && sections <= 4, "{sections}");
+    assert!((1..=4).contains(&sections), "{sections}");
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("assets/worlds")).unwrap();
     std::fs::write(dir.path().join("assets/worlds/w.blockworld"), &bytes).unwrap();

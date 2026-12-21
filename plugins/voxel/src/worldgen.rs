@@ -61,6 +61,7 @@ pub struct Feature {
 /// The whole infinite config, parsed from text lines.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Worldgen {
+    pub allow_highlands: bool,
     pub layers: Vec<NoiseLayer>,
     pub biomes: Vec<Biome>,
     pub features: Vec<Feature>,
@@ -71,6 +72,7 @@ pub struct Worldgen {
 impl Default for Worldgen {
     fn default() -> Worldgen {
         Worldgen {
+            allow_highlands: true,
             layers: vec![
                 NoiseLayer {
                     name: "continent".into(),
@@ -147,7 +149,45 @@ impl Default for Worldgen {
     }
 }
 
+include!("highlands.rs");
+#[path = "ranges.rs"]
+pub(crate) mod ranges;
+#[path = "sky.rs"]
+pub(crate) mod sky;
+#[path = "watershed.rs"]
+mod watershed;
 impl Worldgen {
+    pub(crate) fn highlands(&self) -> bool {
+        if !self.allow_highlands {
+            return false;
+        }
+        self.layers.first().is_some_and(|n| {
+            matches!(
+                n.name.as_str(),
+                "foothills" | "ranges" | "watershed" | "cairnlight"
+            )
+        })
+    }
+    pub(crate) fn ranges(&self) -> bool {
+        if !self.allow_highlands {
+            return false;
+        }
+        self.layers
+            .first()
+            .is_some_and(|n| matches!(n.name.as_str(), "ranges" | "foothills"))
+    }
+    pub(crate) fn foothills(&self) -> bool {
+        if !self.allow_highlands {
+            return false;
+        }
+        self.layers.first().is_some_and(|n| n.name == "foothills")
+    }
+    fn watershed(&self) -> bool {
+        if !self.allow_highlands {
+            return false;
+        }
+        self.layers.first().is_some_and(|n| n.name == "watershed")
+    }
     /// Parse `noise`, `biome` and `feature` lines. Empty means defaults.
     pub fn parse(
         noise: &[String],
@@ -205,12 +245,30 @@ impl Worldgen {
 
     /// Surface height for a column, before trees and features.
     pub fn column_height(&self, seed: u32, x: i32, z: i32) -> i32 {
+        if self.highlands() {
+            return if self.ranges() {
+                ranges::height(seed, x, z, self.foothills())
+            } else if self.watershed() {
+                watershed::height(seed, x, z)
+            } else {
+                highlands(seed, x, z)
+            };
+        }
         let biome = self.biome_at(seed, x, z);
         self.height_for(biome, seed, x, z)
     }
 
     /// The same height with the biome already looked up.
     pub fn height_for(&self, biome: &Biome, seed: u32, x: i32, z: i32) -> i32 {
+        if self.highlands() {
+            return if self.ranges() {
+                ranges::height(seed, x, z, self.foothills())
+            } else if self.watershed() {
+                watershed::height(seed, x, z)
+            } else {
+                highlands(seed, x, z)
+            };
+        }
         let mut height = self.base_height as f64;
         for layer in &self.layers {
             height += layer.sample(seed, x as f64, z as f64) * biome.hill_mult;
@@ -309,10 +367,23 @@ pub fn builtin_id(name: &str) -> crate::grid::Block {
 
 /// Surface height including ponds (depressed) for infinite worlds. Uses
 /// the same density gating as sampling, so the bound always covers it.
+// Used by standalone terrain survey tools.
+#[allow(dead_code)]
 pub fn height_bound_infinite(wg: &Worldgen, seed: i64, x: i32, z: i32) -> i32 {
     let seed = seed32(seed);
+    if wg.highlands()
+        && let Some(top) = sky::column(seed, x, z).top()
+    {
+        return top;
+    }
     let biome = wg.biome_at(seed, x, z);
+    if wg.ranges() || wg.watershed() {
+        return column(wg, seed, x, z, &|_| 1, &|a, b| wg.column_height(seed, a, b)).highest();
+    }
     let mut top = wg.height_for(biome, seed, x, z);
+    if wg.highlands() {
+        top = top.max(LAKE);
+    }
     let tree_density = wg.tree_density_for(&biome.name);
     if tree_density != 0 {
         for dx in -2..=2 {
@@ -339,8 +410,14 @@ pub fn sample_infinite(
 ) -> crate::grid::Block {
     let seed = seed32(seed);
     let [x, y, z] = cell;
-    if !(0..=128).contains(&y) {
+    if y >= 512 && wg.highlands() {
+        return sky::column(seed, x, z).sample(y);
+    }
+    if !(0..512).contains(&y) {
         return 0;
+    }
+    if wg.highlands() {
+        return column(wg, seed, x, z, id_of, &|a, b| wg.column_height(seed, a, b)).sample(y);
     }
     let biome = wg.biome_at(seed, x, z);
     let top = wg.height_for(biome, seed, x, z);
@@ -440,7 +517,26 @@ pub fn fill_infinite_page_cached(
 ) {
     let seed = seed32(seed);
     let [cx, cy, cz] = chunk;
-    let tops = std::cell::RefCell::new([None; 36 * 36]);
+    if cy >= 16 && wg.highlands() {
+        cells.fill(0);
+        if !(32..64).contains(&cy)
+            || !sky::overlaps(seed, cx * 32, cz * 32, 32, cy * 32, cy * 32 + 31)
+        {
+            return;
+        }
+        for z in 0..32 {
+            for x in 0..32 {
+                for run in sky::column(seed, cx * 32 + x, cz * 32 + z).0 {
+                    for y in (run.lo - cy * 32).max(0)..=(run.hi - cy * 32).min(31) {
+                        cells[((z * 32 + y) * 32 + x) as usize] = run.id;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // A crown reaches three cells and root placement checks one more for slope.
+    let tops = std::cell::RefCell::new([None; 40 * 40]);
     for lz in 0..32 {
         for lx in 0..32 {
             let (x, z) = (cx * 32 + lx, cz * 32 + lz);
@@ -449,7 +545,7 @@ pub fn fill_infinite_page_cached(
                 *column
             } else {
                 let column = column(wg, seed, x, z, id_of, &|x, z| {
-                    let index = ((z - cz * 32 + 2) * 36 + x - cx * 32 + 2) as usize;
+                    let index = ((z - cz * 32 + 4) * 40 + x - cx * 32 + 4) as usize;
                     *tops.borrow_mut()[index].get_or_insert_with(|| wg.column_height(seed, x, z))
                 });
                 if columns.len() >= COLUMN_CACHE {
@@ -475,17 +571,49 @@ pub const COLUMN_CACHE: usize = 65536;
 #[derive(Clone, Copy)]
 pub struct Column {
     top: i32,
-    ground: i32,
+    pub(crate) ground: i32,
     trunk_end: i32,
     surface: crate::grid::Block,
     subsurface: crate::grid::Block,
     stone: crate::grid::Block,
     wood: crate::grid::Block,
     leaves: crate::grid::Block,
+    water: crate::grid::Block,
     rock: bool,
     crowns: [u64; 3],
+    pub(crate) waterline: i32,
+    pub(crate) caves: u128,
+    pub(crate) region: ranges::Region,
 }
 impl Column {
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
+    pub(crate) fn foliage(&self) -> u128 {
+        let crown = u128::from(self.crowns[0]) | (u128::from(self.crowns[1]) << 64);
+        let top = self.ground.max(self.trunk_end).max(self.waterline);
+        crown & !(u128::MAX >> (127 - top.clamp(0, 127)))
+    }
+    // Y128..191 can contain trunks and canopies crossing the first slab boundary.
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
+    pub(crate) fn upper_solid(&self) -> i32 {
+        (self.ground + i32::from(self.rock)).max(self.trunk_end)
+    }
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
+    pub(crate) fn upper_leaves(&self) -> u128 {
+        let filled = (self.upper_solid() - 127).clamp(0, 64);
+        u128::from(self.crowns[2]) & (u128::MAX << filled)
+    }
+    pub(crate) fn occupancy(&self) -> u128 {
+        let mut top = self.ground + i32::from(self.rock);
+        if self.trunk_end > self.top {
+            top = top.max(self.trunk_end);
+        }
+        if self.water != 0 {
+            top = top.max(self.waterline);
+        }
+        let ground = u128::MAX >> (127 - top.clamp(0, 127));
+        (ground & !self.caves) | u128::from(self.crowns[0]) | (u128::from(self.crowns[1]) << 64)
+    }
+
     /// The highest cell `sample` fills, or -1 for an empty column.
     pub fn highest(&self) -> i32 {
         let crown = (0..3).rev().find(|&w| self.crowns[w] != 0).map_or(-1, |w| {
@@ -497,19 +625,35 @@ impl Column {
         } else {
             -1
         };
-        ground.max(trunk).max(crown).min(128)
+        let ground = if self.water != 0 {
+            ground.max(self.waterline)
+        } else {
+            ground
+        };
+        let highest = ground.max(trunk).max(crown).min(511);
+        if highest < 128 && self.caves != 0 && (self.caves >> highest) & 1 != 0 {
+            127 - self.occupancy().leading_zeros() as i32
+        } else {
+            highest
+        }
     }
 
     pub fn sample(&self, y: i32) -> crate::grid::Block {
-        if !(0..=128).contains(&y) {
+        if !(0..512).contains(&y) {
             return 0;
         }
         if y <= self.ground {
+            if y < 128 && self.caves & (1 << y) != 0 {
+                return 0;
+            }
             return match self.ground - y {
                 0 => self.surface,
                 1..=3 => self.subsurface,
                 _ => self.stone,
             };
+        }
+        if y <= self.waterline && self.water != 0 {
+            return self.water;
         }
         if y == self.ground + 1 && self.rock {
             return self.stone;
@@ -517,7 +661,7 @@ impl Column {
         if y > self.top && y <= self.trunk_end {
             return self.wood;
         }
-        if self.crowns[y as usize / 64] & (1 << (y as usize % 64)) != 0 {
+        if y < 192 && self.crowns[y as usize / 64] & (1 << (y as usize % 64)) != 0 {
             return self.leaves;
         }
         0
@@ -531,6 +675,12 @@ pub fn column(
     id_of: &dyn Fn(&str) -> crate::grid::Block,
     height: &dyn Fn(i32, i32) -> i32,
 ) -> Column {
+    if wg.ranges() {
+        return ranges::column(seed, x, z, id_of, height, wg.foothills());
+    }
+    if wg.watershed() {
+        return watershed::column(seed, x, z, id_of, height);
+    }
     let biome = wg.biome_at(seed, x, z);
     let top = height(x, z);
     let pond_density = wg.pond_density_for(&biome.name);
@@ -557,9 +707,29 @@ pub fn column(
         stone: id_of("stone"),
         wood: id_of("wood"),
         leaves: id_of("leaves"),
+        water: 0,
         rock: rock_density != 0 && hash(seed ^ 0x20cc, x, 7, z).is_multiple_of(rock_density),
         crowns: [0; 3],
+        waterline: LAKE,
+        caves: 0,
+        region: Default::default(),
     };
+    if wg.highlands() {
+        let snow = 84 + (hash(seed, x / 3, 9, z / 3) % 6) as i32;
+        if top <= LAKE + 1 {
+            result.surface = id_of("sand");
+            result.subsurface = id_of("sand");
+            result.water = id_of("water");
+            result.rock = false;
+            return result;
+        }
+        if top >= 69 {
+            result.surface = id_of(if top >= snow { "snow" } else { "granite" });
+            result.subsurface = id_of("granite");
+            result.rock = false;
+            return result;
+        }
+    }
     if tree_density != 0 {
         if top > wg.sea_level + 1 && hash(seed ^ 0x77, x, 0, z).is_multiple_of(tree_density) {
             result.trunk_end = top + 4 + (hash(seed, x, 1, z) % 2) as i32;
@@ -570,7 +740,11 @@ pub fn column(
                 if !hash(seed ^ 0x77, nx, 0, nz).is_multiple_of(tree_density) {
                     continue;
                 }
-                let crown = height(nx, nz) + 4 + (hash(seed, nx, 1, nz) % 2) as i32;
+                let neighbor = height(nx, nz);
+                if wg.highlands() && !(42..69).contains(&neighbor) {
+                    continue;
+                }
+                let crown = neighbor + 4 + (hash(seed, nx, 1, nz) % 2) as i32;
                 for dy in -1..=2 {
                     let y = crown + dy;
                     if (0..=128).contains(&y) && dx * dx + dz * dz + dy * dy * 2 <= 6 {

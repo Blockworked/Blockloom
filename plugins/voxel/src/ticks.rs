@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod flow;
+mod seek;
 
 /// Steps a falling block waits before dropping a cell.
 const FALL_RATE: u32 = 2;
@@ -61,6 +62,7 @@ struct Rule {
 /// What the registry says about ticking, resolved to ids.
 #[derive(Default)]
 pub struct TickRules {
+    pub(crate) seek_drops: bool,
     fluids: Vec<Fluid>,
     fluid_of: BTreeMap<Block, (usize, u8)>,
     /// Each fluid type's first state, to its family.
@@ -541,9 +543,18 @@ impl Ticks {
             );
             return;
         }
-        // Resting on ground, or on itself: spread sideways.
+        // Resting on ground, or on itself: spread sideways, toward the
+        // nearest drop when one is within reach.
         if level < last && of(grid, below).is_none_or(|l| l == 0) {
-            for side in SIDES {
+            let toward = if rules.seek_drops {
+                seek::sides(rules, grid, cell, family, seek::SEEK.min(last - level))
+            } else {
+                [true; 4]
+            };
+            for (side, go) in SIDES.into_iter().zip(toward) {
+                if !go {
+                    continue;
+                }
                 let at = add(cell, side);
                 if rules.flows_into(grid, at, family, level + 1) {
                     set(self, grid, at, fluid.levels[usize::from(level + 1)], out);

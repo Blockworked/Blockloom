@@ -27,13 +27,24 @@ impl Hit {
 /// Casts from `origin` along `dir` (both in cell units, `dir` need not be
 /// unit length) for at most `reach` cells of distance.
 pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit> {
+    cast_shifted([0; 3], grid, origin, dir, reach)
+}
+pub(crate) fn cast_shifted(
+    shift: [i32; 3],
+    grid: &Grid,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+) -> Option<Hit> {
+    let (lo, hi) = grid.play_bounds();
     walk(
         origin,
         dir,
         reach,
-        grid.min(),
-        grid.max(),
+        [0, 1, 2].map(|a| lo[a] - shift[a]),
+        [0, 1, 2].map(|a| hi[a] - shift[a]),
         |cell, t, _, normal, dir| {
+            let cell = [0, 1, 2].map(|a| cell[a] + shift[a]);
             if !grid.stops(cell) {
                 return None;
             }
@@ -49,7 +60,7 @@ pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<
             // walk its subcells the same way, eight to the cell.
             let filled = contents.filled();
             let n = N as f32;
-            let local = [0, 1, 2].map(|a| (origin[a] - cell[a] as f32) * n);
+            let local = [0, 1, 2].map(|a| (origin[a] - (cell[a] - shift[a]) as f32) * n);
             walk(
                 local,
                 dir,
@@ -100,6 +111,17 @@ pub fn water(
     dir: [f32; 3],
     reach: f32,
 ) -> Option<Hit> {
+    water_shifted([0; 3], grid, levels, origin, dir, reach)
+}
+pub(crate) fn water_shifted(
+    shift: [i32; 3],
+    grid: &Grid,
+    levels: &crate::water::Levels,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+) -> Option<Hit> {
+    let (lo, hi) = grid.play_bounds();
     if levels.is_empty() {
         return None;
     }
@@ -107,16 +129,17 @@ pub fn water(
         origin,
         dir,
         reach,
-        grid.min(),
-        grid.max(),
+        [0, 1, 2].map(|a| lo[a] - shift[a]),
+        [0, 1, 2].map(|a| hi[a] - shift[a]),
         |cell, t, end, normal, dir| {
+            let cell = [0, 1, 2].map(|a| cell[a] + shift[a]);
             // A carved cell: its water, or a miss at its first solid
             // subcell, or on through its open room.
             if let Some(contents) = grid.contents(cell) {
                 let filled = contents.filled();
                 let wet = contents.water.map(|pool| pool.wet);
                 let n = N as f32;
-                let local = [0, 1, 2].map(|a| (origin[a] - cell[a] as f32) * n);
+                let local = [0, 1, 2].map(|a| (origin[a] - (cell[a] - shift[a]) as f32) * n);
                 return walk(
                     local,
                     dir,
@@ -198,6 +221,7 @@ fn walk(
     let size = hi.map(|s| s as f32);
     // Clip to the world's box, so a ray from outside still finds it.
     let (mut near, mut far) = (0.0f32, reach);
+    let mut normal = [0; 3];
     for a in 0..3 {
         if dir[a].abs() < 1e-9 {
             if origin[a] < lo[a] as f32 || origin[a] >= size[a] {
@@ -209,7 +233,12 @@ fn walk(
             (lo[a] as f32 - origin[a]) / dir[a],
             (size[a] - origin[a]) / dir[a],
         );
-        near = near.max(t0.min(t1));
+        // A ray entering the grid can hit an outer face on its first cell.
+        if t0.min(t1) > near {
+            near = t0.min(t1);
+            normal = [0; 3];
+            normal[a] = if dir[a] > 0. { -1 } else { 1 };
+        }
         far = far.min(t0.max(t1));
     }
     if near > far {
@@ -232,7 +261,6 @@ fn walk(
         }
     }
     let mut t = near;
-    let mut normal = [0; 3];
     loop {
         let end = next.into_iter().fold(far, f32::min);
         if let Some(hit) = visit(cell, t, end, normal, dir) {

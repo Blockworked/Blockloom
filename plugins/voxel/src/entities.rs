@@ -74,6 +74,10 @@ impl Entities {
             .collect();
     }
 
+    #[cfg(feature = "engine")]
+    pub(crate) fn contains_key(&self, p: &[i32; 3]) -> bool {
+        self.by_cell.contains_key(p)
+    }
     pub fn len(&self) -> usize {
         self.by_cell.len()
     }

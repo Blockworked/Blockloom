@@ -23,6 +23,14 @@ pub fn name(id: u64) -> String {
 /// A small grid's whole surface as one mesh in its own frame, with the
 /// average glow and the mass its materials weigh.
 pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, f32) {
+    surface_with(world, grid, None)
+}
+
+pub(crate) fn surface_with(
+    world: &World,
+    grid: &Grid,
+    array: Option<&[String]>,
+) -> (mesher::Group, Option<[f32; 3]>, f32) {
     let mut merged = mesher::Group::default();
     let mut emission = [0.0f32; 3];
     let mut glowing = 0usize;
@@ -48,8 +56,33 @@ pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, 
     }
     for [x, y, z] in grid.section_addresses() {
         let groups = match world.surface {
-            Surface::Cubes => mesher::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
-            Surface::Smooth => smooth::mesh_chunk(&grid, &world.palette, [x, y, z], world.voxel),
+            Surface::Cubes if array.is_some() => {
+                let textured = mesher::mesh_region_with(
+                    grid,
+                    &world.palette,
+                    Some(&world.registry),
+                    mesher::Shading {
+                        array,
+                        ..Default::default()
+                    },
+                    [x, y, z].map(|n| n * grid::SECTION),
+                    [grid::SECTION; 3],
+                    world.voxel,
+                );
+                // A body is one draw. Fall back as a whole if a face lacks a layer.
+                if textured
+                    .keys()
+                    .any(|(_, t)| t.as_deref() != Some(mesher::ARRAY))
+                {
+                    return surface(world, grid);
+                }
+                textured
+                    .into_iter()
+                    .map(|((glow, _), group)| (glow, group))
+                    .collect()
+            }
+            Surface::Cubes => mesher::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
+            Surface::Smooth => smooth::mesh_chunk(grid, &world.palette, [x, y, z], world.voxel),
         };
         for (glow, group) in groups {
             let base = merged.positions.len() as u32 / 3;
@@ -70,6 +103,8 @@ pub fn surface(world: &World, grid: &Grid) -> (mesher::Group, Option<[f32; 3]>, 
             }
             merged.normals.extend(group.normals);
             merged.colors.extend(group.colors);
+            merged.uvs.extend(group.uvs);
+            merged.layers.extend(group.layers);
             merged
                 .indices
                 .extend(group.indices.iter().map(|i| i + base));

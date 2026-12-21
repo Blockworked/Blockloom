@@ -1,0 +1,1405 @@
+//! A resident, camera-independent horizon for the highlands. Mesh jobs own
+//! immutable generator inputs. Only the game thread touches the live grid.
+use super::blocks::{self, Blocks, CORNER, Highlands};
+use crate::{
+    grid::{Block, SectionAddress as Page},
+    palette::Palette,
+    worldgen::{self, Worldgen},
+};
+use blockloom_engine::bevy::{
+    asset::RenderAssetUsages,
+    camera::primitives::Aabb,
+    light::NotShadowCaster,
+    mesh::{Indices, MeshTag, PrimitiveTopology},
+    prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, futures::check_ready},
+};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+type Tile = [i32; 2];
+const SPAN: i32 = 4;
+const WIDTH: i32 = SPAN * 32;
+const WATER: Block = 28;
+pub(super) const DEFAULT_RADIUS: i32 = if cfg!(target_arch = "wasm32") { 16 } else { 64 };
+pub(super) const MAX_RADIUS: i32 = 200;
+const UPLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+// Keep the shared async pool free for lighting and streaming during long flights.
+#[derive(Default)]
+struct Workers(Option<TaskPool>);
+impl Workers {
+    fn pool(&mut self) -> &TaskPool {
+        if self.0.is_none() {
+            let cores = blockloom_engine::bevy::tasks::available_parallelism();
+            if !cfg!(target_arch = "wasm32") && cores >= 8 {
+                self.0 = Some(
+                    TaskPoolBuilder::new()
+                        .num_threads((cores * 2 / 3).min(14))
+                        .thread_name("Cairnlight terrain".into())
+                        .build(),
+                );
+            } else {
+                return AsyncComputeTaskPool::get();
+            }
+        }
+        self.0.as_ref().unwrap()
+    }
+}
+
+struct Source {
+    seed: u32,
+    terrain: Worldgen,
+    texels: u16,
+    packed: bool,
+    ids: BTreeMap<String, Block>,
+    palette: Palette,
+    pack: super::pack::Pack,
+    size: [i32; 3],
+    origin: [f32; 3],
+}
+type Edits = Vec<(Page, Block)>;
+
+#[derive(Default)]
+struct Input {
+    shift: [i32; 3],
+    generation: Option<(u64, i64)>,
+    reset: Option<Arc<Source>>,
+    centre: Tile,
+    radius: i32,
+    near: BTreeSet<Page>,
+    changes: BTreeMap<Tile, Arc<Edits>>,
+    stop: bool,
+}
+
+thread_local! {
+    static INPUT: RefCell<Input> = RefCell::default();
+    static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+pub(crate) fn counts() -> (usize, usize) {
+    COUNTS.get()
+}
+pub(crate) fn stop() {
+    INPUT.with_borrow_mut(|i| {
+        *i = Input {
+            stop: true,
+            ..default()
+        }
+    });
+    COUNTS.set((0, 0));
+}
+fn tile([x, _, z]: Page) -> Tile {
+    [x.div_euclid(SPAN), z.div_euclid(SPAN)]
+}
+
+pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
+    INPUT.with_borrow_mut(|i| {
+        let id = (w.lod_generation, w.seed);
+        let fresh = i.generation != Some(id);
+        if fresh {
+            let source = Source {
+                seed: worldgen::seed32(w.seed),
+                terrain: w.worldgen.clone(),
+                texels: w.settings.lighting_texels,
+                packed: w.packed_terrain(),
+                ids: w.registry.defs().map(|d| (d.name.clone(), d.id)).collect(),
+                palette: w.palette.clone(),
+                pack: w.registry.pack.clone(),
+                size: w.grid.max(),
+                origin: w.origin,
+            };
+            *i = Input {
+                generation: Some(id),
+                reset: Some(Arc::new(source)),
+                ..default()
+            };
+        }
+        i.shift = w.shift;
+        i.centre = [w.centre[0], w.centre[2]];
+        i.radius = w.settings.distant_chunks.min(MAX_RADIUS);
+        if w.packed_terrain() {
+            i.near.clear();
+        } else {
+            i.near.retain(|p| w.published.contains_key(p));
+            i.near.extend(w.published.keys().copied());
+        }
+        let mut affected: BTreeSet<_> = dirty.into_iter().map(tile).collect();
+        if fresh {
+            affected.extend(w.grid.authored_pages().map(tile));
+        }
+        for t in affected {
+            let [x, z] = t.map(|v| v * WIDTH);
+            let edits = w.grid.horizon_edits(x, z, WIDTH);
+            i.changes.insert(t, Arc::new(edits));
+        }
+    });
+}
+
+struct Piece {
+    bytes: usize,
+    base: i32,
+    page: Option<Page>,
+    mesh: Mesh,
+    bounds: Aabb,
+    face: usize,
+}
+struct Resident {
+    stride: i32,
+    parts: Vec<(Option<Page>, usize, Entity)>,
+}
+#[derive(Default)]
+struct Horizon {
+    shift: [i32; 3],
+    source: Option<Arc<Source>>,
+    edits: BTreeMap<Tile, Arc<Edits>>,
+    region: Option<(Tile, i32)>,
+    wanted: BTreeMap<Tile, i32>,
+    waiting: Vec<Tile>,
+    running: BTreeMap<Tile, (i32, Task<Vec<Piece>>)>,
+    live: BTreeMap<Tile, Resident>,
+    material: Handle<Blocks>,
+    fading: BTreeMap<Tile, (Resident, f32)>,
+    near: BTreeSet<Page>,
+    workers: Workers,
+    trace: bool,
+    started: Option<std::time::Instant>,
+}
+
+fn distance(t: Tile, centre: Tile) -> i32 {
+    let [x, z] = [0, 1].map(|a| {
+        let start = t[a] * SPAN;
+        centre[a] - centre[a].clamp(start, start + SPAN - 1)
+    });
+    x.saturating_mul(x).saturating_add(z.saturating_mul(z))
+}
+fn plan(centre: Tile, radius: i32, size: [i32; 3]) -> BTreeMap<Tile, i32> {
+    let mut wanted = BTreeMap::new();
+    let range = |a: usize, limit: i32| {
+        if size[1] == crate::worldgen::sky::HEIGHT {
+            return (centre[a] - radius).div_euclid(SPAN)..=(centre[a] + radius).div_euclid(SPAN);
+        }
+        (centre[a] - radius).div_euclid(SPAN).max(0)
+            ..=(centre[a] + radius)
+                .div_euclid(SPAN)
+                .min((limit - 1) / WIDTH)
+    };
+    for z in range(1, size[2]) {
+        for x in range(0, size[0]) {
+            let t = [x, z];
+            let d = distance(t, centre);
+
+            // Every tile intersecting the 5x5 near square can hand off by section.
+            let stride = match d {
+                0..=8 => 0, // Exact, split into independently maskable simulation pages.
+                9..=324 => 1,
+                325..=1444 => 2,
+                1445..=4624 => 4,
+                4625..=10000 => 8,
+                10001..=25600 => 16,
+                _ => 32,
+            };
+            wanted.insert(t, stride);
+        }
+    }
+    wanted
+}
+
+// Keep the finer mesh for one extra chunk on retreat. Returning across
+// the boundary can then reuse it without another job or crossfade.
+fn retain_detail(wanted: &mut BTreeMap<Tile, i32>, previous: &BTreeMap<Tile, i32>, centre: Tile) {
+    for (t, stride) in wanted {
+        let Some(&old) = previous.get(t) else {
+            continue;
+        };
+        let limit = match (old, *stride) {
+            (1, 2) => 19,
+            (2, 4) => 39,
+            (4, 8) => 69,
+            (8, 16) => 101,
+            (16, 32) => 161,
+            _ => continue,
+        };
+        if distance(*t, centre) <= limit * limit {
+            *stride = old;
+        }
+    }
+}
+
+fn set_mask(world: &mut World, tile: &Resident, cut: u32) {
+    for &(_, _, entity) in &tile.parts {
+        if let Some(mut tag) = world.get_mut::<MeshTag>(entity)
+            && tag.value != cut
+        {
+            tag.value = cut;
+        }
+    }
+}
+fn remove(world: &mut World, tile: Resident) {
+    for (_, _, entity) in tile.parts {
+        let _ = world.despawn(entity);
+    }
+}
+// Keep the reverse faces that cast shadows across the camera frustum.
+fn caster(t: Tile, centre: Tile) -> bool {
+    // Ten 32-block chunks of shadow range plus two for offscreen casters.
+    const RADIUS: i32 = 10 + 2;
+    distance(t, centre) <= RADIUS * RADIUS
+}
+fn visibility(
+    near: &BTreeSet<Page>,
+    page: Option<Page>,
+    t: Tile,
+    face: usize,
+    centre: Tile,
+) -> Visibility {
+    let behind = match face {
+        0 => centre[0] >= (t[0] + 1) * SPAN,
+        1 => centre[0] < t[0] * SPAN,
+        4 => centre[1] >= (t[1] + 1) * SPAN,
+        5 => centre[1] < t[1] * SPAN,
+        _ => false,
+    };
+    if (behind && !caster(t, centre)) || page.is_some_and(|p| near.contains(&p)) {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    }
+}
+
+pub(super) fn install(app: &mut App) {
+    if app.world().contains_resource::<Assets<StandardMaterial>>() {
+        blocks::install(app);
+        app.add_systems(Update, render);
+    }
+}
+fn render(world: &mut World, mut state: Local<Horizon>) {
+    if !world.contains_resource::<Assets<Mesh>>()
+        || !world.contains_resource::<Assets<StandardMaterial>>()
+    {
+        return;
+    }
+    INPUT.with_borrow_mut(|i| state.advance(world, i));
+}
+impl Horizon {
+    fn advance(&mut self, world: &mut World, i: &mut Input) {
+        if i.stop || i.reset.is_some() {
+            for (_, old) in std::mem::take(&mut self.live) {
+                remove(world, old);
+            }
+            for (_, (old, _)) in std::mem::take(&mut self.fading) {
+                remove(world, old);
+            }
+            let workers = std::mem::take(&mut self.workers);
+            *self = Self {
+                workers,
+                ..default()
+            };
+            i.stop = false;
+            self.source = i.reset.take();
+            self.trace = std::env::var_os("CAIRNLIGHT_LOD_TRACE").is_some();
+            if let Some(source) = &self.source {
+                let crown = blocks::fallback_leaves();
+                let mut pixels = Vec::with_capacity(64 * 1024);
+                let colors = std::array::from_fn(|slot| {
+                    let id = (slot % 32) as Block;
+                    let variation = u8::from(super::pack::turns(id, slot < 32));
+                    let face = if slot < 32 { "top" } else { "side" };
+                    let (rgba, rgb): (&[u8], _) = if let Some((name, _)) =
+                        source.ids.iter().find(|(_, v)| **v == id)
+                        && let Some(tile) = source.pack.tile(name, face)
+                    {
+                        (&source.pack.pixels[&tile.file], Vec3::from_array(tile.tint))
+                    } else {
+                        let rgb = source.palette.get(id).map_or(Vec3::ZERO, |m| {
+                            Vec3::from_array(m.color) * (0.95 + m.emission)
+                        });
+                        let rgba = if id == crate::palette::LEAVES {
+                            crown.as_slice()
+                        } else {
+                            &[255; 1024]
+                        };
+                        (rgba, rgb)
+                    };
+                    pixels.extend_from_slice(rgba);
+                    // Bit 2 lets opaque layers skip sampling in depth and shadow passes.
+                    let masked = rgba.chunks_exact(4).any(|pixel| pixel[3] < 255);
+                    rgb.extend(f32::from(variation | (u8::from(masked) << 2)))
+                });
+                let tiles = blocks::texture(world, pixels, 64);
+                self.material = world.resource_mut::<Assets<Blocks>>().add(Blocks {
+                    base: StandardMaterial {
+                        perceptual_roughness: 1.0,
+                        reflectance: 0.0,
+                        alpha_mode: AlphaMode::Mask(0.5),
+                        ..default()
+                    },
+                    extension: Highlands {
+                        colors,
+                        texels: f32::from(source.texels),
+                        tiles,
+                        grid: Vec3::from_array(source.origin)
+                            .as_ivec3()
+                            .extend(source.seed as i32),
+                    },
+                });
+            }
+        }
+        if self.shift != i.shift {
+            let delta = IVec3::from_array(self.shift) - IVec3::from_array(i.shift);
+            self.shift = i.shift;
+            if let Some(mut m) = world
+                .resource_mut::<Assets<Blocks>>()
+                .get_mut(&self.material)
+            {
+                m.extension.grid += delta.extend(0);
+            }
+            for resident in self
+                .live
+                .values()
+                .chain(self.fading.values().map(|(r, _)| r))
+            {
+                for &(_, _, entity) in &resident.parts {
+                    if let Some(mut t) = world.get_mut::<Transform>(entity) {
+                        t.translation += delta.as_vec3();
+                    }
+                }
+            }
+        }
+        let dt = world.resource::<Time>().delta_secs().min(0.05);
+        self.fading.retain(|t, (old, age)| {
+            *age += dt;
+            let new = &self.live[t];
+            let cut = (*age / 0.32).clamp(0., 1.);
+            let cut = (cut * cut * (3. - 2. * cut) * 16.).round() as u32;
+            set_mask(world, new, cut);
+            if cut == 16 {
+                for (_, _, entity) in old.parts.drain(..) {
+                    let _ = world.despawn(entity);
+                }
+                return false;
+            }
+            set_mask(world, old, cut + 16);
+            true
+        });
+        let Some(source) = &self.source else { return };
+        let region = (i.centre, i.radius);
+        let previous = self.region.map_or(i.centre, |r| r.0);
+        let refresh = self.region != Some(region) || !i.changes.is_empty();
+        if refresh {
+            for (t, edits) in std::mem::take(&mut i.changes) {
+                if edits.is_empty() {
+                    self.edits.remove(&t);
+                } else {
+                    self.edits.insert(t, edits);
+                }
+                self.running.remove(&t);
+                if let Some(old) = self.live.get_mut(&t) {
+                    old.stride = -1;
+                }
+            }
+            self.region = Some(region);
+            let mut wanted = plan(i.centre, i.radius, source.size);
+            if source.packed {
+                retain_detail(&mut wanted, &self.wanted, i.centre);
+            }
+            self.wanted = wanted;
+            self.running
+                .retain(|t, (s, _)| self.wanted.get(t) == Some(s));
+            let gone: Vec<_> = self
+                .live
+                .keys()
+                .filter(|t| !self.wanted.contains_key(*t))
+                .copied()
+                .collect();
+            for t in gone {
+                remove(world, self.live.remove(&t).unwrap());
+                if let Some((old, _)) = self.fading.remove(&t) {
+                    remove(world, old);
+                }
+            }
+            self.waiting = self
+                .wanted
+                .iter()
+                .filter(|(t, s)| {
+                    !self.running.contains_key(*t)
+                        && self.live.get(*t).is_none_or(|old| old.stride != **s)
+                })
+                .map(|(&t, _)| t)
+                .collect();
+            self.waiting
+                .sort_by_key(|&t| std::cmp::Reverse((distance(t, i.centre), t)));
+            if self.trace {
+                self.started = Some(std::time::Instant::now());
+                eprintln!(
+                    "horizon centre {:?} resident {} queued {} in flight {}",
+                    i.centre,
+                    self.live.len(),
+                    self.waiting.len(),
+                    self.running.len()
+                );
+            }
+        }
+        if self.near != i.near || previous != i.centre {
+            for (&t, item) in self
+                .live
+                .iter()
+                .chain(self.fading.iter().map(|(key, (old, _))| (key, old)))
+            {
+                if previous == i.centre && item.stride > 0 && !self.edits.contains_key(&t) {
+                    continue;
+                }
+                let casts = caster(t, i.centre);
+                let changed = caster(t, previous) != casts;
+                for &(page, face, entity) in &item.parts {
+                    if changed {
+                        if casts {
+                            world.entity_mut(entity).remove::<NotShadowCaster>();
+                        } else {
+                            world.entity_mut(entity).insert(NotShadowCaster);
+                        }
+                    }
+                    let v = visibility(&i.near, page, t, face, i.centre);
+                    if v != visibility(&self.near, page, t, face, previous)
+                        && let Some(mut old) = world.get_mut::<Visibility>(entity)
+                    {
+                        *old = v;
+                    }
+                }
+            }
+            self.near.clone_from(&i.near);
+        }
+        let mut ready = Vec::new();
+        let mut finished: Vec<_> = self
+            .running
+            .iter()
+            .filter(|(_, (_, task))| task.is_finished())
+            .map(|(&t, _)| t)
+            .collect();
+        finished.sort_unstable_by_key(|&t| (distance(t, i.centre), t));
+        let mut bytes = 0;
+        for t in finished {
+            let (stride, task) = self.running.get_mut(&t).unwrap();
+            if let Some(parts) = check_ready(task) {
+                bytes += parts.iter().map(|piece| piece.bytes).sum::<usize>();
+                ready.push((t, *stride, parts));
+                if bytes >= UPLOAD_BYTES {
+                    break;
+                }
+            }
+        }
+        for (t, stride, parts) in ready {
+            self.running.remove(&t);
+            let mut entities = Vec::new();
+            let fade = self
+                .live
+                .get(&t)
+                .is_some_and(|old| old.stride > 0 && stride > 0);
+            if let Some((old, _)) = self.fading.remove(&t) {
+                remove(world, old);
+            }
+            let mut origin = source.origin;
+            origin[0] += (t[0] * WIDTH - self.shift[0]) as f32;
+            origin[2] += (t[1] * WIDTH - self.shift[2]) as f32;
+            for Piece {
+                base,
+                page,
+                mesh,
+                bounds,
+                face,
+                ..
+            } in parts
+            {
+                let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+                let entity = world
+                    .spawn((
+                        Mesh3d(handle),
+                        bounds,
+                        MeshTag::new(if fade { 0 } else { 16 }),
+                        MeshMaterial3d(self.material.clone()),
+                        Transform::from_translation(
+                            Vec3::from_array(origin) + Vec3::Y * base as f32,
+                        ),
+                        visibility(&self.near, page, t, face, i.centre),
+                    ))
+                    .id();
+                if !caster(t, i.centre) {
+                    world.entity_mut(entity).insert(NotShadowCaster);
+                }
+                entities.push((page, face, entity));
+            }
+            if let Some(old) = self.live.insert(
+                t,
+                Resident {
+                    stride,
+                    parts: entities,
+                },
+            ) {
+                if fade {
+                    self.fading.insert(t, (old, 0.));
+                } else {
+                    remove(world, old);
+                }
+            }
+        }
+        let pool = self.workers.pool();
+        let jobs = if cfg!(target_arch = "wasm32") {
+            1
+        } else {
+            (pool.thread_num() * 3).clamp(8, 48)
+        };
+        while self.running.len() < jobs
+            && let Some(t) = self.waiting.pop()
+        {
+            let source = source.clone();
+            let edits = self.edits.get(&t).cloned().unwrap_or_default();
+            let stride = self.wanted[&t];
+            let task = pool.spawn(async move { source.build(t, stride, &edits) });
+            self.running.insert(t, (stride, task));
+        }
+        let counts = (self.live.len(), self.waiting.len() + self.running.len());
+        if self.trace && counts.1 == 0 && counts != COUNTS.get() {
+            eprintln!(
+                "horizon ready {} tiles, {} meshes in {:?}",
+                counts.0,
+                self.live.values().map(|r| r.parts.len()).sum::<usize>(),
+                self.started.map(|t| t.elapsed()).unwrap_or_default()
+            );
+        }
+        COUNTS.set(counts);
+        for mut projection in world
+            .query_filtered::<&mut Projection, With<blockloom_engine::WorldCamera>>()
+            .iter_mut(world)
+        {
+            if let Projection::Perspective(p) = &*projection
+                && p.far < 12288.
+                && let Projection::Perspective(p) = &mut *projection
+            {
+                p.far = 12288.;
+            }
+        }
+    }
+}
+
+// 22 bits for coordinates in a 129 x 129 x 129 lattice, 3 for face orientation,
+// 5 for the block and 2 for the shade. See blocks.wesl.
+#[derive(Default)]
+struct Surface {
+    corners: Vec<u32>,
+    indices: Vec<u32>,
+}
+impl Surface {
+    fn face(&mut self, lo: [i32; 3], hi: [i32; 3], face: usize, id: Block, shade: u32) {
+        let axis = face / 2;
+        let u = (axis + 1) % 3;
+        let v = (axis + 2) % 3;
+        let start = self.corners.len() as u32;
+        // Face values 6 and 7 encode sixty-four material/face variants without a larger vertex.
+        let tag = if id <= 32 {
+            face as u32 | u32::from(id & 31) << 3
+        } else {
+            let variant = u32::from(id - 33) * 6 + face as u32;
+            6 | (variant >> 5) | ((variant & 31) << 3)
+        };
+        let code = tag << 22 | shade << 30;
+        let mut p = lo;
+        if face & 1 != 0 {
+            p[axis] = hi[axis];
+        }
+        let base = (p[0] + 129 * (p[1] + 129 * p[2])) as u32 | code;
+        let delta = |a: usize| ((hi[a] - lo[a]) * [1, 129, 16641][a]) as u32;
+        self.corners.extend([
+            base,
+            base + delta(u),
+            base + delta(u) + delta(v),
+            base + delta(v),
+        ]);
+        // The top corners follow the fluid level. Bottom edges meet the cell below.
+        if (WATER..=32).contains(&id) && axis != 1 {
+            self.corners[start as usize] |= 3 << 30;
+            self.corners[start as usize + if axis == 0 { 3 } else { 1 }] |= 3 << 30;
+        }
+        let order = if face & 1 != 0 {
+            [0, 1, 2, 0, 2, 3]
+        } else {
+            [0, 2, 1, 0, 3, 2]
+        };
+        self.indices.extend(order.map(|i| start + i));
+    }
+    fn finish(self, base: i32, page: Option<Page>, face: usize, parts: &mut Vec<Piece>) {
+        if self.indices.is_empty() {
+            return;
+        }
+        let mut lo = [128; 3];
+        let mut hi = [0; 3];
+        for &v in &self.corners {
+            let k = v & 0x3fffff;
+            for (i, val) in [k % 129, k / 129 % 129, k / 16641].into_iter().enumerate() {
+                lo[i] = lo[i].min(val);
+                hi[i] = hi[i].max(val);
+            }
+        }
+        let bounds = Aabb::from_min_max(
+            Vec3::from_array(lo.map(|n| n as f32)) - Vec3::Y,
+            Vec3::from_array(hi.map(|n| n as f32)),
+        );
+        let bytes = self.corners.len() * 4
+            + self.indices.len() * if self.corners.len() <= 65536 { 2 } else { 4 };
+        let indices = if self.corners.len() <= 65536 {
+            Indices::U16(self.indices.into_iter().map(|i| i as u16).collect())
+        } else {
+            Indices::U32(self.indices)
+        };
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(CORNER, self.corners)
+        .with_inserted_indices(indices);
+        parts.push(Piece {
+            bytes,
+            base,
+            page,
+            mesh,
+            bounds,
+            face,
+        });
+    }
+}
+
+// A bit for each occupied height. Isolated voxels, roofs and holes are
+// ordinary bits, so the surface pass never needs a separate skyline proxy.
+struct Stack {
+    col: worldgen::Column,
+    solid: u128,
+    water: u128,
+    foliage: u128,
+    upper: [u128; 3],
+    above: bool,
+    below: bool,
+    changed: Vec<(i32, Block)>,
+}
+impl Stack {
+    fn block(&self, y: i32) -> Block {
+        self.changed
+            .iter()
+            .find(|c| c.0 == y)
+            .map_or_else(|| self.col.sample(y), |c| c.1)
+    }
+}
+
+fn variant(stack: &Stack, id: Block, y: i32) -> Block {
+    match id {
+        crate::palette::LEAVES => stack.col.region.leaf,
+        crate::palette::STONE if y < stack.col.ground - 5 && stack.col.caves != 0 => 41,
+        WATER if y < stack.col.waterline && stack.col.waterline > 40 => 42,
+        _ => id,
+    }
+}
+
+// The one-column halo includes diagonal neighbours at page corners.
+fn face_shade(
+    grid: &[Stack],
+    index: usize,
+    pitch: usize,
+    y: i32,
+    face: usize,
+    id: Block,
+    base: i32,
+) -> u32 {
+    let here = &grid[index];
+    let mut shade = 0;
+    if (WATER..=32).contains(&id) {
+        let waterline = (here.water >> y) >> 1;
+        if face == 2 || waterline & 1 != 0 {
+            return 3; // Full-height side or bottom.
+        }
+        // Count actual water below this surface, including edits on bridges and roofs.
+        let depth = (here.water << (127 - y)).leading_ones();
+        return if id != WATER || depth <= 1 {
+            0
+        } else if depth <= 4 {
+            1
+        } else {
+            2
+        };
+    }
+    if y < 127 && face == 3 {
+        let above = 1u128 << (y + 1);
+        let around = [
+            grid[index - 1].solid,
+            grid[index + 1].solid,
+            grid[index - pitch].solid,
+            grid[index + pitch].solid,
+        ];
+        let blocked = around.into_iter().filter(|mask| mask & above != 0).count();
+        shade = if here.solid >> (y + 1) != 0 && id != crate::palette::LEAVES {
+            3
+        } else {
+            blocked.min(2) as u32
+        };
+    }
+    if face != 2 && face != 3 {
+        let (outside, across) = match face {
+            0 => (index - 1, pitch),
+            1 => (index + 1, pitch),
+            4 => (index - pitch, 1),
+            _ => (index + pitch, 1),
+        };
+        let cell = 1u128 << y;
+        let front = grid[outside].solid;
+        let foot = front & (cell >> 1) != 0;
+        let corner = (grid[outside - across].solid & cell != 0) as u32
+            + (grid[outside + across].solid & cell != 0) as u32;
+        shade = (corner + foot as u32 + 2 * u32::from(front & (cell << 1) != 0)).min(3);
+    }
+    if id == crate::palette::STONE && face != 3 {
+        // A rock shelf shelters the wall below it.
+        let depth = (here.col.ground - y - base).max(0) as u32;
+        shade = (shade + depth / 4).min(3);
+    }
+    if id == crate::palette::LEAVES {
+        let above = (here.foliage >> y) >> 1;
+        shade = (shade + (above & 7).count_ones()).min(3);
+    }
+    shade
+}
+
+fn mesh_span(packed: bool, level: i32, edits: &Edits) -> i32 {
+    if packed && level >= 2 && edits.is_empty() {
+        WIDTH
+    } else {
+        32
+    }
+}
+
+mod sky_mesh;
+impl Source {
+    fn column(&self, x: i32, z: i32) -> worldgen::Column {
+        worldgen::column(
+            &self.terrain,
+            self.seed,
+            x,
+            z,
+            &|name| {
+                self.ids
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| worldgen::builtin_id(name))
+            },
+            &|x, z| self.terrain.column_height(self.seed, x, z),
+        )
+    }
+    fn build(&self, t: Tile, level: i32, edits: &Edits) -> Vec<Piece> {
+        let [x, z] = t.map(|v| v * WIDTH);
+        let mut parts = Vec::new();
+        let ground;
+        let edits = if self.size[1] > 512 {
+            self.sky_mesh(x, z, level, edits, &mut parts);
+            ground = edits.iter().copied().filter(|(p, _)| p[1] < 512).collect();
+            &ground
+        } else {
+            edits
+        };
+        // Uniform distant tiles share one halo. Edits still refine individual pages.
+        let span = mesh_span(self.packed, level, edits);
+        let rows = 4 + 2 * (span / level.max(1)).max(32) as usize;
+        let mut runs = vec![(0u16, 0u32, 0usize); rows * 128];
+        let mut layers: [[Surface; 6]; 4] = default();
+        // One draw per packed tile. Let hardware cull back faces instead of tracking five entities.
+        let batch = |face| if self.packed || face == 2 { 3 } else { face };
+        for az in (z..z + WIDTH).step_by(span as usize) {
+            for ax in (x..x + WIDTH).step_by(span as usize) {
+                let authored = edits.iter().any(|([px, _, pz], _)| {
+                    (ax - 1..=ax + span).contains(px) && (az - 1..=az + span).contains(pz)
+                });
+                let stride = if authored { 1 } else { level.max(1) };
+                let n = span / stride;
+                let pitch = (n + 2) as usize;
+                let mut grid = Vec::with_capacity(pitch * pitch);
+                let mut highest = 0;
+                for dz in -1..=n {
+                    for dx in -1..=n {
+                        let px = ax + dx * stride;
+                        let pz = az + dz * stride;
+                        let mut col = self.column(px, pz);
+                        // Distant sections only need the entrances, not the buried tunnels.
+                        if level > 0 && !authored && col.caves != 0 {
+                            col.caves &= u128::MAX
+                                .checked_shl((col.ground - 10).max(0) as u32)
+                                .unwrap_or(0);
+                        }
+                        let solid = if self.size[1] == crate::worldgen::sky::HEIGHT
+                            || px >= 0 && pz >= 0 && px < self.size[0] && pz < self.size[2]
+                        {
+                            col.occupancy()
+                        } else {
+                            0
+                        };
+                        let water =
+                            if col.ground < col.waterline && col.sample(col.waterline) == WATER {
+                                solid
+                                    & ((2u128 << col.waterline) - 1)
+                                    & !((2u128 << col.ground.max(0)) - 1)
+                            } else {
+                                0
+                            };
+                        let mut upper = [0; 3];
+                        if solid != 0 && (col.upper_solid() >= 128 || col.upper_leaves() != 0) {
+                            highest = highest.max(col.highest());
+                            for (i, mask) in upper.iter_mut().enumerate() {
+                                let height = col.upper_solid() - 128 * (i as i32 + 1);
+                                if height < 0 {
+                                    break;
+                                }
+                                *mask = u128::MAX >> (127 - height.min(127));
+                            }
+                        }
+                        if solid != 0 {
+                            upper[0] |= col.upper_leaves();
+                        }
+                        grid.push(Stack {
+                            upper,
+                            above: false,
+                            below: true,
+                            water,
+                            col,
+                            foliage: col.foliage() & solid,
+                            solid,
+                            changed: vec![],
+                        });
+                    }
+                }
+                if authored {
+                    for &([px, y, pz], id) in edits {
+                        if (ax - 1..=ax + 32).contains(&px) && (az - 1..=az + 32).contains(&pz) {
+                            let entry =
+                                &mut grid[(pz - az + 1) as usize * pitch + (px - ax + 1) as usize];
+                            if y >= 128 {
+                                if y < 512 {
+                                    highest = highest.max(y);
+                                    let mask = 1u128 << (y % 128);
+                                    let bits = &mut entry.upper[y as usize / 128 - 1];
+                                    *bits = (*bits & !mask) | if id == 0 { 0 } else { mask };
+                                    entry.changed.push((y, id));
+                                }
+                                continue;
+                            }
+                            if id == 0 {
+                                entry.solid &= !(1 << y);
+                            } else {
+                                entry.solid |= 1 << y;
+                            }
+                            entry.water &= !(1 << y);
+                            if (WATER..=32).contains(&id) {
+                                entry.water |= 1 << y;
+                            }
+                            entry.foliage &= !(1 << y);
+                            if id == crate::palette::LEAVES {
+                                entry.foliage |= 1 << y;
+                            }
+                            entry.changed.push((y, id));
+                        }
+                    }
+                }
+                // Only visit occupied slabs. Keep both boundary bits for face culling.
+                for (layer, merged) in layers.iter_mut().enumerate() {
+                    let base = layer as i32 * 128;
+                    if base > highest {
+                        break;
+                    }
+                    if highest >= 128 {
+                        for g in &mut grid {
+                            g.above = layer < 3 && g.upper[layer] & 1 != 0;
+                            if layer != 0 {
+                                g.below = g.solid >> 127 != 0;
+                                g.solid = g.upper[layer - 1];
+                                g.water = 0;
+                                g.foliage = if layer == 1 {
+                                    g.col.upper_leaves() & g.solid
+                                } else {
+                                    0
+                                };
+                                for &(y, id) in &g.changed {
+                                    if !(base..base + 128).contains(&y) {
+                                        continue;
+                                    }
+                                    if (WATER..=32).contains(&id) {
+                                        g.water |= 1 << (y - base);
+                                    }
+                                    g.foliage &= !(1u128 << (y - base));
+                                    if id == crate::palette::LEAVES {
+                                        g.foliage |= 1 << (y - base);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut slices: [Surface; 4] = default();
+                    let split = !self.packed && (level == 0 || authored);
+                    let last = &mut runs[..(4 + n as usize * 2) * 128];
+                    last.fill((0, 0, 0));
+                    for dz in 0..n {
+                        for dx in 0..n {
+                            let index = (dz as usize + 1) * pitch + dx as usize + 1;
+                            let here = &grid[index];
+                            let solid = here.solid;
+                            let neighbours = [
+                                grid[index - 1].solid,
+                                grid[index + 1].solid,
+                                solid << 1 | u128::from(here.below),
+                                (solid >> 1) | (u128::from(here.above) << 127),
+                                grid[index - pitch].solid,
+                                grid[index + pitch].solid,
+                            ];
+                            let px = ax - x + dx * stride;
+                            let pz = az - z + dz * stride;
+                            if base == 0 && stride == 1 && here.col.ground < 125 {
+                                let y = here.col.ground;
+                                let herb = here.col.region.herb;
+                                if herb != 0
+                                    && matches!(here.block(y), 3 | 15 | 16)
+                                    && y > here.col.waterline
+                                    && (solid >> y) == 1
+                                    && here.changed.is_empty()
+                                {
+                                    let h =
+                                        worldgen::ranges::plant(self.seed, x + px, z + pz, herb);
+                                    if let Some((id, shade)) = h {
+                                        let dest = if split {
+                                            &mut slices[(y + 1) as usize / 32]
+                                        } else {
+                                            &mut merged[3]
+                                        };
+                                        for f in [0, 1, 4, 5] {
+                                            dest.face(
+                                                [px, y + 1, pz],
+                                                [px + 1, y + 2, pz + 1],
+                                                f,
+                                                id,
+                                                shade,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            // A trunk, branch or bank behind cutout leaves remains visible.
+                            let foliage = [
+                                grid[index - 1].foliage,
+                                grid[index + 1].foliage,
+                                here.foliage << 1,
+                                here.foliage >> 1,
+                                grid[index - pitch].foliage,
+                                grid[index + pitch].foliage,
+                            ];
+                            let mut exposed: [u128; 6] = std::array::from_fn(|f| {
+                                solid
+                                    & (!neighbours[f]
+                                        | (foliage[f]
+                                            & if level == 0 { u128::MAX } else { !here.foliage }))
+                            });
+                            // Expose steps between flowing levels and the bank above a low surface.
+                            for (face, other) in [
+                                (0, index - 1),
+                                (1, index + 1),
+                                (4, index - pitch),
+                                (5, index + pitch),
+                            ] {
+                                let wet = grid[other].water;
+                                let surface = wet & !(wet >> 1) & solid;
+                                exposed[face] |= surface & !here.water;
+                                let mut steps = surface & here.water;
+                                if authored {
+                                    while steps != 0 {
+                                        let y = steps.trailing_zeros() as i32;
+                                        steps &= steps - 1;
+                                        if here.block(base + y) < grid[other].block(base + y)
+                                            || (here.water >> y) & 2 != 0
+                                        {
+                                            exposed[face] |= 1u128 << y;
+                                        }
+                                    }
+                                }
+                            }
+                            for (face, mut bits) in exposed.into_iter().enumerate() {
+                                while bits != 0 {
+                                    let y = bits.trailing_zeros() as i32;
+                                    bits &= bits - 1;
+                                    let id = here.block(base + y);
+                                    let out = if split {
+                                        &mut slices[y as usize / 32]
+                                    } else {
+                                        &mut merged[batch(face)]
+                                    };
+                                    let shade = face_shade(&grid, index, pitch, y, face, id, base);
+                                    let id = if here.changed.iter().any(|e| e.0 == y + base) {
+                                        id
+                                    } else {
+                                        variant(here, id, base + y)
+                                    };
+                                    // Equal vertical runs share a quad. Flowing levels need separate edges.
+                                    let mut end_y = y + 1;
+                                    if self.packed
+                                        && !authored
+                                        && face != 2
+                                        && face != 3
+                                        && !(WATER..=32).contains(&id)
+                                    {
+                                        while end_y < 128 && bits & (1 << end_y) != 0 {
+                                            let next = here.block(base + end_y);
+                                            if variant(here, next, base + end_y) != id
+                                                || face_shade(
+                                                    &grid, index, pitch, end_y, face, next, base,
+                                                ) != shade
+                                            {
+                                                break;
+                                            }
+                                            bits &= bits - 1;
+                                            end_y += 1;
+                                        }
+                                    }
+                                    // Merge adjacent faces of the same material and light.
+                                    let along_z = face < 2;
+                                    let order = if along_z {
+                                        dx * (n + 1) + dz
+                                    } else {
+                                        dz * (n + 1) + dx
+                                    } as u16
+                                        + 1;
+                                    let key = id as u32 | shade << 16 | (end_y as u32) << 18;
+                                    let row = if along_z {
+                                        4 + dx as usize * 2 + face
+                                    } else {
+                                        face - 2
+                                    };
+                                    let run = &mut last[row * 128 + y as usize];
+                                    if run.0 + 1 == order && run.1 == key {
+                                        let i = run.2;
+                                        let (end, delta) = if along_z {
+                                            (3, 16641)
+                                        } else if face < 4 {
+                                            (3, 1)
+                                        } else {
+                                            (1, 1)
+                                        };
+                                        out.corners[i + 2] += stride as u32 * delta;
+                                        out.corners[i + end] += stride as u32 * delta;
+                                        run.0 = order;
+                                    } else {
+                                        *run = (order, key, out.corners.len());
+                                        out.face(
+                                            [px, y, pz],
+                                            [px + stride, end_y, pz + stride],
+                                            face,
+                                            id,
+                                            shade,
+                                        );
+                                    }
+                                }
+                            }
+                            // Only the outside edges can border a different sampling step.
+                            if !authored
+                                && level > 0
+                                && here.col.ground >= 40
+                                && here.col.ground >= base
+                            {
+                                let ground = (here.col.ground - base).min(127);
+                                for (face, border) in [
+                                    (0, dx == 0),
+                                    (1, dx == n - 1),
+                                    (4, dz == 0),
+                                    (5, dz == n - 1),
+                                ] {
+                                    if !border
+                                        || (level == 1
+                                            && ![px, pz, px + stride, pz + stride]
+                                                .iter()
+                                                .any(|&v| v == 0 || v == WIDTH))
+                                    {
+                                        continue;
+                                    }
+                                    let bottom = (ground - 12 * stride).max(i32::from(base == 0));
+                                    let top =
+                                        (neighbours[face].trailing_ones() as i32).min(ground + 1);
+                                    if top > bottom {
+                                        merged[batch(face)].face(
+                                            [px, bottom, pz],
+                                            [px + stride, top, pz + stride],
+                                            face,
+                                            here.block(base + ground),
+                                            1,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if split {
+                        for (cy, slice) in slices.into_iter().enumerate() {
+                            slice.finish(
+                                base,
+                                Some([ax / 32, base / 32 + cy as i32, az / 32]),
+                                3,
+                                &mut parts,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for (layer, merged) in layers.into_iter().enumerate() {
+            for (face, batch) in merged.into_iter().enumerate() {
+                batch.finish(layer as i32 * 128, None, face, &mut parts);
+            }
+        }
+        parts
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SIZE: [i32; 3] = [16384, 128, 16384];
+
+    #[test]
+    fn retracing_one_chunk_keeps_fine_detail_but_travel_still_coarsens() {
+        for (radius, fine, coarse) in [(18, 1, 2), (38, 2, 4), (68, 4, 8)] {
+            let t = [64, 64];
+            let mut previous = BTreeMap::new();
+            for offset in [0, 1, 0, 1, 2, 0] {
+                let centre = [256 - radius - offset, 256];
+                let mut next = plan(centre, 96, SIZE);
+                retain_detail(&mut next, &previous, centre);
+                assert_eq!(next[&t], if offset == 2 { coarse } else { fine });
+                previous = next;
+            }
+        }
+    }
+
+    #[test]
+    fn shared_halo_is_only_used_for_uniform_distant_tiles() {
+        let edits = vec![([8200, 123, 8211], 7)];
+        for level in [2, 4, 8] {
+            assert_eq!(mesh_span(true, level, &vec![]), WIDTH);
+            assert_eq!(mesh_span(true, level, &edits), 32);
+            assert_eq!(mesh_span(false, level, &vec![]), 32);
+        }
+        assert_eq!(mesh_span(true, 1, &vec![]), 32);
+        assert_eq!(mesh_span(true, 0, &vec![]), 32);
+    }
+
+    #[test]
+    fn shadow_range_keeps_reverse_faces_without_duplicating_near_pages() {
+        let centre = [256, 256];
+        let empty = BTreeSet::new();
+        let page = [248, 2, 256];
+        let t = tile(page);
+        assert_eq!(
+            visibility(&empty, None, t, 0, centre),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            visibility(&BTreeSet::from([page]), Some(page), t, 0, centre),
+            Visibility::Hidden
+        );
+        let far = [56, 64];
+        assert!(!caster(far, centre));
+        assert_eq!(visibility(&empty, None, far, 0, centre), Visibility::Hidden);
+        assert_eq!(
+            visibility(&empty, None, far, 1, centre),
+            Visibility::Inherited
+        );
+        assert!(caster(far, [232, 256]));
+    }
+
+    #[test]
+    fn distant_limit_covers_signed_chunks() {
+        let centre = [-31000, 75000];
+        let tiles = plan(centre, MAX_RADIUS, [16384, worldgen::sky::HEIGHT, 16384]);
+        assert_eq!(tiles.len(), 101 * 101);
+        assert_eq!(tiles[&tile([centre[0], 0, centre[1]])], 0);
+        assert_eq!(tiles[&tile([centre[0] - 200, 0, centre[1] + 200])], 32);
+    }
+    #[test]
+    fn near_handoff_and_square_coverage_at_every_alignment() {
+        for x in 256..260 {
+            for z in 256..260 {
+                let wanted = plan([x, z], 48, SIZE);
+                for dx in -2..=2 {
+                    for dz in -2..=2 {
+                        assert_eq!(wanted.get(&tile([x + dx, 0, z + dz])), Some(&0));
+                    }
+                }
+                for [dx, dz] in [
+                    [48, 0],
+                    [-48, 0],
+                    [0, 48],
+                    [0, -48],
+                    [33, 33],
+                    [-33, -33],
+                    [48, 48],
+                    [-48, 48],
+                ] {
+                    assert!(wanted.contains_key(&tile([x + dx, 0, z + dz])));
+                }
+                let next = plan([x + 1, z], 48, SIZE);
+                assert!(
+                    wanted
+                        .iter()
+                        .filter(|(t, s)| next.get(*t) == Some(*s))
+                        .count()
+                        > wanted.len() * 9 / 10
+                );
+            }
+        }
+        assert!(
+            plan([511, 511], 96, SIZE)
+                .keys()
+                .flatten()
+                .all(|v| (0..128).contains(v))
+        );
+    }
+
+    #[test]
+    fn a_turn_does_not_submit_another_job_or_drop_coverage() {
+        let settings = crate::Settings {
+            noise: vec!["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+            size: SIZE.map(f64::from),
+            preset: "infinite".into(),
+            streamed: true,
+            distant_chunks: 48,
+            packed_terrain: true,
+            ..default()
+        };
+        let mut w = crate::World::new(&settings).unwrap();
+        w.centre = [256, 3, 256];
+        let view = |z: f32| crate::json!({"position":[0,115,0],"forward":[0,0,z]});
+        w.visual_frame(&view(-1.), &default());
+        let first = INPUT.with_borrow_mut(|i| {
+            assert!(i.reset.take().is_some());
+            (i.centre, i.radius)
+        });
+        w.visual_frame(&view(1.), &default());
+        INPUT.with_borrow(|i| {
+            assert_eq!(first, (i.centre, i.radius));
+            assert!(i.reset.is_none() && i.changes.is_empty());
+        });
+        w.reset_lod_meshes();
+        w.visual_frame(&view(1.), &default());
+        INPUT.with_borrow(|i| assert!(i.reset.is_some()));
+        w.distant.clear();
+    }
+
+    #[test]
+    fn packed_stream_keeps_shallow_top_and_full_bottom_edges() {
+        for face in [0, 1, 4, 5] {
+            let mut surface = Surface::default();
+            surface.face([0, 127, 0], [1, 128, 1], face, 32, 0);
+            for v in surface.corners {
+                let y = (v & 0x3fffff) / 129 % 129;
+                assert_eq!((v >> 25) & 31, 0);
+                assert_eq!(v >> 30, if y == 127 { 3 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn top_build_layer_and_slab_seams_keep_outside_faces_only() {
+        let source = Source {
+            seed: worldgen::seed32(15679),
+            texels: 16,
+            packed: true,
+            terrain: Worldgen::parse(
+                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
+                &[],
+            )
+            .unwrap(),
+            ids: BTreeMap::new(),
+            pack: default(),
+            palette: Palette::new(&[], &[]).unwrap(),
+            size: [16384, 512, 16384],
+            origin: [0.; 3],
+        };
+        let edits = vec![
+            ([8200, 255, 8211], 7),
+            ([8200, 256, 8211], 7),
+            ([8200, 511, 8211], 7),
+        ];
+        let pieces = source.build([64, 64], 8, &edits);
+        let mut faces = Vec::new();
+        for piece in pieces {
+            let blockloom_engine::bevy::mesh::VertexAttributeValues::Uint32(vertices) =
+                piece.mesh.attribute(CORNER).unwrap()
+            else {
+                panic!()
+            };
+            for q in vertices.chunks_exact(4) {
+                if (q[0] >> 25) & 31 == 7 {
+                    faces.push((
+                        piece.base + ((q[0] & 0x3fffff) / 129 % 129) as i32,
+                        (q[0] >> 22) & 7,
+                    ));
+                }
+            }
+        }
+        assert_eq!(faces.len(), 16);
+        assert!(faces.contains(&(512, 3)));
+        assert!(!faces.contains(&(256, 2)) && !faces.contains(&(256, 3)));
+    }
+
+    #[test]
+    fn an_arch_stays_open_at_the_coarsest_level() {
+        let mut source = Source {
+            seed: worldgen::seed32(15679),
+            texels: 16,
+            packed: false,
+            terrain: Worldgen::parse(
+                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
+                &[],
+            )
+            .unwrap(),
+            ids: BTreeMap::new(),
+            pack: default(),
+            palette: Palette::new(&[], &[]).unwrap(),
+            size: SIZE,
+            origin: [0.; 3],
+        };
+        let mut edits = Vec::new();
+        for x in 8200..=8208 {
+            edits.push(([x, 125, 8211], 7));
+            for y in 120..125 {
+                edits.push(([x, y, 8211], if x == 8200 || x == 8208 { 1 } else { 0 }));
+            }
+        }
+        for packed in [false, true] {
+            source.packed = packed;
+            let pieces = source.build([64, 64], 8, &edits);
+            if packed {
+                assert_eq!(pieces.len(), 1);
+            }
+            let piece = pieces
+                .iter()
+                .find(|p| p.page == if packed { None } else { Some([256, 3, 256]) })
+                .unwrap();
+            let blockloom_engine::bevy::mesh::VertexAttributeValues::Uint32(vertices) =
+                piece.mesh.attribute(CORNER).unwrap()
+            else {
+                panic!()
+            };
+            assert!(vertices.chunks_exact(4).any(|q| {
+                let a = q[0] & 0x3fffff;
+                let b = q[2] & 0x3fffff;
+                (q[0] >> 22) & 7 == 2 && a / 129 % 129 == 125 && a % 129 == 9 && b % 129 == 16
+            }));
+        }
+        assert!(
+            source
+                .build([64, 64], 8, &vec![])
+                .iter()
+                .all(|p| p.page.is_none())
+        );
+    }
+}

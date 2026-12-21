@@ -162,7 +162,7 @@ impl Shape {
     /// colliders. They are `(low, high)` corners in cell units. Ramps and
     /// carved cells keep their full cell box in the first slice.
     pub(crate) fn collision_boxes(self) -> Vec<([f32; 3], [f32; 3])> {
-        let (boxes, facing): (Vec<([f32; 3], [f32; 3])>, Facing) = match self {
+        let (boxes, facing) = match self {
             Shape::Cube => (vec![([0.0; 3], [1.0; 3])], Facing::South),
             Shape::Slab => (vec![([0.0; 3], [1.0, 0.5, 1.0])], Facing::South),
             Shape::TopSlab => (vec![([0.0, 0.5, 0.0], [1.0; 3])], Facing::South),

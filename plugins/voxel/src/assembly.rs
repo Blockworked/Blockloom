@@ -3,7 +3,7 @@
 //! edits and rays work in its local cells, block entities ride along, and
 //! docking writes it back into the main grid at the nearest quarter turn.
 use crate::entities::BlockEntity;
-use crate::fracture::{rotate, surface};
+use crate::fracture::{rotate, surface_with};
 use crate::pilot::Seat;
 use crate::{Grid, Surface, World, grid, serde_value};
 use blockloom_plugin_api::mesh::{
@@ -13,7 +13,8 @@ use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The most assemblies one world moves at once.
+/// The fleet holds ships and detached pieces in the same save.
+pub(crate) const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
 
 fn one() -> u64 {
@@ -340,7 +341,7 @@ fn axis_rotation(axis: [f32; 3]) -> [f32; 4] {
     [0.0, -a[2] / scale, a[1] / scale, scale / 2.0]
 }
 
-fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
+pub(crate) fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
     let solid = grid.solid_cells();
     let mut cubes: BTreeSet<[i32; 3]> = solid
         .iter()
@@ -429,7 +430,22 @@ impl Assembly {
 
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = self.restore(world)?;
-        let (mut merged, emission, _) = surface(world, &grid);
+        let mut textures = if world.settings.texture_arrays
+            && grid.plain_cubes()
+            && world.surface == Surface::Cubes
+        {
+            world.registry.texture_layers()
+        } else {
+            Vec::new()
+        };
+        let array = (!textures.is_empty()
+            && textures.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS)
+            .then_some(textures.as_slice());
+        let (mut merged, emission, _) = surface_with(world, &grid, array);
+        if merged.layers.is_empty() {
+            textures.clear();
+            merged.uvs.clear();
+        }
         let (mass, center_of_mass) = mass_and_center(world, &grid, self.pivot);
         for p in merged.positions.as_chunks_mut::<3>().0 {
             for a in 0..3 {
@@ -463,10 +479,10 @@ impl Assembly {
             collider_boxes: collision_boxes,
             member: Some(self.member(center_of_mass)),
             blend: Default::default(),
-            texture_layers: Vec::new(),
-            layers: Vec::new(),
+            texture_layers: textures,
+            layers: merged.layers,
             gpu: None,
-            uvs: Vec::new(),
+            uvs: merged.uvs,
             // It moves, so it sits in no cave cell.
             cull_cell: None,
             texture: None,
@@ -480,6 +496,9 @@ impl Assembly {
         };
         data.check().map_err(Error::new)?;
         let mut value = serde_value(&data);
+        if !data.layers.is_empty() && world.settings.lighting_texels != 0 {
+            value["lighting_texels"] = json!(world.settings.lighting_texels);
+        }
         value["effect"] = json!("mesh");
         Ok(value)
     }
@@ -510,7 +529,7 @@ impl Assembly {
     }
 }
 
-fn get<'a>(world: &'a World, id: u64) -> Result<&'a Assembly, Error> {
+fn get(world: &World, id: u64) -> Result<&Assembly, Error> {
     world
         .assemblies
         .get(&id)
@@ -733,7 +752,7 @@ pub fn tick(world: &mut World, dt: f32) -> Vec<Value> {
             continue;
         }
         let spin = assembly.angular_velocity;
-        if assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
+        if dt > 0. && assembly.velocity.iter().chain(&spin).any(|v| *v != 0.0) {
             for a in 0..3 {
                 assembly.position[a] += assembly.velocity[a] * dt;
             }
@@ -1743,7 +1762,13 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
     let list: Vec<Assembly> =
         crate::serde_json_from(value.get("assemblies").cloned().unwrap_or(json!([])))
             .map_err(Error::new)?;
-    if list.len() > MAX_ASSEMBLIES {
+    if list.len()
+        > if world.settings.packed_terrain {
+            BODY_LIMIT
+        } else {
+            MAX_ASSEMBLIES
+        }
+    {
         return Err(Error::new("voxel checkpoint holds too many assemblies"));
     }
     let mut table = BTreeMap::new();

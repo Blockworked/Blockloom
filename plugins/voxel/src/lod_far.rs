@@ -33,6 +33,7 @@ struct Draw {
 #[derive(Default)]
 pub struct Far {
     pub revision: u64,
+    pub(crate) highlands: bool,
     generation: u64,
     view: Option<View>,
     queue: BTreeSet<Job>,
@@ -60,12 +61,20 @@ fn project(world: &World, camera: &Camera, page: Page, span: i32) -> Option<(f64
 
 impl Far {
     pub fn active(&self) -> bool {
-        self.view.is_some()
+        self.highlands || self.view.is_some()
     }
     pub fn tiles(&self) -> usize {
+        #[cfg(feature = "engine")]
+        if self.highlands {
+            return crate::cairn::horizon::counts().0;
+        }
         self.drawn.len()
     }
     pub fn pending(&self) -> usize {
+        #[cfg(feature = "engine")]
+        if self.highlands {
+            return crate::cairn::horizon::counts().1;
+        }
         self.queue.len() + self.changed.len()
     }
 
@@ -90,6 +99,10 @@ impl Far {
     }
 
     pub fn clear(&mut self) -> Vec<Value> {
+        #[cfg(feature = "engine")]
+        if self.highlands {
+            crate::cairn::horizon::stop();
+        }
         let old = std::mem::take(self);
         old.drawn
             .into_values()
@@ -172,6 +185,13 @@ impl Far {
         (self.tops[&key], false)
     }
 
+    #[cfg(feature = "engine")]
+    pub fn highlands_frame(&mut self, w: &World) {
+        self.highlands = true;
+        crate::cairn::horizon::submit(w, std::mem::take(&mut self.changed));
+        self.revision = w.grid.revision();
+    }
+
     pub fn warm(&mut self, grid: &crate::grid::Grid, centre: Page, generation: u64) {
         if !grid.procedural_infinite() {
             return;
@@ -195,6 +215,10 @@ impl Far {
         let mut effects = if self.generation != world.lod_generation {
             let effects = self.clear();
             self.generation = world.lod_generation;
+            // Retire the old world's names before reusing them for the new seed.
+            if !effects.is_empty() {
+                return Ok(effects);
+            }
             effects
         } else {
             Vec::new()
@@ -485,7 +509,12 @@ fn render(world: &World, page: Page, stride: usize) -> Result<Vec<MeshSubmission
                 .filter(|m| m.emission > 0.0)
                 .map(|m| m.color.map(|c| c * m.emission)),
             roughness: 0.9,
-            transition_ms: 150,
+            // Translucent water already blends with the bed underneath.
+            transition_ms: if blend == MeshBlend::Translucent {
+                0
+            } else {
+                150
+            },
             collider: false,
             collider_kind: ColliderKind::Trimesh,
             collider_boxes: Vec::new(),
@@ -732,6 +761,23 @@ mod tests {
             }
         }
         effects
+    }
+
+    #[test]
+    fn switch_seed_retires_before_reuse() {
+        let mut world = streamed("empty");
+        world.grid.set([16, 22, 10], 8);
+        let meshes = frame(&mut world);
+        assert_eq!(meshes.len(), 1);
+        world.generate("empty", 77).unwrap();
+        world.grid.set([16, 24, 10], 8);
+        let retired = frame(&mut world);
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0]["effect"], "remove_mesh");
+        let replacement = frame(&mut world);
+        assert_eq!(replacement.len(), 1);
+        assert_eq!(replacement[0]["name"], meshes[0]["name"]);
+        assert_ne!(replacement[0]["positions"], meshes[0]["positions"]);
     }
 
     #[test]

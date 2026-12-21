@@ -21,6 +21,9 @@ impl Packed {
 
     pub fn from_cells(cells: &[Block]) -> Packed {
         debug_assert_eq!(cells.len(), SECTION_CELLS);
+        if cells.iter().all(|&b| b == cells[0]) {
+            return Packed::filled(cells[0]);
+        }
         let mut palette: Vec<Block> = cells.to_vec();
         palette.sort_unstable();
         palette.dedup();

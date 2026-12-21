@@ -280,8 +280,10 @@ pub fn state_name(name: &str, values: &[(String, String)]) -> String {
     format!("{name}[{}]", inner.join(","))
 }
 
+type StateValues = Vec<(String, String)>;
+
 /// Splits `name[a=b,...]` into the name and its values.
-pub fn parse_state(text: &str) -> Result<(&str, Vec<(String, String)>), String> {
+pub fn parse_state(text: &str) -> Result<(&str, StateValues), String> {
     let Some((name, rest)) = text.split_once('[') else {
         return Ok((text, Vec::new()));
     };
@@ -310,11 +312,21 @@ impl BlockDef {
 /// The registry: id to definition, plus name lookup.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
+    pub(crate) pack: crate::pack::Pack,
     by_id: BTreeMap<crate::grid::Block, BlockDef>,
     types: BTreeMap<String, BlockType>,
 }
 
 impl Registry {
+    pub(crate) fn local_textures(&mut self, host: &crate::Host) {
+        self.pack = crate::pack::Pack::load(host);
+        for def in self.by_id.values_mut() {
+            if let Some(textures) = self.pack.textures(&def.name) {
+                def.textures = textures;
+            }
+        }
+    }
+
     /// Built-in blocks, matching the palette order.
     pub fn built_ins() -> Vec<BlockDef> {
         let names = ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"];
