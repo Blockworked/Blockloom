@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use blockloom_protocol::{GAME_SIZE, PreviewInput};
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 // `std::time::Instant` panics on wasm (no OS clock there); `web_time` reads
 // the browser's clock instead and wraps std everywhere else.
 use web_time::{Duration, Instant};
@@ -25,12 +25,10 @@ const CAPTURE_INTERVAL: Duration = Duration::from_millis(66);
 /// read the game. Keeps the pipe at a few hundred KB/s.
 const JPEG_QUALITY: u8 = 60;
 
-/// The latest encoded frame, shared with the HTTP thread.
-#[derive(Resource, Clone, Default)]
-pub struct LatestFrame(pub Arc<Mutex<Option<EncodedFrame>>>);
+// Keep only the newest image while a slow client is writing the previous one.
+type LatestFrame = Arc<Mutex<Option<Arc<EncodedFrame>>>>;
 
-#[derive(Clone)]
-pub struct EncodedFrame {
+struct EncodedFrame {
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     encoded: i64,
     jpeg: Vec<u8>,
@@ -111,7 +109,9 @@ pub struct PreviewState {
     pub headless: bool,
     pub port: Option<u16>,
     pub next_capture: Instant,
-    pub frames: LatestFrame,
+    pending: Option<Entity>,
+    frames: LatestFrame,
+    wake: Option<mpsc::SyncSender<()>>,
 }
 
 impl Default for PreviewState {
@@ -122,7 +122,9 @@ impl Default for PreviewState {
             headless: false,
             port: None,
             next_capture: Instant::now(),
+            pending: None,
             frames: LatestFrame::default(),
+            wake: None,
         }
     }
 }
@@ -176,29 +178,34 @@ pub fn start_preview(state: &mut PreviewState) -> Option<u16> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
     listener.set_nonblocking(false).ok()?;
+    let frames = LatestFrame::default();
+    let reader = frames.clone();
+    let (wake, ready) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("preview-http".to_string())
+        .spawn(move || serve(listener, reader, ready))
+        .ok()?;
+    state.frames = frames;
+    state.wake = Some(wake);
     state.enabled = true;
     state.port = Some(port);
     state.next_capture = Instant::now();
-    let frames = state.frames.clone();
-    std::thread::Builder::new()
-        .name("preview-http".to_string())
-        .spawn(move || serve(listener, frames))
-        .ok()?;
     Some(port)
 }
 
-/// Stops advertising the sidecar. The serving thread ends on its own once its
-/// listener is dropped; frames simply stop refreshing.
+/// Wake a waiting stream even if the world will never draw again.
 pub fn stop_preview(state: &mut PreviewState) {
     state.enabled = false;
     state.headless = false;
     state.port = None;
+    state.wake = None;
+    state.pending = None;
 }
 
 /// Minimal HTTP server: `GET /preview.mjpg` streams multipart JPEG,
 /// `GET /frame.jpg` serves one frame. Single-threaded and blocking per
 /// connection; the editor holds at most one stream plus polls.
-fn serve(listener: std::net::TcpListener, frames: LatestFrame) {
+fn serve(listener: std::net::TcpListener, frames: LatestFrame, ready: mpsc::Receiver<()>) {
     for stream in listener.incoming() {
         let mut stream = match stream {
             Ok(stream) => stream,
@@ -212,23 +219,23 @@ fn serve(listener: std::net::TcpListener, frames: LatestFrame) {
         let first = head.lines().next().unwrap_or_default();
         if first.starts_with("GET /frame.jpg") {
             serve_single(&mut stream, &frames);
-        } else {
-            serve_stream(&mut stream, &frames);
+        } else if serve_stream(&mut stream, &frames, &ready).is_ok() {
+            break;
         }
     }
 }
 
 fn serve_single(stream: &mut std::net::TcpStream, frames: &LatestFrame) {
-    let body = frames.0.lock().ok().and_then(|guard| (*guard).clone());
+    let body = frames.lock().ok().and_then(|guard| guard.clone());
     match body {
         Some(frame) => {
-            let jpeg = frame.jpeg;
+            let jpeg = &frame.jpeg;
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 jpeg.len()
             );
-            let _ = stream.write_all(&jpeg);
+            let _ = stream.write_all(jpeg);
         }
         None => {
             let _ = stream.write_all(
@@ -238,39 +245,39 @@ fn serve_single(stream: &mut std::net::TcpStream, frames: &LatestFrame) {
     }
 }
 
-fn serve_stream(stream: &mut std::net::TcpStream, frames: &LatestFrame) {
-    let _ = stream.write_all(
+// A write error lets the listener accept a reconnect. Channel closure ends the session.
+fn serve_stream(
+    stream: &mut impl Write,
+    frames: &LatestFrame,
+    ready: &mpsc::Receiver<()>,
+) -> std::io::Result<()> {
+    stream.write_all(
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
             blockloom_protocol::PREVIEW_MIME
         )
         .as_bytes(),
-    );
-    let mut last_len = 0usize;
-    let mut last_hash = 0u64;
-    let mut last_layout = String::new();
+    )?;
+    let mut last: Option<Arc<EncodedFrame>> = None;
     loop {
-        let jpeg: Option<EncodedFrame> = frames.0.lock().ok().and_then(|guard| (*guard).clone());
-        if let Some(frame) = jpeg {
-            let jpeg = &frame.jpeg;
-            // Skip re-sending an identical frame: a paused world is still.
-            let hash = hash_bytes(jpeg);
-            if jpeg.len() != last_len || hash != last_hash || frame.layout != last_layout {
-                last_layout = frame.layout.clone();
-                last_len = jpeg.len();
-                last_hash = hash;
-                #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
-                eprintln!(
-                    "092 stream {} {}",
-                    crate::lan::remote::probe_time(),
-                    frame.encoded
-                );
-                if write_frame(stream, jpeg, &frame.layout).is_err() {
-                    return;
-                }
-            }
+        let latest = frames.lock().unwrap().clone();
+        if let Some(frame) = latest
+            && last
+                .as_ref()
+                .is_none_or(|old| old.jpeg != frame.jpeg || old.layout != frame.layout)
+        {
+            #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+            eprintln!(
+                "092 stream {} {}",
+                crate::lan::remote::probe_time(),
+                frame.encoded
+            );
+            write_frame(stream, &frame.jpeg, &frame.layout)?;
+            last = Some(frame);
         }
-        std::thread::sleep(Duration::from_millis(66));
+        if ready.recv().is_err() {
+            return Ok(());
+        }
     }
 }
 
@@ -285,19 +292,6 @@ fn write_frame(stream: &mut impl Write, jpeg: &[u8], layout: &str) -> std::io::R
     stream.write_all(jpeg)?;
     stream.write_all(b"\r\n")?;
     stream.flush()
-}
-
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    // FNV-1a over a sample: full frames are ~50KB, and equality only skips a
-    // redundant send, so a cheap hash is fine.
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for (i, &b) in bytes.iter().enumerate() {
-        if i % 7 == 0 {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    hash
 }
 
 /// Whether a frame is due. Throttled so capture costs ~15fps, not every frame.
@@ -813,22 +807,35 @@ pub fn capture_preview_frame(
     if !capture_due(&state) {
         return;
     }
+    if let Some(id) = state.pending
+        && let Ok(mut capture) = commands.get_entity(id)
+    {
+        // Bevy can skip a retired render target without a completion event.
+        if state.next_capture.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        capture.try_despawn();
+    }
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     eprintln!("092 request {}", crate::lan::remote::probe_time());
-    // Reserve the slot up front so at most one capture is in flight: the
-    // observer publishes on completion, and screenshots lag a frame behind.
+    // Count GPU readback and encoding toward the 66 ms budget.
     state.next_capture = Instant::now() + CAPTURE_INTERVAL;
-    commands
-        .spawn((
-            target.map_or_else(
-                bevy::render::view::window::screenshot::Screenshot::primary_window,
-                |target| {
-                    bevy::render::view::window::screenshot::Screenshot::image(target.image.clone())
-                },
-            ),
-            CaptureLayout(design.last.clone()),
-        ))
-        .observe(on_screenshot);
+    state.pending = Some(
+        commands
+            .spawn((
+                target.map_or_else(
+                    bevy::render::view::window::screenshot::Screenshot::primary_window,
+                    |target| {
+                        bevy::render::view::window::screenshot::Screenshot::image(
+                            target.image.clone(),
+                        )
+                    },
+                ),
+                CaptureLayout(design.last.clone()),
+            ))
+            .observe(on_screenshot)
+            .id(),
+    );
 }
 
 fn on_screenshot(
@@ -836,22 +843,30 @@ fn on_screenshot(
     mut state: ResMut<PreviewState>,
     captures: Query<&CaptureLayout>,
 ) {
-    if !state.enabled {
+    if !state.enabled || state.pending != Some(trigger.entity) {
         return;
     }
+    state.pending = None;
     if let Some(jpeg) = encode_jpeg(&trigger.image) {
         let layout = captures.get(trigger.entity).ok().and_then(|v| v.0.as_ref());
-        if let Ok(mut guard) = state.frames.0.lock() {
-            *guard = Some(EncodedFrame {
-                #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
-                encoded: crate::lan::remote::probe_time(),
-                jpeg,
-                layout: layout
-                    .and_then(|v| serde_json::to_string(v).ok())
-                    .unwrap_or_default(),
-            });
+        state.publish(EncodedFrame {
+            #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+            encoded: crate::lan::remote::probe_time(),
+            jpeg,
+            layout: layout
+                .and_then(|v| serde_json::to_string(v).ok())
+                .unwrap_or_default(),
+        });
+    }
+}
+
+impl PreviewState {
+    fn publish(&self, frame: EncodedFrame) {
+        *self.frames.lock().unwrap() = Some(Arc::new(frame));
+        if let Some(wake) = &self.wake {
+            // A pending notification already covers this replacement.
+            let _ = wake.try_send(());
         }
-        state.next_capture = Instant::now() + CAPTURE_INTERVAL;
     }
 }
 
@@ -919,6 +934,75 @@ mod tests {
                 matches!(ortho.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height as f32 / scale)
             );
         }
+    }
+
+    #[test]
+    fn stream_coalesces_replacements_and_keeps_layout_changes() {
+        let (wake, ready) = mpsc::sync_channel(1);
+        let mut state = PreviewState {
+            wake: Some(wake),
+            ..default()
+        };
+        let frame = |pixel, layout: &str| EncodedFrame {
+            #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
+            encoded: 0,
+            jpeg: vec![pixel],
+            layout: layout.into(),
+        };
+        state.publish(frame(1, "old"));
+        state.publish(frame(2, "new"));
+        assert_eq!(ready.try_recv(), Ok(()));
+        assert_eq!(ready.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let (sent, read) = mpsc::channel();
+        struct Sink(Vec<u8>, mpsc::Sender<Vec<u8>>);
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.1.send(std::mem::take(&mut self.0)).unwrap();
+                Ok(())
+            }
+        }
+        let frames = state.frames.clone();
+        let worker =
+            std::thread::spawn(move || serve_stream(&mut Sink(Vec::new(), sent), &frames, &ready));
+        let next = || read.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(next().ends_with(b"new\r\n\r\n\x02\r\n"));
+        state.publish(frame(2, "new"));
+        state.publish(frame(2, "layout"));
+        assert!(next().ends_with(b"layout\r\n\r\n\x02\r\n"));
+        stop_preview(&mut state);
+        worker.join().unwrap().unwrap();
+        assert!(read.try_recv().is_err());
+    }
+
+    #[test]
+    fn slow_readback_cannot_queue_another_screenshot() {
+        let mut app = App::new();
+        app.insert_resource(PreviewState {
+            enabled: true,
+            ..default()
+        })
+        .init_resource::<crate::ui_design::DesignSession>()
+        .add_systems(Last, capture_preview_frame);
+        app.update();
+        let mut query = app
+            .world_mut()
+            .query_filtered::<Entity, With<CaptureLayout>>();
+        let id = query.single(app.world()).unwrap();
+        app.world_mut().resource_mut::<PreviewState>().next_capture = Instant::now();
+        app.update();
+        assert_eq!(query.single(app.world()).unwrap(), id);
+        app.world_mut().despawn(id);
+        app.update();
+        let second = query.single(app.world()).unwrap();
+        assert_ne!(second, id);
+        app.world_mut().resource_mut::<PreviewState>().next_capture =
+            Instant::now() - Duration::from_secs(2);
+        app.update();
+        assert_ne!(query.single(app.world()).unwrap(), second);
     }
 
     #[test]

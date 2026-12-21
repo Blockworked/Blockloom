@@ -730,3 +730,38 @@ MJPEG requested captures 117.1/127.2 ms apart and each encoded frame
 waited 31.2/61.0 ms to start transmission. An earlier run hit a long
 stall and X11 generated three repeats for one held key. The observer
 rejected it. The private editor display now disables keyboard repeat.
+
+### MJPEG delivery (study 092, slice 15)
+
+The 66 ms limit now runs from screenshot request to request. While
+readback is pending the preview waits for that image. If the renderer
+skips a target, the preview retries one second past the next deadline.
+The HTTP writer wakes when an image is available. Only the newest image
+and one notification can wait behind a slow write. The writer compares
+both the complete JPEG and its interface layout before skipping a repeat.
+The native GPU path, game tick rate and JPEG quality are unchanged.
+
+Repeat the slice 14 commands with `--routes shaped`. On the same machine,
+the MJPEG run measured 102.7/109.1 ms RTT. All 200 presses and 14 jumps
+changed the transform on the first update. The two runs used separate
+processes and overlapped compilation. The timings describe this 2D course
+and display. The jump p95 for seven observations is the largest sample.
+
+| MJPEG measurement | Before p50/p95 (ms) | After p50/p95 (ms) |
+|---|---|---|
+| Screenshot interval | 117.1/127.2 | 69.6/84.0 |
+| Encoded image to HTTP write | 31.2/61.0 | 0.01/0.11 |
+| Key to transform | 15.2/30.9 | 15.8/30.9 |
+| Key to visible movement | 181.8/246.8 | 103.7/143.3 |
+| Key to visible jump | 154.3/182.6 | 102.1/150.4 |
+| Key to visible jump from a moving platform | 166.5/184.8 | 86.7/152.5 |
+
+Steady walking rose from 9.5 to 13.9 observed changes per second. The
+compatibility stream still targets about 15 captures per second. It can
+miss brief changes between captures.
+
+The native control repeated all 221 inputs at 99.2 ms median RTT on the
+flat course. Movement reached the compositor in 66.8/86.2 ms, flat jumps
+in 68.3/81.0 ms and moving-platform jumps in 64.5/77.9 ms. The control
+showed 39.5 changes per second during walks. The native code did not
+change between runs.

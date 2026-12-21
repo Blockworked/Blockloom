@@ -49,6 +49,13 @@ shared ring and the MJPEG target use `preview::Viewport` to fit the 2D
 projection and UI scale. Pointer mapping and scene gizmos use the current
 target's physical dimensions.
 
+MJPEG schedules screenshots at least 66 ms apart. Only one request is
+pending at a time. The runtime retires a missing response one second
+past the next deadline and ignores completions from superseded requests.
+The HTTP thread wakes on publication and takes the latest image with
+its frozen UI layout. A slow write holds no lock and at most one wake
+is queued. Identical pixels with a changed layout still go through.
+
 Input is `PreviewInput`, as it is for the MJPEG preview: keys, buttons,
 position, text, scroll, touch, plus `focus` (which, once sent, decides whether
 the game is focused, and releases held keys and fingers when lost) and
