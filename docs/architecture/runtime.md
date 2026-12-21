@@ -277,11 +277,13 @@ a guest's world follows the host through `lan/remote.rs`, the other
 
 The native integrated link numbers each input frame. The server coalesces
 frames as usual and returns the last consumed frame number, Jump held
-state and the first player motor's state in `SeatAck`. When the client has
-a newer frame, `Prediction::preview` runs one motor step from that baseline
-using the latest input. Repeated fixed ticks without a reply start from
-the same baseline. A frame the server already consumed uses its pose
-directly. Only the server fires events. Worker messages stay unnumbered.
+state and the first player motor's state in `SeatAck`. Native solo samples
+the upcoming frame after sensor publication and pose interpolation in
+`Update`, before the camera follows. It previews at most one motor step
+from that baseline, even on redraws without a fixed tick. The first
+movement step blends from the middle of the input frame. The preview
+changes the drawn transform only. Fixed poses stay authoritative and
+`Last` still sends input and events once. Worker messages stay unnumbered.
 
 A guest hands its link its input once a fixed tick (`server::sample_tick`,
 `ServerLink::sample_tick`), numbered, so the host applies it tick by tick and

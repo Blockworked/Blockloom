@@ -430,3 +430,35 @@ play and two for integrated solo at both median and p95. Held movement
 updated 60.0 and 58.6 times per simulated second respectively. In the
 seven-walk test, solo went from three frames before the change to two
 after it. Direct play and every LAN case stayed at one frame.
+
+### First motion by phase (study 092, slice 9)
+
+Native solo previews the input collected on this redraw before the camera
+follows. The first movement step blends in over one fixed interval. The
+server still receives the frame in `Last`. Previewing another redraw from
+the same reply cannot advance the motor a second tick.
+
+Run `CARGO_INCREMENTAL=0 cargo test --locked -p blockloom-runtime --lib first_motion_phases -- --ignored --nocapture`.
+Set `BLOCKLOOM_TRACE_PULSES=1` to print each press. The test alternates
+200 presses per route on the flat 2D course. It records the input id,
+authority input and movement ticks, snapshot sequence and base, receipt
+after decoding and queueing the ACK, and first changed drawing transform.
+All timestamps use one process's monotonic clock. The drawing measurement
+ends after the headless update, before GPU presentation.
+
+On Linux, direct, native solo and all three LAN runs changed the transform
+on frame one at both median and p95. The nominal delay includes neither
+jitter nor the time spent waiting for the next transport poll. On this
+machine the nominal 50 ms case was closest to a measured 100 ms round trip.
+
+| Nominal RTT | Measured RTT p50/p95 | Input to authority pose p50/p95 | Input to snapshot receipt p50/p95 | Distinct pose ticks/s | Blocked p50/p95 |
+|---|---|---|---|---|---|
+| 0 ms | 17/17 ms | 55/55 ms | 84/85 ms | 46.5 | 34/35 ms |
+| 50 ms | 99/104 ms | 105/106 ms | 235/302 ms | 39.4 | 118/135 ms |
+| 100 ms | 152/156 ms | 138/139 ms | 319/402 ms | 38.5 | 168/185 ms |
+
+Blocked time starts when a newer pose waits behind an outstanding reliable
+snapshot and ends on the next send. Pose counts include datagrams and
+snapshots, deduplicated by authority tick, including the rests between
+presses. LAN corrections were zero on this course. The test does not
+measure a physical key press, a compositor or a second machine.

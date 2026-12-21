@@ -204,6 +204,8 @@ impl ServerLink for RemoteServer {
                 ack
             });
             ticks.push(ServerTick {
+                #[cfg(test)]
+                sequence: self.seen,
                 tick: state.tick,
                 effects: Vec::new(),
                 poses,
@@ -213,6 +215,16 @@ impl ServerLink for RemoteServer {
             });
         }
         ticks
+    }
+
+    #[cfg(test)]
+    fn pose_ticks(&self, actor: &str) -> Vec<u64> {
+        self.client
+            .poses()
+            .iter()
+            .filter(|batch| batch.actors.iter().any(|a| a.id == actor))
+            .map(|batch| batch.tick)
+            .collect()
     }
 
     fn remote_pose(&self, actor: &str, dt: f32) -> Option<Transform> {
@@ -1166,7 +1178,7 @@ mod tests {
         let direct = measure("direct", hop::pulses(false));
         let solo = measure("integrated", hop::pulses(true));
         assert_eq!(direct, 1);
-        assert!(solo <= direct + 1);
+        assert_eq!(solo, direct);
     }
 
     /// The table step 0 of study 092 asks for. Real time and loopback, so

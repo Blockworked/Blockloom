@@ -128,6 +128,8 @@ impl Ride {
 pub struct Prediction {
     steps: VecDeque<Step>,
     jump_held: bool,
+    /// Time since movement began, used to draw the first step across redraws.
+    moving_for: Option<f32>,
     /// LAN consumes each snapshot once. Solo keeps its latest baseline.
     ack: Option<SeatAck>,
     /// The actor predicted this tick.
@@ -184,9 +186,14 @@ impl Prediction {
         }
     }
 
+    pub(crate) fn local_baseline(&self) -> bool {
+        self.seat == 0 && self.ack.is_some()
+    }
+
     /// The integrated server coalesces input frames. Always start from its
     /// last pose, even when several fixed ticks pass without a reply.
-    pub(crate) fn preview(&mut self, frame: u64, input: SeatStep) {
+    pub(crate) fn preview(&mut self, frame: u64, input: SeatStep, elapsed: f32) {
+        self.moving_for = (input.stick != [0.; 2]).then(|| self.moving_for.unwrap_or(0.) + elapsed);
         self.steps.clear();
         if let Some(ack) = &self.ack
             && frame > ack.input_tick
@@ -414,6 +421,8 @@ pub fn apply(
     // Core keeps controllers in thread-local state: stay on the main thread.
     _engine: NonSend<Engine>,
     following: Res<Following>,
+    time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
     entities: Option<Res<ControllerEntities>>,
     mut transforms: Query<(&mut Transform, &mut GlobalTransform)>,
 ) {
@@ -429,7 +438,20 @@ pub fn apply(
             continue;
         };
         if let Ok((mut transform, mut global)) = transforms.get_mut(entity) {
-            transform.translation += Vec3::from(delta);
+            let mut step = Vec3::from(delta);
+            // A new press can arrive anywhere in the frame. Draw from its
+            // midpoint so the first preview and the next reply don't stutter.
+            if let Some(elapsed) = following.prediction.moving_for {
+                let alpha = ((elapsed - time.delta_secs() * 0.5) / fixed.timestep().as_secs_f32())
+                    .clamp(0., 1.);
+                step.x *= alpha;
+                if _engine.project.world.mode == blockloom_core::scene::Mode::ThreeD {
+                    step.z *= alpha;
+                } else if motor::spec_of(actor).is_some_and(|s| s.top_down) {
+                    step.y *= alpha;
+                }
+            }
+            transform.translation += step;
             *global = GlobalTransform::from(*transform);
         }
     }

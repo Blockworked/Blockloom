@@ -73,6 +73,12 @@ pub struct ActorPose {
 /// What one fixed tick did, in order.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServerTick {
+    #[cfg(test)]
+    #[serde(skip)]
+    pub authority_times: Option<(Instant, Instant)>,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub sequence: u64,
     pub tick: u64,
     pub effects: Vec<Effect>,
     pub poses: Vec<ActorPose>,
@@ -144,9 +150,13 @@ pub trait ServerLink: Send {
     fn sample_tick(&mut self, _sensors: &Sensors, _view: &SeatView) -> Option<u64> {
         None
     }
-    /// Most recent frame sent to the native integrated server.
-    fn local_input(&self) -> Option<(u64, SeatStep)> {
+    /// Input the native client will send at the end of this frame.
+    fn local_input(&self, _sensors: &Sensors, _view: &SeatView) -> Option<(u64, SeatStep)> {
         None
+    }
+    #[cfg(test)]
+    fn pose_ticks(&self, _actor: &str) -> Vec<u64> {
+        Vec::new()
     }
     /// Where to draw another actor between reliable LAN snapshots.
     fn remote_pose(&self, _actor: &str, _dt: f32) -> Option<Transform> {
@@ -206,7 +216,6 @@ pub struct IntegratedServer {
     from: Receiver<ServerTick>,
     thread: Option<std::thread::JoinHandle<()>>,
     frame: u64,
-    latest: SeatStep,
 }
 
 impl IntegratedServer {
@@ -225,7 +234,6 @@ impl IntegratedServer {
             from,
             thread: Some(thread),
             frame: 0,
-            latest: SeatStep::default(),
         }
     }
 
@@ -262,14 +270,14 @@ impl ServerLink for IntegratedServer {
     }
     fn send(&mut self, input: ClientInput) {
         self.frame += 1;
-        self.latest = SeatStep::read(
-            |base| input.sensors.actions.get(base).map(|a| (a.held, a.vector)),
-            input.view.yaw,
-        );
         let _ = self.to.send(ToServer::Input(Box::new(input), self.frame));
     }
-    fn local_input(&self) -> Option<(u64, SeatStep)> {
-        Some((self.frame, self.latest))
+    fn local_input(&self, sensors: &Sensors, view: &SeatView) -> Option<(u64, SeatStep)> {
+        let step = SeatStep::read(
+            |base| sensors.actions.get(base).map(|a| (a.held, a.vector)),
+            view.yaw,
+        );
+        Some((self.frame + 1, step))
     }
     fn editor(&mut self, message: EditorMessage) {
         IntegratedServer::editor(self, message)
@@ -296,6 +304,8 @@ impl Drop for IntegratedServer {
 struct Link {
     inbox: std::sync::Mutex<Receiver<ToServer>>,
     outbox: Sender<ServerTick>,
+    #[cfg(test)]
+    received: Instant,
     closed: bool,
     frame: u64,
     jump_held: bool,
@@ -329,6 +339,8 @@ impl SteppedServer {
         app.insert_resource(Link {
             inbox: std::sync::Mutex::new(inbox),
             outbox,
+            #[cfg(test)]
+            received: Instant::now(),
             closed: false,
             frame: 0,
             jump_held: false,
@@ -481,6 +493,10 @@ fn receive(
         let got = link.inbox.lock().expect("server inbox").try_recv();
         match got {
             Ok(ToServer::Input(input, frame)) => {
+                #[cfg(test)]
+                {
+                    link.received = Instant::now();
+                }
                 link.frame = frame;
                 link.jump_held = input.sensors.actions.get("Jump").is_some_and(|a| a.held);
                 for event in input.events.iter().cloned() {
@@ -575,6 +591,10 @@ fn send_tick(
         .collect();
     poses.sort_by(|a, b| a.id.cmp(&b.id));
     let tick = ServerTick {
+        #[cfg(test)]
+        authority_times: Some((link.received, Instant::now())),
+        #[cfg(test)]
+        sequence: 0,
         tick: link.tick,
         seat: (link.frame != 0).then(|| local_ack(&link, &engine)),
         effects: std::mem::take(&mut link.effects),
@@ -597,6 +617,8 @@ pub struct Following {
     /// The newest tick's poses, applied after this world's own step.
     pub(crate) poses: Vec<ActorPose>,
     pub last_tick: u64,
+    #[cfg(test)]
+    pub trace: Option<Vec<(Instant, ServerTick)>>,
     /// This world's own player, moved ahead of the authority.
     pub(crate) prediction: crate::predict::Prediction,
 }
@@ -621,6 +643,8 @@ impl Following {
             server: std::sync::Mutex::new(server),
             poses: Vec::new(),
             last_tick: 0,
+            #[cfg(test)]
+            trace: None,
             prediction: Default::default(),
         }
     }
@@ -709,7 +733,23 @@ pub fn register_client(app: &mut App) {
             )
                 .chain()
                 .in_set(SimStep::Common)
-                .run_if(resource_exists::<Following>),
+                .run_if(|link: Option<Res<Following>>| link.is_some_and(|f| f.remote())),
+        )
+        .add_systems(
+            Update,
+            (
+                preview_frame,
+                crate::predict::rewind,
+                crate::predict::drive,
+                crate::predict::apply,
+            )
+                .chain()
+                .after(crate::world::publish_sensors)
+                .after(crate::world::interpolate_poses)
+                .before(crate::world::drive_camera)
+                .run_if(|link: Option<Res<Following>>| {
+                    link.is_some_and(|f| f.prediction.local_baseline())
+                }),
         )
         .add_systems(
             FixedUpdate,
@@ -727,6 +767,7 @@ pub fn register_client(app: &mut App) {
             Update,
             crate::predict::show_offset
                 .after(crate::world::interpolate_poses)
+                .before(crate::world::drive_camera)
                 .run_if(resource_exists::<Following>),
         );
 }
@@ -762,15 +803,30 @@ fn sample_tick(
     let view = seat_view(&cameras, &facing);
     let following = &mut *following;
     let mut link = following.server.lock().expect("server link");
-    if let Some((frame, input)) = link.local_input() {
-        following.prediction.preview(frame, input);
-        return;
-    }
     blockloom_core::sense::read(|sensors| {
         if let Some(tick) = link.sample_tick(sensors, &view) {
             following.prediction.record(tick, sensors, view.yaw);
         }
     });
+}
+
+// Preview the fresh sensor snapshot even on redraws without a fixed tick.
+fn preview_frame(
+    time: Res<Time>,
+    // The sensor snapshot lives on the simulation thread.
+    _engine: NonSend<Engine>,
+    mut following: ResMut<Following>,
+    cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
+    facing: Res<crate::player_camera::BodyFacing>,
+) {
+    let view = seat_view(&cameras, &facing);
+    let following = &mut *following;
+    let link = following.server.lock().expect("server link");
+    if let Some((frame, input)) = blockloom_core::sense::read(|s| link.local_input(s, &view)) {
+        following
+            .prediction
+            .preview(frame, input, time.delta_secs());
+    }
 }
 
 /// `join LAN game`, once the blocks' world has made its target an invite.
@@ -919,6 +975,10 @@ fn take_ticks(
     following.prediction.set_seat(seat);
     let now = time.elapsed_secs_f64();
     for tick in ticks {
+        #[cfg(test)]
+        if let Some(trace) = &mut following.trace {
+            trace.push((Instant::now(), tick.clone()));
+        }
         if let Some(transition) = tick.transition.as_deref() {
             engine.veil.start(transition);
         }
@@ -1020,8 +1080,9 @@ fn pose_from_server(
     if !engine.running {
         return;
     }
-    let own = following.prediction.predicted();
     let link = following.server.lock().expect("server link");
+    // A local preview belongs to display only. Fixed poses stay authoritative.
+    let own = following.prediction.predicted().filter(|_| link.remote());
     let dt = fixed.timestep().as_secs_f32();
     for pose in &following.poses {
         let Some(entity) = engine.entities.get(&pose.id) else {

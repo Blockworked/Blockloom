@@ -18,6 +18,10 @@ pub struct Session {
     pub(super) tick: u64,
     #[cfg(test)]
     pub(super) impairment: blockloom_net::Impairment,
+    #[cfg(test)]
+    pub(super) applied_at: Option<Instant>,
+    #[cfg(test)]
+    pub(super) captured_at: Option<Instant>,
     last_guests: Vec<u64>,
     /// Plugin state records (voxel sections) guests hold, keyed `plugin/key`.
     regions: BTreeMap<String, Region>,
@@ -290,6 +294,10 @@ fn apply_seat_input(
         }
         views.0.retain(|seat, _| *seat == 0);
         return;
+    }
+    #[cfg(test)]
+    {
+        e.lan.applied_at = Some(Instant::now());
     }
     // Each seat's guest ticks for this host tick, in order, or the last one
     // again when the next hasn't come.
@@ -645,6 +653,10 @@ fn capture(
             Err(error) => super::report(&e, Some(error)),
         }
     } else if e.lan.host.is_some() {
+        #[cfg(test)]
+        {
+            e.lan.captured_at = Some(Instant::now());
+        }
         let effects = std::mem::take(&mut e.lan.effects);
         let tick = e.lan.tick;
         let h = e.lan.host.as_mut().expect("checked above");

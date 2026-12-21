@@ -855,6 +855,17 @@ impl LanHost {
     pub fn peer_stats(&self, id: u64) -> Option<crate::TransportStats> {
         self.server.peer_stats(PeerId(id))
     }
+    /// Sequence, delta base and authority tick waiting for this peer's ACK.
+    pub fn snapshot_flight(&self, peer: u64) -> Option<(u64, u64, u64)> {
+        let guest = self.guests.get(&PeerId(peer))?;
+        let (sequence, sent) = guest.flight.as_ref()?;
+        let base = guest
+            .acked
+            .as_ref()
+            .filter(|(_, prior)| prior.epoch == sent.epoch)
+            .map_or(0, |(seq, _)| *seq);
+        Some((*sequence, base, sent.tick))
+    }
     /// The last published pose, independent of any guest's acknowledgement.
     pub fn last_actor(&self, id: &str) -> Option<&ActorState> {
         self.latest.actors.get(id)

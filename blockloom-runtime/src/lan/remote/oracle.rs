@@ -1,4 +1,5 @@
 //! Study 092. Play one fixed-tick recording directly and through a seated LAN guest.
+mod latency;
 
 use super::{ClientOptions, RemoteServer, tests::open_host_with};
 use crate::engine::{Engine, PhysicsPose};
@@ -840,7 +841,7 @@ fn solo_previews_only_the_latest_frame_once_from_each_baseline() {
             }
         }
 
-        fn local_input(&self) -> Option<(u64, SeatStep)> {
+        fn local_input(&self, _: &Sensors, _: &crate::server::SeatView) -> Option<(u64, SeatStep)> {
             Some((
                 self.frame,
                 SeatStep {
