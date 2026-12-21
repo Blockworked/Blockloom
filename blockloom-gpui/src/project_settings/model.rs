@@ -109,12 +109,12 @@ fn shown(kind: &Kind, value: &Value) -> String {
     }
 }
 
-/// Drafts the Soft stepped bank look into the Clouds page: only the dials the
-/// preset changes, so authored noise volumes and the rest stay as they are.
-pub(super) fn soft_stepped_bank(page: &mut Page) -> bool {
+/// Drafts a cloud look preset into the Clouds page: only the dials the preset
+/// changes, so authored noise volumes and the rest stay as they are.
+pub(super) fn cloud_preset(page: &mut Page, look: blockloom_core::clouds::Clouds) -> bool {
     use blockloom_core::clouds::Clouds;
     let (Ok(preset), Ok(base)) = (
-        serde_json::to_value(Clouds::soft_stepped_bank()),
+        serde_json::to_value(look),
         serde_json::to_value(Clouds::default()),
     ) else {
         return false;

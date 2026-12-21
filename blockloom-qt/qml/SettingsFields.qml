@@ -666,7 +666,9 @@ Item {
                     SwitchField { value: !!cloudSection.c.reuse; onToggled: on => root.writeVolumetricClouds({ reuse: on }) } Item { Layout.fillWidth: true } }
                 InspectorRow { label: "Style"; labelWidth: 110; Layout.fillWidth: true
                     // Matches Clouds::soft_stepped_bank in blockloom-core.
-                    StitchButton { text: "Soft stepped bank"; implicitHeight: 28; onClicked: root.writeVolumetricClouds({ enabled: true, coverage: 0.55, density: 1.2, cloud_type: 0.8, bottom: 900, top: 2200, erosion: 0.25, powder: 0.8, bottom_occlusion: 0.55, blockiness: 0.8, step_size: 5, edge_softness: 0.4, top_tint: "#FFF8EC", underside_tint: "#8498B4", sun_light: 1.15 }) } Item { Layout.fillWidth: true } }
+                    StitchButton { text: "Soft stepped bank"; implicitHeight: 28; onClicked: root.writeVolumetricClouds({ enabled: true, coverage: 0.55, density: 1.2, cloud_type: 0.8, bottom: 900, top: 2200, erosion: 0.25, powder: 0.8, bottom_occlusion: 0.55, blockiness: 0.8, step_size: 5, edge_softness: 0.4, top_tint: "#FFF8EC", underside_tint: "#8498B4", sun_light: 1.15 }) }
+                    // Matches Clouds::blocky_bank in blockloom-core.
+                    StitchButton { text: "Blocky bank"; implicitHeight: 28; onClicked: root.writeVolumetricClouds({ enabled: true, coverage: 0.55, density: 1.2, cloud_type: 0.8, bottom: 900, top: 2200, erosion: 0.25, powder: 0.8, bottom_occlusion: 0.55, blockiness: 1, step_size: 150, edge_softness: 0, top_tint: "#FFF8EC", underside_tint: "#8498B4", sun_light: 1.15 }) } Item { Layout.fillWidth: true } }
                 InspectorRow { label: "Coverage"; labelWidth: 110; Layout.fillWidth: true
                     NumberField { value: cloudSection.c.coverage; fallback: 0.5; onCommitted: n => root.writeVolumetricClouds({ coverage: n }) } }
                 InspectorRow { label: "Density"; labelWidth: 110; Layout.fillWidth: true

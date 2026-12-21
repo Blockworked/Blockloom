@@ -1,5 +1,5 @@
 import blockloom::blue_noise::blue_noise;
-import blockloom::clouds::{CloudUniforms,styled_density,step_amount,step_cell};
+import blockloom::clouds::{CloudUniforms,styled_density,step_amount,step_cell,cell_exit};
 import blockloom::sky::{SKY_UNIT,cube_lookup};
 import blockloom::scattering::{dual_lobe_phase,beer,powder};
 @group(0) @binding(0) var<uniform> c: CloudUniforms;
@@ -54,19 +54,38 @@ fn incident(p:vec3<f32>,ray:vec3<f32>,light:vec4<f32>,color:vec3<f32>,jitter:f32
     let span=min(end,200000.0)-start;
     let base=max(8u,u32(f32(c.steps.x)*mix(0.5,1.0,clamp(c.shape.x*c.shape.y,0.0,1.0))));
     var count=clamp(u32(ceil(span/max(start*spread*4.0,300.0))),base,base*2u);
-    // Stepped cells are near binary, so a step longer than a cell turns
-    // their edges to grain. Walk about one sample a cell, within a budget.
-    if step_amount(c,start*spread)>0.25 {
-        count=clamp(u32(ceil(span/step_cell(c,start*spread))),count,base*4u);
-    }
+    // Stepped cells are near binary, so where the lattice is strong the march
+    // walks it cell by cell and takes each cell once over its whole chord:
+    // faces land on cell walls instead of between jittered samples. Near
+    // cells come first; once the budget runs short, far cells merge.
+    let lattice=step_amount(c,start*spread)>0.25;
+    if lattice { count=base*8u; }
     let step=span/f32(count);
+    let stop=start+span;
     let jitter=blue_noise(vec2<u32>(full),u32(c.camera.w));
     var trans=1.0; var rgb=vec3<f32>(0.0); var weighted=0.0; var weight=0.0;
+    var t=start;
     for(var i=0u;i<count;i++) {
         out.depths.z+=1.0;
-        let distance=start+(f32(i)+jitter)*step; let p=c.camera.xyz+ray*distance;
-        let footprint=max(step,distance*spread);
-        let cone=distance*spread;
+        var distance=start+(f32(i)+jitter)*step; var seg=step;
+        var cone=distance*spread;
+        if lattice {
+            if t>=stop { break; }
+            cone=t*spread;
+            if step_amount(c,cone)>0.0 {
+                // Merge corner clips, and never fall behind what finishing needs.
+                let even=(stop-t)/f32(count-i);
+                seg=min(max(cell_exit(c.camera.xyz+ray*t,ray,c,step_cell(c,cone)),even),stop-t);
+                distance=t+seg*0.5;
+            } else {
+                // Past where the lattice fades, finish with even steps.
+                seg=(stop-t)/f32(count-i);
+                distance=t+seg*jitter;
+            }
+            t+=seg;
+        }
+        let p=c.camera.xyz+ray*distance;
+        let footprint=max(seg,distance*spread);
         let sigma=medium(p,footprint,cone);
         if sigma>0.000001 {
             out.depths.w+=1.0;
@@ -74,8 +93,8 @@ fn incident(p:vec3<f32>,ray:vec3<f32>,light:vec4<f32>,color:vec3<f32>,jitter:f32
             let ambient=textureSampleLevel(sky,linear,cube_lookup(normalize(vec3<f32>(ray.x,0.5+h,ray.z))),0.0).rgb*SKY_UNIT*c.lighting.x;
             let bounce=mix(1.0-c.lighting.y,1.0,h);
             let belly=mix(c.underside_tint.rgb,c.top_tint.rgb,h);
-            let incoming=ambient*bounce*belly+incident(p,ray,c.sun,c.sun_color.rgb*c.top_tint.w,jitter,sigma,step,h,footprint,cone)+incident(p,ray,c.moon,c.moon_color.rgb,jitter,sigma,step,h,footprint,cone);
-            let alpha=1.0-beer(sigma,step); let w=trans*alpha;
+            let incoming=ambient*bounce*belly+incident(p,ray,c.sun,c.sun_color.rgb*c.top_tint.w,jitter,sigma,seg,h,footprint,cone)+incident(p,ray,c.moon,c.moon_color.rgb,jitter,sigma,seg,h,footprint,cone);
+            let alpha=1.0-beer(sigma,seg); let w=trans*alpha;
             rgb+=incoming*w; weighted+=distance*w; weight+=w; trans*=1.0-alpha;
             if trans<c.layer.w { break; }
         }

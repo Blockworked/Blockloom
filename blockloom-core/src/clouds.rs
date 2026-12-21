@@ -152,6 +152,16 @@ impl Clouds {
             ..Self::default()
         }
     }
+    /// Blocky Bank: the soft bank with hard, whole-cell steps big enough to
+    /// read from the ground.
+    pub fn blocky_bank() -> Self {
+        Self {
+            blockiness: 1.0,
+            step_size: 150.0,
+            edge_softness: 0.0,
+            ..Self::soft_stepped_bank()
+        }
+    }
     pub fn normalize(&mut self) {
         fn clamp(v: &mut f32, default: f32, lo: f32, hi: f32) {
             *v = if v.is_finite() {
@@ -440,10 +450,11 @@ mod tests {
             (c.blockiness, c.step_size, c.edge_softness, c.sun_light),
             (1.0, 1.0, 0.25, 0.0)
         );
-        let mut bank = Clouds::soft_stepped_bank();
-        let before = bank.clone();
-        bank.normalize();
-        assert_eq!(bank, before, "the preset is already in range");
+        for mut bank in [Clouds::soft_stepped_bank(), Clouds::blocky_bank()] {
+            let before = bank.clone();
+            bank.normalize();
+            assert_eq!(bank, before, "the preset is already in range");
+        }
     }
     #[test]
     fn quality_budgets() {

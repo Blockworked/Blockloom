@@ -3575,6 +3575,35 @@ mod tests {
         );
     }
 
+    /// Dumps both stepped presets at several step sizes, from the ground and
+    /// from below the bank's base, for judging which size reads.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn stepped_cloud_sizes_side_by_side() {
+        use blockloom_core::clouds::Clouds;
+        let size = UVec2::new(960, 540);
+        for (look, preset) in [
+            ("soft", Clouds::soft_stepped_bank()),
+            ("blocky", Clouds::blocky_bank()),
+        ] {
+            for (view, position, look_at) in [
+                ("ground", [0.0, 1.0, 0.0], [0.0, 400.0, 1000.0]),
+                ("base", [0.0, 700.0, 0.0], [0.0, 1100.0, 1000.0]),
+            ] {
+                for step in [5.0, 40.0, 80.0, 150.0] {
+                    let mut room = cloud_bank_room(Clouds {
+                        step_size: step,
+                        ..preset.clone()
+                    });
+                    room.world.camera.position = position;
+                    room.world.camera.look_at = look_at;
+                    let frames = run_world_frames(room, size, game_camera(), 60, 1);
+                    dump_frame(&frames[0], size, &format!("lattice-{look}-{view}-{step}m"));
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "needs a GPU"]
     fn temporal_reuse_converges_to_the_full_march() {

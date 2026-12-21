@@ -659,17 +659,24 @@ every quality. Where a step would shrink under about six pixels the lattice
 doubles, up to 16x, cross-fading between octaves; past that it fades back to
 smooth instead of aliasing. Stepped cells are pushed towards full or empty
 (the end of `styled_density`), since thin cells at a bank's edge otherwise
-stack through the slab and blur the steps. The march takes about one sample
-per cell where the lattice is strong at the slab entry (`step_cell`), up to
-4x its usual budget, so near-binary cells don't turn to grain. The ground
-shadow map takes the full snap.
+stack through the slab and blur the steps. Where the lattice is strong at the
+slab entry the march walks the lattice itself: each step runs to the wall of
+the current cell (`cell_exit`, at the `step_cell` octave for that distance)
+and samples its chord's midpoint once, so faces land on cell walls instead of
+between jittered samples. It gets 8x the usual budget; near cells come first
+and, once what is left would not fit, far cells merge into even steps, and
+past where the lattice fades it finishes with jittered even steps. The
+lattice's layers rest on the slab base (`lattice_origin`). The ground shadow
+map takes the full snap.
 `top_tint` and `underside_tint` replace
 the fixed sky-light gradient from the slab's top to its base (the defaults
 are the old constants) and `sun_light` scales direct sun on the clouds only.
-`Clouds::soft_stepped_bank` is study 044's starting preset. The GPUI Clouds
-settings page drafts only the dials it changes (`model::soft_stepped_bank`),
-so authored noise volumes stay; the Qt page's Style button writes the same
-values.
+`Clouds::soft_stepped_bank` is study 044's starting preset and
+`Clouds::blocky_bank` the same bank with hard 150 m steps. The GPUI Clouds
+settings page has a button for each and drafts only the dials a preset
+changes (`model::cloud_preset`), so authored noise volumes stay; the Qt
+page's Style buttons write the same values. The ignored GPU test
+`stepped_cloud_sizes_side_by_side` dumps both at several step sizes.
 With `reuse` on and a valid history, the march fills one pixel of each 2x2
 per frame, visiting opposite corners first, and marks the rest (`depths.z`
 of -1). The resolve then gathers the nine nearest marched pixels at stride 2

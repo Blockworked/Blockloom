@@ -222,7 +222,10 @@ fn soft_stepped_bank_drafts_only_the_dials_it_changes() {
         .iter_mut()
         .find(|p| p.fields.iter().any(|f| f.key == "clouds.blockiness"))
         .expect("clouds page");
-    assert!(super::model::soft_stepped_bank(page));
+    assert!(super::model::cloud_preset(
+        page,
+        blockloom_core::clouds::Clouds::soft_stepped_bank()
+    ));
     let draft = |key: &str| {
         page.fields
             .iter()
@@ -237,4 +240,24 @@ fn soft_stepped_bank_drafts_only_the_dials_it_changes() {
     assert_eq!(draft("clouds.shape_volume"), "assets/clouds/shape.vol");
     let cmds = commands(page, &project, Path::new(".")).unwrap();
     assert!(!cmds.is_empty());
+    assert!(super::model::cloud_preset(
+        page,
+        blockloom_core::clouds::Clouds::blocky_bank()
+    ));
+    let dials: Vec<_> = [
+        "clouds.blockiness",
+        "clouds.step_size",
+        "clouds.edge_softness",
+    ]
+    .iter()
+    .map(|key| {
+        page.fields
+            .iter()
+            .find(|f| f.key == *key)
+            .unwrap()
+            .draft
+            .clone()
+    })
+    .collect();
+    assert_eq!(dials, ["1", "150", "0"]);
 }

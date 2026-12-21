@@ -53,14 +53,27 @@ fn lost(footprint: f32, feature: f32) -> f32 {
 }
 // Mean of the erosion channels, what a filtered-out detail settles to.
 const EROSION_MEAN = 0.45;
+// The lattice rides the cloud drift, with its layers resting on the slab
+// base so the bottom row of cells is whole.
+fn lattice_origin(c: CloudUniforms) -> vec3<f32> {
+    return c.drift.xyz + vec3<f32>(0.0, c.layer.x, 0.0);
+}
 // Snaps a point towards a lattice of `size` metres that drifts with the
 // clouds, so steps ride with the shape instead of swimming over it.
 fn snap(p: vec3<f32>, c: CloudUniforms, size: f32) -> vec3<f32> {
-    let q = (p - c.drift.xyz) / size;
+    let origin = lattice_origin(c);
+    let q = (p - origin) / size;
     let cell = floor(q);
     let w = max(c.style.z * 0.5, 0.001);
     let t = smoothstep(vec3<f32>(0.5 - w), vec3<f32>(0.5 + w), q - cell);
-    return (cell + t) * size + c.drift.xyz;
+    return (cell + t) * size + origin;
+}
+// Distance along `ray` from `p` to where it leaves its lattice cell.
+fn cell_exit(p: vec3<f32>, ray: vec3<f32>, c: CloudUniforms, size: f32) -> f32 {
+    let q = (p - lattice_origin(c)) / size + sign(ray) * 0.0005;
+    let wall = floor(q) + step(vec3<f32>(0.0), ray);
+    let t = select(vec3<f32>(1e9), (wall - q) / ray, abs(ray) > vec3<f32>(1e-6));
+    return max(min(t.x, min(t.y, t.z)) * size, size * 0.001);
 }
 // Steps stay at least about six pixels wide so they read: past that the
 // lattice doubles, up to 16x, cross-fading between octaves so nothing
