@@ -1,14 +1,17 @@
-//! The 2D solver sees one dynamic body and a kinematic copy of nearby scenery.
+//! Dynamic bodies exchange impulses across the opening. Only scenery has copies.
+mod dynamics;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
+use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 use bevy_rapier2d::prelude as rp;
 use bevy_rapier2d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{Doorway, Frame2, Side, room_doorway};
 use blockloom_core::tilemap::RoomBounds;
+pub use dynamics::solve;
 use std::collections::HashMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Link {
     door: Doorway,
     rooms: [RoomBounds; 2],
@@ -27,8 +30,83 @@ pub struct DoorProxy {
     region: Side,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Scenery {
+    pose: Transform,
+    scale: Vec2,
+    groups: rp::CollisionGroups,
+    solver: rp::SolverGroups,
+    friction: rp::Friction,
+    bounce: rp::Restitution,
+    skin: rp::ContactSkin,
+}
+
+struct Cached {
+    source: Scenery,
+    copies: Vec<(DoorProxy, Entity)>,
+    seen: bool,
+}
+
+impl Cached {
+    fn update(
+        &mut self,
+        commands: &mut Commands,
+        kept: usize,
+        key: DoorProxy,
+        transform: Transform,
+        source: Scenery,
+        shape: &rp::Collider,
+        changed: bool,
+    ) {
+        let material = (
+            rp::ColliderScale::Absolute(source.scale),
+            source.groups,
+            source.solver,
+            source.friction,
+            source.bounce,
+            source.skin,
+        );
+        if let Some(i) = self.copies[kept..].iter().position(|(p, _)| *p == key) {
+            self.copies.swap(kept, kept + i);
+            let mut e = commands.entity(self.copies[kept].1);
+            e.insert_if_neq(transform);
+            if changed {
+                e.insert(shape.clone());
+            }
+            if self.source
+                != (Scenery {
+                    pose: self.source.pose,
+                    ..source
+                })
+            {
+                e.insert(material);
+            }
+        } else {
+            let id = commands
+                .spawn((
+                    key,
+                    transform,
+                    shape.clone(),
+                    material,
+                    rp::RigidBody::KinematicPositionBased,
+                    rp::ControllerIgnored,
+                    rp::ActiveEvents::COLLISION_EVENTS,
+                    rp::ActiveHooks::MODIFY_SOLVER_CONTACTS
+                        | rp::ActiveHooks::FILTER_CONTACT_PAIRS
+                        | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+                ))
+                .id();
+            self.copies.insert(kept, (key, id));
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Doorways {
+    scenery: EntityHashMap<Cached>,
+    hooked: EntityHashSet,
+    candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
+    pub contacts: dynamics::Contacts,
     links: Vec<Link>,
     // A body's colliders all cross together.
     spans: HashMap<Entity, (usize, Side)>,
@@ -191,6 +269,10 @@ impl Doorways {
         })
     }
 
+    pub fn source_frame(&self, proxy: &DoorProxy) -> Frame2 {
+        self.links[proxy.link].door.map(proxy.region)
+    }
+
     pub fn platform_up(&self, proxy: &DoorProxy) -> Vec2 {
         let map = self.links[proxy.link].door.map(proxy.region.other());
         Vec2::from_angle(map.angle).perp()
@@ -202,12 +284,19 @@ impl Doorways {
         }
         let (a, b) = (ctx.collider1(), ctx.collider2());
         let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
-        let dynamic = |handle: bevy_rapier2d::rapier::prelude::RigidBodyHandle| {
-            ctx.raw.bodies[handle].is_dynamic()
-        };
+        let local_dynamic =
+            |(link, side): (usize, Side),
+             handle: Option<bevy_rapier2d::rapier::prelude::RigidBodyHandle>| {
+                handle.is_some_and(|h| {
+                    let other = &ctx.raw.bodies[h];
+                    other.is_dynamic()
+                        && self.links[link].rooms[side as usize]
+                            .contains(other.translation().extend(0.).to_array())
+                })
+            };
         let (scenery, second, active) = match (span(ctx.rigid_body1()), span(ctx.rigid_body2())) {
-            (Some(s), _) if !ctx.raw.rigid_body2.is_some_and(dynamic) => (b, true, s),
-            (_, Some(s)) if !ctx.raw.rigid_body1.is_some_and(dynamic) => (a, false, s),
+            (Some(s), _) if !local_dynamic(s, ctx.raw.rigid_body2) => (b, true, s),
+            (_, Some(s)) if !local_dynamic(s, ctx.raw.rigid_body1) => (a, false, s),
             _ => {
                 if (proxies.contains(a) || proxies.contains(b))
                     && let Some(points) = ctx.solver_contacts_mut()
@@ -333,14 +422,22 @@ pub fn sync(
     level: Option<Res<Level>>,
     mut doors: ResMut<Doorways>,
     poses: Query<&Transform>,
-    bodies: Query<(&rp::RigidBody, Has<rp::RigidBodyDisabled>)>,
+    parents: Query<(
+        &Transform,
+        Option<&rp::RigidBody>,
+        Has<rp::RigidBodyDisabled>,
+    )>,
+    velocities: Query<&rp::Velocity>,
+    hooks: Query<&rp::ActiveHooks>,
+    time: Res<Time>,
     shapes: Query<
         (
             Entity,
             Ref<rp::Collider>,
             Option<&ChildOf>,
             Option<&rp::ColliderScale>,
-            Option<&rp::ActiveHooks>,
+            &Transform,
+            Option<&rp::RigidBody>,
             Option<&rp::CollisionGroups>,
             Option<&rp::SolverGroups>,
             Option<&rp::Friction>,
@@ -350,125 +447,202 @@ pub fn sync(
         (
             Without<DoorProxy>,
             Without<rp::ColliderDisabled>,
+            Without<rp::RigidBodyDisabled>,
             Without<rp::Sensor>,
         ),
     >,
-    proxies: Query<(Entity, &DoorProxy)>,
 ) {
     let Some(level) = level else { return };
+    let doors = &mut *doors;
     doors.spans.clear();
     doors.retired.clear();
-    doors.links = resolve(&level, |id| {
+    let links = resolve(&level, |id| {
         poses.get(*engine.entities.get(id)?).ok().copied()
     });
-    if doors.links.is_empty() && proxies.is_empty() {
+    let changed = links != doors.links;
+    doors.links = links;
+    doors
+        .candidates
+        .resize_with(doors.links.len(), Default::default);
+    for side in doors.candidates.iter_mut().flatten() {
+        side.clear();
+    }
+    if doors.links.is_empty() {
+        for (_, cache) in doors.scenery.drain() {
+            for (key, id) in cache.copies {
+                doors.retired.insert(id, key.source);
+                commands.entity(id).despawn();
+            }
+        }
+        for entity in doors.hooked.drain() {
+            if let Ok(flags) = hooks.get(entity) {
+                commands
+                    .entity(entity)
+                    .insert(*flags - rp::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+            }
+        }
         return;
     }
-    let mut old: HashMap<_, _> = proxies.iter().map(|(e, p)| (*p, e)).collect();
-    let doors = &mut *doors;
-    for (entity, collider, parent, scale, hooks, groups, solver, friction, bounce, skin) in &shapes
+    for (entity, collider, parent, scale, local, kind, groups, solver, friction, bounce, skin) in
+        &shapes
     {
-        let body = parent.map_or(entity, ChildOf::parent);
-        let kind = match bodies.get(body) {
-            Ok((_, true)) => continue,
-            Ok((kind, _)) => *kind,
-            Err(_) => rp::RigidBody::Fixed,
-        };
-        let Ok(root) = poses.get(body) else { continue };
-        let pose = if parent.is_some() {
-            let Ok(local) = poses.get(entity) else {
+        let (body, root, pose, kind) = if let Some(parent) = parent {
+            let Ok((root, kind, false)) = parents.get(parent.parent()) else {
                 continue;
             };
-            root.mul_transform(*local)
+            (parent.parent(), root, root.mul_transform(*local), kind)
         } else {
-            *root
+            (entity, local, *local, kind)
         };
+        let dynamic = kind == Some(&rp::RigidBody::Dynamic);
         let size = match scale {
             Some(rp::ColliderScale::Absolute(s)) => *s,
             Some(rp::ColliderScale::Relative(s)) => *s * pose.scale.truncate(),
             None => pose.scale.truncate(),
         };
-        let mut shape = (*collider).clone();
-        shape.set_scale(size, 10);
+        let source = Scenery {
+            pose,
+            scale: size,
+            groups: groups.copied().unwrap_or_default(),
+            solver: solver.copied().unwrap_or_default(),
+            friction: friction.copied().unwrap_or_default(),
+            bounce: bounce.copied().unwrap_or_default(),
+            skin: skin.copied().unwrap_or_default(),
+        };
+        let velocity = if dynamic {
+            velocities.get(body).ok()
+        } else {
+            None
+        };
+        let mut clip = false;
+        let mut cache = if dynamic {
+            None
+        } else {
+            let slot = doors.scenery.entry(entity);
+            let mut known = true;
+            let cache = slot.or_insert_with(|| {
+                known = false;
+                Cached {
+                    source,
+                    copies: Vec::new(),
+                    seen: true,
+                }
+            });
+            cache.seen = true;
+            if known && !changed && !collider.is_changed() && cache.source == source {
+                continue;
+            }
+            Some(cache)
+        };
+        let scaled;
+        let shape = if collider.scale() == size {
+            &*collider
+        } else {
+            scaled = {
+                let mut value = (*collider).clone();
+                value.set_scale(size, 10);
+                value
+            };
+            &scaled
+        };
         let at = Pose::new(
             pose.translation.truncate(),
             pose.rotation.to_euler(EulerRot::ZYX).0,
         );
         let aabb = shape.raw.compute_aabb(&at);
+        let half = aabb.half_extents();
+        let mut kept = 0;
         for (index, link) in doors.links.iter().enumerate() {
             for (side, room) in link.sides() {
+                if dynamic && !room.contains(root.translation.to_array()) {
+                    continue;
+                }
                 let door = link.door;
                 let opening = door.opening(side);
-                let centre = aabb.center().to_array().into();
-                let half = aabb.half_extents();
-                let (depth, along) = if opening.facing.cos().abs() > 0.5 {
-                    (half.x, half.y)
-                } else {
-                    (half.y, half.x)
-                };
-                if kind == rp::RigidBody::Dynamic {
-                    if room.contains(root.translation.to_array())
-                        && door.straddles(side, centre, depth, along)
+                let normal = Vec2::from_angle(opening.facing);
+                let offset = aabb.center() - Vec2::from_array(opening.centre.to_array());
+                let distance = offset.dot(normal);
+                let lateral = offset.dot(normal.perp());
+                let depth = half.dot(normal.abs());
+                let along = half.dot(normal.perp().abs());
+                let width = opening.width * 0.5;
+                if let Some(cache) = &mut cache {
+                    if !room.overlaps([0, 1], aabb.mins.to_array(), aabb.maxs.to_array())
+                        || distance.abs() > depth + opening.width
+                        || lateral.abs() > along + width
                     {
-                        doors.spans.entry(body).or_insert((index, side));
+                        continue;
                     }
-                    continue;
-                }
-                // Only copy the strip inside the opening. A long wall may span it.
-                if !room.overlaps([0, 1], aabb.mins.to_array(), aabb.maxs.to_array())
-                    || door.beyond(side, centre).abs() > depth + opening.width
-                    || door.along(side, centre).abs() > along + opening.width * 0.5
-                {
-                    continue;
-                }
-                let key = DoorProxy {
-                    source: entity,
-                    link: index,
-                    region: side.other(),
-                };
-                let transform = mapped(pose, door.map(side));
-                let mut proxy = if let Some(id) = old.remove(&key) {
-                    let mut e = commands.entity(id);
-                    e.insert_if_neq(transform);
-                    if collider.is_changed() {
-                        e.insert(shape.clone());
-                    }
-                    e
-                } else {
-                    commands.spawn((
+                    let key = DoorProxy {
+                        source: entity,
+                        link: index,
+                        region: side.other(),
+                    };
+                    let transform = mapped(pose, door.map(side));
+                    cache.update(
+                        &mut commands,
+                        kept,
                         key,
                         transform,
-                        shape.clone(),
-                        rp::RigidBody::KinematicPositionBased,
-                        rp::ControllerIgnored,
-                        rp::ActiveEvents::COLLISION_EVENTS,
-                        rp::ActiveHooks::MODIFY_SOLVER_CONTACTS
-                            | rp::ActiveHooks::FILTER_CONTACT_PAIRS
-                            | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-                    ))
-                };
-                proxy
-                    .insert_if_neq(rp::ColliderScale::Absolute(size))
-                    .insert_if_neq(groups.copied().unwrap_or_default())
-                    .insert_if_neq(solver.copied().unwrap_or_default())
-                    .insert_if_neq(friction.copied().unwrap_or_default())
-                    .insert_if_neq(bounce.copied().unwrap_or_default())
-                    .insert_if_neq(skin.copied().unwrap_or_default());
+                        source,
+                        shape,
+                        collider.is_changed(),
+                    );
+                    kept += 1;
+                } else {
+                    if distance + depth > 0. && lateral.abs() < width + along {
+                        clip = true;
+                        doors.spans.entry(body).or_insert((index, side));
+                    }
+                    let travel =
+                        velocity.map_or(0., |v| v.linear.dot(normal).max(0.) * time.delta_secs());
+                    let pad = source.skin.0 + dynamics::SLOP;
+                    if lateral.abs() <= width + along + pad {
+                        doors.candidates[index][side as usize].push(dynamics::Candidate {
+                            entity,
+                            body,
+                            reach: distance + depth + travel + pad,
+                            along: if side == Side::A { lateral } else { -lateral },
+                            radius: along + pad,
+                        });
+                    }
+                }
             }
         }
-        if kind == rp::RigidBody::Dynamic {
-            let flags = hooks.copied().unwrap_or_default();
-            if !flags.contains(rp::ActiveHooks::MODIFY_SOLVER_CONTACTS) {
-                commands
-                    .entity(entity)
-                    .insert(flags | rp::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+        // Rapier cannot recycle contact manifolds on a collider with active hooks.
+        let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        if clip {
+            let flags = hooks.get(entity).copied().unwrap_or_default();
+            if !flags.contains(modify) {
+                doors.hooked.insert(entity);
+                commands.entity(entity).insert(flags | modify);
+            }
+        } else if doors.hooked.remove(&entity)
+            && let Ok(flags) = hooks.get(entity)
+        {
+            commands.entity(entity).insert(*flags - modify);
+        }
+        if let Some(cache) = cache {
+            cache.source = source;
+            for (key, id) in cache.copies.drain(kept..) {
+                doors.retired.insert(id, key.source);
+                commands.entity(id).despawn();
             }
         }
     }
-    for (key, id) in old {
-        doors.retired.insert(id, key.source);
-        commands.entity(id).despawn();
-    }
+    doors
+        .hooked
+        .retain(|&entity| hooks.contains(entity) || shapes.contains(entity));
+    doors.scenery.retain(|_, cache| {
+        if std::mem::take(&mut cache.seen) {
+            return true;
+        }
+        for (key, id) in cache.copies.drain(..) {
+            doors.retired.insert(id, key.source);
+            commands.entity(id).despawn();
+        }
+        false
+    });
 }
 
 /// Carry the whole overshoot and the velocity into the new frame. Gravity stays world-relative.

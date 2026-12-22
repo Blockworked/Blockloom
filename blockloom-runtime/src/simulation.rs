@@ -275,6 +275,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             .run_if(crate::is_2d)
             .run_if(is_authority),
     )
+    .add_systems(
+        FixedUpdate,
+        crate::doorways::solve
+            .after(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
+            .before(bevy_rapier2d::prelude::PhysicsSet::StepSimulation)
+            .run_if(crate::is_2d)
+            .run_if(is_authority),
+    )
     // Rapier propagates transforms before it reads kinematic poses, but only
     // trees marked dirty, and Bevy marks them once a frame. Mark every step,
     // or a moved parent's second step in a frame syncs last frame's pose.

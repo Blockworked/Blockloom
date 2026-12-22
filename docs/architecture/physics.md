@@ -481,6 +481,40 @@ counts inside the room and the proxy counts beyond the plane within the opening.
 `dim2::track_contacts` reads the actual manifold but reports the source collider.
 A stop and start on the same source in one tick cancel at handover.
 
+Each source caches its pose, scale, surface, filters and proxy entities, including
+an empty result for distant scenery. A collider edit or a moved opening invalidates
+the match. Dynamic colliders opt into clipping only while they reach through a lip.
+This lets Rapier reuse ordinary contact manifolds elsewhere. The runtime preserves
+hooks installed for one-way surfaces, layer overrides and depenetration limits.
+
+### Two dynamic bodies
+
+After backend sync and before Rapier steps, `doorways/dynamics.rs` pairs solid
+dynamic colliders on opposite sides of a link. The broad phase compares their
+reach along the opening normal, including this tick's forward motion, and the
+overlap along the edge. Parry builds a manifold in the first room. Clipping a
+two-point face to the jambs also handles a face wider than the opening.
+
+The solver iterates normal and friction impulses on the two real bodies. Each
+body receives the impulse at its own mapped contact point, so inverse mass,
+rotation locks, off-centre torque and waking work in the body's room. Each
+room contributes its own world-space gravity to the predicted relative motion.
+The solver accounts for travel before impact and the timing of gravity across
+Rapier substeps. Overlap correction moves the bodies without adding launch speed.
+
+The pair uses its real collider ids through the handover to ordinary Rapier
+contacts. `ContactPayload.other_frame` carries the map when the sides differ.
+`seen_by` and `grounded` use each actor's own points and directions. The shared
+2D and 3D tracker streams active manifolds directly and emits stays in the
+active map's pair order. Only ticks with transitions need sorting.
+
+This pass runs before the local solve. A local wall or joint can change the
+resulting velocity later in the tick. A stack spanning several rooms is not
+solved as a single island. Linear prediction does not sweep rotating shapes.
+Triggers and joint constraints stay local.
+
+### Crossing and queries
+
 After physics, a dynamic or kinematic body whose centre crosses inside the opening
 keeps its travel past the plane. The doorway maps its pose and linear velocity.
 Angular speed and gravity scale stay unchanged. The body falls along world gravity
@@ -501,5 +535,15 @@ The [Doorways template](2d.md) exercises both directions with two paddles.
 
 `simulation::tests::doorways` exercises the headless player. The separate
 `blockloom-physics-probes/tests/doorway.rs` comparison uses mapped gravity to hold
-the turned run to a shared-frame control. The runtime does not copy dynamic
-bodies or triggers, split query shapes across rooms, or draw a doorway view.
+the turned run to a shared-frame control. Its two-floor straddle still exceeds
+the proposed 1.15 times single-floor budget. It measures raw Rapier, excluding
+the runtime's proxy sync and event tracking. Query shapes do not split across
+rooms and there is no doorway camera.
+
+Run the following probes separately to measure proxy sync and steady contact
+event cost. Use the same profile and machine on both sides of a comparison.
+
+```sh
+cargo test -p blockloom-runtime --lib doorway_sync_cost -- --ignored --nocapture
+cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture
+```

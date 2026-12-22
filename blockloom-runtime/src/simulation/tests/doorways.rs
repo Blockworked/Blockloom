@@ -681,3 +681,335 @@ fn a_nearer_local_hit_wins_and_the_far_part_stops_at_the_jamb() {
         }
     }
 }
+
+#[test]
+#[ignore = "timing probe, run alone with --ignored --nocapture"]
+fn doorway_sync_cost() {
+    use std::time::Instant;
+    for count in [0, 128, 1024] {
+        let mut project = rooms();
+        project.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+        project.add_actor(rect("floor", [1015., 40.], [10., 80.], BodyKind::Static));
+        for i in 0..count {
+            let xy = [-200. - (i % 32) as f32 * 5., (i / 32) as f32 * 5.];
+            project.add_actor(rect(&format!("tile{i}"), xy, [4.; 2], BodyKind::Static));
+        }
+        let mut app = run(project);
+        app.update();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(crate::doorways::sync);
+        let world = app.world_mut();
+        let mut samples = Vec::new();
+        for _ in 0..25 {
+            let start = Instant::now();
+            for _ in 0..100 {
+                schedule.run(world);
+            }
+            samples.push(start.elapsed().as_secs_f64() * 1e4);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("{count} distant tiles: median sync {:.2} us", samples[12]);
+        assert_eq!(proxies(&mut app).len(), 1);
+    }
+}
+
+fn pair(a: [f32; 2], b: [f32; 2], masses: [f32; 2], bounce: f32) -> Project {
+    let mut p = rooms();
+    for (id, at, mass) in [("left", a, masses[0]), ("right", b, masses[1])] {
+        let mut body = rect(id, at, [20.; 2], BodyKind::Dynamic);
+        body.components.set_physics(Physics {
+            mass: Some(mass),
+            restitution: bounce,
+            ..body.physics()
+        });
+        p.add_actor(body);
+    }
+    p
+}
+
+fn speed(app: &App, id: &str) -> Vec2 {
+    app.world()
+        .get::<rp::Velocity>(entity(app, id))
+        .unwrap()
+        .linear
+}
+
+#[test]
+fn a_dynamic_impact_transfers_momentum_once_in_either_direction() {
+    for (a, b) in [(120., 0.), (0., -120.), (60., -60.)] {
+        let mut app = run(pair([-4., 0.], [1000., 16.], [1., 3.], 1.));
+        velocity(&mut app, "left", a * Vec2::X);
+        velocity(&mut app, "right", b * Vec2::Y);
+        app.update();
+        let va = speed(&app, "left");
+        let vb = speed(&app, "right");
+        let mean = (a + 3. * b) / 4.;
+        assert!(va.distance((2. * mean - a) * Vec2::X) < 0.1, "{va:?}");
+        assert!(vb.distance((2. * mean - b) * Vec2::Y) < 0.1, "{vb:?}");
+        assert!(proxies(&mut app).is_empty());
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        let events = engine.contacts.deliver(u64::MAX);
+        assert_eq!(events.len(), 1);
+        let hit = events[0].seen_by("left").unwrap().payload.unwrap();
+        assert!((hit.impulse - (a - b) * 1.5).abs() < 0.1, "{hit:?}");
+        assert!(hit.normal[0] > 0.999);
+        let other = events[0].seen_by("right").unwrap().payload.unwrap();
+        assert!(other.normal[1] < -0.999);
+        assert!((other.points[0].point[1] - 6.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn dynamic_push_keeps_one_pair_when_the_trailing_body_crosses() {
+    let mut app = run(pair([-4., 0.], [1000., 16.], [1.; 2], 0.));
+    velocity(&mut app, "left", Vec2::X * 120.);
+    let mut phases = Vec::new();
+    for _ in 0..12 {
+        app.update();
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        assert_eq!(engine.contacts.pairs_between("left", "right"), 1);
+        let events = engine.contacts.deliver(u64::MAX);
+        assert_eq!(events.len(), 1);
+        phases.push(events[0].phase);
+        if phases.len() == 2 {
+            assert!(events[0].payload.as_ref().unwrap().impulse < 0.1);
+        }
+    }
+    assert!(xy(&app, entity(&app, "left")).y > 6.);
+    assert_eq!(phases[0], ContactPhase::Enter);
+    assert!(phases[1..].iter().all(|phase| *phase == ContactPhase::Stay));
+    velocity(&mut app, "right", Vec2::Y * 240.);
+    for _ in 0..3 {
+        app.update();
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        phases.extend(engine.contacts.deliver(u64::MAX).iter().map(|e| e.phase));
+    }
+    assert_eq!(
+        phases.iter().filter(|p| **p == ContactPhase::Exit).count(),
+        1
+    );
+}
+
+#[test]
+fn across_the_lip_a_sleeping_target_wakes_and_an_off_centre_hit_spins_it() {
+    let mut app = run(pair([-4., 0.], [985., 16.], [1.; 2], 0.));
+    let right = entity(&app, "right");
+    app.world_mut().entity_mut(right).insert(rp::Sleeping {
+        sleeping: true,
+        ..default()
+    });
+    velocity(&mut app, "left", Vec2::X * 120.);
+    app.update();
+    let v = app.world().get::<rp::Velocity>(right).unwrap();
+    assert!(v.linear.y > 10. && v.angular > 0.5, "{v:?}");
+    assert!(!app.world().get::<rp::Sleeping>(right).unwrap().sleeping);
+    assert!((speed(&app, "left").x + v.linear.y - 120.).abs() < 0.01);
+}
+
+#[test]
+fn a_fast_crate_hits_before_crossing_and_keeps_the_travel_before_impact() {
+    let mut app = run(pair([-13., 0.], [1000., 15.], [1.; 2], 1.));
+    velocity(&mut app, "left", Vec2::X * 1200.);
+    app.update();
+    let left = xy(&app, entity(&app, "left"));
+    let right = xy(&app, entity(&app, "right"));
+    assert!(
+        (left.x + 5.).abs() < 0.05 && (right.y - 27.).abs() < 0.05,
+        "{left:?} {right:?}"
+    );
+    assert!(speed(&app, "right").distance(Vec2::Y * 1200.) < 0.1);
+}
+
+#[test]
+fn the_jamb_filters_and_sensors_exclude_dynamic_impulses() {
+    for case in 0..4 {
+        let y = if case == 0 { 65. } else { 0. };
+        let mut app = run(pair([-4., y], [1000. - y, 16.], [1.; 2], 0.));
+        let right = entity(&app, "right");
+        let mut target = app.world_mut().entity_mut(right);
+        match case {
+            1 => {
+                target.insert(rp::CollisionGroups::new(rp::Group::ALL, rp::Group::NONE));
+            }
+            2 => {
+                target.insert(rp::Sensor);
+            }
+            3 => {
+                target.insert(rp::ColliderDisabled);
+            }
+            _ => {}
+        }
+        velocity(&mut app, "left", Vec2::X * 60.);
+        app.update();
+        assert!(
+            !app.world()
+                .non_send::<Engine>()
+                .contacts
+                .is_touching("left", "right")
+        );
+        assert_eq!(speed(&app, "right"), Vec2::ZERO);
+        assert_eq!(speed(&app, "left"), Vec2::X * 60.);
+    }
+}
+
+#[test]
+fn a_planned_dynamic_pair_supports_weight_in_the_shafts_frame() {
+    let mut p = rooms();
+    p.world.gravity = [0., -600., 0.];
+    let library = p.physics.materials.clone();
+    let mut ids = Vec::new();
+    for (id, at) in [("left", [-4., 0.]), ("right", [1000., 16.])] {
+        p.add_actor(rect(id, at, [20.; 2], BodyKind::None));
+        let scene = p.active_scene_mut();
+        scene
+            .set_rigidbody(id, RigidbodySpec::default(), &library)
+            .unwrap();
+        ids.push(
+            scene
+                .add_collider(
+                    id,
+                    ColliderSpec::new(ColliderShape::Rect { size: [20.; 2] }),
+                    &library,
+                )
+                .unwrap(),
+        );
+    }
+    let mut app = run(p);
+    let left = entity(&app, "left");
+    let right = entity(&app, "right");
+    app.world_mut()
+        .entity_mut(left)
+        .insert(rp::LockedAxes::all());
+    app.world_mut()
+        .entity_mut(right)
+        .insert(rp::LockedAxes::ROTATION_LOCKED);
+    for tick in 0..180 {
+        app.update();
+        let y = xy(&app, right).y;
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        assert!((y - 16.).abs() < 0.4, "tick {tick}: {y}");
+        assert!(engine.contacts.grounded("right"), "tick {tick}: {y}");
+        assert!(!engine.contacts.grounded("left"));
+        let events = engine.contacts.deliver(u64::MAX);
+        for event in events {
+            assert!(ids.contains(&event.a.collider) && ids.contains(&event.b.collider));
+            assert_eq!(
+                event.phase,
+                if tick == 0 {
+                    ContactPhase::Enter
+                } else {
+                    ContactPhase::Stay
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wide_manifold_is_cut_at_both_jambs() {
+    let mut app = run(pair([-4., 0.], [1000., 16.], [1.; 2], 0.));
+    for (id, size) in [("left", [10., 80.]), ("right", [80., 10.])] {
+        let e = entity(&app, id);
+        app.world_mut()
+            .entity_mut(e)
+            .insert(rp::Collider::cuboid(size[0], size[1]));
+    }
+    velocity(&mut app, "left", Vec2::X * 120.);
+    app.update();
+    let mut engine = app.world_mut().non_send_mut::<Engine>();
+    let events = engine.contacts.deliver(u64::MAX);
+    let hit = events[0].seen_by("left").unwrap().payload.unwrap();
+    assert_eq!(hit.points.len(), 2);
+    for point in hit.points {
+        assert!((point.point[1].abs() - 50.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn a_cached_proxy_tracks_material_shape_and_room_changes() {
+    let mut p = rooms();
+    p.add_actor(rect("wall", [1000., 30.], [10.; 2], BodyKind::Static));
+    let mut app = run(p);
+    app.update();
+    let proxy = proxies(&mut app)[0];
+    let wall = entity(&app, "wall");
+    let shaft = entity(&app, "shaft");
+    app.world_mut()
+        .entity_mut(wall)
+        .insert((rp::Friction::coefficient(0.95), rp::Collider::ball(7.)));
+    app.world_mut()
+        .get_mut::<PhysicsPose>(shaft)
+        .unwrap()
+        .0
+        .translation
+        .x += 12.;
+    app.update();
+    assert_eq!(proxies(&mut app), [proxy]);
+    assert!((xy(&app, proxy).y - 12.).abs() < 0.01);
+    assert_eq!(
+        app.world().get::<rp::Friction>(proxy).unwrap().coefficient,
+        0.95
+    );
+    assert_eq!(
+        app.world()
+            .get::<rp::Collider>(proxy)
+            .unwrap()
+            .as_ball()
+            .unwrap()
+            .radius(),
+        7.
+    );
+}
+
+#[test]
+fn a_body_leaving_the_lip_gives_rapier_its_contact_cache_back() {
+    let mut p = rooms();
+    p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    let mut app = run(p);
+    let id = entity(&app, "crate");
+    let flags = rp::ActiveHooks::FILTER_CONTACT_PAIRS;
+    app.world_mut().entity_mut(id).insert(flags);
+    velocity(&mut app, "crate", -Vec2::X * 600.);
+    app.update();
+    assert_eq!(
+        *app.world().get::<rp::ActiveHooks>(id).unwrap(),
+        flags | rp::ActiveHooks::MODIFY_SOLVER_CONTACTS
+    );
+    app.update();
+    assert_eq!(*app.world().get::<rp::ActiveHooks>(id).unwrap(), flags);
+}
+
+#[test]
+fn sliding_impact_matches_a_shared_room_with_friction() {
+    let mut outcomes = Vec::new();
+    for turned in [false, true] {
+        let (a, b) = if turned {
+            ([-4., 0.], [1000., 16.])
+        } else {
+            ([-204., 0.], [-184., 0.])
+        };
+        let mut app = run(pair(a, b, [1.; 2], 0.));
+        for name in ["left", "right"] {
+            let e = entity(&app, name);
+            app.world_mut().entity_mut(e).insert((
+                rp::LockedAxes::ROTATION_LOCKED,
+                rp::Friction::coefficient(0.5),
+            ));
+        }
+        velocity(&mut app, "left", Vec2::new(120., 30.));
+        app.update();
+        let right = speed(&app, "right");
+        outcomes.push([
+            speed(&app, "left"),
+            if turned {
+                Vec2::new(right.y, -right.x)
+            } else {
+                right
+            },
+        ]);
+    }
+    for i in [0, 1] {
+        assert!(outcomes[0][i].distance(outcomes[1][i]) < 1., "{outcomes:?}");
+        assert!(outcomes[1][i].distance(Vec2::new(60., 15.)) < 0.01);
+    }
+}

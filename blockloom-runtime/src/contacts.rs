@@ -17,18 +17,22 @@ pub struct Seen {
 }
 
 /// What a dimension's systems know about an entity that took part in a pair.
-pub struct Who {
+pub struct Who<'a> {
     /// The actor the entity belongs to.
     pub owner: Entity,
-    pub planned: Option<PlannedCollider>,
+    pub actor: Option<&'a str>,
+    pub planned: Option<&'a PlannedCollider>,
     /// Whether the actor has a body that is not fixed.
     pub moving: bool,
     pub disabled: bool,
 }
 
 /// The endpoint for a collider entity, if the world knows its actor.
-pub fn endpoint(engine: &Engine, who: &Who) -> Option<Endpoint> {
-    let actor = engine.actor_id_of(who.owner)?.to_string();
+fn endpoint(engine: &Engine, who: &Who<'_>) -> Option<Endpoint> {
+    let actor = who
+        .actor
+        .or_else(|| engine.actor_id_of(who.owner))?
+        .to_string();
     let collider = match &who.planned {
         Some(planned) => planned.id.clone(),
         None => ColliderId::from(format!("{actor}#body").as_str()),
@@ -41,12 +45,12 @@ pub fn endpoint(engine: &Engine, who: &Who) -> Option<Endpoint> {
 }
 
 /// Feeds one tick's reports to the tracker and closes the tick.
-pub fn track(
+pub fn track<'a>(
     engine: &mut Engine,
     seen: &[Seen],
-    who: impl Fn(&Engine, Entity) -> Option<Who>,
+    who: impl Fn(&Engine, Entity) -> Option<Who<'a>>,
     payload: impl Fn(Entity, Entity) -> Option<ContactPayload>,
-    refresh: Vec<(Entity, Entity, ContactPayload)>,
+    refresh: impl IntoIterator<Item = (Entity, Entity, ContactPayload)>,
     awake: impl Fn(&Engine, &Endpoint) -> bool,
 ) {
     let mut tracker = std::mem::take(&mut engine.contacts);
@@ -90,6 +94,8 @@ pub fn track(
         };
         if let (Some(x), Some(y)) = (&first.planned, &second.planned) {
             tracker.refresh(&x.id, &y.id, body);
+        } else if let (Some(x), Some(y)) = (endpoint(engine, &first), endpoint(engine, &second)) {
+            tracker.refresh(&x.collider, &y.collider, body);
         }
     }
     engine.contact_ticks += 1;

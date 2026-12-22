@@ -164,6 +164,31 @@ pub struct ContactPayload {
     pub relative_velocity: [f32; 3],
     /// The impulse the solver spent on the pair this tick.
     pub impulse: f32,
+    /// A doorway maps points and directions from the first actor's room to the second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_frame: Option<super::doorway::Frame2>,
+}
+
+impl ContactPayload {
+    fn reverse_vector(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let xy = glam::Vec2::new(-x, -y);
+        self.other_frame
+            .map_or(xy, |map| map.rotate(xy))
+            .extend(-z)
+            .to_array()
+    }
+
+    pub fn reverse(&mut self) {
+        self.normal = self.reverse_vector(self.normal);
+        self.relative_velocity = self.reverse_vector(self.relative_velocity);
+        if let Some(map) = self.other_frame {
+            for point in &mut self.points {
+                let [x, y, z] = point.point;
+                point.point = map.point(glam::Vec2::new(x, y)).extend(z).to_array();
+            }
+            self.other_frame = Some(map.inverse());
+        }
+    }
 }
 
 /// What gameplay hears.
@@ -200,8 +225,7 @@ impl ContactEvent {
             let mut flipped = self.clone();
             std::mem::swap(&mut flipped.a, &mut flipped.b);
             if let Some(payload) = flipped.payload.as_mut() {
-                payload.normal = payload.normal.map(|n| -n);
-                payload.relative_velocity = payload.relative_velocity.map(|v| -v);
+                payload.reverse();
             }
             Some(flipped)
         } else {
@@ -357,8 +381,7 @@ impl ContactTracker {
     /// decides who gets a Stay. `awake` says whether an endpoint's body is moving
     /// or could be; a pair where neither side is awake is quiet.
     pub fn end_tick(&mut self, tick: u64, awake: impl Fn(&Endpoint) -> bool) {
-        let before: HashSet<PairKey> = self.active.keys().cloned().collect();
-        let mut made: Vec<(PairKey, ContactEvent)> = Vec::new();
+        let start = self.outbox.len();
         for transition in std::mem::take(&mut self.transitions) {
             match transition {
                 Transition::Started {
@@ -371,9 +394,13 @@ impl ContactTracker {
                         // Shapes of one body never touch each other.
                         continue;
                     }
+                    let mut payload = payload;
                     let (a, b) = if a.collider <= b.collider {
                         (a, b)
                     } else {
+                        if let Some(hit) = &mut payload {
+                            hit.reverse();
+                        }
                         (b, a)
                     };
                     let key = (a.collider.clone(), b.collider.clone());
@@ -382,19 +409,16 @@ impl ContactTracker {
                     }
                     self.count(&a.actor, &b.actor, 1);
                     let edge = self.edge(&a.actor, &b.actor, kind, 1);
-                    made.push((
-                        key.clone(),
-                        ContactEvent {
-                            tick,
-                            phase: ContactPhase::Enter,
-                            kind,
-                            a: a.clone(),
-                            b: b.clone(),
-                            reason: None,
-                            payload: payload.clone(),
-                            edge,
-                        },
-                    ));
+                    self.outbox.push_back(ContactEvent {
+                        tick,
+                        phase: ContactPhase::Enter,
+                        kind,
+                        a: a.clone(),
+                        b: b.clone(),
+                        reason: None,
+                        payload: payload.clone(),
+                        edge,
+                    });
                     self.active.insert(
                         key,
                         Active {
@@ -413,53 +437,52 @@ impl ContactTracker {
                     };
                     self.count(&pair.a.actor, &pair.b.actor, -1);
                     let edge = self.edge(&pair.a.actor, &pair.b.actor, pair.kind, -1);
-                    made.push((
-                        key,
-                        ContactEvent {
-                            tick,
-                            phase: ContactPhase::Exit,
-                            kind: pair.kind,
-                            a: pair.a,
-                            b: pair.b,
-                            reason: Some(reason),
-                            payload: None,
-                            edge,
-                        },
-                    ));
+                    self.outbox.push_back(ContactEvent {
+                        tick,
+                        phase: ContactPhase::Exit,
+                        kind: pair.kind,
+                        a: pair.a,
+                        b: pair.b,
+                        reason: Some(reason),
+                        payload: None,
+                        edge,
+                    });
                 }
             }
         }
-        // A pair that was already touching and still is gets a Stay, once.
-        let mut staying: HashSet<(String, String, ContactKind)> = HashSet::new();
-        for (key, pair) in &self.active {
-            if before.contains(key) && pair.entered < tick && (awake(&pair.a) || awake(&pair.b)) {
-                let edge = staying.insert(edge_key(&pair.a.actor, &pair.b.actor, pair.kind));
-                made.push((
-                    key.clone(),
-                    ContactEvent {
-                        tick,
-                        phase: ContactPhase::Stay,
-                        kind: pair.kind,
-                        a: pair.a.clone(),
-                        b: pair.b.clone(),
-                        reason: None,
-                        payload: pair.payload.clone(),
-                        edge,
-                    },
-                ));
+        // The active map already visits stays in pair order. Borrow the actor names.
+        let transitions = self.outbox.len() != start;
+        let mut staying = HashSet::new();
+        for pair in self.active.values() {
+            if pair.entered < tick && (awake(&pair.a) || awake(&pair.b)) {
+                let (a, b) = (pair.a.actor.as_str(), pair.b.actor.as_str());
+                let edge = staying.insert((a.min(b), a.max(b), pair.kind));
+                self.outbox.push_back(ContactEvent {
+                    tick,
+                    phase: ContactPhase::Stay,
+                    kind: pair.kind,
+                    a: pair.a.clone(),
+                    b: pair.b.clone(),
+                    reason: None,
+                    payload: pair.payload.clone(),
+                    edge,
+                });
             }
         }
-        // Tick, pair id, phase: the same order however the backend listed them.
-        // The sort is stable, so one pair's events within a phase keep arrival order.
-        made.sort_by(|(ka, ea), (kb, eb)| ka.cmp(kb).then(ea.phase.cmp(&eb.phase)));
-        self.outbox.extend(made.into_iter().map(|(_, event)| event));
+        if transitions {
+            self.outbox.make_contiguous()[start..]
+                .sort_by(|a, b| a.pair_id().cmp(&b.pair_id()).then(a.phase.cmp(&b.phase)));
+        }
     }
 
     /// Fresh numbers for a pair that is still touching, for the next Stay.
-    pub fn refresh(&mut self, a: &ColliderId, b: &ColliderId, payload: ContactPayload) {
+    pub fn refresh(&mut self, a: &ColliderId, b: &ColliderId, mut payload: ContactPayload) {
         if let Some(pair) = self.active.get_mut(&key_of(a, b))
             && pair.kind == ContactKind::Collision
         {
+            if a > b {
+                payload.reverse();
+            }
             pair.payload = Some(payload);
         }
     }
@@ -555,7 +578,7 @@ impl ContactTracker {
             let normal = if pair.a.actor == actor {
                 payload.normal
             } else if pair.b.actor == actor {
-                [-payload.normal[0], -payload.normal[1], -payload.normal[2]]
+                payload.reverse_vector(payload.normal)
             } else {
                 return false;
             };

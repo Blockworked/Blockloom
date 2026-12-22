@@ -943,6 +943,7 @@ pub fn apply_effects(
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
     mut messages: MessageReader<rp::CollisionEvent>,
+    actors: Query<&crate::engine::ActorId>,
     mut engine: NonSendMut<Engine>,
     ground: Query<&ChildOf, With<crate::terrain::TerrainCollider>>,
     planned: Query<&crate::physics_install::PlannedCollider>,
@@ -964,7 +965,8 @@ pub fn track_contacts(
         };
         Some(crate::contacts::Who {
             owner,
-            planned: planned_collider.cloned(),
+            actor: actors.get(owner).ok().map(|id| id.0.as_str()),
+            planned: planned_collider,
             moving: bodies
                 .get(owner)
                 .is_ok_and(|(body, _)| !matches!(body, rp::RigidBody::Fixed)),
@@ -994,11 +996,7 @@ pub fn track_contacts(
         })
         .collect();
     let rapier = context.single().ok();
-    let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
-        let rapier = rapier.as_ref()?;
-        let pair = rapier
-            .simulation
-            .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
+    let read = |pair: rp::ContactPairView<'_>| {
         let mut out = blockloom_core::physics::ContactPayload::default();
         let mut speed = Vec3::ZERO;
         for manifold in pair.manifolds() {
@@ -1019,20 +1017,27 @@ pub fn track_contacts(
             speed = velocity(manifold.rigid_body2()) - velocity(manifold.rigid_body1());
         }
         out.relative_velocity = speed.to_array();
+        out
+    };
+    let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
+        let rapier = rapier.as_ref()?;
+        let pair = rapier
+            .simulation
+            .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
+        let swapped = pair.collider1() != Some(a);
+        let mut out = read(pair);
+        if swapped {
+            out.reverse();
+        }
         Some(out)
     };
-    let refresh = match &rapier {
-        Some(rapier) => rapier
+    let refresh = rapier.iter().flat_map(|world| {
+        world
             .simulation
-            .contact_pairs(rapier.colliders, rapier.rigidbody_set)
+            .contact_pairs(world.colliders, world.rigidbody_set)
             .filter(|pair| pair.has_any_active_contact())
-            .filter_map(|pair| {
-                let (a, b) = (pair.collider1()?, pair.collider2()?);
-                Some((a, b, payload(a, b)?))
-            })
-            .collect(),
-        None => Vec::new(),
-    };
+            .filter_map(|pair| Some((pair.collider1()?, pair.collider2()?, read(pair))))
+    });
     let awake = |engine: &Engine, endpoint: &blockloom_core::physics::Endpoint| {
         endpoint
             .body

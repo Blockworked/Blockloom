@@ -25,7 +25,7 @@ use crate::tilemap::{RoomBounds, RoomDoorway, RoomEdge};
 pub const PLANE_EPSILON: f32 = 1e-4;
 
 /// A 2D rigid motion: turn by `angle` radians, then move by `translation`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame2 {
     pub angle: f32,
     pub translation: Vec2,
@@ -140,12 +140,14 @@ impl Doorway {
     /// How far `p` (a point in `side`'s region) is past that side's opening plane:
     /// positive beyond it, negative inside the room.
     pub fn beyond(&self, side: Side, p: Vec2) -> f32 {
-        self.opening(side).frame().inverse().point(p).x
+        let opening = self.opening(side);
+        (p - opening.centre).dot(Vec2::from_angle(opening.facing))
     }
 
     /// Where `p` is along `side`'s opening, from its centre.
     pub fn along(&self, side: Side, p: Vec2) -> f32 {
-        self.opening(side).frame().inverse().point(p).y
+        let opening = self.opening(side);
+        (p - opening.centre).dot(Vec2::from_angle(opening.facing).perp())
     }
 
     /// Does a point on `side`'s plane fall inside the opening?
