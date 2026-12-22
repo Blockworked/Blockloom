@@ -204,12 +204,34 @@ pub fn track<'a>(
     crate::world::sync_touching(engine);
 }
 
+pub type MappedPairs = bevy::platform::collections::HashMap<(Entity, Entity), ContactPayload>;
+
 /// A proxy stopping as its source starts is still the same contact.
 pub fn merge_handovers(
     seen: &mut Vec<Seen>,
     source: impl Fn(Entity) -> Entity,
-    mut net: std::collections::HashMap<(Entity, Entity), i32>,
+    pairs: Option<(&MappedPairs, &MappedPairs)>,
+    disabled: impl Fn(Entity) -> bool,
 ) {
+    // Keep raw entities for the manifold, but cancel a copy/source handover in either order.
+    let mut net = std::collections::HashMap::new();
+    if let Some((current, previous)) = pairs {
+        for (started, active, other) in [(true, current, previous), (false, previous, current)] {
+            for &(a, b) in active.keys() {
+                if !other.contains_key(&(a, b)) && !other.contains_key(&(b, a)) {
+                    net.insert((a.min(b), a.max(b)), 0);
+                    seen.push(Seen {
+                        a,
+                        b,
+                        started,
+                        sensor: false,
+                        removed: disabled(a) || disabled(b),
+                    });
+                }
+            }
+        }
+    }
+
     let key = |r: &Seen| {
         let (a, b) = (source(r.a), source(r.b));
         (a.min(b), a.max(b))

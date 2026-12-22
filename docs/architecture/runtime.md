@@ -169,7 +169,8 @@ could register alone: `add_simulation` inserts the engine, `Dimension`,
 with the collision hooks), motors, controllers, constraints and the whole
 fixed-step simulation chain, plus `FixedPostUpdate`'s parenting, pose recording
 and contact tracking. In both dimensions the authority resolves live doorway
-links before Rapier sync and moves bodies across after writeback. Followers
+links and joint frames before Rapier sync. It prepares dynamic contacts across
+openings after sync, then moves bodies across after writeback. Followers
 reset the previous pose on a room jump before interpolation. See [doorway
 physics](physics.md#doorways-between-turned-rooms-study-027).
 The physics debug renderer stays with presentation. Each fixed-step simulation

@@ -621,8 +621,25 @@ original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
 Queries and controller sweeps exclude the copies. Rays follow up to two
 links and test the protruding part of a dynamic body from the far side.
-Other query shapes, triggers, dynamic pairs and joints stay local. Meshes
-draw once in the owning room. There is no through-door camera or mesh cut.
+Other query shapes and triggers stay local. Meshes draw once in the owning
+room. There is no through-door camera or mesh cut.
+
+For two dynamic bodies, `doorways3/dynamics.rs` sweeps projected bounds along
+the opening, then asks Parry for manifolds in the first room. It clips each
+face to the four opening edges and keeps up to four points spread over the
+face. Prediction covers linear travel during the tick. It does not sweep
+rotation. A persistent Rapier joint per manifold solves normal impulses and
+two friction directions with a shared friction limit at each point. Local
+contacts and other joints participate in the same solve, so a stack can
+transmit a load through several openings. Sleeping bodies wake when a
+support goes away. The runtime reports one contact per collider pair and
+preserves it when both bodies end up in one room.
+
+3D constraints use the same shortest route and endpoint crossing rules as
+2D. Rapier maps the second body's pose, velocities, locked axes and inertia
+into the first room, then returns the solved velocities to the owning room.
+Automatic anchors, motors, limits and joint reporters use the mapped frames.
+Once the map is identity, the ordinary joint solver takes over.
 
 The raw 3D test compares a cube resting on a turned split floor with two
 floor sections in one room. It also places an obstructing wall behind the

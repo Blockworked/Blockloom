@@ -1009,7 +1009,14 @@ pub fn track_contacts(
             },
         })
         .collect();
-    crate::contacts::merge_handovers(&mut seen, source, default());
+    crate::contacts::merge_handovers(
+        &mut seen,
+        source,
+        doors
+            .as_ref()
+            .map(|d| (&d.contacts.current, &d.contacts.previous)),
+        |e| disabled.contains(e),
+    );
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
@@ -1050,6 +1057,9 @@ pub fn track_contacts(
         }
     };
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
+        if let Some(hit) = doors.as_ref().and_then(|d| d.contacts.get(a, b)) {
+            return Some(hit);
+        }
         let rapier = rapier.as_ref()?;
         let pair = rapier
             .simulation
@@ -1082,6 +1092,11 @@ pub fn track_contacts(
                     .manifolds()
                     .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
                 each.pair(a, b, quiet, |out| read(&pair, out));
+            }
+        }
+        if let Some(doors) = &doors {
+            for (&(a, b), hit) in &doors.contacts.current {
+                each.pair(a, b, false, |out| out.clone_from(hit));
             }
         }
     };

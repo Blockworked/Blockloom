@@ -46,6 +46,10 @@ The integration test uses isolated local archives and does not access the networ
 - The second patch adds opt-in joining of flush stationary 2D supports. Both
   contacts keep their own impulse data. After an upgrade run the runtime's
   `doorways` tests and the release `doorway` probe, including its timing gate.
+- rapier3d 0.36.1 maps scalar impulse joints between room faces. Mapped
+  contacts use up to four normal rows and a pair of friction rows per point.
+  After an upgrade run the runtime's `doorways3` tests and the release
+  `doorway_3d` probe.
 
 ## Preserved Workarounds
 

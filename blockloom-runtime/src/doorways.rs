@@ -1,5 +1,6 @@
 //! Dynamic bodies exchange impulses across the opening. Only scenery has copies.
 mod dynamics;
+pub(crate) mod shared;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
 use bevy::ecs::entity::EntityHashMap;

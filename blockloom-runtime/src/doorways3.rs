@@ -1,4 +1,5 @@
 //! 3D room links, mapped scenery and centre crossings.
+mod dynamics;
 use crate::doorways::DoorProxy;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
@@ -9,6 +10,7 @@ use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
 use blockloom_core::physics::doorway3::{Doorway3, Frame3};
 use blockloom_core::tilemap::RoomBounds;
+pub use dynamics::solve;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -65,10 +67,17 @@ pub fn rotate(map: Frame3, v: Vec3) -> Vec3 {
     Mat3::from_cols_array(&map.rotation.to_cols_array()) * v
 }
 
+fn as_pose(map: Frame3) -> Pose {
+    let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
+    Pose::from_parts(
+        map.translation.to_array().into(),
+        Quat::from_mat3(&rotation).normalize(),
+    )
+}
+
 fn mapped(mut pose: Transform, map: Frame3) -> Transform {
     pose.translation = map_point(map, pose.translation);
-    let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
-    pose.rotation = (Quat::from_mat3(&rotation) * pose.rotation).normalize();
+    pose.rotation = (as_pose(map).rotation * pose.rotation).normalize();
     pose
 }
 
@@ -91,6 +100,9 @@ struct CopyState {
 #[derive(Resource, Default)]
 pub struct Doorways3 {
     links: Vec<Link>,
+    pub crossed: EntityHashMap<Pose>,
+    pub contacts: dynamics::Contacts,
+    candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
     copies: HashMap<DoorProxy, CopyState>,
     pub retired: EntityHashMap<Entity>,
     spans: EntityHashMap<(usize, Side)>,
@@ -98,6 +110,46 @@ pub struct Doorways3 {
 }
 
 impl Doorways3 {
+    pub fn active(&self) -> bool {
+        !self.links.is_empty()
+    }
+
+    /// Initial joint route. Breadth first, with room id order breaking ties.
+    pub fn between(&self, from: Vec3, to: Vec3) -> Option<Pose> {
+        let owner = |point: Vec3| {
+            self.links
+                .iter()
+                .flat_map(|l| l.rooms)
+                .find(|room| room.contains(point.to_array()))
+        };
+        let (start, goal) = (owner(from)?, owner(to)?);
+        if start == goal {
+            return None;
+        }
+        let mut queue = vec![(start, Pose::IDENTITY)];
+        let mut head = 0;
+        while let Some(&(current, frame)) = queue.get(head) {
+            head += 1;
+            for link in &self.links {
+                for (side, room) in link.sides() {
+                    if room != current {
+                        continue;
+                    }
+                    let next = link.rooms[side.other() as usize];
+                    if queue.iter().any(|(seen, _)| *seen == next) {
+                        continue;
+                    }
+                    let map = as_pose(link.door.map(side)) * frame;
+                    if next == goal {
+                        return Some(map);
+                    }
+                    queue.push((next, map));
+                }
+            }
+        }
+        None
+    }
+
     pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
         self.links[proxy.link].door.map(proxy.region)
     }
@@ -221,6 +273,8 @@ pub fn sync(
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
     )>,
+    time: Res<Time>,
+    velocities: Query<&rp::Velocity>,
     hooks: Query<&rp::ActiveHooks>,
     shapes: Query<
         (
@@ -248,6 +302,12 @@ pub fn sync(
     doors.retired.clear();
     doors.spans.clear();
     doors.links = resolve(&level, &engine, &poses);
+    doors
+        .candidates
+        .resize_with(doors.links.len(), Default::default);
+    for list in doors.candidates.iter_mut().flatten() {
+        list.clear();
+    }
     let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
     if !doors.links.is_empty() {
         for (entity, collider, child, scale, local, kind, groups, solver, friction, bounce, skin) in
@@ -262,6 +322,13 @@ pub fn sync(
                 (entity, local, kind, *local)
             };
             let dynamic = kind == Some(&rp::RigidBody::Dynamic);
+            let travel = if dynamic {
+                velocities
+                    .get(body)
+                    .map_or(Vec3::ZERO, |v| v.linear * time.delta_secs())
+            } else {
+                Vec3::ZERO
+            };
             let size = match scale {
                 Some(rp::ColliderScale::Absolute(s)) => *s,
                 Some(rp::ColliderScale::Relative(s)) => *s * pose.scale,
@@ -283,6 +350,14 @@ pub fn sync(
             for (index, link) in doors.links.iter().enumerate() {
                 for (side, room) in link.sides() {
                     let opening = link.door.openings[side as usize];
+                    if dynamic && room.contains(root.translation.to_array()) {
+                        let pad = skin.map_or(0., |s| s.0) + dynamics::SLOP;
+                        if let Some(candidate) = dynamics::Candidate::new(
+                            entity, body, side, opening, &bounds, travel, pad,
+                        ) {
+                            doors.candidates[index][side as usize].push(candidate);
+                        }
+                    }
                     if !opening.overlaps(centre, half) {
                         continue;
                     }
@@ -385,13 +460,14 @@ pub fn sync(
 }
 
 pub fn cross(
-    doors: Res<Doorways3>,
+    mut doors: ResMut<Doorways3>,
     engine: NonSend<Engine>,
     mut context: rp::WriteRapierContext,
     mut bodies: Query<
         (
             &rp::RigidBody,
             &rp::RapierRigidBodyHandle,
+            Entity,
             &mut Transform,
             &mut PhysicsPose,
             Option<&mut rp::Velocity>,
@@ -399,14 +475,17 @@ pub fn cross(
         Without<rp::RigidBodyDisabled>,
     >,
 ) {
-    if doors.links.is_empty() || !engine.running || engine.paused {
+    if !engine.running || engine.paused || doors.links.is_empty() {
         return;
     }
     let Ok(mut world) = context.single_mut() else {
         return;
     };
+    doors
+        .contacts
+        .readback(&world.joints.impulse_joints, &world.rigidbody_set.bodies);
     let mut moved = Vec::new();
-    for (kind, handle, mut pose, mut previous, velocity) in &mut bodies {
+    for (kind, handle, entity, mut pose, mut previous, velocity) in &mut bodies {
         if *kind == rp::RigidBody::Fixed {
             continue;
         }
@@ -422,6 +501,7 @@ pub fn cross(
         if distance >= length {
             continue;
         }
+        doors.crossed.insert(entity, as_pose(map));
         *pose = mapped(*pose, map);
         previous.0 = *pose;
         let body = &mut world.rigidbody_set.bodies[handle.0];

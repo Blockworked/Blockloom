@@ -133,3 +133,4 @@ blockloom-plugin-api = { path = "blockloom-plugin-api" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
 rapier2d = { path = ".patched-deps/rapier2d" }
+rapier3d = { path = ".patched-deps/rapier3d" }

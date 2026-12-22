@@ -295,7 +295,8 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     )
     .add_systems(
         FixedUpdate,
-        crate::doorways3::sync
+        (crate::doorways3::sync, constraints::d3::map_joints)
+            .chain()
             .after(world::SimulationSet)
             .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
             .run_if(crate::is_3d)
@@ -308,6 +309,14 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             .after(world::SimulationSet)
             .before(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
             .run_if(crate::is_2d)
+            .run_if(is_authority),
+    )
+    .add_systems(
+        FixedUpdate,
+        crate::doorways3::solve
+            .after(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
+            .before(bevy_rapier3d::prelude::PhysicsSet::StepSimulation)
+            .run_if(crate::is_3d)
             .run_if(is_authority),
     )
     .add_systems(

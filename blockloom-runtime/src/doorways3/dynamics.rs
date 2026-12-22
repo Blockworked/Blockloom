@@ -1,0 +1,422 @@
+//! Solve a pair once, with the two lever arms and impulses in their own rooms.
+use super::*;
+use crate::physics_install::{
+    PhysicsLayers, PlannedBody, PlannedCollider, STICK_SPEED, Surface3, depenetration_cap,
+    pair_allowed,
+};
+use bevy::platform::collections::HashMap;
+use bevy_rapier3d::rapier::geometry::SharedShape;
+use bevy_rapier3d::rapier::parry::bounding_volume::Aabb;
+use bevy_rapier3d::rapier::{
+    dynamics::{
+        CoefficientCombineRule, GenericJoint, ImpulseJointHandle, ImpulseJointSet, JointAxesMask,
+        MappedContact, RigidBody, RigidBodyHandle, RigidBodySet, RigidBodyType,
+    },
+    parry::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher},
+};
+use blockloom_core::physics::doorway3::Opening3;
+use blockloom_core::physics::{ContactPayload, ContactPoint};
+use std::sync::Arc;
+
+// Allow one millimetre of movement between resting faces.
+pub(super) const SLOP: f32 = 0.001;
+
+fn normal_count(contact: &MappedContact) -> usize {
+    usize::from(contact.len)
+}
+
+crate::doorways::shared::mapped_contacts!();
+
+pub(super) struct Candidate {
+    entity: Entity,
+    body: Entity,
+    min: Vec2,
+    max: Vec2,
+    reach: f32,
+}
+
+impl Candidate {
+    pub(super) fn new(
+        entity: Entity,
+        body: Entity,
+        side: Side,
+        opening: Opening3,
+        bounds: &Aabb,
+        travel: Vec3,
+        pad: f32,
+    ) -> Option<Self> {
+        let centre = bounds.center() + travel * 0.5 - Vec3::from_array(opening.centre.to_array());
+        let radius = bounds.half_extents() + travel.abs() * 0.5 + Vec3::splat(pad);
+        let mut right = Vec3::from_array(opening.right.to_array());
+        if side == Side::B {
+            right = -right;
+        }
+        let up = Vec3::from_array(opening.up.to_array());
+        let normal = Vec3::from_array(opening.normal.to_array());
+        let at = Vec2::new(centre.dot(right), centre.dot(up));
+        let extent = Vec2::new(radius.dot(right.abs()), radius.dot(up.abs()));
+        if (at.abs() - extent)
+            .cmpgt(Vec2::from_array(opening.half.to_array()))
+            .any()
+        {
+            return None;
+        }
+        Some(Self {
+            entity,
+            body,
+            min: at - extent,
+            max: at + extent,
+            reach: centre.dot(normal) + radius.dot(normal.abs()),
+        })
+    }
+}
+
+fn sweep(
+    [left, right]: &mut [Vec<Candidate>; 2],
+) -> impl Iterator<Item = (&Candidate, &Candidate)> {
+    let furthest = |list: &[Candidate]| {
+        list.iter()
+            .map(|c| c.reach)
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    let (a_max, b_max) = (furthest(left), furthest(right));
+    left.retain(|c| c.reach + b_max >= 0.);
+    right.retain(|c| c.reach + a_max >= 0.);
+    for list in [&mut *left, &mut *right] {
+        list.sort_unstable_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.entity.cmp(&b.entity)));
+    }
+    let right = right.as_slice();
+    let mut first = 0;
+    left.iter().flat_map(move |a| {
+        while first < right.len() && right[first].max.x < a.min.x {
+            first += 1;
+        }
+        right[first..]
+            .iter()
+            .take_while(move |b| b.min.x <= a.max.x)
+            .filter(move |b| {
+                b.max.x >= a.min.x
+                    && b.max.y >= a.min.y
+                    && b.min.y <= a.max.y
+                    && a.reach + b.reach >= 0.
+                    && a.body != b.body
+            })
+            .map(move |b| (a, b))
+    })
+}
+
+#[derive(Default)]
+pub struct Polygon {
+    // xyz is the midpoint, w is signed separation. Clip both by the same fraction.
+    points: Vec<Vec4>,
+    temp: Vec<Vec4>,
+}
+
+impl Polygon {
+    fn clip(&mut self, opening: Opening3, normal: Vec3) {
+        if self
+            .points
+            .iter()
+            .all(|p| opening.overlaps(p.truncate().to_array().into(), default()))
+        {
+            return;
+        }
+        // Parry can return the vertices of a face in any order.
+        if self.points.len() > 2 {
+            let centre =
+                self.points.iter().map(|p| p.truncate()).sum::<Vec3>() / self.points.len() as f32;
+            let u = normal.any_orthonormal_vector();
+            let v = normal.cross(u);
+            let angle = |p: Vec4| {
+                let offset = p.truncate() - centre;
+                offset.dot(v).atan2(offset.dot(u))
+            };
+            self.points
+                .sort_unstable_by(|a, b| angle(*a).total_cmp(&angle(*b)));
+        }
+        let centre = Vec3::from_array(opening.centre.to_array());
+        for (axis, limit) in [
+            (opening.right, opening.half.x),
+            (opening.up, opening.half.y),
+        ] {
+            let axis = Vec3::from_array(axis.to_array());
+            for outward in [axis, -axis] {
+                let distance = |p: Vec4| (p.truncate() - centre).dot(outward) - limit;
+                let Some(mut prev) = self.points.last().copied() else {
+                    return;
+                };
+                self.temp.clear();
+                let mut d = distance(prev);
+                for &point in &self.points {
+                    let next = distance(point);
+                    if (d < 0. && next > 0.) || (d > 0. && next < 0.) {
+                        self.temp.push(prev.lerp(point, d / (d - next)));
+                    }
+                    if next <= 0. {
+                        self.temp.push(point);
+                    }
+                    prev = point;
+                    d = next;
+                }
+                std::mem::swap(&mut self.points, &mut self.temp);
+                self.points.dedup_by(|a, b| a.distance_squared(*b) <= 1e-12);
+                if self.points.len() > 1
+                    && self.points[0].distance_squared(*self.points.last().unwrap()) <= 1e-12
+                {
+                    self.points.pop();
+                }
+            }
+        }
+    }
+}
+
+struct ContactPair<'a> {
+    bodies: [&'a RigidBody; 2],
+    door: Doorway3,
+    pose_a: Pose,
+    skin: f32,
+    dt: f32,
+    bounce: f32,
+    friction: [f32; 2],
+    cap: f32,
+}
+
+impl ContactPair<'_> {
+    fn constraint(
+        &self,
+        manifold: &ContactManifold<(), ()>,
+        hit: &mut ContactPayload,
+        poly: &mut Polygon,
+    ) -> Option<GenericJoint> {
+        let [ra, rb] = self.bodies;
+        let face = self.pose_a * manifold.subshape_pos1().copied().unwrap_or_default();
+        let normal = (face.rotation * manifold.local_n1).try_normalize()?;
+        poly.points.clear();
+        poly.points.extend(manifold.points.iter().map(|point| {
+            (face * point.local_p1 + normal * (point.dist * 0.5)).extend(point.dist - self.skin)
+        }));
+        poly.clip(self.door.openings[0], normal);
+        let map = self.door.map(Side::A);
+        let inverse = self.door.map(Side::B);
+        let mut contact = MappedContact {
+            normal,
+            friction: self.friction[0],
+            max_correction: self.cap,
+            points: default(),
+            len: 0,
+        };
+        let points = &mut poly.points;
+        points.retain(|p| {
+            let at = p.truncate();
+            let v = rotate(inverse, rb.velocity_at_point(map_point(map, at)))
+                - ra.velocity_at_point(at);
+            p.w <= SLOP || p.w + v.dot(normal) * self.dt <= SLOP
+        });
+        if points.is_empty() {
+            return None;
+        }
+        // Keep the deepest point and spread the remaining contacts across the face.
+        if points.len() > contact.points.len() {
+            let deepest = (0..points.len())
+                .min_by(|&a, &b| points[a].w.total_cmp(&points[b].w))
+                .unwrap();
+            points.swap(0, deepest);
+            for i in 1..contact.points.len() {
+                let spread = |p: Vec4| {
+                    points[..i]
+                        .iter()
+                        .map(|q| p.truncate().distance_squared(q.truncate()))
+                        .fold(f32::INFINITY, f32::min)
+                };
+                let next = (i..points.len())
+                    .max_by(|&a, &b| spread(points[a]).total_cmp(&spread(points[b])))
+                    .unwrap();
+                points.swap(i, next);
+            }
+        }
+        for &p in points.iter().take(contact.points.len()) {
+            let at = p.truncate();
+            let v = rotate(inverse, rb.velocity_at_point(map_point(map, at)))
+                - ra.velocity_at_point(at);
+            let speed = v.dot(normal);
+            if contact.len == 0 {
+                hit.normal = normal.to_array();
+                hit.relative_velocity = v.to_array();
+                if (v - normal * speed).length_squared() >= STICK_SPEED * STICK_SPEED {
+                    contact.friction = self.friction[1];
+                }
+            }
+            hit.points.push(ContactPoint {
+                point: at.to_array(),
+                separation: p.w,
+            });
+            let offset = normal * (p.w * 0.5);
+            contact.points[contact.len as usize] = (
+                ra.position().inverse_transform_point(at - offset),
+                rb.position()
+                    .inverse_transform_point(map_point(map, at + offset)),
+                -speed.min(0.) * self.bounce,
+            );
+            contact.len += 1;
+        }
+        let mut data = GenericJoint::new(JointAxesMask::empty());
+        data.second_to_first = Some(as_pose(inverse));
+        data.mapped_contact = Some(contact);
+        Some(data)
+    }
+}
+
+pub fn solve(
+    mut doors: ResMut<Doorways3>,
+    mut context: rp::WriteRapierContext,
+    config: Query<&rp::RapierConfiguration>,
+    time: Res<Time>,
+    layers: Res<PhysicsLayers>,
+    colliders: Query<&PlannedCollider>,
+    planned: Query<&PlannedBody>,
+    surfaces: Query<&Surface3>,
+    mut scratch: Local<Scratch>,
+    mut polygon: Local<Polygon>,
+) {
+    let doors = &mut *doors;
+    let Ok(config) = config.single() else { return };
+    if !config.physics_pipeline_active {
+        return;
+    }
+    doors.contacts.advance();
+    let Ok(mut world) = context.single_mut() else {
+        return;
+    };
+    if doors.contacts.slots.is_empty()
+        && doors
+            .candidates
+            .iter()
+            .all(|[a, b]| a.is_empty() || b.is_empty())
+    {
+        if !scratch.geometry.is_empty() {
+            scratch.geometry.clear();
+        }
+        return;
+    }
+    let dt = time.delta_secs();
+    let mut tested = 0;
+    let bodies = &world.rigidbody_set.bodies;
+    let joints = &mut world.joints.impulse_joints;
+    let shapes = &world.colliders;
+    for (link, candidates) in doors.links.iter().zip(&mut doors.candidates) {
+        if candidates.iter().any(Vec::is_empty) {
+            continue;
+        }
+        let map = link.door.map(Side::A);
+        let to_a = link.door.map(Side::B);
+        for (a, b) in sweep(candidates) {
+            let pair = (a.entity, b.entity);
+            let (Some(&ia), Some(&ib)) = (
+                shapes.entity2collider().get(&a.entity),
+                shapes.entity2collider().get(&b.entity),
+            ) else {
+                continue;
+            };
+            let (ca, cb) = (&shapes.colliders[ia], &shapes.colliders[ib]);
+            let (Some(ha), Some(hb)) = (ca.parent(), cb.parent()) else {
+                continue;
+            };
+            let dynamic = RigidBodyType::Dynamic;
+            if ha == hb
+                || !ca.is_enabled()
+                || !cb.is_enabled()
+                || !ca.collision_groups().test(cb.collision_groups())
+                || !ca.solver_groups().test(cb.solver_groups())
+                || !(ca.active_collision_types() | cb.active_collision_types())
+                    .test(dynamic, dynamic)
+                || !pair_allowed(
+                    &layers,
+                    colliders.get(a.entity).ok(),
+                    colliders.get(b.entity).ok(),
+                )
+                || joints
+                    .joints_between(ha, hb)
+                    .any(|(_, j)| j.data.is_enabled() && !j.data.contacts_enabled)
+                || doors.contacts.current.contains_key(&pair)
+                || doors.contacts.current.contains_key(&(pair.1, pair.0))
+            {
+                continue;
+            }
+            let (ra, rb) = (&bodies[ha], &bodies[hb]);
+            let pose_a = *ra.position() * ca.position_wrt_parent().copied().unwrap_or_default();
+            let source_b = *rb.position() * cb.position_wrt_parent().copied().unwrap_or_default();
+            let pose_b = Pose::from_parts(
+                map_point(to_a, source_b.translation),
+                (as_pose(to_a).rotation * source_b.rotation).normalize(),
+            );
+            let skin = ca.contact_skin() + cb.contact_skin();
+            let relative = rotate(to_a, rb.linvel()) - ra.linvel();
+            let prediction = skin + SLOP + relative.length() * dt;
+            let manifolds = scratch.manifold(
+                tested,
+                ca.shared_shape(),
+                cb.shared_shape(),
+                pose_a.inverse() * pose_b,
+                prediction,
+            );
+            tested += 1;
+            if manifolds.is_empty() {
+                continue;
+            }
+            let bounce = CoefficientCombineRule::combine(
+                ca.restitution(),
+                cb.restitution(),
+                ca.restitution_combine_rule(),
+                cb.restitution_combine_rule(),
+            );
+            let friction = CoefficientCombineRule::combine(
+                ca.friction(),
+                cb.friction(),
+                ca.friction_combine_rule(),
+                cb.friction_combine_rule(),
+            );
+            let friction = match (surfaces.get(a.entity), surfaces.get(b.entity)) {
+                (Ok(a), Ok(b)) => {
+                    let (stuck, slip, _) =
+                        blockloom_core::physics::PhysicsMaterial::contact(&a.0, &b.0);
+                    [stuck, slip]
+                }
+                _ => [friction; 2],
+            };
+            let cap = depenetration_cap(planned.get(a.body).ok(), planned.get(b.body).ok())
+                .unwrap_or(f32::INFINITY)
+                .min(
+                    world
+                        .simulation
+                        .integration_parameters
+                        .max_corrective_velocity(),
+                );
+            let mut hit = ContactPayload {
+                points: doors.contacts.points.pop().unwrap_or_default(),
+                other_frame_3d: Some(Box::new(map)),
+                ..default()
+            };
+            let contact = ContactPair {
+                bodies: [ra, rb],
+                door: link.door,
+                pose_a,
+                skin,
+                dt,
+                bounce,
+                friction,
+                cap,
+            };
+            for (index, manifold) in manifolds.iter().enumerate() {
+                if let Some(mut data) = contact.constraint(manifold, &mut hit, &mut polygon) {
+                    data.user_data = a.entity.to_bits() as u128;
+                    doors.contacts.attach(joints, (pair, index), [ha, hb], data);
+                }
+            }
+            if !hit.points.is_empty() {
+                doors.contacts.current.insert(pair, hit);
+            }
+        }
+    }
+    scratch.geometry.truncate(tested);
+    doors.contacts.retire(joints);
+}

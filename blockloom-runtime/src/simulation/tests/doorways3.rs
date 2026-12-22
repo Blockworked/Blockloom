@@ -6,6 +6,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::components::ActorComponent;
 use blockloom_core::physics::ContactPhase;
+use blockloom_core::physics::joints::{self, ConstraintKind, ConstraintSpec};
 use blockloom_core::physics::query::{
     QueryFilter, QueryOutcome, QueryRequest, QueryService, QueryShape,
 };
@@ -345,4 +346,636 @@ fn reciprocal_links_share_a_proxy_and_followers_skip_the_gap() {
         app.world().get::<PrevPose>(cube).unwrap().0.translation,
         dest
     );
+}
+
+fn pair(masses: [f32; 2], bounce: f32) -> Project {
+    let mut p = rooms(RoomFace::Back);
+    for (name, at, mass) in [
+        ("a", [-0.25, 0., 0.], masses[0]),
+        ("b", [20., 0., 0.75], masses[1]),
+    ] {
+        let mut actor = cuboid(name, at, [1.; 3], BodyKind::Dynamic);
+        actor.components.set_physics(Physics {
+            mass: Some(mass),
+            restitution: bounce,
+            ..actor.physics()
+        });
+        p.add_actor(actor);
+    }
+    p
+}
+
+fn launch(app: &mut App, name: &str, v: Vec3) {
+    let entity = id(app, name);
+    app.world_mut()
+        .get_mut::<rp::Velocity>(entity)
+        .unwrap()
+        .linear = v;
+}
+
+fn speed(app: &App, name: &str) -> rp::Velocity {
+    *app.world().get::<rp::Velocity>(id(app, name)).unwrap()
+}
+
+#[test]
+fn unequal_mass_impact_transfers_one_impulse_in_both_frames() {
+    for (a, b) in [(6., 0.), (0., -6.), (3., -3.)] {
+        let mut app = run(pair([1., 3.], 1.));
+        launch(&mut app, "a", a * Vec3::X);
+        launch(&mut app, "b", b * Vec3::Z);
+        app.update();
+        let mean = (a + 3. * b) * 0.25;
+        let va = speed(&app, "a");
+        let vb = speed(&app, "b");
+        assert!(
+            va.linear.distance((2. * mean - a) * Vec3::X) < 0.01,
+            "{va:?} {vb:?}"
+        );
+        assert!(
+            vb.linear.distance((2. * mean - b) * Vec3::Z) < 0.01,
+            "{vb:?}"
+        );
+        assert!(
+            va.angular.length() < 0.01 && vb.angular.length() < 0.01,
+            "{va:?} {vb:?}"
+        );
+        let events = app
+            .world_mut()
+            .non_send_mut::<Engine>()
+            .contacts
+            .deliver(u64::MAX);
+        assert_eq!(events.len(), 1);
+        let first = events[0].seen_by("a").unwrap().payload.unwrap();
+        let second = events[0].seen_by("b").unwrap().payload.unwrap();
+        assert!((first.impulse - 1.5 * (a - b)).abs() < 0.02, "{first:?}");
+        assert!(first.normal[0] > 0.999 && second.normal[2] < -0.999);
+        assert!((second.points[0].point[2] - 0.25).abs() < 0.001);
+    }
+}
+
+#[test]
+fn a_stack_in_the_vault_loads_a_wall_in_the_hall() {
+    load_stack(false);
+}
+
+#[test]
+fn a_stack_through_two_openings_wakes_when_the_wall_releases() {
+    load_stack(true);
+}
+
+fn add_loft(p: &mut Project, centre: [f32; 3], depth: f32) {
+    let vault = p.actor_mut("vault").unwrap();
+    vault.components.placement_mut().position = centre;
+    let mut room = vault.components.room().unwrap().clone();
+    room.size[1] = 2.;
+    room.depth = depth;
+    room.doorway_3d = RoomDoorway3 {
+        to: "loft".into(),
+        face: RoomFace::Top,
+        to_face: RoomFace::Bottom,
+        ..default()
+    };
+    vault.components.insert(ActorComponent::Room { room });
+    let mut upper = cuboid("loft", [40., 4., 0.], [1.; 3], BodyKind::None);
+    upper.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [8.; 2],
+            depth: 8.,
+            ..default()
+        },
+    });
+    p.add_actor(upper);
+}
+
+fn load_stack(loft: bool) {
+    let mut p = rooms(RoomFace::Bottom);
+    p.world.gravity = [0., -9.81, 0.];
+    p.add_actor(cuboid(
+        "wall",
+        [-1.25, 0., 0.],
+        [1., 3., 3.],
+        BodyKind::Static,
+    ));
+    p.add_actor(cuboid("base", [-0.25, 0., 0.], [1.; 3], BodyKind::Dynamic));
+    if loft {
+        add_loft(&mut p, [20., 1., 0.], 8.);
+    }
+    for i in 0..5 {
+        let at = if loft && i >= 2 {
+            [40., 0.75 + (i - 2) as f32, 0.]
+        } else {
+            [20., 0.75 + i as f32, 0.]
+        };
+        p.add_actor(cuboid(&format!("box{i}"), at, [1.; 3], BodyKind::Dynamic));
+    }
+    let mut app = run(p);
+    let base = id(&app, "base");
+    app.world_mut()
+        .entity_mut(base)
+        .insert((rp::GravityScale(0.), rp::LockedAxes::ROTATION_LOCKED));
+    for tick in 0..360 {
+        app.update();
+        let a = pos(&app, "base");
+        let bottom = pos(&app, "box0");
+        let top = pos(&app, "box4");
+        assert!(
+            (a.x + 0.25).abs() < 0.02
+                && (bottom.y - 0.75).abs() < 0.02
+                && (top.y - if loft { 2.75 } else { 4.75 }).abs() < 0.05,
+            "{tick} {a:?} {bottom:?} {top:?}"
+        );
+        let engine = app.world().non_send::<Engine>();
+        assert!(engine.contacts.grounded("box0"), "tick {tick}");
+        assert!(!engine.contacts.grounded("base"));
+        assert_eq!(engine.contacts.pairs_between("base", "box0"), 1);
+        if loft {
+            assert!(
+                engine.contacts.grounded("box2"),
+                "tick {tick} {:?} {:?} {:?} {:?}",
+                pos(&app, "box1"),
+                pos(&app, "box2"),
+                speed(&app, "box1"),
+                speed(&app, "box2")
+            );
+            assert_eq!(engine.contacts.pairs_between("box1", "box2"), 1);
+        }
+    }
+    let wall = id(&app, "wall");
+    app.world_mut()
+        .entity_mut(wall)
+        .insert(rp::ColliderDisabled);
+    for _ in 0..12 {
+        app.update();
+    }
+    assert!(speed(&app, "box4").linear.y < -0.5);
+    assert!(speed(&app, "base").linear.x < -0.5);
+}
+
+fn linked(a: [f32; 3], b: [f32; 3], spec: ConstraintSpec) -> Project {
+    use blockloom_core::physics::{ColliderShape, ColliderSpec, RigidbodySpec};
+    let mut p = rooms(RoomFace::Back);
+    let library = p.physics.materials.clone();
+    for (name, at) in [("a", a), ("b", b)] {
+        p.add_actor(cuboid(name, at, [0.5; 3], BodyKind::None));
+        let scene = p.active_scene_mut();
+        scene
+            .set_rigidbody(name, RigidbodySpec::default(), &library)
+            .unwrap();
+        scene
+            .add_collider(
+                name,
+                ColliderSpec::new(ColliderShape::Box { size: [0.5; 3] }),
+                &library,
+            )
+            .unwrap();
+    }
+    p.active_scene_mut()
+        .add_constraint(
+            "a",
+            ConstraintSpec {
+                name: "link".into(),
+                target: "b".into(),
+                ..spec
+            },
+            &library,
+        )
+        .unwrap();
+    p
+}
+
+fn unfolded(p: Vec3) -> Vec3 {
+    if p.x > 10. {
+        Vec3::new(p.z, p.y, 20. - p.x)
+    } else {
+        p
+    }
+}
+
+#[test]
+fn fixed_joint_follows_either_end_across_and_back() {
+    for split in [true, false] {
+        let (a, b) = if split {
+            ([-0.6, 0., 0.], [20., 0., 0.4])
+        } else {
+            ([-1.6, 0., 0.], [-0.6, 0., 0.])
+        };
+        let mut app = run(linked(a, b, default()));
+        launch(&mut app, "a", 6. * Vec3::X);
+        launch(&mut app, "b", 6. * if split { Vec3::Z } else { Vec3::X });
+        for tick in 0..48 {
+            if tick == 24 {
+                for name in ["a", "b"] {
+                    launch(&mut app, name, -6. * Vec3::Z);
+                }
+            }
+            app.update();
+            let a = unfolded(pos(&app, "a"));
+            let b = unfolded(pos(&app, "b"));
+            assert!((b - a).distance(Vec3::X) < 0.002, "{tick}: {a:?} {b:?}");
+            let state = joints::status("a", "link").unwrap();
+            assert!(state.position < 0.002, "{tick}: {state:?}");
+            if tick == 23 {
+                assert!(pos(&app, "a").x > 19.);
+            }
+        }
+        assert!(pos(&app, "a").x < 0.);
+    }
+}
+
+#[test]
+fn distance_joint_pulls_both_bodies_and_measures_the_unfolded_span() {
+    let mut app = run(linked(
+        [-0.5, 0., 0.],
+        [20., 0., 0.5],
+        ConstraintSpec {
+            kind: ConstraintKind::Distance,
+            auto_configure: false,
+            max_distance: 1.,
+            ..default()
+        },
+    ));
+    launch(&mut app, "a", -3. * Vec3::X);
+    for _ in 0..8 {
+        app.update();
+        let status = joints::status("a", "link").unwrap();
+        let span = unfolded(pos(&app, "b")).distance(pos(&app, "a"));
+        assert!(
+            (span - 1.).abs() < 0.015 && (status.position - span).abs() < 0.001,
+            "{span} {status:?}"
+        );
+        assert!((speed(&app, "a").linear.x + speed(&app, "b").linear.z + 3.).abs() < 0.001);
+    }
+    assert!(speed(&app, "b").linear.z < -1.);
+}
+
+#[test]
+fn a_mapped_slider_keeps_its_limits_after_motor_changes() {
+    let mut app = run(linked(
+        [-0.8, 0., 0.],
+        [20., 0., 0.6],
+        ConstraintSpec {
+            kind: ConstraintKind::Slider,
+            limit: joints::Limit {
+                enabled: true,
+                min: -0.25,
+                max: 0.25,
+            },
+            ..default()
+        },
+    ));
+    let b = id(&app, "b");
+    app.world_mut().entity_mut(b).insert(rp::LockedAxes::all());
+    app.update();
+    for direction in [1., -1.] {
+        joints::run_op("a", "motor speed|link", direction * 1.5).unwrap();
+        for _ in 0..55 {
+            app.update();
+        }
+        let status = joints::status("a", "link").unwrap();
+        let a = pos(&app, "a");
+        assert!(
+            (status.position - direction * 0.25).abs() < 0.015
+                && (a.x + 0.8 - status.position).abs() < 0.002,
+            "{a:?} {status:?}"
+        );
+    }
+}
+
+#[test]
+fn hinge_reports_its_own_spin_without_the_doorway_turn() {
+    let mut app = run(linked(
+        [-0.5, 0., 0.],
+        [20., 0., 0.5],
+        ConstraintSpec::of(ConstraintKind::Hinge, Mode::ThreeD),
+    ));
+    let (a, b) = (id(&app, "a"), id(&app, "b"));
+    app.world_mut().entity_mut(b).insert(rp::LockedAxes::all());
+    app.world_mut().get_mut::<rp::Velocity>(a).unwrap().angular = Vec3::Z;
+    app.world_mut().entity_mut(a).insert(rp::Damping::default());
+    for _ in 0..30 {
+        app.update();
+        let status = joints::status("a", "link").unwrap();
+        let pose = app.world().get::<PhysicsPose>(a).unwrap().0;
+        let angle = pose.rotation.to_euler(EulerRot::ZYX).0.to_degrees();
+        assert!(
+            (status.position - angle).abs() < 0.01
+                && (status.speed - 1_f32.to_degrees()).abs() < 0.1,
+            "{status:?} vs {angle}"
+        );
+    }
+}
+
+#[test]
+fn loaded_joint_releases_on_break_and_excludes_its_own_contacts() {
+    let mut p = linked([-0.25, 0., 0.], [20., 0., 0.25], default());
+    p.world.gravity = [0., -9.81, 0.];
+    let mut app = run(p);
+    let a = id(&app, "a");
+    app.world_mut().entity_mut(a).insert(rp::LockedAxes::all());
+    for _ in 0..20 {
+        app.update();
+    }
+    let state = joints::status("a", "link").unwrap();
+    assert!(state.force > 0.1 && state.position < 0.005, "{state:?}");
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("a", "b")
+    );
+    joints::run_op("a", "break|link", 0.).unwrap();
+    app.update();
+    assert!(joints::status("a", "link").unwrap().broken);
+    launch(&mut app, "b", Vec3::Z * 3.);
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(pos(&app, "b").z > 0.55);
+}
+
+#[test]
+fn dynamic_handover_emits_one_enter_stays_and_one_exit() {
+    let mut app = run(pair([1.; 2], 0.));
+    launch(&mut app, "a", Vec3::X * 6.);
+    let mut phases = Vec::new();
+    for tick in 0..13 {
+        if tick == 10 {
+            launch(&mut app, "b", Vec3::Z * 9.);
+        }
+        app.update();
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        if tick < 10 {
+            assert_eq!(engine.contacts.pairs_between("a", "b"), 1, "{tick}");
+        }
+        for event in engine.contacts.deliver(u64::MAX) {
+            phases.push(event.phase);
+        }
+    }
+    assert!(pos(&app, "a").x > 19.);
+    assert_eq!(phases.first(), Some(&ContactPhase::Enter));
+    assert_eq!(phases.last(), Some(&ContactPhase::Exit));
+    assert!(
+        phases[1..phases.len() - 1]
+            .iter()
+            .all(|&p| p == ContactPhase::Stay),
+        "{phases:?}"
+    );
+}
+
+#[test]
+fn a_fast_impact_keeps_the_distance_travelled_before_contact() {
+    let mut p = pair([1.; 2], 1.);
+    p.actor_mut("a")
+        .unwrap()
+        .components
+        .placement_mut()
+        .position[0] = -0.65;
+    let mut app = run(p);
+    launch(&mut app, "a", Vec3::X * 60.);
+    app.update();
+    let a = pos(&app, "a");
+    let b = pos(&app, "b");
+    assert!(
+        (a.x + 0.25).abs() < 0.003 && (b.z - 1.35).abs() < 0.003,
+        "{a:?} {b:?}"
+    );
+    let va = speed(&app, "a");
+    let vb = speed(&app, "b");
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    assert!(
+        vb.linear.distance(60. * Vec3::Z) < 0.01
+            && va.linear.length() < 0.01
+            && va.angular.length() < 0.01
+            && vb.angular.length() < 0.01,
+        "{a:?} {b:?}, {va:?} {vb:?} {:?}",
+        events[0].seen_by("a").unwrap().payload
+    );
+}
+
+#[test]
+fn off_centre_contact_wakes_and_spins_a_sleeping_body() {
+    let mut p = pair([1.; 2], 0.);
+    p.actor_mut("b")
+        .unwrap()
+        .components
+        .placement_mut()
+        .position[1] = 0.75;
+    let mut app = run(p);
+    let b = id(&app, "b");
+    app.world_mut().entity_mut(b).insert(rp::Sleeping {
+        sleeping: true,
+        ..default()
+    });
+    launch(&mut app, "a", Vec3::X * 6.);
+    app.update();
+    let v = speed(&app, "b");
+    assert!(v.linear.z > 0.5 && v.angular.x < -0.5, "{v:?}");
+    assert!(!app.world().get::<rp::Sleeping>(b).unwrap().sleeping);
+    assert!((speed(&app, "a").linear.x + v.linear.z - 6.).abs() < 0.001);
+}
+
+#[test]
+fn wide_face_is_clipped_to_all_four_edges_of_the_opening() {
+    let mut app = run(pair([1.; 2], 0.));
+    for (name, half) in [("a", [0.5, 2., 2.]), ("b", [2., 2., 0.5])] {
+        let e = id(&app, name);
+        app.world_mut()
+            .entity_mut(e)
+            .insert(rp::Collider::cuboid(half[0], half[1], half[2]));
+    }
+    launch(&mut app, "a", Vec3::X * 3.);
+    app.update();
+    let events = app
+        .world_mut()
+        .non_send_mut::<Engine>()
+        .contacts
+        .deliver(u64::MAX);
+    let hit = events[0].seen_by("a").unwrap().payload.unwrap();
+    assert_eq!(hit.points.len(), 4, "{hit:?}");
+    for p in &hit.points {
+        assert!(
+            (p.point[1].abs() - 1.5).abs() < 0.001 && (p.point[2].abs() - 1.).abs() < 0.001,
+            "{hit:?}"
+        );
+    }
+}
+
+#[test]
+fn changing_filters_and_sensors_retires_the_contact_joint() {
+    let mut app = run(pair([1.; 2], 0.));
+    let b = id(&app, "b");
+    let count = |app: &mut App| {
+        app.world_mut()
+            .query::<&rp::RapierContextJoints>()
+            .single(app.world())
+            .unwrap()
+            .impulse_joints
+            .len()
+    };
+    app.update();
+    assert_eq!(count(&mut app), 1);
+    app.world_mut().entity_mut(b).insert(rp::Sensor);
+    app.update();
+    assert_eq!(count(&mut app), 0);
+    app.world_mut().entity_mut(b).remove::<rp::Sensor>();
+    app.update();
+    assert_eq!(count(&mut app), 1);
+    app.world_mut()
+        .entity_mut(b)
+        .insert(rp::CollisionGroups::new(rp::Group::ALL, rp::Group::NONE));
+    app.update();
+    assert_eq!(count(&mut app), 0);
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("a", "b")
+    );
+}
+
+#[test]
+fn sliding_friction_is_limited_in_the_plane_not_per_axis() {
+    let mut app = run(pair([1.; 2], 0.));
+    for name in ["a", "b"] {
+        let e = id(&app, name);
+        app.world_mut().entity_mut(e).insert((
+            rp::LockedAxes::ROTATION_LOCKED,
+            rp::Friction::coefficient(0.5),
+        ));
+    }
+    launch(&mut app, "a", Vec3::new(6., 3., 4.));
+    app.update();
+    let a = speed(&app, "a").linear;
+    let b = speed(&app, "b").linear;
+    assert!(b.distance(Vec3::new(-1.2, 0.9, 3.)) < 0.005, "{a:?} {b:?}");
+    assert!(a.distance(Vec3::new(3., 2.1, 2.8)) < 0.005, "{a:?} {b:?}");
+}
+
+#[test]
+fn a_joint_routes_through_two_turns_and_returns_to_an_ordinary_joint() {
+    let mut p = linked([-0.5, 0., 0.], [40.5, 0., 0.], default());
+    let vault = p.actor_mut("vault").unwrap();
+    vault.components.placement_mut().position[2] = 0.5;
+    let mut room = vault.components.room().unwrap().clone();
+    room.depth = 1.;
+    room.doorway_3d = RoomDoorway3 {
+        to: "loft".into(),
+        face: RoomFace::Front,
+        to_face: RoomFace::Left,
+        ..default()
+    };
+    vault.components.insert(ActorComponent::Room { room });
+    let mut loft = cuboid("loft", [44., 0., 0.], [1.; 3], BodyKind::None);
+    loft.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [8.; 2],
+            depth: 8.,
+            ..default()
+        },
+    });
+    p.add_actor(loft);
+    let mut app = run(p);
+    for name in ["a", "b"] {
+        launch(&mut app, name, Vec3::X * 6.);
+    }
+    for tick in 0..22 {
+        app.update();
+        let state = joints::status("a", "link").unwrap();
+        assert!(state.position < 0.002, "{tick}: {state:?}");
+    }
+    assert!(pos(&app, "a").x > 40.5);
+    assert!((pos(&app, "b").x - pos(&app, "a").x - 2.).abs() < 0.002);
+    let joint = app
+        .world_mut()
+        .query::<&rp::ImpulseJoint>()
+        .single(app.world())
+        .unwrap();
+    assert!(joint.data.as_ref().raw.second_to_first.is_none());
+}
+
+#[test]
+fn a_face_outside_either_jamb_or_lintel_cannot_push_through() {
+    for (y, z) in [(0., 1.75), (2.25, 0.)] {
+        let mut p = pair([1.; 2], 0.);
+        p.actor_mut("a")
+            .unwrap()
+            .components
+            .placement_mut()
+            .position = [-0.25, y, z];
+        p.actor_mut("b")
+            .unwrap()
+            .components
+            .placement_mut()
+            .position = [20. - z, y, 0.75];
+        let mut app = run(p);
+        launch(&mut app, "a", Vec3::X * 6.);
+        app.update();
+        assert_eq!(speed(&app, "b").linear, Vec3::ZERO);
+        assert!(
+            !app.world()
+                .non_send::<Engine>()
+                .contacts
+                .is_touching("a", "b")
+        );
+    }
+}
+
+#[test]
+fn breaking_a_weld_in_the_hall_drops_the_stack_in_the_loft() {
+    let mut p = linked(
+        [-0.5, 0.875, 0.],
+        [20., 0.875, 0.5],
+        ConstraintSpec {
+            break_torque: Some(1.),
+            ..default()
+        },
+    );
+    p.world.gravity = [0., -9.81, 0.];
+    add_loft(&mut p, [20., 0., 0.5], 1.);
+    for (name, y) in [("lower", 0.375), ("upper", 0.875)] {
+        p.add_actor(cuboid(name, [40., y, 0.], [0.5; 3], BodyKind::Dynamic));
+    }
+    let mut app = run(p);
+    let a = id(&app, "a");
+    app.world_mut().entity_mut(a).insert(rp::LockedAxes::all());
+    for tick in 0..180 {
+        app.update();
+        let top = pos(&app, "upper");
+        let state = joints::status("a", "link").unwrap();
+        assert!(
+            state.position < 0.01 && (top.y - 0.875).abs() < 0.02,
+            "{tick} {top:?} {state:?}"
+        );
+        assert!(
+            app.world().non_send::<Engine>().contacts.grounded("lower"),
+            "{tick} {top:?}"
+        );
+        if tick == 60 {
+            assert!(state.force > 0.1 && !state.broken, "{state:?}");
+        }
+    }
+    // Apply a twist around the vertical axis while the stack loads the weld.
+    let b = id(&app, "b");
+    app.world_mut().entity_mut(b).insert((
+        rp::Sleeping::default(),
+        rp::ExternalForce {
+            torque: Vec3::Y * 10.,
+            ..default()
+        },
+    ));
+    app.update();
+    let state = joints::status("a", "link").unwrap();
+    assert!(state.broken, "{state:?}");
+    app.world_mut().entity_mut(b).remove::<rp::ExternalForce>();
+    for _ in 0..12 {
+        app.update();
+    }
+    for name in ["b", "lower", "upper"] {
+        let v = speed(&app, name);
+        assert!(v.linear.y < -1., "{name} {v:?}");
+    }
 }
