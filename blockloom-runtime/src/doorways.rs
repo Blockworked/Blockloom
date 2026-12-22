@@ -2,12 +2,11 @@
 mod dynamics;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
-use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
-use bevy::platform::collections::HashMap;
+use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use bevy_rapier2d::prelude as rp;
 use bevy_rapier2d::rapier::math::Pose;
-use blockloom_core::physics::doorway::{Doorway, Frame2, Side, room_doorway};
+use blockloom_core::physics::doorway::{Doorway, Frame2, PLANE_EPSILON, Side, room_doorway};
 use blockloom_core::tilemap::RoomBounds;
 pub use dynamics::solve;
 
@@ -15,6 +14,7 @@ pub use dynamics::solve;
 pub(crate) struct Link {
     door: Doorway,
     rooms: [RoomBounds; 2],
+    normals: [Vec2; 2],
 }
 
 impl Link {
@@ -52,6 +52,14 @@ struct Scenery {
     friction: rp::Friction,
     bounce: rp::Restitution,
     skin: rp::ContactSkin,
+}
+
+// A row is a hint only. Check both identities after archetype moves and reparenting.
+#[derive(Clone, Copy, PartialEq)]
+struct Distant {
+    collider: Entity,
+    body: Entity,
+    scale: Option<rp::ColliderScale>,
 }
 
 struct Cached {
@@ -117,18 +125,45 @@ impl Cached {
 #[derive(Resource, Default)]
 pub struct Doorways {
     scenery: EntityHashMap<Cached>,
+    distant: Vec<Option<Distant>>,
     pub crossed: EntityHashMap<Pose>,
-    hooked: EntityHashSet,
+    // Only hooks added by sync. The value marks a straddler seen this tick.
+    hooked: EntityHashMap<bool>,
     candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
     pub contacts: dynamics::Contacts,
     links: Vec<Link>,
+    room_inputs: Vec<(String, [RoomBounds; 2], Doorway)>,
     // A body's colliders all cross together.
-    spans: HashMap<Entity, (usize, Side)>,
+    spans: EntityHashMap<(usize, Side)>,
     // Rapier can send Stopped after the proxy entity has gone.
-    retired: HashMap<Entity, Entity>,
+    retired: EntityHashMap<Entity>,
 }
 
 impl Doorways {
+    fn retire_unseen(&mut self, commands: &mut Commands, hooks: &Query<&rp::ActiveHooks>) {
+        self.hooked.retain(|&entity, seen| {
+            if std::mem::take(seen) {
+                return true;
+            }
+            if let Ok(flags) = hooks.get(entity) {
+                commands
+                    .entity(entity)
+                    .insert(*flags - rp::ActiveHooks::MODIFY_SOLVER_CONTACTS);
+            }
+            false
+        });
+        self.scenery.retain(|_, cache| {
+            if std::mem::take(&mut cache.seen) {
+                return true;
+            }
+            for (key, id) in cache.copies.drain(..) {
+                self.retired.insert(id, key.source);
+                commands.entity(id).despawn();
+            }
+            false
+        });
+    }
+
     pub fn active(&self) -> bool {
         !self.links.is_empty()
     }
@@ -185,6 +220,10 @@ impl Doorways {
             .flat_map(|link| {
                 link.sides().into_iter().filter_map(move |(side, room)| {
                     if !room.contains(origin.extend(0.).to_array()) {
+                        return None;
+                    }
+                    // Reject motion parallel to or away from the lip before constructing its frame.
+                    if dir.dot(link.normals[side as usize]) <= 0. {
                         return None;
                     }
                     let distance = link.door.exit_distance(
@@ -366,7 +405,9 @@ impl Doorways {
             }
         };
         let (link, side) = active;
-        let door = self.links[link].door;
+        let opening = self.links[link].door.opening(side);
+        let normal = self.links[link].normals[side as usize];
+        let centre = Vec2::from_array(opening.centre.to_array());
         let proxy = proxies.get(scenery).ok();
         if let Some(points) = ctx.solver_contacts_mut() {
             if proxy.is_some_and(|p| (p.link, p.region) != active) {
@@ -376,11 +417,16 @@ impl Doorways {
             points.retain(|c| {
                 // Speculative contacts can put the body's anchor across the plane.
                 let anchor = if second { c.anchor2 } else { c.anchor1 };
-                let point = anchor.to_array().into();
-                if !door.in_opening(side, point) {
+                let offset = anchor - centre;
+                if offset.dot(normal.perp()).abs() > opening.width * 0.5 + PLANE_EPSILON {
                     return proxy.is_none();
                 }
-                door.keep_anchor(side, proxy.is_some(), point)
+                let depth = offset.dot(normal);
+                if proxy.is_some() {
+                    depth >= -PLANE_EPSILON
+                } else {
+                    depth <= PLANE_EPSILON
+                }
             });
         }
     }
@@ -394,31 +440,37 @@ fn mapped(mut pose: Transform, map: Frame2) -> Transform {
     pose
 }
 
-/// Presentation can follow another world's simulation. Resolve its own interpolated rooms.
-pub(crate) fn resolve(level: &Level, pose: impl Fn(&str) -> Option<Transform>) -> Vec<Link> {
-    let mut resolved: Vec<Link> = Vec::new();
-    let bounds = |id: &str| {
-        let t = pose(id)?;
-        Some(
+fn room_inputs(
+    level: &Level,
+    pose: impl Fn(&str) -> Option<Transform>,
+) -> impl Iterator<Item = (&str, [RoomBounds; 2], Doorway)> {
+    level.rooms.iter().filter_map(move |(id, room)| {
+        let target = room.doorway.target()?;
+        if id == target {
+            return None;
+        }
+        let from = pose(id)?;
+        let to = pose(target)?;
+        let a = room.bounds(from.translation.to_array(), from.scale.to_array(), true);
+        let b =
             level
                 .rooms
-                .get(id)?
-                .bounds(t.translation.to_array(), t.scale.to_array(), true),
-        )
-    };
-    let mut links: Vec<_> = level
-        .rooms
-        .iter()
-        .filter_map(|(id, room)| Some((id, room, room.doorway.target()?)))
-        .collect();
-    links.sort_by_key(|(id, _, _)| *id);
-    for (id, room, target) in links {
-        let (Some(a), Some(b)) = (bounds(id), bounds(target)) else {
-            continue;
-        };
-        let door = room_doorway(&a, &b, &room.doorway);
-        if id != target
-            && door.a.width > 0.
+                .get(target)?
+                .bounds(to.translation.to_array(), to.scale.to_array(), true);
+        Some((id.as_str(), [a, b], room_doorway(&a, &b, &room.doorway)))
+    })
+}
+
+/// Presentation can follow another world's simulation. Resolve its own interpolated rooms.
+pub(crate) fn resolve(level: &Level, pose: impl Fn(&str) -> Option<Transform>) -> Vec<Link> {
+    build_links(room_inputs(level, pose).collect())
+}
+
+fn build_links(mut inputs: Vec<(&str, [RoomBounds; 2], Doorway)>) -> Vec<Link> {
+    inputs.sort_unstable_by_key(|(id, _, _)| *id);
+    let mut resolved: Vec<Link> = Vec::new();
+    for (_, rooms, door) in inputs {
+        if door.a.width > 0.
             && !door.is_plain()
             && !resolved
                 .iter()
@@ -426,11 +478,51 @@ pub(crate) fn resolve(level: &Level, pose: impl Fn(&str) -> Option<Transform>) -
         {
             resolved.push(Link {
                 door,
-                rooms: [a, b],
+                rooms,
+                normals: [
+                    Vec2::from_angle(door.a.facing),
+                    Vec2::from_angle(door.b.facing),
+                ],
             });
         }
     }
     resolved
+}
+
+impl Doorways {
+    // Compare in level iteration order. Only sort and resolve reciprocal links on an edit.
+    fn refresh_links(&mut self, level: &Level, pose: impl Fn(&str) -> Option<Transform>) -> bool {
+        let inputs = &mut self.room_inputs;
+        let mut dirty = false;
+        let mut count = 0;
+        for (id, rooms, door) in room_inputs(level, pose) {
+            if let Some((old_id, old_rooms, old_door)) = inputs.get_mut(count) {
+                if old_id != id || *old_rooms != rooms || *old_door != door {
+                    id.clone_into(old_id);
+                    *old_rooms = rooms;
+                    *old_door = door;
+                    dirty = true;
+                }
+            } else {
+                inputs.push((id.to_owned(), rooms, door));
+                dirty = true;
+            }
+            count += 1;
+        }
+        if !dirty && count == inputs.len() {
+            return false;
+        }
+        inputs.truncate(count);
+        let links = build_links(
+            inputs
+                .iter()
+                .map(|(id, rooms, door)| (id.as_str(), *rooms, *door))
+                .collect(),
+        );
+        let changed = links != self.links;
+        self.links = links;
+        changed
+    }
 }
 
 /// Clip uniforms for the two independently culled sprite quads and the far child's local pose.
@@ -482,11 +574,11 @@ pub fn sync(
     mut doors: ResMut<Doorways>,
     poses: Query<&Transform>,
     parents: Query<(
-        &Transform,
+        Ref<Transform>,
         Option<&rp::RigidBody>,
         Has<rp::RigidBodyDisabled>,
+        Option<&rp::Velocity>,
     )>,
-    velocities: Query<&rp::Velocity>,
     hooks: Query<&rp::ActiveHooks>,
     time: Res<Time>,
     shapes: Query<
@@ -495,13 +587,15 @@ pub fn sync(
             Ref<rp::Collider>,
             Option<&ChildOf>,
             Option<&rp::ColliderScale>,
-            &Transform,
+            Ref<Transform>,
             Option<&rp::RigidBody>,
             Option<&rp::CollisionGroups>,
             Option<&rp::SolverGroups>,
             Option<&rp::Friction>,
             Option<&rp::Restitution>,
             Option<&rp::ContactSkin>,
+            Option<&rp::Velocity>,
+            Option<&rp::ActiveHooks>,
         ),
         (
             Without<DoorProxy>,
@@ -511,15 +605,21 @@ pub fn sync(
         ),
     >,
 ) {
-    let Some(level) = level else { return };
     let doors = &mut *doors;
     doors.spans.clear();
     doors.retired.clear();
-    let links = resolve(&level, |id| {
-        poses.get(*engine.entities.get(id)?).ok().copied()
-    });
-    let changed = links != doors.links;
-    doors.links = links;
+    let changed = if let Some(level) = level {
+        doors.refresh_links(&level, |id| {
+            poses.get(*engine.entities.get(id)?).ok().copied()
+        })
+    } else {
+        doors.room_inputs.clear();
+        doors.links.clear();
+        true
+    };
+    if changed {
+        doors.distant.clear();
+    }
     doors
         .candidates
         .resize_with(doors.links.len(), Default::default);
@@ -527,181 +627,212 @@ pub fn sync(
         side.clear();
     }
     if doors.links.is_empty() {
-        for (_, cache) in doors.scenery.drain() {
-            for (key, id) in cache.copies {
-                doors.retired.insert(id, key.source);
-                commands.entity(id).despawn();
-            }
-        }
-        for entity in doors.hooked.drain() {
-            if let Ok(flags) = hooks.get(entity) {
-                commands
-                    .entity(entity)
-                    .insert(*flags - rp::ActiveHooks::MODIFY_SOLVER_CONTACTS);
-            }
-        }
+        doors.retire_unseen(&mut commands, &hooks);
         return;
     }
-    for (entity, collider, parent, scale, local, kind, groups, solver, friction, bounce, skin) in
-        &shapes
+    // Read the table columns directly. Distant scenery needs only identity and change ticks.
+    let mut rows = 0;
+    for (
+        entities,
+        colliders,
+        children,
+        scales,
+        poses,
+        kinds,
+        groups,
+        solver,
+        friction,
+        bounce,
+        skin,
+        velocities,
+        flags,
+    ) in shapes
+        .contiguous_iter()
+        .expect("doorway components use table storage")
     {
-        let (body, root, pose, kind) = if let Some(parent) = parent {
-            let Ok((root, kind, false)) = parents.get(parent.parent()) else {
-                continue;
+        let start = rows;
+        rows += entities.len();
+        if rows > doors.distant.len() {
+            doors.distant.resize(rows, None);
+        }
+        let table = &mut doors.distant[start..rows];
+        let (colliders, shape_ticks) = ContiguousRef::split(colliders);
+        let (poses, pose_ticks) = ContiguousRef::split(poses);
+        let changes = shape_ticks
+            .is_changed_iter()
+            .zip(pose_ticks.is_changed_iter());
+        for (i, (distant, (new_shape, moved))) in table.iter_mut().zip(changes).enumerate() {
+            let entity = entities[i];
+            let local = &poses[i];
+            let (body, root, root_changed, kind, velocity) = if let Some(children) = children {
+                let body = children[i].parent();
+                let Ok((root, kind, false, velocity)) = parents.get(body) else {
+                    *distant = None;
+                    continue;
+                };
+                (body, root.into_inner(), root.is_changed(), kind, velocity)
+            } else {
+                (
+                    entity,
+                    local,
+                    false,
+                    kinds.map(|v| &v[i]),
+                    velocities.map(|v| &v[i]),
+                )
             };
-            (parent.parent(), root, root.mul_transform(*local), kind)
-        } else {
-            (entity, local, *local, kind)
-        };
-        let dynamic = kind == Some(&rp::RigidBody::Dynamic);
-        let size = match scale {
-            Some(rp::ColliderScale::Absolute(s)) => *s,
-            Some(rp::ColliderScale::Relative(s)) => *s * pose.scale.truncate(),
-            None => pose.scale.truncate(),
-        };
-        let source = Scenery {
-            pose,
-            scale: size,
-            groups: groups.copied().unwrap_or_default(),
-            solver: solver.copied().unwrap_or_default(),
-            friction: friction.copied().unwrap_or_default(),
-            bounce: bounce.copied().unwrap_or_default(),
-            skin: skin.copied().unwrap_or_default(),
-        };
-        let velocity = if dynamic {
-            velocities.get(body).ok()
-        } else {
-            None
-        };
-        let mut clip = false;
-        let mut cache = if dynamic {
-            None
-        } else {
-            let slot = doors.scenery.entry(entity);
-            let mut known = true;
-            let cache = slot.or_insert_with(|| {
-                known = false;
-                Cached {
-                    source,
-                    copies: Vec::new(),
-                    seen: true,
-                }
-            });
-            cache.seen = true;
-            if known && !changed && !collider.is_changed() && cache.source == source {
+            let dynamic = kind == Some(&rp::RigidBody::Dynamic);
+            let scale = scales.map(|v| v[i]);
+            let key = Distant {
+                collider: entity,
+                body,
+                scale,
+            };
+            if !dynamic && *distant == Some(key) && !new_shape && !root_changed && !moved {
                 continue;
             }
-            Some(cache)
-        };
-        let scaled;
-        let shape = if collider.scale() == size {
-            &*collider
-        } else {
-            scaled = {
-                let mut value = (*collider).clone();
-                value.set_scale(size, 10);
-                value
+            *distant = None;
+            let collider = &colliders[i];
+            let pose = if children.is_some() {
+                root.mul_transform(*local)
+            } else {
+                *local
             };
-            &scaled
-        };
-        let at = Pose::new(
-            pose.translation.truncate(),
-            pose.rotation.to_euler(EulerRot::ZYX).0,
-        );
-        let aabb = shape.raw.compute_aabb(&at);
-        let half = aabb.half_extents();
-        let mut kept = 0;
-        for (index, link) in doors.links.iter().enumerate() {
-            for (side, room) in link.sides() {
-                if dynamic && !room.contains(root.translation.to_array()) {
-                    continue;
-                }
-                let door = link.door;
-                let opening = door.opening(side);
-                let normal = Vec2::from_angle(opening.facing);
-                let offset = aabb.center() - Vec2::from_array(opening.centre.to_array());
-                let distance = offset.dot(normal);
-                let lateral = offset.dot(normal.perp());
-                let depth = half.dot(normal.abs());
-                let along = half.dot(normal.perp().abs());
-                let width = opening.width * 0.5;
-                if let Some(cache) = &mut cache {
-                    if !room.overlaps([0, 1], aabb.mins.to_array(), aabb.maxs.to_array())
-                        || distance.abs() > depth + opening.width
-                        || lateral.abs() > along + width
-                    {
+            let size = match scale {
+                Some(rp::ColliderScale::Absolute(s)) => s,
+                Some(rp::ColliderScale::Relative(s)) => s * pose.scale.truncate(),
+                None => pose.scale.truncate(),
+            };
+            let skin = skin.map(|v| v[i]).unwrap_or_default();
+            let source = || Scenery {
+                pose,
+                scale: size,
+                groups: groups.map(|v| v[i]).unwrap_or_default(),
+                solver: solver.map(|v| v[i]).unwrap_or_default(),
+                friction: friction.map(|v| v[i]).unwrap_or_default(),
+                bounce: bounce.map(|v| v[i]).unwrap_or_default(),
+                skin,
+            };
+            if !dynamic
+                && let Some(cache) = doors.scenery.get_mut(&entity)
+                && !changed
+                && !new_shape
+                && cache.source == source()
+            {
+                cache.seen = true;
+                continue;
+            }
+            let mut clip = false;
+            let scaled;
+            let shape = if collider.scale() == size {
+                collider
+            } else {
+                scaled = {
+                    let mut value = collider.clone();
+                    value.set_scale(size, 10);
+                    value
+                };
+                &scaled
+            };
+            let at = if pose.rotation == Quat::IDENTITY {
+                Pose::from_translation(pose.translation.truncate())
+            } else {
+                Pose::new(
+                    pose.translation.truncate(),
+                    pose.rotation.to_euler(EulerRot::ZYX).0,
+                )
+            };
+            let aabb = shape.raw.compute_aabb(&at);
+            let half = aabb.half_extents();
+            let mut kept = 0;
+            for (index, link) in doors.links.iter().enumerate() {
+                for (side, room) in link.sides() {
+                    if dynamic && !room.contains(root.translation.to_array()) {
                         continue;
                     }
-                    let key = DoorProxy {
-                        source: entity,
-                        link: index,
-                        region: side.other(),
-                    };
-                    let transform = mapped(pose, door.map(side));
-                    cache.update(
-                        &mut commands,
-                        kept,
-                        key,
-                        transform,
-                        source,
-                        shape,
-                        collider.is_changed(),
-                    );
-                    kept += 1;
-                } else {
-                    if distance + depth > 0. && lateral.abs() < width + along {
-                        clip = true;
-                        doors.spans.entry(body).or_insert((index, side));
-                    }
-                    let travel =
-                        velocity.map_or(0., |v| v.linear.dot(normal).max(0.) * time.delta_secs());
-                    let pad = source.skin.0 + dynamics::SLOP;
-                    if lateral.abs() <= width + along + pad {
-                        doors.candidates[index][side as usize].push(dynamics::Candidate {
-                            entity,
-                            body,
-                            reach: distance + depth + travel + pad,
-                            along: if side == Side::A { lateral } else { -lateral },
-                            radius: along + pad,
+                    let door = link.door;
+                    let opening = door.opening(side);
+                    let normal = link.normals[side as usize];
+                    let offset = aabb.center() - Vec2::from_array(opening.centre.to_array());
+                    let distance = offset.dot(normal);
+                    let lateral = offset.dot(normal.perp());
+                    let depth = half.dot(normal.abs());
+                    let along = half.dot(normal.perp().abs());
+                    let width = opening.width * 0.5;
+                    if !dynamic {
+                        if !room.overlaps([0, 1], aabb.mins.to_array(), aabb.maxs.to_array())
+                            || distance.abs() > depth + opening.width
+                            || lateral.abs() > along + width
+                        {
+                            continue;
+                        }
+                        let key = DoorProxy {
+                            source: entity,
+                            link: index,
+                            region: side.other(),
+                        };
+                        let source = source();
+                        let cache = doors.scenery.entry(entity).or_insert_with(|| Cached {
+                            source,
+                            copies: Vec::new(),
+                            seen: true,
                         });
+                        let transform = mapped(pose, door.map(side));
+                        cache.update(
+                            &mut commands,
+                            kept,
+                            key,
+                            transform,
+                            source,
+                            shape,
+                            new_shape,
+                        );
+                        kept += 1;
+                    } else {
+                        if distance + depth > 0. && lateral.abs() < width + along {
+                            clip = true;
+                            doors.spans.entry(body).or_insert((index, side));
+                        }
+                        let travel = velocity
+                            .map_or(0., |v| v.linear.dot(normal).max(0.) * time.delta_secs());
+                        let pad = skin.0 + dynamics::SLOP;
+                        if lateral.abs() <= width + along + pad {
+                            doors.candidates[index][side as usize].push(dynamics::Candidate {
+                                entity,
+                                body,
+                                reach: distance + depth + travel + pad,
+                                along: if side == Side::A { lateral } else { -lateral },
+                                radius: along + pad,
+                            });
+                        }
                     }
                 }
             }
-        }
-        // Rapier cannot recycle contact manifolds on a collider with active hooks.
-        let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
-        if clip {
-            let flags = hooks.get(entity).copied().unwrap_or_default();
-            if !flags.contains(modify) {
-                doors.hooked.insert(entity);
-                commands.entity(entity).insert(flags | modify);
+            // Rapier cannot recycle contact manifolds on a collider with active hooks.
+            let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+            if clip {
+                let flags = flags.map(|v| v[i]).unwrap_or_default();
+                if !flags.contains(modify) {
+                    doors.hooked.insert(entity, true);
+                    commands.entity(entity).insert(flags | modify);
+                } else if let Some(seen) = doors.hooked.get_mut(&entity) {
+                    *seen = true;
+                }
             }
-        } else if doors.hooked.remove(&entity)
-            && let Ok(flags) = hooks.get(entity)
-        {
-            commands.entity(entity).insert(*flags - modify);
-        }
-        if let Some(cache) = cache {
-            cache.source = source;
-            for (key, id) in cache.copies.drain(kept..) {
-                doors.retired.insert(id, key.source);
-                commands.entity(id).despawn();
+            if !dynamic && kept == 0 {
+                *distant = Some(key);
+            } else if kept > 0 {
+                let cache = doors.scenery.get_mut(&entity).unwrap();
+                cache.source = source();
+                cache.seen = true;
+                for (key, id) in cache.copies.drain(kept..) {
+                    doors.retired.insert(id, key.source);
+                    commands.entity(id).despawn();
+                }
             }
         }
     }
-    doors
-        .hooked
-        .retain(|&entity| hooks.contains(entity) || shapes.contains(entity));
-    doors.scenery.retain(|_, cache| {
-        if std::mem::take(&mut cache.seen) {
-            return true;
-        }
-        for (key, id) in cache.copies.drain(..) {
-            doors.retired.insert(id, key.source);
-            commands.entity(id).despawn();
-        }
-        false
-    });
+    doors.distant.truncate(rows);
+    doors.retire_unseen(&mut commands, &hooks);
 }
 
 /// Carry the whole overshoot and the velocity into the new frame. Gravity stays world-relative.
@@ -730,39 +861,49 @@ pub fn cross(
     doors
         .contacts
         .readback(&world.joints.impulse_joints, &world.rigidbody_set.bodies);
-    let mut moved = Vec::new();
-    for (kind, handle, entity, mut pose, mut previous, velocity) in &mut bodies {
-        if *kind == rp::RigidBody::Fixed {
-            continue;
-        }
-        let from = previous.0.translation.truncate();
-        let delta = pose.translation.truncate() - from;
-        let length = delta.length();
-        if length > 0.
-            && let Some((distance, link, side)) = doors.first_exit(from, delta / length, length)
-            && distance < length
-        {
-            let map = link.pose(side);
-            let xy = map * pose.translation.truncate();
-            pose.translation = xy.extend(pose.translation.z);
-            pose.rotation = Quat::from_rotation_z(map.rotation.angle()) * pose.rotation;
-            doors.crossed.insert(entity, map);
-            // record_poses must not interpolate through the gap between regions.
-            previous.0 = *pose;
-            let body = &mut world.rigidbody_set.bodies[handle.0];
-            body.set_position(
-                Pose::new(
-                    pose.translation.truncate(),
-                    pose.rotation.to_euler(EulerRot::ZYX).0,
-                ),
-                true,
-            );
-            if let Some(mut velocity) = velocity {
-                velocity.linear = map.rotation * velocity.linear;
-                body.set_linvel(velocity.linear, true);
+    // Only fetch mutable components for the few bodies that actually crossed.
+    let mut crossings = Vec::new();
+    for (kinds, _, entities, poses, previous, _) in bodies
+        .contiguous_iter()
+        .expect("doorway components use table storage")
+    {
+        for (i, &kind) in kinds.iter().enumerate() {
+            if kind == rp::RigidBody::Fixed {
+                continue;
             }
-            moved.extend_from_slice(body.colliders());
+            let from = previous[i].0.translation.truncate();
+            let delta = poses[i].translation.truncate() - from;
+            let length = delta.length();
+            if length > 0.
+                && let Some((distance, link, side)) = doors.first_exit(from, delta / length, length)
+                && distance < length
+            {
+                crossings.push((entities[i], link.pose(side)));
+            }
         }
+    }
+    let mut moved = Vec::new();
+    for (entity, map) in crossings {
+        let (_, handle, _, mut pose, mut previous, velocity) = bodies.get_mut(entity).unwrap();
+        let xy = map * pose.translation.truncate();
+        pose.translation = xy.extend(pose.translation.z);
+        pose.rotation = Quat::from_rotation_z(map.rotation.angle()) * pose.rotation;
+        doors.crossed.insert(entity, map);
+        // record_poses must not interpolate through the gap between regions.
+        previous.0 = *pose;
+        let body = &mut world.rigidbody_set.bodies[handle.0];
+        body.set_position(
+            Pose::new(
+                pose.translation.truncate(),
+                pose.rotation.to_euler(EulerRot::ZYX).0,
+            ),
+            true,
+        );
+        if let Some(mut velocity) = velocity {
+            velocity.linear = map.rotation * velocity.linear;
+            body.set_linvel(velocity.linear, true);
+        }
+        moved.extend_from_slice(body.colliders());
     }
     // The next VM tick queries Rapier before it syncs transforms again.
     if !moved.is_empty() {

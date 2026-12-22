@@ -3,6 +3,7 @@ use super::*;
 use crate::physics_install::{
     PhysicsLayers, PlannedBody, PlannedCollider, depenetration_cap, pair_allowed,
 };
+use bevy::platform::collections::HashMap;
 use bevy_rapier2d::rapier::geometry::SharedShape;
 use bevy_rapier2d::rapier::{
     dynamics::{

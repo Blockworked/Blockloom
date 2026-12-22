@@ -47,6 +47,9 @@ pub struct OneWayHooks<'w, 's> {
 
 impl rp::BevyPhysicsHooks for OneWayHooks<'_, '_> {
     fn filter_contact_pair(&self, context: rp::PairFilterContextView) -> Option<rp::SolverFlags> {
+        if self.colliders.is_empty() {
+            return Some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES);
+        }
         let source = |e| self.proxies.get(e).map_or(e, |p| p.source);
         crate::physics_install::pair_allowed(
             &self.layers,
@@ -73,16 +76,21 @@ impl rp::BevyPhysicsHooks for OneWayHooks<'_, '_> {
             doors.clip(&mut context, &self.proxies);
         }
         let planned = |body: Option<Entity>| body.and_then(|b| self.planned.get(b).ok());
-        if let Some(cap) = crate::physics_install::depenetration_cap(
-            planned(context.rigid_body1()),
-            planned(context.rigid_body2()),
-        ) && cap.is_finite()
+        if !self.planned.is_empty()
+            && let Some(cap) = crate::physics_install::depenetration_cap(
+                planned(context.rigid_body1()),
+                planned(context.rigid_body2()),
+            )
+            && cap.is_finite()
             && let Some(contacts) = context.solver_contacts_mut()
         {
             let deepest = -cap * self.time.delta_secs();
             for contact in contacts.iter_mut() {
                 contact.dist = contact.dist.max(deepest);
             }
+        }
+        if self.platforms.is_empty() {
+            return;
         }
         let a = context.collider1();
         let b = context.collider2();

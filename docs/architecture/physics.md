@@ -481,9 +481,15 @@ counts inside the room and the proxy counts beyond the plane within the opening.
 `dim2::track_contacts` reads the actual manifold but reports the source collider.
 A stop and start on the same source in one tick cancel at handover.
 
-Each source caches its pose, scale, surface, filters and proxy entities, including
-an empty result for distant scenery. A collider edit or a moved opening invalidates
-the match. Dynamic colliders opt into clipping only while they reach through a lip.
+Each tick checks the live openings and room bounds. A change rebuilds the
+sorted links and their normals, which the contact hook uses for both anchor
+tests. Sync reads Bevy's component columns in batches. For distant scenery
+it checks the collider and body ids, scale override and change ticks for the
+shape and both transforms. A different entity in the same row or a moved
+opening forces a fresh bounds test. Only sources with live proxies keep the
+full pose, scale, surface and filter cache. Moving bodies always use the
+current velocity.
+Dynamic colliders opt into clipping only while they reach through a lip.
 This lets Rapier reuse ordinary contact manifolds elsewhere. The runtime preserves
 hooks installed for one-way surfaces, layer overrides and depenetration limits.
 
@@ -536,10 +542,12 @@ It keeps that route until one of its endpoints crosses an opening.
 
 ### Crossing and queries
 
-After physics, a dynamic or kinematic body whose centre crosses inside the opening
-keeps its travel past the plane. The doorway maps its pose and linear velocity.
-Angular speed and gravity scale stay unchanged. The body falls along world gravity
-in its new room. Both pose samples and Rapier's query bounds move immediately.
+After physics, a read-only pass finds crossings before fetching mutable poses
+and velocities for those bodies. A dynamic or kinematic body whose centre
+crosses inside the opening keeps its travel past the plane. The doorway maps
+its pose and linear velocity. Angular speed and gravity scale stay unchanged.
+The body falls along world gravity in its new room. Both pose samples and
+Rapier's query bounds move immediately.
 On a client following a server, `follow_crossings` also resets the previous
 pose on a change of room, even if several server ticks arrived together.
 
@@ -570,14 +578,20 @@ ownership, poses and event ticks against the original per-point clip with
 independent floor constraints. The runtime keeps per-point clipping for live
 geometry and bounded openings.
 
-Run the following probes separately with the same profile and machine. The pair
-probe holds 1, 32 and 128 pairs still and awake. It includes doorway sync,
-contact preparation, the Rapier step and crossing checks. It excludes the VM,
-the rest of Bevy's backend sync and presentation.
+Run the following probes separately with the same profile and machine. The sync
+probe measures the doorway sync system with 0, 128 and 1024 distant tiles.
+The backend probe compares an awake crate on a split floor in one room with
+the same crate supported across a turned opening. It runs the 2D Rapier backend
+sync, step and writeback with doorway systems, joint mapping and pose recording.
+It excludes contact reporting, the VM and drawing. Both floors use 0.5 friction
+to limit lateral drift. The pair probe holds 1, 32 and 128 pairs still and awake.
+It includes doorway sync, contact preparation, the Rapier step and crossing
+checks. It excludes the VM, the rest of Bevy's backend sync and presentation.
 
 ```sh
 cargo test --release -p blockloom-physics-probes --test doorway -- --test-threads=1 --nocapture
-cargo test -p blockloom-runtime --lib doorway_sync_cost -- --ignored --nocapture
-cargo test -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
+cargo test --release -p blockloom-runtime --lib doorway_sync_cost -- --ignored --nocapture
+cargo test --release -p blockloom-runtime --lib doorway_backend_cost -- --ignored --nocapture
+cargo test --release -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
 cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture
 ```

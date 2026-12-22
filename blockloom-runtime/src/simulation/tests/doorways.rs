@@ -122,14 +122,28 @@ fn kinematic_copy_follows_the_source_and_retires_when_disabled() {
     assert!(proxies(&mut app).is_empty());
 }
 
-#[test]
-fn a_stationary_proxy_and_the_local_floor_share_the_load() {
+fn split_floor(turned: bool) -> Project {
     let mut p = rooms();
     p.world.gravity = [0., -600., 0.];
     p.add_actor(rect("crate", [-2., 0.], [20.; 2], BodyKind::Dynamic));
     p.add_actor(rect("local", [-40., -15.], [80., 10.], BodyKind::Static));
-    p.add_actor(rect("remote", [1015., 40.], [10., 80.], BodyKind::Static));
-    let mut app = run(p);
+    p.add_actor(if turned {
+        rect("remote", [1015., 40.], [10., 80.], BodyKind::Static)
+    } else {
+        rect("remote", [40., -15.], [80., 10.], BodyKind::Static)
+    });
+    if !turned {
+        let hall = &mut p.actors[0];
+        let mut room = hall.components.room().unwrap().clone();
+        room.doorway = default();
+        hall.components.insert(ActorComponent::Room { room });
+    }
+    p
+}
+
+#[test]
+fn a_stationary_proxy_and_the_local_floor_share_the_load() {
+    let mut app = run(split_floor(true));
     for _ in 0..12 {
         app.update();
     }
@@ -718,6 +732,13 @@ fn a_nearer_local_hit_wins_and_the_far_part_stops_at_the_jamb() {
     }
 }
 
+fn add_distant_tiles(project: &mut Project, count: usize) {
+    for i in 0..count {
+        let xy = [-200. - (i % 32) as f32 * 5., (i / 32) as f32 * 5.];
+        project.add_actor(rect(&format!("tile{i}"), xy, [4.; 2], BodyKind::Static));
+    }
+}
+
 #[test]
 #[ignore = "timing probe, run alone with --ignored --nocapture"]
 fn doorway_sync_cost() {
@@ -726,10 +747,7 @@ fn doorway_sync_cost() {
         let mut project = rooms();
         project.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
         project.add_actor(rect("floor", [1015., 40.], [10., 80.], BodyKind::Static));
-        for i in 0..count {
-            let xy = [-200. - (i % 32) as f32 * 5., (i / 32) as f32 * 5.];
-            project.add_actor(rect(&format!("tile{i}"), xy, [4.; 2], BodyKind::Static));
-        }
+        add_distant_tiles(&mut project, count);
         let mut app = run(project);
         app.update();
         let mut schedule = Schedule::default();
@@ -746,6 +764,94 @@ fn doorway_sync_cost() {
         samples.sort_by(f64::total_cmp);
         println!("{count} distant tiles: median sync {:.2} us", samples[12]);
         assert_eq!(proxies(&mut app).len(), 1);
+    }
+}
+
+#[test]
+#[ignore = "timing probe, run alone with --ignored --nocapture"]
+fn doorway_backend_cost() {
+    use rp::{PhysicsSet, RapierPhysicsPlugin};
+    use std::time::Instant;
+    let systems = RapierPhysicsPlugin::<crate::dim2::OneWayHooks>::get_systems;
+    for count in [0, 1024] {
+        let mut scenes = [false, true].map(|turned| {
+            let mut p = split_floor(turned);
+            // Keep numerical drift on the frictionless split floor out of the timing comparison.
+            for actor in &mut p.actors[2..] {
+                actor.components.set_physics(Physics {
+                    friction: 0.5,
+                    ..actor.physics()
+                });
+            }
+            add_distant_tiles(&mut p, count);
+            let mut app = run(p);
+            let body = entity(&app, "crate");
+            app.world_mut()
+                .entity_mut(body)
+                .insert(rp::Sleeping::disabled());
+            app.update();
+            let mut schedule = Schedule::default();
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+            schedule.add_systems(
+                (
+                    crate::doorways::sync,
+                    crate::constraints::d2::map_joints,
+                    systems(PhysicsSet::SyncBackend),
+                    crate::doorways::solve,
+                    systems(PhysicsSet::StepSimulation),
+                    systems(PhysicsSet::Writeback),
+                    crate::doorways::cross,
+                    crate::dim2::record_poses,
+                )
+                    .chain(),
+            );
+            for _ in 0..30 {
+                schedule.run(app.world_mut());
+            }
+            assert_eq!(proxies(&mut app).len(), if turned { 2 } else { 0 });
+            (app, schedule, body, Vec::new())
+        });
+        for _ in 0..21 {
+            for (app, schedule, _, samples) in &mut scenes {
+                let start = Instant::now();
+                for _ in 0..25 {
+                    schedule.run(app.world_mut());
+                }
+                samples.push(start.elapsed().as_secs_f64() * 40000.);
+            }
+        }
+        let [shared, turned] = scenes.map(|(mut app, _, body, mut samples)| {
+            let world = app.world_mut();
+            let handle = world.get::<rp::RapierRigidBodyHandle>(body).unwrap().0;
+            let bodies = world
+                .query::<&rp::RapierRigidBodySet>()
+                .single(world)
+                .unwrap();
+            let body = &bodies.bodies[handle];
+            assert!(!body.is_sleeping());
+            assert!(
+                body.translation().distance(Vec2::new(-2., 0.)) < 0.5,
+                "{:?}",
+                body.translation()
+            );
+            let sim = world
+                .query::<&rp::RapierContextSimulation>()
+                .single(world)
+                .unwrap();
+            assert_eq!(
+                sim.narrow_phase
+                    .contact_pairs()
+                    .filter(|p| p.has_any_active_contact())
+                    .count(),
+                2
+            );
+            samples.sort_by(f64::total_cmp);
+            samples[10]
+        });
+        println!(
+            "{count} distant tiles: median Bevy physics step shared {shared:.2} us, turned {turned:.2} us, {:.3}x",
+            turned / shared
+        );
     }
 }
 
@@ -962,6 +1068,159 @@ fn a_wide_manifold_is_cut_at_both_jambs() {
 }
 
 #[test]
+fn distant_scenery_rechecks_shape_scale_and_the_opening() {
+    let mut p = rooms();
+    p.add_actor(rect("wall", [1000., 120.], [10.; 2], BodyKind::Static));
+    let mut app = run(p);
+    let wall = entity(&app, "wall");
+    let shaft = entity(&app, "shaft");
+    app.update();
+    assert!(proxies(&mut app).is_empty());
+
+    // Exercise edits before Rapier updates its shape or its spatial index.
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways::sync);
+    schedule.run(app.world_mut());
+    let scale = rp::ColliderScale::Absolute(Vec2::new(1., 5.));
+    app.world_mut().entity_mut(wall).insert(scale);
+    schedule.run(app.world_mut());
+    assert_eq!(proxies(&mut app).len(), 1);
+    app.world_mut()
+        .entity_mut(wall)
+        .remove::<rp::ColliderScale>();
+    schedule.run(app.world_mut());
+    assert!(proxies(&mut app).is_empty());
+
+    app.world_mut()
+        .entity_mut(wall)
+        .insert(rp::Collider::ball(25.));
+    schedule.run(app.world_mut());
+    assert_eq!(proxies(&mut app).len(), 1);
+    app.world_mut()
+        .entity_mut(wall)
+        .insert(rp::Collider::ball(5.));
+    schedule.run(app.world_mut());
+    assert!(proxies(&mut app).is_empty());
+
+    app.world_mut()
+        .get_mut::<Transform>(shaft)
+        .unwrap()
+        .translation
+        .y += 30.;
+    schedule.run(app.world_mut());
+    assert_eq!(proxies(&mut app).len(), 1);
+}
+
+#[test]
+fn edited_links_deduplicate_and_retire_cached_proxies() {
+    use crate::tiles::Level;
+    let mut p = rooms();
+    p.add_actor(rect("wall", [1000., 30.], [10.; 2], BodyKind::Static));
+    let mut app = run(p);
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways::sync);
+    let edit = |app: &mut App, id: &str, doorway| {
+        app.world_mut()
+            .resource_mut::<Level>()
+            .rooms
+            .get_mut(id)
+            .unwrap()
+            .doorway = doorway;
+    };
+    schedule.run(app.world_mut());
+    let original = proxies(&mut app);
+    assert_eq!(original.len(), 1);
+    edit(
+        &mut app,
+        "shaft",
+        RoomDoorway {
+            to: "hall".into(),
+            edge: RoomEdge::Bottom,
+            to_edge: RoomEdge::Right,
+            width: 100.,
+            ..default()
+        },
+    );
+    schedule.run(app.world_mut());
+    assert_eq!(proxies(&mut app), original);
+    edit(&mut app, "hall", RoomDoorway::default());
+    schedule.run(app.world_mut());
+    assert_eq!(proxies(&mut app).len(), 1);
+    edit(&mut app, "shaft", RoomDoorway::default());
+    schedule.run(app.world_mut());
+    assert!(proxies(&mut app).is_empty());
+}
+
+#[test]
+fn a_cached_child_follows_its_current_parent_and_survives_row_changes() {
+    let mut app = run(rooms());
+    let mut schedule = Schedule::default();
+    schedule.add_systems(crate::doorways::sync);
+    let far = app
+        .world_mut()
+        .spawn(Transform::from_xyz(1000., 300., 0.))
+        .id();
+    let near = app
+        .world_mut()
+        .spawn(Transform::from_xyz(1000., 30., 0.))
+        .id();
+    let child = |parent| {
+        (
+            ChildOf(parent),
+            Transform::default(),
+            rp::Collider::ball(5.),
+        )
+    };
+    let first = app.world_mut().spawn(child(far)).id();
+    let second = app.world_mut().spawn(child(near)).id();
+    let sources = |app: &mut App| {
+        proxies(app)
+            .into_iter()
+            .map(|e| app.world().get::<DoorProxy>(e).unwrap().source)
+            .collect::<Vec<_>>()
+    };
+    schedule.run(app.world_mut());
+    schedule.run(app.world_mut());
+    assert_eq!(sources(&mut app), [second]);
+
+    // Removing the first collider moves a different, unchanged collider into its row.
+    app.world_mut().entity_mut(first).insert(rp::Sensor);
+    schedule.run(app.world_mut());
+    assert_eq!(sources(&mut app), [second]);
+    app.world_mut().entity_mut(second).insert(ChildOf(far));
+    schedule.run(app.world_mut());
+    assert!(sources(&mut app).is_empty());
+    app.world_mut().entity_mut(second).insert(ChildOf(near));
+    schedule.run(app.world_mut());
+    assert_eq!(sources(&mut app), [second]);
+
+    app.world_mut()
+        .get_mut::<Transform>(near)
+        .unwrap()
+        .translation
+        .y = 300.;
+    schedule.run(app.world_mut());
+    assert!(sources(&mut app).is_empty());
+    app.world_mut()
+        .get_mut::<Transform>(near)
+        .unwrap()
+        .translation
+        .y = 50.;
+    schedule.run(app.world_mut());
+    assert_eq!(sources(&mut app), [second]);
+    app.world_mut()
+        .entity_mut(near)
+        .insert(rp::RigidBodyDisabled);
+    schedule.run(app.world_mut());
+    assert!(sources(&mut app).is_empty());
+    app.world_mut()
+        .entity_mut(near)
+        .remove::<rp::RigidBodyDisabled>();
+    schedule.run(app.world_mut());
+    assert_eq!(sources(&mut app), [second]);
+}
+
+#[test]
 fn a_cached_proxy_tracks_material_shape_and_room_changes() {
     let mut p = rooms();
     p.add_actor(rect("wall", [1000., 30.], [10.; 2], BodyKind::Static));
@@ -995,6 +1254,27 @@ fn a_cached_proxy_tracks_material_shape_and_room_changes() {
             .radius(),
         7.
     );
+}
+
+#[test]
+fn disabling_a_straddler_releases_only_the_doorway_hook() {
+    let mut p = rooms();
+    p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    let mut app = run(p);
+    let id = entity(&app, "crate");
+    let filter = rp::ActiveHooks::FILTER_CONTACT_PAIRS;
+    app.world_mut().entity_mut(id).insert(filter);
+    app.update();
+    let clipped = filter | rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+    assert_eq!(app.world().get::<rp::ActiveHooks>(id), Some(&clipped));
+    app.world_mut().entity_mut(id).insert(rp::ColliderDisabled);
+    app.update();
+    assert_eq!(app.world().get::<rp::ActiveHooks>(id), Some(&filter));
+    app.world_mut()
+        .entity_mut(id)
+        .remove::<rp::ColliderDisabled>();
+    app.update();
+    assert_eq!(app.world().get::<rp::ActiveHooks>(id), Some(&clipped));
 }
 
 #[test]
