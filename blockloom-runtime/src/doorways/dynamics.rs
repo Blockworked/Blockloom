@@ -347,6 +347,13 @@ pub fn solve(
         return;
     }
     doors.contacts.advance();
+    let Ok(mut world) = context.single_mut() else {
+        return;
+    };
+    world
+        .simulation
+        .pipeline
+        .set_stitch_static_contacts(!doors.spans.is_empty());
     if doors.contacts.slots.is_empty()
         && doors
             .candidates
@@ -358,9 +365,6 @@ pub fn solve(
         }
         return;
     }
-    let Ok(mut world) = context.single_mut() else {
-        return;
-    };
     let dt = time.delta_secs();
     let mut tested = 0;
     let bodies = &world.rigidbody_set.bodies;

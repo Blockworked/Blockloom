@@ -123,6 +123,42 @@ fn kinematic_copy_follows_the_source_and_retires_when_disabled() {
 }
 
 #[test]
+fn a_stationary_proxy_and_the_local_floor_share_the_load() {
+    let mut p = rooms();
+    p.world.gravity = [0., -600., 0.];
+    p.add_actor(rect("crate", [-2., 0.], [20.; 2], BodyKind::Dynamic));
+    p.add_actor(rect("local", [-40., -15.], [80., 10.], BodyKind::Static));
+    p.add_actor(rect("remote", [1015., 40.], [10., 80.], BodyKind::Static));
+    let mut app = run(p);
+    for _ in 0..12 {
+        app.update();
+    }
+    let sim = app
+        .world_mut()
+        .query::<&bevy_rapier2d::plugin::context::RapierContextSimulation>()
+        .single(app.world())
+        .unwrap();
+    let mut loads = Vec::new();
+    for pair in sim
+        .narrow_phase
+        .contact_pairs()
+        .filter(|p| p.has_any_active_contact())
+    {
+        let m = &pair.manifolds()[0];
+        assert_eq!(m.data.solver_contacts.len(), 2);
+        let loaded = m.points.iter().filter(|p| p.data.impulse > 0.).count();
+        assert_eq!(loaded, 1, "{m:?}");
+        loads.push(pair.total_impulse_magnitude());
+    }
+    assert_eq!(loads.len(), 2);
+    assert!((loads[0] / loads[1] - 1.).abs() < 0.01, "{loads:?}");
+    let engine = app.world().non_send::<Engine>();
+    for floor in ["local", "remote"] {
+        assert!(engine.contacts.is_touching("crate", floor));
+    }
+}
+
+#[test]
 fn a_planned_floor_keeps_one_contact_across_the_handover() {
     let mut p = rooms();
     p.add_actor(rect("crate", [-4., 0.], [20.; 2], BodyKind::None));

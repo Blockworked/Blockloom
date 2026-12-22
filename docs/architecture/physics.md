@@ -487,6 +487,14 @@ the match. Dynamic colliders opt into clipping only while they reach through a l
 This lets Rapier reuse ordinary contact manifolds elsewhere. The runtime preserves
 hooks installed for one-way surfaces, layer overrides and depenetration limits.
 
+While a body spans an opening, the Rapier 2D pipeline can join two flush supports
+into one two-point constraint. It checks adjacent solver colors that each hold
+one manifold, in a single solve group. The faces must be stationary, meet in
+both world and body space, and have matching friction, zero bounce and no
+conveyor velocity. The outer points carry the load. After the solve, each pair
+gets its own endpoint impulse and warm start back. Both manifolds remain
+available to events and queries. Other contacts use Rapier's ordinary solve.
+
 ### Dynamic contacts and joints
 
 After backend sync, `doorways/dynamics.rs` compares the reach of dynamic
@@ -548,10 +556,19 @@ The [Doorways template](2d.md) exercises both directions with two paddles.
 
 `simulation::tests::doorways` exercises the headless player. The separate
 `blockloom-physics-probes/tests/doorway.rs` comparison uses mapped gravity to hold
-the turned run to a shared-frame control. Its two-floor straddle still exceeds
-the proposed 1.15 times single-floor budget. It measures raw Rapier, excluding
-the runtime's proxy sync and event tracking. Query shapes do not split across
-rooms and there is no doorway camera.
+the turned run to a shared-frame control. The release test enforces the 1.15
+ratio against both a single floor and the shared-frame straddle. It times raw
+Rapier with the crate awake, excluding Bevy proxy sync and contact tracking.
+Query shapes do not split across rooms and there is no doorway camera.
+
+The probe knows its fixed slabs at construction. It rejects fully hidden slabs
+in the pair filter, clips moving and partial faces per point, and lets Rapier
+recycle valid contacts within 0.001 unit. The same settings apply to all three
+timed scenes. The probe rotates scenes every 60 ticks to limit clock drift,
+keeping five seeds, 600 ticks per seed and five rounds. A separate run checks
+ownership, poses and event ticks against the original per-point clip with
+independent floor constraints. The runtime keeps per-point clipping for live
+geometry and bounded openings.
 
 Run the following probes separately with the same profile and machine. The pair
 probe holds 1, 32 and 128 pairs still and awake. It includes doorway sync,
@@ -559,6 +576,7 @@ contact preparation, the Rapier step and crossing checks. It excludes the VM,
 the rest of Bevy's backend sync and presentation.
 
 ```sh
+cargo test --release -p blockloom-physics-probes --test doorway -- --test-threads=1 --nocapture
 cargo test -p blockloom-runtime --lib doorway_sync_cost -- --ignored --nocapture
 cargo test -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
 cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture

@@ -15,14 +15,13 @@
 //! pushes from either side agree exactly and rays from either room hit the crate itself
 //! at the analytic distance. Two details carry over to the engine: the clip judges a
 //! contact by its point on the scenery (a speculative contact's crate point can sit just
-//! across the plane), and the first contact detection must already be clipped. Cost: the
-//! straddle is about 1.34x a crate fully inside (study gate 1.15), but an ordinary
-//! shared-frame straddle is already about 1.27x, because it rests on two floors; the
-//! doorway itself adds about 6%. Not covered: dynamic bodies of the other room, room
-//! gravity that is not the mapped one, a query shape that itself crosses the plane.
+//! across the plane), and the first contact detection must already be clipped.
+//! The release gate compares the rotated straddle to a single floor and a shared straddle.
+//! The runtime tests cover room-local gravity, dynamic contacts and mapped joints.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use rapier2d::parry::query;
@@ -127,10 +126,26 @@ struct Clip<'a> {
     crate_collider: ColliderHandle,
     owner: Room,
     straddling: bool,
-    dropped: Mutex<usize>,
+    dropped: AtomicUsize,
 }
 
 impl PhysicsHooks for Clip<'_> {
+    fn filter_contact_pair(&self, ctx: &PairFilterContext) -> Option<SolverFlags> {
+        // Only static slabs entirely beyond their own lip request the early filter.
+        let other = if ctx.collider1 == self.crate_collider {
+            ctx.collider2
+        } else if ctx.collider2 == self.crate_collider {
+            ctx.collider1
+        } else {
+            return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        };
+        if self.straddling && ctx.colliders[other].user_data == self.owner as u128 {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+
     fn modify_solver_contacts(&self, ctx: &mut ContactModificationContext) {
         if !self.straddling {
             return;
@@ -163,7 +178,10 @@ impl PhysicsHooks for Clip<'_> {
             let s = door.beyond(region, p);
             if keep_beyond { s >= -1e-4 } else { s <= 1e-4 }
         });
-        *self.dropped.lock().unwrap() += before - rigid.solver_contacts.len();
+        if before > rigid.solver_contacts.len() {
+            self.dropped
+                .fetch_add(before - rigid.solver_contacts.len(), Ordering::Relaxed);
+        }
     }
 }
 
@@ -268,8 +286,17 @@ fn room_pose(door: Door, room: Room) -> Pose {
 
 impl Sim {
     fn new(case: Case) -> Sim {
+        Self::build(case, true)
+    }
+
+    fn build(case: Case, optimized: bool) -> Sim {
         let mut w = PhysicsWorld::default();
         w.integration_parameters.dt = DT;
+        if optimized {
+            w.physics_pipeline.set_stitch_static_contacts(true);
+            // Recheck edges within a millimetre. The default 5 cm can delay an Exit.
+            w.integration_parameters.normalized_contact_recycle_distance = 0.001;
+        }
         w.gravity = Vector::ZERO;
         let mut kinds = HashMap::new();
         let scenery = InteractionGroups::new(SCENERY, Group::ALL, InteractionTestMode::And);
@@ -306,8 +333,26 @@ impl Sim {
         }
         for (room, centre, half, near_door) in real {
             let pose = room_pose(door, room) * Pose::from_translation(centre);
+            // Static slabs wholly on their own side never need a per-point clip.
+            // The mapped copy has the same clearance on its side of the cut.
+            let distance = match room {
+                Room::A => centre.x,
+                Room::B => -centre.x,
+            };
+            let clip = if !optimized || distance + half.x > 0. {
+                ActiveHooks::MODIFY_SOLVER_CONTACTS
+            } else {
+                ActiveHooks::empty()
+            };
+            let fully_past = optimized && distance - half.x > 1e-4;
             let h = w.colliders.insert(
                 ColliderBuilder::cuboid(half.x, half.y)
+                    .user_data(room as u128)
+                    .active_hooks(if fully_past {
+                        ActiveHooks::FILTER_CONTACT_PAIRS
+                    } else {
+                        clip
+                    })
                     .position(pose)
                     .friction(FRICTION)
                     .collision_groups(scenery)
@@ -320,6 +365,7 @@ impl Sim {
                 let region = room.other();
                 let p = w.colliders.insert(
                     ColliderBuilder::cuboid(half.x, half.y)
+                        .active_hooks(clip)
                         .position(copy)
                         .friction(FRICTION)
                         .collision_groups(proxy)
@@ -343,8 +389,7 @@ impl Sim {
                     Group::ALL,
                     InteractionTestMode::And,
                 ))
-                .active_events(ActiveEvents::COLLISION_EVENTS)
-                .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS),
+                .active_events(ActiveEvents::COLLISION_EVENTS),
         );
 
         let mut pushers = Vec::new();
@@ -363,6 +408,7 @@ impl Sim {
             };
             let shape = || {
                 ColliderBuilder::cuboid(0.25, 0.75)
+                    .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
                     .friction(0.0)
                     .active_events(ActiveEvents::COLLISION_EVENTS)
             };
@@ -442,10 +488,10 @@ impl Sim {
             crate_collider: self.crate_collider,
             owner: self.owner,
             straddling: self.case.door.turned() && self.straddling(),
-            dropped: Mutex::new(0),
+            dropped: AtomicUsize::new(0),
         };
         f(&mut self.w, &hooks, &self.events);
-        self.dropped += *hooks.dropped.lock().unwrap();
+        self.dropped += hooks.dropped.into_inner();
     }
 
     fn step(&mut self) {
@@ -779,7 +825,7 @@ fn rotated_doorway_matches_the_shared_frame() {
             }
             println!(
                 "{push:?} seed {seed}: end x {:+.3} ({:?}), dev {dev:.2e}, events {}, \
-                 penetration shared {:.4} rotated {:.4}, dropped contacts {}, teleports {}",
+                 penetration shared {:.4} rotated {:.4}, clip rejections {}, teleports {}",
                 r.poses.last().unwrap().1.translation.x,
                 r.poses.last().unwrap().0,
                 re.len(),
@@ -803,6 +849,93 @@ fn rotated_doorway_matches_the_shared_frame() {
         }
     }
     println!("worst path deviation {worst_pos:.2e}, worst penetration {worst_pen:.4} (gate 0.02)");
+}
+
+/// Keep the original solver and per-point clip as an independent lifecycle control.
+#[test]
+fn optimized_steps_match_unstitched_contacts_and_per_point_clipping() {
+    for push in [Push::None, Push::FromA, Push::FromB] {
+        for seed in SEEDS {
+            let c = case(rotated(), push, seed, true);
+            let mut reference = Sim::build(c, false);
+            let mut fast = Sim::new(c);
+            for tick in 1..=TICKS {
+                reference.step();
+                fast.step();
+                assert_eq!(
+                    fast.crate_events(),
+                    reference.crate_events(),
+                    "{push:?} {seed} {tick}"
+                );
+                assert_eq!(fast.owner, reference.owner);
+                let (a, b) = (fast.crate_local(), reference.crate_local());
+                assert!(
+                    (a.translation - b.translation).length() < 1e-3,
+                    "{push:?} {seed} {tick}"
+                );
+                assert!((a.rotation.angle() - b.rotation.angle()).abs() < 1e-3);
+            }
+        }
+    }
+}
+
+#[test]
+fn both_floors_keep_their_own_impulses() {
+    for seed in SEEDS {
+        let mut sim = Sim::new(case(rotated(), Push::None, seed, true));
+        for _ in 0..60 {
+            sim.step();
+        }
+        let mut loads = Vec::new();
+        for pair in sim
+            .w
+            .narrow_phase
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+        {
+            let m = &pair.manifolds()[0];
+            assert_eq!(m.data.solver_contacts.len(), 2);
+            assert_eq!(m.points.iter().filter(|p| p.data.impulse > 0.).count(), 1);
+            loads.push(pair.total_impulse_magnitude());
+        }
+        assert_eq!(loads.len(), 2);
+        let expected = sim.w.bodies[sim.crate_body].mass() * G * DT * 0.5;
+        for load in loads {
+            assert!((load - expected).abs() < 1e-4, "{load} vs {expected}");
+        }
+        assert!(!sim.w.bodies[sim.crate_body].is_sleeping());
+    }
+}
+
+#[test]
+fn gaps_and_different_materials_keep_separate_constraints() {
+    for gap in [true, false] {
+        let make = |stitch| {
+            let mut sim = Sim::build(case(shared(), Push::None, 1, false), false);
+            sim.w.physics_pipeline.set_stitch_static_contacts(stitch);
+            for (h, collider) in sim.w.colliders.iter_mut() {
+                if matches!(sim.kinds.get(&h), Some(Kind::Real(Room::B))) {
+                    if gap {
+                        collider.set_translation(collider.translation() + Vector::new(0.01, 0.));
+                    } else {
+                        collider.set_friction(0.1);
+                    }
+                }
+            }
+            sim
+        };
+        let mut fast = make(true);
+        let mut reference = make(false);
+        for _ in 0..60 {
+            fast.step();
+            reference.step();
+            assert_eq!(fast.crate_local(), reference.crate_local());
+            assert_eq!(
+                fast.crate_velocity_local(),
+                reference.crate_velocity_local()
+            );
+        }
+    }
 }
 
 /// Without the clip, the scenery behind the wall throws the crate: the hook is what
@@ -937,28 +1070,46 @@ fn queries_from_either_side_agree() {
 /// contacts). Timings are only held to the gate in release builds; debug prints them.
 #[test]
 fn straddling_costs_little_more_than_inside() {
-    let timed = |door: Door, junk: bool, offset: f32| {
-        let mut all = Vec::new();
+    let scene = |door: Door, junk: bool, offset: f32, seed| {
+        let mut c = case(door, Push::None, seed, junk);
+        c.start += offset;
+        Sim::new(c)
+    };
+    let sample = |sim: &mut Sim, times: &mut Vec<f64>, ticks| {
+        for _ in 0..ticks {
+            let t0 = Instant::now();
+            sim.step();
+            times.push(t0.elapsed().as_secs_f64());
+        }
+    };
+    let mut warmup = Vec::new();
+    for seed in SEEDS {
+        sample(&mut scene(rotated(), true, 0., seed), &mut warmup, TICKS);
+    }
+
+    // Rotate short batches so CPU frequency changes affect all three scenes.
+    const BATCH: usize = 60;
+    let mut rounds = Vec::new();
+    for round in 0..5 {
+        let mut times: [Vec<f64>; 3] =
+            std::array::from_fn(|_| Vec::with_capacity(SEEDS.len() * TICKS));
         for seed in SEEDS {
-            let mut c = case(door, Push::None, seed, junk);
-            c.start += offset;
-            let mut sim = Sim::new(c);
-            for _ in 0..TICKS {
-                let t0 = Instant::now();
-                sim.step();
-                all.push(t0.elapsed().as_secs_f64());
+            let mut sims = [
+                scene(rotated(), true, -6., seed),
+                scene(shared(), false, 0., seed),
+                scene(rotated(), true, 0., seed),
+            ];
+            for (batch, tick) in (0..TICKS).step_by(BATCH).enumerate() {
+                for lane in 0..3 {
+                    let i = (round + batch + lane) % 3;
+                    sample(&mut sims[i], &mut times[i], BATCH.min(TICKS - tick));
+                }
             }
         }
-        all.sort_by(f64::total_cmp);
-        all[all.len() / 2]
-    };
-    // Warm up, then alternate so drift hits every variant.
-    timed(rotated(), true, 0.0);
-    let mut rounds = Vec::new();
-    for _ in 0..5 {
-        let inside = timed(rotated(), true, -6.0);
-        let shared = timed(shared(), false, 0.0);
-        let turned = timed(rotated(), true, 0.0);
+        let [inside, shared, turned] = times.map(|mut all| {
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        });
         rounds.push((turned / inside, turned / shared, inside, shared, turned));
     }
     rounds.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -970,10 +1121,11 @@ fn straddling_costs_little_more_than_inside() {
         shared * 1e6,
         turned * 1e6
     );
-    // The study's gate as written (rotated against fully inside) fails here: any straddle,
-    // through a doorway or not, rests on two floors. The doorway's own overhead is the
-    // rotated straddle against the shared-frame one, and that is what is held to 1.15.
     if !cfg!(debug_assertions) {
+        assert!(
+            vs_inside <= 1.15,
+            "the doorway costs {vs_inside:.3}x a crate fully inside"
+        );
         assert!(
             vs_shared <= 1.15,
             "the doorway costs {vs_shared:.3}x a plain straddle"

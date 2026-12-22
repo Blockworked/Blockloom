@@ -1,0 +1,287 @@
+--- a/src/dynamics/solver/staged_island_solver/mod.rs
++++ b/src/dynamics/solver/staged_island_solver/mod.rs
+@@ -5,6 +5,8 @@
+ 
+ mod helpers;
+ mod init;
++#[cfg(feature = "dim2")]
++mod seam;
+ mod joints;
+ mod solve;
+ mod sync;
+@@ -243,5 +245,9 @@
+     /// chunk each) so `chunk_segments` can point into stable storage.
+     overflow_chunk_refs: Vec<ContactRef>,
++    #[cfg(feature = "dim2")]
++    seams: Vec<seam::Seam>,
++    #[cfg(feature = "dim2")]
++    pub(crate) stitch_static_contacts: bool,
+     /// For each parallel color: the color id and its range of global chunk ids
+     /// (and of the SIMD constraint vectors). Constraints within a range touch
+     /// pairwise-disjoint bodies.
+@@ -319,6 +325,10 @@
+             velocity_solver: VelocitySolver::new(),
+             chunk_segments: Vec::new(),
+             overflow_chunk_refs: Vec::new(),
++            #[cfg(feature = "dim2")]
++            seams: Vec::new(),
++            #[cfg(feature = "dim2")]
++            stitch_static_contacts: false,
+             color_ranges: Vec::new(),
+             groups: Vec::new(),
+             grouped_chunk_refs: Vec::new(),
+--- a/src/dynamics/solver/staged_island_solver/init.rs
++++ b/src/dynamics/solver/staged_island_solver/init.rs
+@@ -346,6 +346,8 @@
+             // The overflow grouper's output lands in `overflow_chunk_refs`; its segments are
+             // created only once the vec stops growing (they hold raw pointers into it). The
+             // overflow color sorts last, so deferring them preserves the global chunk order.
++            #[cfg(feature = "dim2")]
++            let mut previous = None;
+             let mut overflow_grouped_len = 0usize;
+             for (color, refs) in graph.buckets() {
+                 let is_overflow_color = (color as usize) == NUM_COLORS - 1;
+@@ -368,6 +370,23 @@
+                     self.overflow_chunk_refs
+                         .extend_from_slice(&set.interaction_groups.nongrouped_ref_interactions);
+                 } else if refs.len().div_ceil(SIMD_WIDTH) < min_color_chunks {
++                    // Collapse adjacent singleton colors before padding each to a SIMD chunk.
++                    #[cfg(feature = "dim2")]
++                    if self.stitch_static_contacts {
++                        if let [current] = refs {
++                            if let Some(prev) = previous.take() {
++                                if let Some(seam) = super::seam::Seam::join(
++                                    store, bodies, prev, *current, &params,
++                                ) {
++                                    self.seams.push(seam);
++                                    continue;
++                                }
++                            }
++                            previous = Some(*current);
++                        } else {
++                            previous = None;
++                        }
++                    }
+                     // A real color too small to parallelize: body-disjoint already.
+                     push_segment(&mut self.chunk_segments, &mut next_chunk, refs);
+                 }
+@@ -684,6 +703,10 @@
+             }
+         }
+ 
++        #[cfg(feature = "dim2")]
++        for seam in self.seams.drain(..) {
++            seam.restore(store);
++        }
+         counters.solver.velocity_resolution_time.pause();
+         // NOTE: impulse and rigid-body writeback now happen as parallel stages of
+         //       `run_worker`, so their time is included in the resolution counter.
+--- /dev/null
++++ b/src/dynamics/solver/staged_island_solver/seam.rs
+@@ -0,0 +1,191 @@
++//! Solve two flush faces as one segment, then return each endpoint impulse to its pair.
++use super::super::{manifold_store::ManifoldStore, solver_contact_graph::ContactRef};
++use crate::dynamics::RigidBodySet;
++use crate::geometry::ContactData;
++use crate::geometry::{ContactManifoldData, SolverContact, contact_pair::NEW_CONTACT_BIT};
++use crate::math::{Pose, Real, Vector};
++
++pub(super) struct Seam {
++    a: ContactRef,
++    b: ContactRef,
++    inner_a: usize,
++    outer_b: usize,
++    saved: [Vector; 4],
++}
++
++struct Face {
++    body: u32,
++    normal: Vector,
++    fixed: [Vector; 2],
++    local: [Vector; 2],
++    fixed_first: bool,
++    frame: Pose,
++}
++
++impl Face {
++    fn new(m: &ContactManifoldData, bodies: &RigidBodySet, tol: Real) -> Option<Self> {
++        let [p, q] = &m.solver_contacts[..] else {
++            return None;
++        };
++        if m.restitution != 0.0
++            || p.tangent_velocity != Vector::ZERO
++            || q.tangent_velocity != Vector::ZERO
++            || p.dist.abs() > tol
++            || q.dist.abs() > tol
++        {
++            return None;
++        }
++
++        // Kinematic anchors are relative to the support's center of mass.
++        let fixed_first = match m.relative_dominance {
++            0 => bodies[m.rigid_body1?].is_kinematic(),
++            d => d > 0,
++        };
++        let (support, body, normal, mut fixed, local) = if fixed_first {
++            (
++                m.rigid_body1,
++                m.solver_body_ids[1],
++                m.normal,
++                [p.anchor1, q.anchor1],
++                [p.anchor2, q.anchor2],
++            )
++        } else {
++            (
++                m.rigid_body2,
++                m.solver_body_ids[0],
++                -m.normal,
++                [p.anchor2, q.anchor2],
++                [p.anchor1, q.anchor1],
++            )
++        };
++        if body == u32::MAX {
++            return None;
++        }
++        let mut frame = Pose::IDENTITY;
++        if let Some(handle) = support {
++            let rb = &bodies[handle];
++            if rb.is_dynamic() || rb.is_moving() {
++                return None;
++            }
++            if m.relative_dominance == 0 {
++                frame = rb.position().prepend_translation(rb.local_center_of_mass());
++                fixed = fixed.map(|p| frame * p);
++            }
++        }
++        Some(Self {
++            body,
++            normal,
++            fixed,
++            local,
++            fixed_first,
++            frame,
++        })
++    }
++}
++
++fn index(c: &SolverContact) -> usize {
++    (c.contact_id[0] & !NEW_CONTACT_BIT) as usize
++}
++
++impl Seam {
++    pub(super) fn join(
++        store: &ManifoldStore,
++        bodies: &RigidBodySet,
++        a: ContactRef,
++        b: ContactRef,
++        params: &crate::dynamics::IntegrationParameters,
++    ) -> Option<Self> {
++        let x = &store.get(a).data;
++        let y = &store.get(b).data;
++        if x.friction != y.friction {
++            return None;
++        }
++        let tol = params.length_unit * 1.0e-4;
++        // Resting penetration follows contact softness, independent of the seam tolerance.
++        let depth = params.allowed_linear_error();
++        let x = Face::new(x, bodies, depth)?;
++        let y = Face::new(y, bodies, depth)?;
++        if x.body != y.body || (x.normal - y.normal).length_squared() > 1.0e-8 {
++            return None;
++        }
++
++        // The seam must coincide in both world and body space, including on recycled steps.
++        let tangent = x.normal.perp();
++        let [x0, x1] = x.fixed;
++        let [y0, y1] = y.fixed;
++        let dx = (x1 - x0).dot(tangent);
++        let dy = (y1 - y0).dot(tangent);
++        if dx.abs() <= tol || dy.abs() <= tol {
++            return None;
++        }
++        let a_before_b = (y0 - x0).dot(tangent) * 2.0 + dy > dx;
++        let inner_a = usize::from((dx > 0.0) == a_before_b);
++        let outer_b = usize::from((dy > 0.0) == a_before_b);
++        if (x.fixed[inner_a] - y.fixed[1 - outer_b]).length_squared() > tol * tol
++            || (x.local[inner_a] - y.local[1 - outer_b]).length_squared() > tol * tol
++            || (x1 - x0).dot(x.normal).abs() > tol
++            || (y1 - y0).dot(x.normal).abs() > tol
++        {
++            return None;
++        }
++
++        // Borrow the inner slot for the other face's outer point. Leave the donor untouched.
++        assert_ne!(a, b);
++        let donor = store.get(b);
++        let q = &donor.data.solver_contacts[outer_b];
++        let mut load = donor.points[index(q)].data;
++        if x.fixed_first != y.fixed_first {
++            core::mem::swap(&mut load.solver_dp1, &mut load.solver_dp2);
++        }
++        let anchor = x.frame.inverse_transform_point(y.fixed[outer_b]);
++        let offset = y.frame.translation - x.frame.translation;
++
++        // SAFETY: assembly is serial, before any worker reads the disjoint entries.
++        let m = unsafe { store.get_mut(a) };
++        let p = &mut m.data.solver_contacts[inner_a];
++        let data = &mut m.points[index(p)].data;
++        let saved = [p.anchor1, p.anchor2, data.solver_dp1, data.solver_dp2];
++        if x.fixed_first {
++            p.anchor1 = anchor;
++            p.anchor2 = y.local[outer_b];
++            load.solver_dp1 += offset;
++        } else {
++            p.anchor2 = anchor;
++            p.anchor1 = y.local[outer_b];
++            load.solver_dp2 += offset;
++        }
++        *data = load;
++        Some(Self {
++            a,
++            b,
++            inner_a,
++            outer_b,
++            saved,
++        })
++    }
++
++    pub(super) fn restore(self, store: &ManifoldStore) {
++        // SAFETY: all workers have joined and the two graph entries are distinct.
++        let x = unsafe { store.get_mut(self.a) };
++        let p = &mut x.data.solver_contacts[self.inner_a];
++        let data = &mut x.points[index(p)].data;
++        let load = *data;
++        [p.anchor1, p.anchor2, data.solver_dp1, data.solver_dp2] = self.saved;
++        copy_impulses(data, ContactData::default());
++
++        let y = unsafe { store.get_mut(self.b) };
++        let points = &y.data.solver_contacts;
++        let outer = index(&points[self.outer_b]);
++        let inner = index(&points[1 - self.outer_b]);
++        copy_impulses(&mut y.points[outer].data, load);
++        copy_impulses(&mut y.points[inner].data, ContactData::default());
++    }
++}
++
++// Reversing a 2D pair flips the tangent and the impulse together.
++fn copy_impulses(dst: &mut ContactData, src: ContactData) {
++    dst.impulse = src.impulse;
++    dst.tangent_impulse = src.tangent_impulse;
++    dst.warmstart_impulse = src.warmstart_impulse;
++    dst.warmstart_tangent_impulse = src.warmstart_tangent_impulse;
++}
+--- a/src/pipeline/physics_pipeline/mod.rs
++++ b/src/pipeline/physics_pipeline/mod.rs
+@@ -101,6 +101,12 @@
+ }
+ 
+ impl PhysicsPipeline {
++    /// Join flush stationary 2D supports in adjacent singleton solver colors (default off).
++    #[cfg(feature = "dim2")]
++    pub fn set_stitch_static_contacts(&mut self, enabled: bool) {
++        self.staged_solver.stitch_static_contacts = enabled;
++    }
++
+     /// Creates a new physics pipeline.
+     ///
+     /// Call this once when setting up your physics world. The pipeline can be reused
