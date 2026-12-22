@@ -39,8 +39,45 @@ struct Corner {
     @location(0) data: u32,
 }
 
+// Only the position and the water depth vary over a face. A small vertex is
+// what keeps millions of distant corners cheap.
+struct Slim {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec4<f32>,
+    // Face 3 bits, style 6, slot 6, dither 6.
+    @location(1) @interpolate(flat) code: u32,
+    @if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
+    @location(2) @interpolate(flat) instance: u32,
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    @location(3) previous: vec4<f32>,
+    @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @location(4) unclipped_depth: f32,
+}
+
+struct Face {
+    face: u32,
+    style: u32,
+    slot: u32,
+    mode: u32,
+    dither: i32,
+    normal: vec3<f32>,
+}
+
+fn face_normal(face: u32) -> vec3<f32> {
+    var normal = vec3<f32>(0.0);
+    normal[face >> 1u] = select(-1.0, 1.0, (face & 1u) == 1u);
+    return normal;
+}
+
+fn unpack(code: u32) -> Face {
+    let slot = (code >> 9u) & 63u;
+    let face = code & 7u;
+    return Face(face, (code >> 3u) & 63u, slot, u32(round(colors[slot].w)),
+        i32((code >> 15u) & 63u) - 16, face_normal(face));
+}
+
 @vertex
-fn vertex(input: Corner) -> VertexOutput {
+fn vertex(input: Corner) -> Slim {
     let pos = input.data & 4194303u;
     let tag = (input.data >> 22u) & 7u;
     // Slot zero is free on a visible face. It stores the shallowest stream level.
@@ -55,78 +92,84 @@ fn vertex(input: Corner) -> VertexOutput {
     let shade = input.data >> 30u;
     let water = select(0.0, (f32(id) - 27.0) / 6.0, id >= 28u && shade != 3u);
     var p = vec4<f32>(f32(pos % 129u), f32(pos / 129u % 129u) - water, f32(pos / 16641u), 1.0);
-    var normal = vec3<f32>(0.0);
-    normal[face >> 1u] = select(-1.0, 1.0, (face & 1u) == 1u);
-    if plant { p = vec4<f32>(p.xyz - normal * 0.5, 1.0); }
-    var out: VertexOutput;
-    out.world_position = mesh_position_local_to_world(get_world_from_local(input.instance), p);
-    out.position = position_world_to_clip(out.world_position.xyz);
-    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
-        out.world_normal = normal;
-    }
-    @if(VERTEX_UVS_A) {
-        // Depth-only passes lack world_normal. Pass the face code to every pass.
-        out.uv = vec2<f32>(f32(face), f32(shade));
-    }
+    if plant { p = vec4<f32>(p.xyz - face_normal(face) * 0.5, 1.0); }
+    let world = mesh_position_local_to_world(get_world_from_local(input.instance), p);
     let grass = material == 3u || material == 15u || material == 16u;
     let slot = select(material + select(32u, 0u, face == 3u), 2u, grass && face == 2u);
-    @if(VERTEX_UVS_B) {
-        out.uv_b = vec2<f32>(f32(slot), colors[slot].w + f32(style)*8.0);
-    }
-    @if(VERTEX_COLORS) {
-        // Reduce skylight on walls and in the pockets between steps.
-        let sky = select(select(0.83, 0.69, face < 2u), 1.0, face == 3u);
-        let ao = select(1.0 - 0.15 * f32(shade), 1.0, material == 28u);
-        var tint = colors[slot].rgb;
-        switch style {
-            case 33u: { tint=vec3<f32>(1.08,0.285,0.026); }
-            case 34u: { tint=vec3<f32>(0.092,0.453,0.046); }
-            case 35u: { tint=vec3<f32>(0.22,0.32,0.075); }
-            case 36u: { tint=vec3<f32>(0.084,0.30,0.149); }
-            case 37u: { tint=vec3<f32>(0.072,0.231,0.113); }
-            case 38u: { tint=vec3<f32>(0.48,0.66,0.145); }
-            case 41u: { tint*=vec3<f32>(0.51,0.55,0.64); }
-            default: {}
-        }
-        out.color = select(vec4<f32>(tint * sky * ao, 1.0),vec4<f32>(1.0),plant);
-    }
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX) { out.instance_index = input.instance; }
+    var out: Slim;
+    out.position = position_world_to_clip(world.xyz);
+    out.at = vec4<f32>(world.xyz, f32(shade));
+    out.code = face | (style << 3u) | (slot << 9u) | (min(get_tag(input.instance), 32u) << 15u);
+    @if(!PREPASS_PIPELINE || DEFERRED_PREPASS) { out.instance = input.instance; }
     @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
-        out.previous_world_position = mesh_position_local_to_world(get_previous_world_from_local(input.instance), p);
+        out.previous = mesh_position_local_to_world(get_previous_world_from_local(input.instance), p);
     }
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
-    @if(VISIBILITY_RANGE_DITHER) {
-        out.visibility_range_dither = i32(get_tag(input.instance)) - 16;
+    return out;
+}
+
+@if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
+fn face_color(f: Face, shade: f32) -> vec4<f32> {
+    if f.style == 39u || f.style == 40u { return vec4<f32>(1.0); }
+    // Reduce skylight on walls and in the pockets between steps.
+    let sky = select(select(0.83, 0.69, f.face < 2u), 1.0, f.face == 3u);
+    let ao = select(1.0 - 0.15 * shade, 1.0, (f.slot & 31u) == 28u);
+    var tint = colors[f.slot].rgb;
+    switch f.style {
+        case 33u: { tint=vec3<f32>(1.08,0.285,0.026); }
+        case 34u: { tint=vec3<f32>(0.092,0.453,0.046); }
+        case 35u: { tint=vec3<f32>(0.22,0.32,0.075); }
+        case 36u: { tint=vec3<f32>(0.084,0.30,0.149); }
+        case 37u: { tint=vec3<f32>(0.072,0.231,0.113); }
+        case 38u: { tint=vec3<f32>(0.48,0.66,0.145); }
+        case 41u: { tint*=vec3<f32>(0.51,0.55,0.64); }
+        default: {}
     }
+    return vec4<f32>(tint * sky * ao, 1.0);
+}
+
+// The full vertex Bevy's lighting expects, rebuilt for one pixel.
+@if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
+fn expand(input: Slim, f: Face) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = input.position;
+    out.world_position = vec4<f32>(input.at.xyz, 1.0);
+    @if(!PREPASS_PIPELINE || NORMAL_PREPASS_OR_DEFERRED_PREPASS) { out.world_normal = f.normal; }
+    @if(VERTEX_UVS_A) { out.uv = vec2<f32>(f32(f.face), input.at.w); }
+    @if(VERTEX_UVS_B) { out.uv_b = vec2<f32>(f32(f.slot), f32(f.mode + f.style * 8u)); }
+    @if(VERTEX_COLORS) { out.color = face_color(f, input.at.w); }
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX) { out.instance_index = input.instance; }
+    @if(VISIBILITY_RANGE_DITHER) { out.visibility_range_dither = f.dither; }
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) { out.previous_world_position = input.previous; }
+    @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION) { out.unclipped_depth = input.unclipped_depth; }
     return out;
 }
 
 // Depth, shadow and color must see precisely the same rotated holes.
-fn texel(input: VertexOutput) -> vec4<f32> {
-    let face = u32(round(input.uv.x));
-    var normal = vec3<f32>(0.0);
-    normal[face >> 1u] = select(-1.0, 1.0, (face & 1u) == 1u);
-    let p = input.world_position.xyz;
+fn texel(input: Slim, f: Face) -> vec4<f32> {
+    let face = f.face;
+    let normal = f.normal;
+    let p = input.at.xyz;
     let n = abs(normal);
     let wall = select(p.xy, p.zy, n.x > 0.5) * vec2<f32>(1.0, -1.0);
     let uv = select(wall, p.zx, n.y > 0.5);
-    let layer = i32(round(input.uv_b.x));
-    let style = u32(round(input.uv_b.y)) >> 3u;
+    let layer = i32(f.slot);
+    let style = f.style;
     let leaf = (layer & 31) == 6;
     let width = select(1.0, 0.68, leaf);
     let dx = dpdx(uv) * width;
     let dy = dpdy(uv) * width;
     @if(PREPASS_PIPELINE && !DEFERRED_PREPASS) {
-        if (u32(round(input.uv_b.y)) & 4u) == 0u && style != 39u && style != 40u { return vec4<f32>(1.0); }
+        if (f.mode & 4u) == 0u && style != 39u && style != 40u { return vec4<f32>(1.0); }
     }
     if style == 39u || style == 40u {
         let ij = vec2<i32>(floor(fract(uv)*16.0));
         let x=ij.x-8;
         let y=15-ij.y;
-        let hue=i32(round(input.uv.y));
+        let hue=i32(round(input.at.w));
         let stem = vec4<f32>(0.088,0.384,0.032,1.0);
         if style == 40u {
             if (x==0 && y<15) || (x==3 && y<11) || (x== -3 && y<9) || (abs(x)==1+y/3 && y<9) {
@@ -149,7 +192,7 @@ fn texel(input: VertexOutput) -> vec4<f32> {
     var h = bitcast<u32>(grid.w) ^ (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
     h = (h ^ (h >> 16u)) * 0x7feb352du;
     h ^= h >> 15u;
-    let mode = u32(round(input.uv_b.y)) & 3u;
+    let mode = f.mode & 3u;
     // Grass bottoms share the dirt layer with dirt tops. Only +Y may turn.
     let turn = select(0u, h & 3u, face == 3u && mode == 1u);
     var oriented = select(uv, vec2<f32>(-uv.y, uv.x), (turn & 1u) != 0u);
@@ -202,43 +245,46 @@ fn river(p: vec3<f32>, depth: f32) -> vec3<f32> {
 
 @if(PREPASS_PIPELINE && !PREPASS_FRAGMENT)
 @fragment
-fn fragment(input: VertexOutput) {
-    let tile = texel(input);
-    visibility_range_dither(input.position, input.visibility_range_dither);
+fn fragment(input: Slim) {
+    let face = unpack(input.code);
+    let tile = texel(input, face);
+    visibility_range_dither(input.position, face.dither);
     if tile.a < 0.5 { discard; }
 }
 
 @if(!PREPASS_PIPELINE || PREPASS_FRAGMENT)
 @fragment
-fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
-    let tile = texel(input);
-    visibility_range_dither(input.position, input.visibility_range_dither);
+fn fragment(input: Slim, @builtin(front_facing) front: bool) -> FragmentOutput {
+    let face = unpack(input.code);
+    let tile = texel(input, face);
+    visibility_range_dither(input.position, face.dither);
     var result: FragmentOutput;
     @if(PREPASS_PIPELINE && !DEFERRED_PREPASS) {
         if tile.a < 0.5 { discard; }
         @if(NORMAL_PREPASS) {
-            result.normal = vec4<f32>(input.world_normal * 0.5 + vec3<f32>(0.5), 1.0);
+            result.normal = vec4<f32>(face.normal * 0.5 + vec3<f32>(0.5), 1.0);
         }
         @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
             result.frag_depth = input.unclipped_depth;
         }
         @if(MOTION_VECTOR_PREPASS) {
-            let now = view.unjittered_clip_from_world * input.world_position;
-            let then = prepass_bindings::previous_view_uniforms.unjittered_clip_from_world * input.previous_world_position;
+            let now = view.unjittered_clip_from_world * vec4<f32>(input.at.xyz, 1.0);
+            let then = prepass_bindings::previous_view_uniforms.unjittered_clip_from_world * input.previous;
             result.motion_vector = (now.xy / now.w - then.xy / then.w) * vec2<f32>(0.5, -0.5);
         }
     }
     @if(!PREPASS_PIPELINE || DEFERRED_PREPASS) {
-        let p = light_position(input.world_position.xyz, input.world_normal);
+        let p = light_position(input.at.xyz, face.normal);
+        let full = expand(input, face);
         // The view vector and shadow lookup must use the same texel centre.
-        var lit = input;
+        var lit = full;
         lit.world_position = vec4<f32>(p, 1.0);
         var surface = pbr_input_from_standard_material(lit, front);
-        let id = u32(round(input.uv_b.x)) & 31u;
+        let id = face.slot & 31u;
         surface.material.base_color *= tile;
         if id == 28u {
-            var water_color=river(p, input.uv.y);
-            if (u32(round(input.uv_b.y))>>3u)==42u && abs(input.world_normal.y)<0.5 {
+            var water_color=river(p, input.at.w);
+            if face.style==42u && abs(face.normal.y)<0.5 {
                 let fall=floor(p*8.0)*0.125;
                 let across=dot(fall.xz,vec2<f32>(2.71,3.13));
                 let ribbon=sin(across+sin(across*3.14)+0.23*sin(fall.y*0.8+globals.time*6.8));
@@ -251,7 +297,7 @@ fn fragment(input: VertexOutput, @builtin(front_facing) front: bool) -> Fragment
         }
         surface.material.base_color = alpha_discard(surface.material.flags, surface.material.alpha_cutoff, surface.material.base_color);
         @if(DEFERRED_PREPASS) {
-            result = deferred_output(input, surface);
+            result = deferred_output(full, surface);
         }
         @if(!PREPASS_PIPELINE) {
             result.color = main_pass_post_lighting_processing(surface, apply_pbr_lighting(surface));

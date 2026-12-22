@@ -11,6 +11,7 @@ use blockloom_engine::bevy::{
     camera::primitives::Aabb,
     light::NotShadowCaster,
     mesh::{Indices, MeshTag, PrimitiveTopology},
+    platform::collections::HashMap,
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, futures::check_ready},
 };
@@ -50,8 +51,13 @@ impl Workers {
     }
 }
 
+/// The packed batch for faces that are never cut out.
+const SOLID: usize = 0;
+
 struct Source {
     seed: u32,
+    /// Texture slots with a see-through texel, tops then sides.
+    cutouts: u64,
     terrain: Worldgen,
     texels: u16,
     packed: bool,
@@ -100,7 +106,8 @@ pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
         let id = (w.lod_generation, w.seed);
         let fresh = i.generation != Some(id);
         if fresh {
-            let source = Source {
+            let mut source = Source {
+                cutouts: 0,
                 seed: worldgen::seed32(w.seed),
                 terrain: w.worldgen.clone(),
                 texels: w.settings.lighting_texels,
@@ -111,6 +118,7 @@ pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
                 size: w.grid.max(),
                 origin: w.origin,
             };
+            source.cutouts = source.find_cutouts();
             *i = Input {
                 generation: Some(id),
                 reset: Some(Arc::new(source)),
@@ -145,10 +153,19 @@ struct Piece {
     mesh: Mesh,
     bounds: Aabb,
     face: usize,
+    solid: bool,
+}
+struct Part {
+    page: Option<Page>,
+    face: usize,
+    entity: Entity,
+    /// No texel here is ever cut out, so depth needs no fragment shader.
+    solid: bool,
 }
 struct Resident {
     stride: i32,
-    parts: Vec<(Option<Page>, usize, Entity)>,
+    sides: Sides,
+    parts: Vec<Part>,
 }
 #[derive(Default)]
 struct Horizon {
@@ -158,9 +175,11 @@ struct Horizon {
     region: Option<(Tile, i32)>,
     wanted: BTreeMap<Tile, i32>,
     waiting: Vec<Tile>,
-    running: BTreeMap<Tile, (i32, Task<Vec<Piece>>)>,
+    running: BTreeMap<Tile, (i32, Sides, Task<Vec<Piece>>)>,
     live: BTreeMap<Tile, Resident>,
     material: Handle<Blocks>,
+    /// The same surface for parts without cutouts, once they stop fading.
+    solid: Handle<Blocks>,
     fading: BTreeMap<Tile, (Resident, f32)>,
     near: BTreeSet<Page>,
     workers: Workers,
@@ -175,6 +194,32 @@ fn distance(t: Tile, centre: Tile) -> i32 {
     });
     x.saturating_mul(x).saturating_add(z.saturating_mul(z))
 }
+/// One bit per face direction. A packed tile leaves out the walls that point
+/// away from the player from everywhere nearby.
+type Sides = u8;
+const ALL_SIDES: Sides = 0b11_1111;
+/// Chunks of travel a mesh keeps in hand, and the slack before one is remade.
+const SIDES_BUILT: i32 = 12;
+const SIDES_KEPT: i32 = 4;
+
+fn sides(t: Tile, centre: Tile, stride: i32, margin: i32) -> Sides {
+    // Exact and first-ring tiles also cast shadows with their far walls.
+    if stride <= 1 {
+        return ALL_SIDES;
+    }
+    let mut seen = 0b00_1100;
+    for (axis, faces) in [(0, 0), (1, 4)] {
+        let start = t[axis] * SPAN;
+        if centre[axis] < start + SPAN + margin {
+            seen |= 1 << faces;
+        }
+        if centre[axis] >= start - margin {
+            seen |= 2 << faces;
+        }
+    }
+    seen
+}
+
 fn plan(centre: Tile, radius: i32, size: [i32; 3]) -> BTreeMap<Tile, i32> {
     let mut wanted = BTreeMap::new();
     let range = |a: usize, limit: i32| {
@@ -229,8 +274,8 @@ fn retain_detail(wanted: &mut BTreeMap<Tile, i32>, previous: &BTreeMap<Tile, i32
 }
 
 fn set_mask(world: &mut World, tile: &Resident, cut: u32) {
-    for &(_, _, entity) in &tile.parts {
-        if let Some(mut tag) = world.get_mut::<MeshTag>(entity)
+    for part in &tile.parts {
+        if let Some(mut tag) = world.get_mut::<MeshTag>(part.entity)
             && tag.value != cut
         {
             tag.value = cut;
@@ -238,8 +283,16 @@ fn set_mask(world: &mut World, tile: &Resident, cut: u32) {
     }
 }
 fn remove(world: &mut World, tile: Resident) {
-    for (_, _, entity) in tile.parts {
-        let _ = world.despawn(entity);
+    for part in tile.parts {
+        let _ = world.despawn(part.entity);
+    }
+}
+// A dithered fade cuts pixels out, so it needs the masked material.
+fn set_solid(world: &mut World, tile: &Resident, material: &Handle<Blocks>) {
+    for part in tile.parts.iter().filter(|part| part.solid) {
+        if let Ok(mut entity) = world.get_entity_mut(part.entity) {
+            entity.insert(MeshMaterial3d(material.clone()));
+        }
     }
 }
 // Keep the reverse faces that cast shadows across the camera frustum.
@@ -304,65 +357,53 @@ impl Horizon {
                 let crown = blocks::fallback_leaves();
                 let mut pixels = Vec::with_capacity(64 * 1024);
                 let colors = std::array::from_fn(|slot| {
-                    let id = (slot % 32) as Block;
-                    let variation = u8::from(super::pack::turns(id, slot < 32));
-                    let face = if slot < 32 { "top" } else { "side" };
-                    let (rgba, rgb): (&[u8], _) = if let Some((name, _)) =
-                        source.ids.iter().find(|(_, v)| **v == id)
-                        && let Some(tile) = source.pack.tile(name, face)
-                    {
-                        (&source.pack.pixels[&tile.file], Vec3::from_array(tile.tint))
-                    } else {
-                        let rgb = source.palette.get(id).map_or(Vec3::ZERO, |m| {
-                            Vec3::from_array(m.color) * (0.95 + m.emission)
-                        });
-                        let rgba = if id == crate::palette::LEAVES {
-                            crown.as_slice()
-                        } else {
-                            &[255; 1024]
-                        };
-                        (rgba, rgb)
-                    };
+                    let variation = u8::from(super::pack::turns((slot % 32) as Block, slot < 32));
+                    let (rgba, rgb) = source.layer(slot, &crown);
                     pixels.extend_from_slice(rgba);
                     // Bit 2 lets opaque layers skip sampling in depth and shadow passes.
-                    let masked = rgba.chunks_exact(4).any(|pixel| pixel[3] < 255);
-                    rgb.extend(f32::from(variation | (u8::from(masked) << 2)))
+                    let masked = (source.cutouts >> slot & 1) as u8;
+                    rgb.extend(f32::from(variation | masked << 2))
                 });
                 let tiles = blocks::texture(world, pixels, 64);
-                self.material = world.resource_mut::<Assets<Blocks>>().add(Blocks {
-                    base: StandardMaterial {
-                        perceptual_roughness: 1.0,
-                        reflectance: 0.0,
-                        alpha_mode: AlphaMode::Mask(0.5),
-                        ..default()
-                    },
-                    extension: Highlands {
-                        colors,
-                        texels: f32::from(source.texels),
-                        tiles,
-                        grid: Vec3::from_array(source.origin)
-                            .as_ivec3()
-                            .extend(source.seed as i32),
-                    },
-                });
+                let highlands = Highlands {
+                    colors,
+                    texels: f32::from(source.texels),
+                    tiles,
+                    grid: Vec3::from_array(source.origin)
+                        .as_ivec3()
+                        .extend(source.seed as i32),
+                };
+                let mut materials = world.resource_mut::<Assets<Blocks>>();
+                [self.material, self.solid] =
+                    [AlphaMode::Mask(0.5), AlphaMode::Opaque].map(|alpha_mode| {
+                        materials.add(Blocks {
+                            base: StandardMaterial {
+                                perceptual_roughness: 1.0,
+                                reflectance: 0.0,
+                                alpha_mode,
+                                ..default()
+                            },
+                            extension: highlands.clone(),
+                        })
+                    });
             }
         }
         if self.shift != i.shift {
             let delta = IVec3::from_array(self.shift) - IVec3::from_array(i.shift);
             self.shift = i.shift;
-            if let Some(mut m) = world
-                .resource_mut::<Assets<Blocks>>()
-                .get_mut(&self.material)
-            {
-                m.extension.grid += delta.extend(0);
+            let mut materials = world.resource_mut::<Assets<Blocks>>();
+            for handle in [&self.material, &self.solid] {
+                if let Some(mut m) = materials.get_mut(handle) {
+                    m.extension.grid += delta.extend(0);
+                }
             }
             for resident in self
                 .live
                 .values()
                 .chain(self.fading.values().map(|(r, _)| r))
             {
-                for &(_, _, entity) in &resident.parts {
-                    if let Some(mut t) = world.get_mut::<Transform>(entity) {
+                for part in &resident.parts {
+                    if let Some(mut t) = world.get_mut::<Transform>(part.entity) {
                         t.translation += delta.as_vec3();
                     }
                 }
@@ -376,8 +417,9 @@ impl Horizon {
             let cut = (cut * cut * (3. - 2. * cut) * 16.).round() as u32;
             set_mask(world, new, cut);
             if cut == 16 {
-                for (_, _, entity) in old.parts.drain(..) {
-                    let _ = world.despawn(entity);
+                set_solid(world, new, &self.solid);
+                for part in old.parts.drain(..) {
+                    let _ = world.despawn(part.entity);
                 }
                 return false;
             }
@@ -406,8 +448,9 @@ impl Horizon {
                 retain_detail(&mut wanted, &self.wanted, i.centre);
             }
             self.wanted = wanted;
-            self.running
-                .retain(|t, (s, _)| self.wanted.get(t) == Some(s));
+            self.running.retain(|t, (s, seen, _)| {
+                self.wanted.get(t) == Some(s) && sides(*t, i.centre, *s, SIDES_KEPT) & !*seen == 0
+            });
             let gone: Vec<_> = self
                 .live
                 .keys()
@@ -425,12 +468,21 @@ impl Horizon {
                 .iter()
                 .filter(|(t, s)| {
                     !self.running.contains_key(*t)
-                        && self.live.get(*t).is_none_or(|old| old.stride != **s)
+                        && self.live.get(*t).is_none_or(|old| {
+                            old.stride != **s
+                                || sides(**t, i.centre, **s, SIDES_KEPT) & !old.sides != 0
+                        })
                 })
                 .map(|(&t, _)| t)
                 .collect();
-            self.waiting
-                .sort_by_key(|&t| std::cmp::Reverse((distance(t, i.centre), t)));
+            // A long jump can leave tiles showing no walls: remake those first.
+            self.waiting.sort_by_key(|&t| {
+                let whole = self
+                    .live
+                    .get(&t)
+                    .is_none_or(|old| sides(t, i.centre, 2, 0) & !old.sides == 0);
+                std::cmp::Reverse((whole, distance(t, i.centre), t))
+            });
             if self.trace {
                 self.started = Some(std::time::Instant::now());
                 eprintln!(
@@ -453,7 +505,10 @@ impl Horizon {
                 }
                 let casts = caster(t, i.centre);
                 let changed = caster(t, previous) != casts;
-                for &(page, face, entity) in &item.parts {
+                for &Part {
+                    page, face, entity, ..
+                } in &item.parts
+                {
                     if changed {
                         if casts {
                             world.entity_mut(entity).remove::<NotShadowCaster>();
@@ -475,28 +530,28 @@ impl Horizon {
         let mut finished: Vec<_> = self
             .running
             .iter()
-            .filter(|(_, (_, task))| task.is_finished())
+            .filter(|(_, (_, _, task))| task.is_finished())
             .map(|(&t, _)| t)
             .collect();
         finished.sort_unstable_by_key(|&t| (distance(t, i.centre), t));
         let mut bytes = 0;
         for t in finished {
-            let (stride, task) = self.running.get_mut(&t).unwrap();
+            let (stride, seen, task) = self.running.get_mut(&t).unwrap();
             if let Some(parts) = check_ready(task) {
                 bytes += parts.iter().map(|piece| piece.bytes).sum::<usize>();
-                ready.push((t, *stride, parts));
+                ready.push((t, *stride, *seen, parts));
                 if bytes >= UPLOAD_BYTES {
                     break;
                 }
             }
         }
-        for (t, stride, parts) in ready {
+        for (t, stride, seen, parts) in ready {
             self.running.remove(&t);
             let mut entities = Vec::new();
             let fade = self
                 .live
                 .get(&t)
-                .is_some_and(|old| old.stride > 0 && stride > 0);
+                .is_some_and(|old| old.stride > 0 && stride > 0 && old.stride != stride);
             if let Some((old, _)) = self.fading.remove(&t) {
                 remove(world, old);
             }
@@ -509,6 +564,7 @@ impl Horizon {
                 mesh,
                 bounds,
                 face,
+                solid,
                 ..
             } in parts
             {
@@ -518,7 +574,11 @@ impl Horizon {
                         Mesh3d(handle),
                         bounds,
                         MeshTag::new(if fade { 0 } else { 16 }),
-                        MeshMaterial3d(self.material.clone()),
+                        MeshMaterial3d(if solid && !fade {
+                            self.solid.clone()
+                        } else {
+                            self.material.clone()
+                        }),
                         Transform::from_translation(
                             Vec3::from_array(origin) + Vec3::Y * base as f32,
                         ),
@@ -528,16 +588,23 @@ impl Horizon {
                 if !caster(t, i.centre) {
                     world.entity_mut(entity).insert(NotShadowCaster);
                 }
-                entities.push((page, face, entity));
+                entities.push(Part {
+                    page,
+                    face,
+                    entity,
+                    solid,
+                });
             }
             if let Some(old) = self.live.insert(
                 t,
                 Resident {
                     stride,
+                    sides: seen,
                     parts: entities,
                 },
             ) {
                 if fade {
+                    set_solid(world, &old, &self.material);
                     self.fading.insert(t, (old, 0.));
                 } else {
                     remove(world, old);
@@ -556,8 +623,13 @@ impl Horizon {
             let source = source.clone();
             let edits = self.edits.get(&t).cloned().unwrap_or_default();
             let stride = self.wanted[&t];
-            let task = pool.spawn(async move { source.build(t, stride, &edits) });
-            self.running.insert(t, (stride, task));
+            let seen = if source.packed {
+                sides(t, i.centre, stride, SIDES_BUILT)
+            } else {
+                ALL_SIDES
+            };
+            let task = pool.spawn(async move { source.build(t, stride, seen, &edits) });
+            self.running.insert(t, (stride, seen, task));
         }
         let counts = (self.live.len(), self.waiting.len() + self.running.len());
         if self.trace && counts.1 == 0 && counts != COUNTS.get() {
@@ -621,6 +693,9 @@ impl Surface {
             self.corners[start as usize] |= 3 << 30;
             self.corners[start as usize + if axis == 0 { 3 } else { 1 }] |= 3 << 30;
         }
+        self.wind(start, face);
+    }
+    fn wind(&mut self, start: u32, face: usize) {
         let order = if face & 1 != 0 {
             [0, 1, 2, 0, 2, 3]
         } else {
@@ -628,10 +703,72 @@ impl Surface {
         };
         self.indices.extend(order.map(|i| start + i));
     }
-    fn finish(self, base: i32, page: Option<Page>, face: usize, parts: &mut Vec<Piece>) {
+    /// Splits into square columns `width` blocks wide.
+    fn split(self, width: i32) -> Vec<Self> {
+        if width >= WIDTH {
+            return vec![self];
+        }
+        let across = (WIDTH / width) as usize;
+        let mut cells: Vec<Self> = default();
+        cells.resize_with(across * across, default);
+        for quad in self.corners.as_chunks::<4>().0 {
+            let [x, z] = [1, 16641].map(|unit| {
+                let at = |v: u32| (v & 0x3fffff) / unit % 129;
+                // A far wall on the edge counts as the next column's.
+                ((at(quad[0]) + at(quad[2])) as i32 / 2 / width).min(across as i32 - 1) as usize
+            });
+            cells[z * across + x].quad(*quad);
+        }
+        cells
+    }
+    fn quad(&mut self, quad: [u32; 4]) {
+        let (tag, raw) = (quad[0] >> 22 & 7, quad[0] >> 25 & 31); // See `face`.
+        let face = if tag < 6 {
+            tag
+        } else {
+            ((tag & 1) * 32 + raw) % 6
+        };
+        self.wind(self.corners.len() as u32, face as usize);
+        self.corners.extend(quad);
+    }
+    /// Joins quads that share a whole edge and look the same into rectangles.
+    /// Color comes from the world position, so the pixels don't change.
+    fn weld(&mut self) {
+        let mut quads: Vec<[u32; 4]> = self.corners.as_chunks().0.to_vec();
+        // Each quad's first edge, and the opposite one that can meet another's.
+        for [a, b, c, d] in [[0, 1, 3, 2], [0, 3, 1, 2]] {
+            let mut starts: HashMap<_, _> = (quads.iter().enumerate())
+                .map(|(i, q)| ((q[a], q[b]), i))
+                .collect();
+            for i in 0..quads.len() {
+                if starts.get(&(quads[i][a], quads[i][b])) != Some(&i) {
+                    continue;
+                }
+                while let Some(next) = starts.remove(&(quads[i][c], quads[i][d])) {
+                    [quads[i][c], quads[i][d]] = [quads[next][c], quads[next][d]];
+                    quads[next] = [u32::MAX; 4];
+                }
+            }
+            quads.retain(|q| *q != [u32::MAX; 4]);
+        }
+        self.corners.clear();
+        self.indices.clear();
+        for quad in quads {
+            self.quad(quad);
+        }
+    }
+    fn finish(
+        mut self,
+        base: i32,
+        page: Option<Page>,
+        face: usize,
+        solid: bool,
+        parts: &mut Vec<Piece>,
+    ) {
         if self.indices.is_empty() {
             return;
         }
+        self.weld();
         let mut lo = [128; 3];
         let mut hi = [0; 3];
         for &v in &self.corners {
@@ -665,6 +802,7 @@ impl Surface {
             mesh,
             bounds,
             face,
+            solid,
         });
     }
 }
@@ -775,8 +913,62 @@ fn mesh_span(packed: bool, level: i32, edits: &Edits) -> i32 {
     }
 }
 
+/// The nearest tiles hold the most faces and reach past the view and the
+/// close shadow cascades, so they come in smaller pieces to cull.
+fn column_width(packed: bool, level: i32) -> i32 {
+    match level {
+        0 if packed => 32,
+        1 if packed => 64,
+        _ => WIDTH,
+    }
+}
+
 mod sky_mesh;
 impl Source {
+    /// A texture slot's pixels and tint: the pack's, or a flat palette color.
+    fn layer<'a>(&'a self, slot: usize, crown: &'a [u8]) -> (&'a [u8], Vec3) {
+        let id = (slot % 32) as Block;
+        let face = if slot < 32 { "top" } else { "side" };
+        if let Some((name, _)) = self.ids.iter().find(|(_, v)| **v == id)
+            && let Some(tile) = self.pack.tile(name, face)
+        {
+            return (&self.pack.pixels[&tile.file], Vec3::from_array(tile.tint));
+        }
+        let rgb = self.palette.get(id).map_or(Vec3::ZERO, |m| {
+            Vec3::from_array(m.color) * (0.95 + m.emission)
+        });
+        let rgba = if id == crate::palette::LEAVES {
+            crown
+        } else {
+            &[255; 1024]
+        };
+        (rgba, rgb)
+    }
+    fn find_cutouts(&self) -> u64 {
+        let crown = blocks::fallback_leaves();
+        (0..64)
+            .filter(|&slot| {
+                let (rgba, _) = self.layer(slot, &crown);
+                rgba.chunks_exact(4).any(|pixel| pixel[3] < 255)
+            })
+            .fold(0, |mask, slot| mask | 1 << slot)
+    }
+    /// Whether the shader can cut texels out of this face. Mirrors its slots.
+    fn cut_out(&self, id: Block, face: usize) -> bool {
+        let material = match id {
+            33..=38 => crate::palette::LEAVES,
+            39 | 40 => return true,
+            41 => crate::palette::STONE,
+            WATER.. => WATER,
+            _ => id,
+        };
+        let slot = if face == 2 && matches!(material, 3 | 15 | 16) {
+            2
+        } else {
+            u32::from(material) + if face == 3 { 0 } else { 32 }
+        };
+        self.cutouts >> slot & 1 != 0
+    }
     fn column(&self, x: i32, z: i32) -> worldgen::Column {
         worldgen::column(
             &self.terrain,
@@ -792,12 +984,13 @@ impl Source {
             &|x, z| self.terrain.column_height(self.seed, x, z),
         )
     }
-    fn build(&self, t: Tile, level: i32, edits: &Edits) -> Vec<Piece> {
+    fn build(&self, t: Tile, level: i32, sides: Sides, edits: &Edits) -> Vec<Piece> {
+        let shown = |face: usize| sides >> face & 1 != 0;
         let [x, z] = t.map(|v| v * WIDTH);
         let mut parts = Vec::new();
         let ground;
         let edits = if self.size[1] > 512 {
-            self.sky_mesh(x, z, level, edits, &mut parts);
+            self.sky_mesh(x, z, level, sides, edits, &mut parts);
             ground = edits.iter().copied().filter(|(p, _)| p[1] < 512).collect();
             &ground
         } else {
@@ -809,7 +1002,18 @@ impl Source {
         let mut runs = vec![(0u16, 0u32, 0usize); rows * 128];
         let mut layers: [[Surface; 6]; 4] = default();
         // One draw per packed tile. Let hardware cull back faces instead of tracking five entities.
-        let batch = |face| if self.packed || face == 2 { 3 } else { face };
+        // Nearer tiles cover the most pixels, so there the parts that can't be
+        // cut out get their own draw.
+        let split_solid = self.packed && level <= 4;
+        let batch = |face, id| {
+            if split_solid && !self.cut_out(id, face) {
+                SOLID
+            } else if self.packed || face == 2 {
+                3
+            } else {
+                face
+            }
+        };
         for az in (z..z + WIDTH).step_by(span as usize) {
             for ax in (x..x + WIDTH).step_by(span as usize) {
                 let authored = edits.iter().any(|([px, _, pz], _)| {
@@ -973,7 +1177,7 @@ impl Source {
                                         } else {
                                             &mut merged[3]
                                         };
-                                        for f in [0, 1, 4, 5] {
+                                        for f in [0, 1, 4, 5].into_iter().filter(|&f| shown(f)) {
                                             dest.face(
                                                 [px, y + 1, pz],
                                                 [px + 1, y + 2, pz + 1],
@@ -1024,20 +1228,23 @@ impl Source {
                                 }
                             }
                             for (face, mut bits) in exposed.into_iter().enumerate() {
+                                if !shown(face) {
+                                    continue;
+                                }
                                 while bits != 0 {
                                     let y = bits.trailing_zeros() as i32;
                                     bits &= bits - 1;
                                     let id = here.block(base + y);
-                                    let out = if split {
-                                        &mut slices[y as usize / 32]
-                                    } else {
-                                        &mut merged[batch(face)]
-                                    };
                                     let shade = face_shade(&grid, index, pitch, y, face, id, base);
                                     let id = if here.changed.iter().any(|e| e.0 == y + base) {
                                         id
                                     } else {
                                         variant(here, id, base + y)
+                                    };
+                                    let out = if split {
+                                        &mut slices[y as usize / 32]
+                                    } else {
+                                        &mut merged[batch(face, id)]
                                     };
                                     // Equal vertical runs share a quad. Flowing levels need separate edges.
                                     let mut end_y = y + 1;
@@ -1113,6 +1320,7 @@ impl Source {
                                     (5, dz == n - 1),
                                 ] {
                                     if !border
+                                        || !shown(face)
                                         || (level == 1
                                             && ![px, pz, px + stride, pz + stride]
                                                 .iter()
@@ -1124,11 +1332,12 @@ impl Source {
                                     let top =
                                         (neighbours[face].trailing_ones() as i32).min(ground + 1);
                                     if top > bottom {
-                                        merged[batch(face)].face(
+                                        let id = here.block(base + ground);
+                                        merged[batch(face, id)].face(
                                             [px, bottom, pz],
                                             [px + stride, top, pz + stride],
                                             face,
-                                            here.block(base + ground),
+                                            id,
                                             1,
                                         );
                                     }
@@ -1142,6 +1351,7 @@ impl Source {
                                 base,
                                 Some([ax / 32, base / 32 + cy as i32, az / 32]),
                                 3,
+                                false,
                                 &mut parts,
                             );
                         }
@@ -1151,7 +1361,12 @@ impl Source {
         }
         for (layer, merged) in layers.into_iter().enumerate() {
             for (face, batch) in merged.into_iter().enumerate() {
-                batch.finish(layer as i32 * 128, None, face, &mut parts);
+                let solid = split_solid && face == SOLID;
+                // A mixed batch counts as tops, which are never hidden by side.
+                let face = if solid { 3 } else { face };
+                for column in batch.split(column_width(self.packed, level)) {
+                    column.finish(layer as i32 * 128, None, face, solid, &mut parts);
+                }
             }
         }
         parts
@@ -1161,6 +1376,75 @@ impl Source {
 mod tests {
     use super::*;
     const SIZE: [i32; 3] = [16384, 128, 16384];
+
+    #[test]
+    fn near_tiles_split_into_columns_without_losing_a_face() {
+        let mut surface = Surface::default();
+        for (x, z) in [(0, 0), (31, 31), (32, 0), (64, 96), (127, 127)] {
+            for face in 0..6 {
+                surface.face([x, 5, z], [x + 1, 6, z + 1], face, 3, 0);
+            }
+        }
+        let quads = |s: &Surface| s.corners.as_chunks::<4>().0.to_vec();
+        let mut before = quads(&surface);
+        let columns = surface.split(32);
+        assert_eq!(columns.len(), 16);
+        assert_eq!(columns[0].corners.len() / 4, 12 - 2);
+        let mut after: Vec<_> = columns.iter().flat_map(quads).collect();
+        before.sort_unstable();
+        after.sort_unstable();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn welding_covers_the_same_faces_with_fewer_quads() {
+        let mut surface = Surface::default();
+        // A terrace with a hole, a second block and water, in strips along x.
+        for face in 0..6 {
+            for z in 0..12 {
+                for x in 0..12 {
+                    let id = match (x, z) {
+                        (4..7, 5..8) => continue,
+                        (9.., _) => 7,
+                        (_, 10..) => WATER,
+                        _ => 3,
+                    };
+                    let mut at = [x, 20, z];
+                    at.rotate_left([1, 0, 2][face / 2]);
+                    surface.face(at, at.map(|v| v + 1), face, id, 1);
+                }
+            }
+        }
+        let cells = |surface: &Surface| {
+            let mut cells = Vec::new();
+            for (quad, order) in
+                (surface.corners.as_chunks::<4>().0.iter()).zip(surface.indices.as_chunks::<6>().0)
+            {
+                let at = |v: u32| [0, 1, 2].map(|a| (v & 0x3fffff) / [1, 129, 16641][a] % 129);
+                let (lo, hi) = (at(quad[0]), at(quad[2]));
+                let back = order[1] % 4 == 2;
+                for x in lo[0]..hi[0].max(lo[0] + 1) {
+                    for y in lo[1]..hi[1].max(lo[1] + 1) {
+                        for z in lo[2]..hi[2].max(lo[2] + 1) {
+                            cells.push((quad.map(|v| v >> 22), back, [x, y, z]));
+                        }
+                    }
+                }
+            }
+            cells.sort_unstable();
+            cells
+        };
+        let (before, quads) = (cells(&surface), surface.corners.len() / 4);
+        surface.weld();
+        assert_eq!(cells(&surface), before);
+        assert!(surface.corners.len() / 4 * 10 < quads);
+        assert!(
+            surface
+                .indices
+                .iter()
+                .all(|&i| (i as usize) < surface.corners.len())
+        );
+    }
 
     #[test]
     fn retracing_one_chunk_keeps_fine_detail_but_travel_still_coarsens() {
@@ -1211,6 +1495,71 @@ mod tests {
             Visibility::Inherited
         );
         assert!(caster(far, [232, 256]));
+    }
+
+    #[test]
+    fn walls_facing_the_player_are_always_built() {
+        // Tiles must hold every visible wall until the next refresh can land.
+        let t = [64, 64];
+        for x in 200..320 {
+            for z in 200..320 {
+                let built = sides(t, [x, z], 8, SIDES_BUILT);
+                assert_eq!(sides(t, [x, z], 8, SIDES_KEPT) & !built, 0);
+                assert_eq!(built & 0b1100, 0b1100);
+                for (face, seen) in [(0, x < 260), (1, x >= 256), (4, z < 260), (5, z >= 256)] {
+                    assert!(!seen || built >> face & 1 != 0, "face {face} from {x} {z}");
+                }
+            }
+        }
+        assert_eq!(sides(t, [100, 100], 8, SIDES_BUILT), 0b01_1101);
+        assert_eq!(sides(t, [100, 100], 1, SIDES_BUILT), ALL_SIDES);
+    }
+
+    #[test]
+    fn solid_parts_hold_no_face_the_shader_can_cut() {
+        let mut source = Source {
+            cutouts: 0,
+            seed: worldgen::seed32(15679),
+            texels: 16,
+            packed: true,
+            terrain: Worldgen::parse(
+                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
+                &[],
+            )
+            .unwrap(),
+            ids: BTreeMap::new(),
+            pack: default(),
+            palette: Palette::new(&[], &[]).unwrap(),
+            size: SIZE,
+            origin: [0.; 3],
+        };
+        source.cutouts = source.find_cutouts();
+        assert_eq!(source.cutouts, 1 << 6 | 1 << 38);
+        let faces = |pieces: &[Piece], solid: bool| {
+            let mut found = Vec::new();
+            for piece in pieces.iter().filter(|p| p.solid == solid) {
+                let blockloom_engine::bevy::mesh::VertexAttributeValues::Uint32(corners) =
+                    piece.mesh.attribute(CORNER).unwrap()
+                else {
+                    panic!()
+                };
+                found.extend(corners.chunks_exact(4).map(|q| {
+                    let (tag, raw) = (q[0] >> 22 & 7, q[0] >> 25 & 31);
+                    let key = (tag & 1) * 32 + raw;
+                    // The leaves block, a leaf style or a plant.
+                    tag < 6 && raw == 6 || tag >= 6 && (key / 6) < 8
+                }));
+            }
+            found
+        };
+        let near = source.build([64, 64], 2, ALL_SIDES, &vec![]);
+        let (solid, cut) = (faces(&near, true), faces(&near, false));
+        assert!(near.iter().all(|piece| piece.face == 3));
+        assert!(!solid.is_empty() && !solid.contains(&true));
+        assert!(!cut.contains(&false));
+        let far = source.build([64, 64], 8, ALL_SIDES, &vec![]);
+        assert!(faces(&far, true).is_empty());
     }
 
     #[test]
@@ -1307,6 +1656,7 @@ mod tests {
     #[test]
     fn top_build_layer_and_slab_seams_keep_outside_faces_only() {
         let source = Source {
+            cutouts: 1 << 6 | 1 << 38,
             seed: worldgen::seed32(15679),
             texels: 16,
             packed: true,
@@ -1327,7 +1677,7 @@ mod tests {
             ([8200, 256, 8211], 7),
             ([8200, 511, 8211], 7),
         ];
-        let pieces = source.build([64, 64], 8, &edits);
+        let pieces = source.build([64, 64], 8, ALL_SIDES, &edits);
         let mut faces = Vec::new();
         for piece in pieces {
             let blockloom_engine::bevy::mesh::VertexAttributeValues::Uint32(vertices) =
@@ -1352,6 +1702,7 @@ mod tests {
     #[test]
     fn an_arch_stays_open_at_the_coarsest_level() {
         let mut source = Source {
+            cutouts: 1 << 6 | 1 << 38,
             seed: worldgen::seed32(15679),
             texels: 16,
             packed: false,
@@ -1376,7 +1727,7 @@ mod tests {
         }
         for packed in [false, true] {
             source.packed = packed;
-            let pieces = source.build([64, 64], 8, &edits);
+            let pieces = source.build([64, 64], 8, ALL_SIDES, &edits);
             if packed {
                 assert_eq!(pieces.len(), 1);
             }
@@ -1397,7 +1748,7 @@ mod tests {
         }
         assert!(
             source
-                .build([64, 64], 8, &vec![])
+                .build([64, 64], 8, ALL_SIDES, &vec![])
                 .iter()
                 .all(|p| p.page.is_none())
         );

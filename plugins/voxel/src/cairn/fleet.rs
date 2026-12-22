@@ -504,6 +504,26 @@ mod tests {
         (w, f, slot)
     }
     #[test]
+    fn the_sky_limit_only_works_near_it_and_still_stops_a_ship() {
+        let (mut w, mut f, mut slot) = rig();
+        assert!(f.helm(&mut slot).is_some());
+        let mut climb = |f: &mut Fleet| {
+            f.advance(&mut w, &mut slot, 1. / 60.);
+            f.drive(&mut w, &mut slot, 1. / 60., [0., 1., 0.], true);
+        };
+        climb(&mut f);
+        assert_eq!(f.solver.limits_on(), [false; 2]);
+        f.solver = Default::default();
+        f.ships[0].pose.position[1] = 2900.;
+        for _ in 0..600 {
+            climb(&mut f);
+        }
+        let s = &f.ships[0];
+        assert_eq!(f.solver.limits_on(), [false, true]);
+        let top = s.pose.position[1] + s.high;
+        assert!((2980.0..3005.0).contains(&top), "{top}");
+    }
+    #[test]
     fn a_guest_can_steer_but_not_take_an_occupied_helm() {
         let (mut w, mut f, mut slot) = rig();
         let [x, y, z] = slot.absolute();

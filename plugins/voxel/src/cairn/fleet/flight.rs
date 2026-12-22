@@ -25,14 +25,23 @@ pub(super) struct Solver {
     bodies: BTreeMap<u64, (RigidBodyHandle, ColliderHandle)>,
     terrain: BTreeMap<[i32; 3], Option<ColliderHandle>>,
     revision: Option<u64>,
+    /// The world's floor and ceiling. A plane pairs with every body however
+    /// far off, so each only works while one is close.
+    limits: Vec<ColliderHandle>,
 }
 
+/// How high the floor and ceiling planes sit.
+const LIMITS: [f32; 2] = [1., 3000.];
 const TILE: i32 = 8;
 impl Solver {
     pub(super) fn invalidate(&mut self, id: u64) {
         if let Some((h, _)) = self.bodies.remove(&id) {
             self.sim.remove_body(h);
         }
+    }
+    #[cfg(test)]
+    pub(super) fn limits_on(&self) -> [bool; 2] {
+        [0, 1].map(|i| self.sim.colliders[self.limits[i]].is_enabled())
     }
     fn attach(&mut self, s: &Ship, powered: bool) {
         if self.bodies.contains_key(&s.id) {
@@ -116,14 +125,18 @@ impl Solver {
     }
     fn terrain(&mut self, w: &World, dt: f32) {
         if self.revision.is_none() {
-            for (height, normal) in [(1., V::Y), (3000., V::NEG_Y)] {
-                self.sim.insert_collider(
-                    ColliderBuilder::halfspace(rapier3d::na::Unit::new_unchecked(normal))
-                        .translation(V::Y * height),
-                    None,
+            for (height, normal) in LIMITS.into_iter().zip([V::Y, V::NEG_Y]) {
+                self.limits.push(
+                    self.sim.insert_collider(
+                        ColliderBuilder::halfspace(rapier3d::na::Unit::new_unchecked(normal))
+                            .translation(V::Y * height)
+                            .enabled(false),
+                        None,
+                    ),
                 );
             }
         }
+        let mut close = [false; 2];
         let mut needed = BTreeSet::new();
         for &(handle, c) in self.bodies.values() {
             let b = &mut self.sim.bodies[handle];
@@ -139,14 +152,23 @@ impl Solver {
             let d = b.linvel() * dt;
             let pad = V::splat(1. + dt * (b.angvel().length() + 0.5) * extent);
             let tile = |v: V| (v / TILE as f32).floor().as_ivec3().to_array();
-            let lo = tile(aabb.mins + d.min(V::ZERO) - pad);
-            let hi = tile(aabb.maxs + d.max(V::ZERO) + pad);
+            let lo = aabb.mins + d.min(V::ZERO) - pad;
+            let hi = aabb.maxs + d.max(V::ZERO) + pad;
+            close[0] |= lo.y < LIMITS[0] + TILE as f32;
+            close[1] |= hi.y > LIMITS[1] - TILE as f32;
+            let (lo, hi) = (tile(lo), tile(hi));
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
                         needed.insert([x * TILE, y * TILE, z * TILE]);
                     }
                 }
+            }
+        }
+        for (&handle, close) in self.limits.iter().zip(close) {
+            let limit = &mut self.sim.colliders[handle];
+            if limit.is_enabled() != close {
+                limit.set_enabled(close);
             }
         }
         let changed = self.revision.replace(w.grid.revision()) != Some(w.grid.revision());

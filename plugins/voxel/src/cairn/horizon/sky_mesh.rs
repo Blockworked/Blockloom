@@ -9,6 +9,7 @@ impl Source {
         x: i32,
         z: i32,
         level: i32,
+        sides: Sides,
         edits: &Edits,
         parts: &mut Vec<Piece>,
     ) {
@@ -88,6 +89,9 @@ impl Source {
                         emit(2, lo, lo, if wet { 3 } else { 2 });
                     }
                     for (face, j) in side {
+                        if sides >> face & 1 == 0 {
+                            continue;
+                        }
                         let mut start = lo;
                         let shade = if lo + 8 < hi { 1 } else { 0 };
                         for r in &grid[j].0 {
@@ -109,7 +113,7 @@ impl Source {
             }
         }
         for (base, mesh) in layers {
-            mesh.finish(base, None, 3, parts);
+            mesh.finish(base, None, 3, false, parts);
         }
     }
 }
