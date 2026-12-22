@@ -52,8 +52,9 @@ point/spot shadow gate as proven.
   retention stacks. The profiler significantly stalled the app, so this capture
   cannot establish a healthy steady-state allocation slope or prove a leak.
 
-The existing Android serial-render guard now includes nested schedules in the
-render sub-app. This alone did not fix black frames. Bevy also finishes
+Every platform now runs its main and render schedules in order on one thread
+(`performance::run_in_order`), which replaced the Android-only render guard.
+Serial schedules alone did not fix black frames. Bevy also finishes
 pending command encoders on a task pool independently of schedule executors.
 
 ## Command Pool Candidate

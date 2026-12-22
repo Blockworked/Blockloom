@@ -4,6 +4,47 @@
 release build, 1920x1440 window, vsync off. Raw summaries are in
 `tests/perf/<label>/` when a run is checked in.
 
+## 2026-12-22, branch engine-performance over 7cba93b0 (Cairnlight and the frame's fixed cost)
+
+RTX 5080 Laptop (Vulkan), 2560x1440, release, MSAA 4, vsync off, pass timers on.
+Cairnlight, world 3, camera 117 m up over Foxglove at 09:30. Both builds run in
+turn with the same VOXEL source, except for the changes themselves.
+
+| view | fps before | fps after | GPU ms before | GPU ms after | main CPU before | main CPU after |
+|---|---|---|---|---|---|---|
+| 4 chunks | 119, 116 | 369, 366 | 6.31, 6.46 | 2.18, 2.20 | 4.22, 3.62 | 0.85, 0.89 |
+| 200 chunks | 80, 79 | 204, 203 | 10.44, 10.57 | 4.32, 4.35 | 4.80, 5.43 | 1.46, 1.48 |
+| 200 chunks, flying and turning | 73 | 184 | 11.43 | 4.80 | 7.39 | 2.34 |
+
+The slowest frame of the flight went from 32.6 to 9.8 ms. The 4-chunk view used
+to cost 60% of the 200-chunk one on the GPU and now costs half.
+
+### GPU passes over 0.1 ms, after
+
+| pass | 4 chunks | 200 chunks |
+|---|---|---|
+| main opaque | 0.42 | 1.32 |
+| depth prepass | 0.15 | 0.91 |
+| cloud march | 0.42 | 0.43 |
+| sun shadows | 0.28 | 0.26 |
+| depth pyramid | - | 0.24 |
+
+### What it showed
+
+- The engine's share is listed under "Where a frame's fixed cost went" in
+  `docs/performance.md`. VOXEL's share: quads that share an edge are joined
+  (19.0M to 18.1M vertices at 200 chunks), sides facing away from the camera
+  aren't drawn, blocks without holes skip the cutout shader, near tiles come in
+  32 and 64 block columns (shadow passes halved), and the ship limits only
+  collide near a ship.
+- Splitting every distance into 64 block columns only saved 3.5% of the
+  vertices for more draws and CPU time, so distant tiles stay whole.
+- Same-hour screenshots match at day and midnight: mean difference 0.13 and
+  0.01 of 255. At dusk the sky itself moves 4.9 of 255 in a second, and the two
+  builds sit 2.9 apart.
+- At 200 chunks the GPU is now bound by triangles, about 8.8M a pass. Going
+  further means fewer triangles, not cheaper pixels.
+
 ## 2026-11-28, master ef38250, sirstrokes (round 4: integrated server)
 
 RTX 5080 (Vulkan), 1920x1440, release, default quality, vsync off, MSAA 4.

@@ -18,6 +18,31 @@ cargo test --release -p blockloom-runtime -- --ignored --nocapture sensor_publis
 # what one frame's sensor snapshot costs at 100 / 1000 / 4000 actors
 ```
 
+## Where a frame's fixed cost went (2026-12-22)
+
+A world with a 4-chunk render distance ran nearly as slowly as one with 200,
+so most of the frame didn't depend on the world at all. Each of these is
+invisible in a screenshot; `docs/perf-results.md` has the numbers.
+
+- **Work only the editor reads.** Per-pass timers, cloud statistics, the GPU
+  frame timer and allocator reports now run only with an editor attached, under
+  a capture (`BLOCKLOOM_PROFILE_*`), or when dynamic resolution needs the time.
+- **Schedules run in order** (`performance::run_in_order`). Bevy's threaded
+  executor spends longer handing out hundreds of tiny systems than they take.
+  Queries still split across the pool.
+- **Hidden pixels are rejected early** (`patches/bevy-pbr/prepass-depth.patch`).
+- **Sun cascades** set up their draws together
+  (`patches/bevy-pbr/shadow-indirect.patch`) and drop casters whose shadow
+  can't land in view (`culling::cull_casters`).
+- **Clouds** march one pixel of each 2x2 a frame, packed into a quarter-size
+  target. Skipping the other three with an early return left their GPU lanes
+  idle but not free.
+- **Sky light cubes** are drawn again only once the sun has moved enough to show.
+- **One depth pyramid a frame**, not two (`culling::register`).
+
+When adding a pass or a per-frame system, check it against a near-empty scene
+first: whatever it costs there, every game pays.
+
 ## Edit cost baseline (2026-11-21)
 
 Every editor edit still copies the whole document several times: an undo
