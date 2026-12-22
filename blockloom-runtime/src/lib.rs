@@ -52,6 +52,7 @@ mod dim3;
 mod director;
 mod display;
 mod doorways;
+mod doorways3;
 mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]

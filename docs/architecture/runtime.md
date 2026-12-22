@@ -168,7 +168,11 @@ could register alone: `add_simulation` inserts the engine, `Dimension`,
 `PendingEffects`, the nav mesh, both Rapier pipelines (in the fixed schedule,
 with the collision hooks), motors, controllers, constraints and the whole
 fixed-step simulation chain, plus `FixedPostUpdate`'s parenting, pose recording
-and contact tracking. The physics debug renderer stays with presentation. Each fixed-step simulation
+and contact tracking. In both dimensions the authority resolves live doorway
+links before Rapier sync and moves bodies across after writeback. Followers
+reset the previous pose on a room jump before interpolation. See [doorway
+physics](physics.md#doorways-between-turned-rooms-study-027).
+The physics debug renderer stays with presentation. Each fixed-step simulation
 system sits in a `SimStep` set and the sets are chained in the order the old
 single chain ran. The systems that used to sit inside that chain but present
 something (interface bindings and effects, exposure, HDR, lights, ray tracing,

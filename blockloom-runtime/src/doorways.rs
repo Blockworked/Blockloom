@@ -39,8 +39,8 @@ impl Link {
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DoorProxy {
     pub source: Entity,
-    link: usize,
-    region: Side,
+    pub(crate) link: usize,
+    pub(crate) region: Side,
 }
 
 #[derive(Clone, Copy, PartialEq)]

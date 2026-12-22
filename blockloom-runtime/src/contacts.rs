@@ -203,3 +203,37 @@ pub fn track<'a>(
     engine.contacts = tracker;
     crate::world::sync_touching(engine);
 }
+
+/// A proxy stopping as its source starts is still the same contact.
+pub fn merge_handovers(
+    seen: &mut Vec<Seen>,
+    source: impl Fn(Entity) -> Entity,
+    mut net: std::collections::HashMap<(Entity, Entity), i32>,
+) {
+    let key = |r: &Seen| {
+        let (a, b) = (source(r.a), source(r.b));
+        (a.min(b), a.max(b))
+    };
+    for r in &*seen {
+        if source(r.a) != r.a || source(r.b) != r.b {
+            net.insert(key(r), 0i32);
+        }
+    }
+    if !net.is_empty() {
+        for r in &*seen {
+            if let Some(count) = net.get_mut(&key(r)) {
+                *count += if r.started { 1 } else { -1 };
+            }
+        }
+        seen.retain(|r| {
+            let Some(count) = net.get_mut(&key(r)) else {
+                return true;
+            };
+            let keep = *count != 0 && (*count > 0) == r.started;
+            if keep {
+                *count = 0;
+            }
+            keep
+        });
+    }
+}

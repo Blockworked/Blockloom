@@ -945,6 +945,8 @@ pub fn apply_effects(
 /// tracker, which makes the tick's events for the next one to hear.
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
+    doors: Option<Res<crate::doorways3::Doorways3>>,
+    proxies: Query<&crate::doorways::DoorProxy>,
     mut messages: MessageReader<rp::CollisionEvent>,
     actors: Query<&crate::engine::ActorId>,
     mut engine: NonSendMut<Engine>,
@@ -959,7 +961,16 @@ pub fn track_contacts(
         messages.clear();
         return;
     }
+    let source = |entity| {
+        proxies
+            .get(entity)
+            .ok()
+            .map(|p| p.source)
+            .or_else(|| doors.as_ref()?.retired.get(&entity).copied())
+            .unwrap_or(entity)
+    };
     let who = |engine: &Engine, entity: Entity| {
+        let entity = source(entity);
         // A terrain's collider hangs off its actor; a planned collider names it.
         let planned_collider = planned.get(entity).ok();
         let owner = match planned_collider {
@@ -976,7 +987,7 @@ pub fn track_contacts(
             disabled: disabled.contains(entity),
         })
     };
-    let seen: Vec<_> = messages
+    let mut seen: Vec<_> = messages
         .read()
         .map(|message| match message {
             rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
@@ -998,6 +1009,7 @@ pub fn track_contacts(
             },
         })
         .collect();
+    crate::contacts::merge_handovers(&mut seen, source, default());
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
@@ -1027,6 +1039,15 @@ pub fn track_contacts(
             speed = velocity(manifold.rigid_body2()) - velocity(manifold.rigid_body1());
         }
         out.relative_velocity = speed.to_array();
+        if let Some(doors) = &doors {
+            if let Some(proxy) = pair.collider2().and_then(|e| proxies.get(e).ok()) {
+                out.other_frame_3d = Some(Box::new(doors.source_frame(proxy)));
+            } else if let Some(proxy) = pair.collider1().and_then(|e| proxies.get(e).ok()) {
+                out.reverse();
+                out.other_frame_3d = Some(Box::new(doors.source_frame(proxy)));
+                out.reverse();
+            }
+        }
     };
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
         let rapier = rapier.as_ref()?;

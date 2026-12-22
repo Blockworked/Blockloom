@@ -806,6 +806,7 @@ pub fn register_client(app: &mut App) {
             (
                 pose_from_server,
                 crate::doorways::follow_crossings.run_if(crate::is_2d),
+                crate::doorways3::follow_crossings.run_if(crate::is_3d),
             )
                 .chain()
                 .after(crate::dim2::record_poses)

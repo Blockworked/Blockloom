@@ -954,6 +954,10 @@ pub struct RoomSpec {
     #[schema(only_2d)]
     #[serde(skip_serializing_if = "RoomDoorway::is_default")]
     pub doorway: RoomDoorway,
+    /// A rectangular opening into another room. 3D only.
+    #[schema(only_3d, label = "Doorway")]
+    #[serde(skip_serializing_if = "RoomDoorway3::is_default")]
+    pub doorway_3d: RoomDoorway3,
 }
 
 /// Which edge of a room an opening is cut in.
@@ -1026,6 +1030,71 @@ impl RoomDoorway {
     }
 }
 
+/// Front faces positive Z. Back faces negative Z.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+pub enum RoomFace {
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+    Front,
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct RoomDoorway3 {
+    /// Destination room. Leave empty to disable the link.
+    #[schema(actor)]
+    pub to: String,
+    /// Face of this room.
+    pub face: RoomFace,
+    /// Offset from the face centre, along the horizontal and vertical world axes of the face.
+    pub offset: [f32; 2],
+    /// Face of the destination room.
+    pub to_face: RoomFace,
+    /// Offset from the destination face centre, using the same axis convention.
+    pub to_offset: [f32; 2],
+    /// Opening width and height in metres.
+    pub size: [f32; 2],
+}
+
+impl Default for RoomDoorway3 {
+    fn default() -> Self {
+        Self {
+            to: String::new(),
+            face: RoomFace::Right,
+            offset: [0.; 2],
+            to_face: RoomFace::Left,
+            to_offset: [0.; 2],
+            size: [2., 3.],
+        }
+    }
+}
+
+impl RoomDoorway3 {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn normalize(&mut self) {
+        self.to = self.to.trim().to_string();
+        for value in self.offset.iter_mut().chain(&mut self.to_offset) {
+            if !value.is_finite() {
+                *value = 0.;
+            }
+        }
+        for (value, fallback) in self.size.iter_mut().zip(Self::default().size) {
+            *value = if value.is_finite() {
+                value.max(0.01)
+            } else {
+                fallback
+            };
+        }
+    }
+}
+
 impl Default for RoomSpec {
     fn default() -> Self {
         Self {
@@ -1035,6 +1104,7 @@ impl Default for RoomSpec {
             blend: 0.4,
             stream: false,
             doorway: RoomDoorway::default(),
+            doorway_3d: RoomDoorway3::default(),
         }
     }
 }
@@ -1055,6 +1125,7 @@ impl RoomSpec {
             0.0
         };
         self.doorway.normalize();
+        self.doorway_3d.normalize();
     }
 
     /// The room's world box for an actor at `center` scaled by `scale`.

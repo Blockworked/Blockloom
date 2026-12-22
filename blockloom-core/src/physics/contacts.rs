@@ -167,10 +167,15 @@ pub struct ContactPayload {
     /// A doorway maps points and directions from the first actor's room to the second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_frame: Option<super::doorway::Frame2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_frame_3d: Option<Box<super::doorway3::Frame3>>,
 }
 
 impl ContactPayload {
     fn reverse_vector(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        if let Some(map) = &self.other_frame_3d {
+            return (map.rotation * glam::Vec3::new(-x, -y, -z)).to_array();
+        }
         let xy = glam::Vec2::new(-x, -y);
         self.other_frame
             .map_or(xy, |map| map.rotate(xy))
@@ -181,7 +186,12 @@ impl ContactPayload {
     pub fn reverse(&mut self) {
         self.normal = self.reverse_vector(self.normal);
         self.relative_velocity = self.reverse_vector(self.relative_velocity);
-        if let Some(map) = self.other_frame {
+        if let Some(map) = &mut self.other_frame_3d {
+            for point in &mut self.points {
+                point.point = map.point(point.point.into()).to_array();
+            }
+            **map = map.inverse();
+        } else if let Some(map) = self.other_frame {
             for point in &mut self.points {
                 let [x, y, z] = point.point;
                 point.point = map.point(glam::Vec2::new(x, y)).extend(z).to_array();

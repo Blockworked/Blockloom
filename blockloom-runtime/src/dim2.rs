@@ -1054,10 +1054,6 @@ pub fn track_contacts(
         })
         .collect();
     // Keep raw entities for the manifold, but cancel a copy/source handover in either order.
-    let key = |r: &crate::contacts::Seen| {
-        let (a, b) = (source(r.a), source(r.b));
-        (a.min(b), a.max(b))
-    };
     let mut net = HashMap::new();
     if let Some(doors) = &doors {
         let pairs = &doors.contacts;
@@ -1079,28 +1075,7 @@ pub fn track_contacts(
             }
         }
     }
-    for r in &seen {
-        if source(r.a) != r.a || source(r.b) != r.b {
-            net.insert(key(r), 0i32);
-        }
-    }
-    if !net.is_empty() {
-        for r in &seen {
-            if let Some(count) = net.get_mut(&key(r)) {
-                *count += if r.started { 1 } else { -1 };
-            }
-        }
-        seen.retain(|r| {
-            let Some(count) = net.get_mut(&key(r)) else {
-                return true;
-            };
-            let keep = *count != 0 && (*count > 0) == r.started;
-            if keep {
-                *count = 0;
-            }
-            keep
-        });
-    }
+    crate::contacts::merge_handovers(&mut seen, source, net);
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {

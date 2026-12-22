@@ -1,0 +1,479 @@
+//! 3D room links, mapped scenery and centre crossings.
+use crate::doorways::DoorProxy;
+use crate::engine::{Engine, PhysicsPose, PrevPose};
+use crate::tiles::Level;
+use bevy::ecs::entity::EntityHashMap;
+use bevy::prelude::*;
+use bevy_rapier3d::prelude as rp;
+use bevy_rapier3d::rapier::math::Pose;
+use blockloom_core::physics::doorway::{PLANE_EPSILON, Side};
+use blockloom_core::physics::doorway3::{Doorway3, Frame3};
+use blockloom_core::tilemap::RoomBounds;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+struct Link {
+    rooms: [RoomBounds; 2],
+    door: Doorway3,
+}
+
+impl Link {
+    fn sides(&self) -> [(Side, RoomBounds); 2] {
+        [(Side::A, self.rooms[0]), (Side::B, self.rooms[1])]
+    }
+}
+
+fn resolve(level: &Level, engine: &Engine, poses: &Query<&Transform>) -> Vec<Link> {
+    let bounds = |id: &str| {
+        let pose = poses.get(*engine.entities.get(id)?).ok()?;
+        Some(
+            level
+                .rooms
+                .get(id)?
+                .bounds(pose.translation.to_array(), pose.scale.to_array(), false),
+        )
+    };
+    let mut inputs = level
+        .rooms
+        .iter()
+        .filter_map(|(id, room)| {
+            let link = &room.doorway_3d;
+            if link.to.is_empty() || link.to == *id {
+                return None;
+            }
+            let rooms = [bounds(id)?, bounds(&link.to)?];
+            let door = Doorway3::new(rooms[0], rooms[1], link)?;
+            (!door.is_plain()).then_some((id, Link { rooms, door }))
+        })
+        .collect::<Vec<_>>();
+    inputs.sort_unstable_by_key(|(id, _)| *id);
+    let mut links: Vec<Link> = Vec::new();
+    for (_, link) in inputs {
+        let [a, b] = link.door.openings;
+        if !links.iter().any(|old| old.door.openings == [b, a]) {
+            links.push(link);
+        }
+    }
+    links
+}
+
+pub fn map_point(map: Frame3, point: Vec3) -> Vec3 {
+    map.point(point.to_array().into()).to_array().into()
+}
+
+pub fn rotate(map: Frame3, v: Vec3) -> Vec3 {
+    Mat3::from_cols_array(&map.rotation.to_cols_array()) * v
+}
+
+fn mapped(mut pose: Transform, map: Frame3) -> Transform {
+    pose.translation = map_point(map, pose.translation);
+    let rotation = Mat3::from_cols_array(&map.rotation.to_cols_array());
+    pose.rotation = (Quat::from_mat3(&rotation) * pose.rotation).normalize();
+    pose
+}
+
+type Surface = (
+    rp::ColliderScale,
+    rp::CollisionGroups,
+    rp::SolverGroups,
+    rp::Friction,
+    rp::Restitution,
+    rp::ContactSkin,
+);
+
+struct CopyState {
+    entity: Entity,
+    pose: Transform,
+    surface: Surface,
+    seen: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct Doorways3 {
+    links: Vec<Link>,
+    copies: HashMap<DoorProxy, CopyState>,
+    pub retired: EntityHashMap<Entity>,
+    spans: EntityHashMap<(usize, Side)>,
+    hooked: EntityHashMap<bool>,
+}
+
+impl Doorways3 {
+    pub fn source_frame(&self, proxy: &DoorProxy) -> Frame3 {
+        self.links[proxy.link].door.map(proxy.region)
+    }
+
+    pub fn exit(&self, origin: Vec3, dir: Vec3, length: f32) -> Option<(f32, Frame3)> {
+        self.links
+            .iter()
+            .flat_map(|link| {
+                link.sides().into_iter().filter_map(move |(side, room)| {
+                    if !room.contains(origin.to_array()) {
+                        return None;
+                    }
+                    let opening = link.door.openings[side as usize];
+                    let distance = opening.exit_distance(
+                        origin.to_array().into(),
+                        dir.to_array().into(),
+                        length,
+                    )?;
+                    Some((distance, link.door.map(side)))
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    pub fn overhangs(
+        &self,
+        context: &rp::RapierContext,
+        pipeline: &rp::RapierQueryPipeline,
+        origin: Vec3,
+        dir: Vec3,
+        reach: f32,
+        mut report: impl FnMut(Entity, rp::RayIntersection),
+    ) {
+        for link in &self.links {
+            for (side, room) in link.sides() {
+                if !room.contains(origin.to_array()) {
+                    continue;
+                }
+                let map = link.door.map(side);
+                let owner = side.other() as usize;
+                let opening = link.door.openings[owner];
+                for (entity, shape, mut hit) in
+                    pipeline.intersect_ray(map_point(map, origin), rotate(map, dir), reach, true)
+                {
+                    let Some(parent) = shape.parent() else {
+                        continue;
+                    };
+                    let body = &context.rigidbody_set.bodies[parent];
+                    let point = hit.point.to_array().into();
+                    if !body.is_dynamic()
+                        || shape.is_sensor()
+                        || !link.rooms[owner].contains(body.translation().to_array())
+                        || opening.depth(point) <= PLANE_EPSILON
+                        || !opening.overlaps(point, Default::default())
+                    {
+                        continue;
+                    }
+                    hit.point = origin + dir * hit.time_of_impact;
+                    hit.normal = rotate(map.inverse(), hit.normal);
+                    report(entity, hit);
+                }
+            }
+        }
+    }
+
+    pub fn clip(&self, ctx: &mut rp::ContactModificationContextView, proxies: &Query<&DoorProxy>) {
+        if self.links.is_empty() {
+            return;
+        }
+        let span = |body: Option<Entity>| body.and_then(|e| self.spans.get(&e).copied());
+        let (a, b) = (ctx.collider1(), ctx.collider2());
+        let (scenery, second, active) = match (span(ctx.rigid_body1()), span(ctx.rigid_body2())) {
+            (Some(s), _)
+                if !ctx
+                    .raw
+                    .rigid_body2
+                    .is_some_and(|h| ctx.raw.bodies[h].is_dynamic()) =>
+            {
+                (b, true, s)
+            }
+            (_, Some(s))
+                if !ctx
+                    .raw
+                    .rigid_body1
+                    .is_some_and(|h| ctx.raw.bodies[h].is_dynamic()) =>
+            {
+                (a, false, s)
+            }
+            _ => {
+                if (proxies.contains(a) || proxies.contains(b))
+                    && let Some(points) = ctx.solver_contacts_mut()
+                {
+                    points.clear();
+                }
+                return;
+            }
+        };
+        let opening = self.links[active.0].door.openings[active.1 as usize];
+        let proxy = proxies.get(scenery).ok();
+        if let Some(points) = ctx.solver_contacts_mut() {
+            if proxy.is_some_and(|p| (p.link, p.region) != active) {
+                points.clear();
+                return;
+            }
+            points.retain(|c| {
+                let anchor = if second { c.anchor2 } else { c.anchor1 };
+                opening.keep_anchor(proxy.is_some(), anchor.to_array().into())
+            });
+        }
+    }
+}
+
+pub fn sync(
+    mut commands: Commands,
+    engine: NonSend<Engine>,
+    level: Res<Level>,
+    mut doors: ResMut<Doorways3>,
+    poses: Query<&Transform>,
+    parents: Query<(
+        &Transform,
+        Option<&rp::RigidBody>,
+        Has<rp::RigidBodyDisabled>,
+    )>,
+    hooks: Query<&rp::ActiveHooks>,
+    shapes: Query<
+        (
+            Entity,
+            Ref<rp::Collider>,
+            Option<&ChildOf>,
+            Option<&rp::ColliderScale>,
+            &Transform,
+            Option<&rp::RigidBody>,
+            Option<&rp::CollisionGroups>,
+            Option<&rp::SolverGroups>,
+            Option<&rp::Friction>,
+            Option<&rp::Restitution>,
+            Option<&rp::ContactSkin>,
+        ),
+        (
+            Without<DoorProxy>,
+            Without<rp::ColliderDisabled>,
+            Without<rp::RigidBodyDisabled>,
+            Without<rp::Sensor>,
+        ),
+    >,
+) {
+    let doors = &mut *doors;
+    doors.retired.clear();
+    doors.spans.clear();
+    doors.links = resolve(&level, &engine, &poses);
+    let modify = rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+    if !doors.links.is_empty() {
+        for (entity, collider, child, scale, local, kind, groups, solver, friction, bounce, skin) in
+            &shapes
+        {
+            let (body, root, kind, pose) = if let Some(child) = child {
+                let Ok((root, kind, false)) = parents.get(child.parent()) else {
+                    continue;
+                };
+                (child.parent(), root, kind, root.mul_transform(*local))
+            } else {
+                (entity, local, kind, *local)
+            };
+            let dynamic = kind == Some(&rp::RigidBody::Dynamic);
+            let size = match scale {
+                Some(rp::ColliderScale::Absolute(s)) => *s,
+                Some(rp::ColliderScale::Relative(s)) => *s * pose.scale,
+                None => pose.scale,
+            };
+            let mut scaled;
+            let shape = if collider.scale() == size {
+                &*collider
+            } else {
+                scaled = (*collider).clone();
+                scaled.set_scale(size, 10);
+                &scaled
+            };
+            let bounds = shape
+                .raw
+                .compute_aabb(&Pose::from_parts(pose.translation, pose.rotation));
+            let half = bounds.half_extents().to_array().into();
+            let centre = bounds.center().to_array().into();
+            for (index, link) in doors.links.iter().enumerate() {
+                for (side, room) in link.sides() {
+                    let opening = link.door.openings[side as usize];
+                    if !opening.overlaps(centre, half) {
+                        continue;
+                    }
+                    let distance = opening.depth(centre);
+                    let radius = opening.normal.abs().dot(half);
+                    if dynamic {
+                        if room.contains(root.translation.to_array()) && distance + radius > 0. {
+                            doors.spans.entry(body).or_insert((index, side));
+                            let flags = hooks.get(entity).copied().unwrap_or_default();
+                            if !flags.contains(modify) {
+                                doors.hooked.insert(entity, true);
+                                commands.entity(entity).insert(flags | modify);
+                            } else if let Some(seen) = doors.hooked.get_mut(&entity) {
+                                *seen = true;
+                            }
+                        }
+                        continue;
+                    }
+                    if distance > radius + PLANE_EPSILON
+                        || -distance > radius + 2. * opening.half.max_element()
+                        || (0..3).any(|axis| {
+                            bounds.maxs[axis] < room.min[axis] || bounds.mins[axis] > room.max[axis]
+                        })
+                    {
+                        continue;
+                    }
+                    let key = DoorProxy {
+                        source: entity,
+                        link: index,
+                        region: side.other(),
+                    };
+                    let transform = mapped(pose, link.door.map(side));
+                    let surface = (
+                        rp::ColliderScale::Absolute(size),
+                        groups.copied().unwrap_or_default(),
+                        solver.copied().unwrap_or_default(),
+                        friction.copied().unwrap_or_default(),
+                        bounce.copied().unwrap_or_default(),
+                        skin.copied().unwrap_or_default(),
+                    );
+                    if let Some(copy) = doors.copies.get_mut(&key) {
+                        copy.seen = true;
+                        if collider.is_changed() {
+                            commands.entity(copy.entity).insert(shape.clone());
+                        }
+                        if copy.pose != transform {
+                            commands.entity(copy.entity).insert(transform);
+                            copy.pose = transform;
+                        }
+                        if copy.surface != surface {
+                            commands.entity(copy.entity).insert(surface);
+                            copy.surface = surface;
+                        }
+                    } else {
+                        let entity = commands
+                            .spawn((
+                                key,
+                                transform,
+                                shape.clone(),
+                                surface,
+                                rp::RigidBody::KinematicPositionBased,
+                                rp::ControllerIgnored,
+                                rp::ActiveEvents::COLLISION_EVENTS,
+                                modify
+                                    | rp::ActiveHooks::FILTER_CONTACT_PAIRS
+                                    | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+                            ))
+                            .id();
+                        doors.copies.insert(
+                            key,
+                            CopyState {
+                                entity,
+                                pose: transform,
+                                surface,
+                                seen: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    doors.copies.retain(|key, copy| {
+        if std::mem::take(&mut copy.seen) {
+            return true;
+        }
+        doors.retired.insert(copy.entity, key.source);
+        commands.entity(copy.entity).despawn();
+        false
+    });
+    doors.hooked.retain(|&id, seen| {
+        if std::mem::take(seen) {
+            return true;
+        }
+        if let Ok(flags) = hooks.get(id) {
+            commands.entity(id).insert(*flags - modify);
+        }
+        false
+    });
+}
+
+pub fn cross(
+    doors: Res<Doorways3>,
+    engine: NonSend<Engine>,
+    mut context: rp::WriteRapierContext,
+    mut bodies: Query<
+        (
+            &rp::RigidBody,
+            &rp::RapierRigidBodyHandle,
+            &mut Transform,
+            &mut PhysicsPose,
+            Option<&mut rp::Velocity>,
+        ),
+        Without<rp::RigidBodyDisabled>,
+    >,
+) {
+    if doors.links.is_empty() || !engine.running || engine.paused {
+        return;
+    }
+    let Ok(mut world) = context.single_mut() else {
+        return;
+    };
+    let mut moved = Vec::new();
+    for (kind, handle, mut pose, mut previous, velocity) in &mut bodies {
+        if *kind == rp::RigidBody::Fixed {
+            continue;
+        }
+        let from = previous.0.translation;
+        let delta = pose.translation - from;
+        let length = delta.length();
+        if length <= 0. {
+            continue;
+        }
+        let Some((distance, map)) = doors.exit(from, delta / length, length) else {
+            continue;
+        };
+        if distance >= length {
+            continue;
+        }
+        *pose = mapped(*pose, map);
+        previous.0 = *pose;
+        let body = &mut world.rigidbody_set.bodies[handle.0];
+        body.set_position(Pose::from_parts(pose.translation, pose.rotation), true);
+        let linear = rotate(map, body.linvel());
+        let angular = rotate(map, body.angvel());
+        body.set_linvel(linear, true);
+        body.set_angvel(angular, true);
+        if let Some(mut velocity) = velocity {
+            velocity.linear = linear;
+            velocity.angular = angular;
+        }
+        moved.extend_from_slice(body.colliders());
+    }
+    if moved.is_empty() {
+        return;
+    }
+    world.propagate_modified_body_positions_to_colliders();
+    let sim = &mut *world.simulation;
+    for handle in moved {
+        let collider = &world.colliders.colliders[handle];
+        if collider.is_enabled() {
+            let bounds = collider
+                .compute_broad_phase_aabb(&sim.integration_parameters, &world.rigidbody_set.bodies);
+            sim.broad_phase
+                .set_aabb(&sim.integration_parameters, handle, bounds);
+        }
+    }
+}
+
+pub fn follow_crossings(
+    engine: NonSend<Engine>,
+    level: Option<Res<Level>>,
+    poses: Query<&Transform>,
+    mut actors: Query<(&PhysicsPose, &mut PrevPose), With<rp::RigidBody>>,
+) {
+    let Some(level) = level else { return };
+    let links = resolve(&level, &engine, &poses);
+    if links.is_empty() {
+        return;
+    }
+    for (current, mut previous) in &mut actors {
+        let from = previous.0.translation.to_array();
+        let to = current.0.translation.to_array();
+        if links.iter().any(|link| {
+            link.sides().into_iter().any(|(side, room)| {
+                room.contains(from)
+                    && !room.contains(to)
+                    && link.rooms[side.other() as usize].contains(to)
+            })
+        }) {
+            previous.0 = current.0;
+        }
+    }
+}

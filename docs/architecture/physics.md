@@ -597,3 +597,41 @@ cargo test --release -p blockloom-runtime --lib doorway_backend_cost -- --ignore
 cargo test --release -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
 cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture
 ```
+
+### 3D room faces
+
+Set `room.doorway_3d.to` to another room's actor id. One link works both ways.
+The default opening is 2 m wide and 3 m high. The offsets are in metres from
+each face centre, along positive world axes. Right and Left use Z and Y,
+Front (+Z) and Back (-Z) use X and Y, and Top and Bottom use X and Z.
+Both openings shrink to fit the smaller available dimensions before their
+centres slide inside the faces. Leave a physical gap in the authored wall.
+
+`physics/doorway3.rs` maps the outward normal to the inward normal and keeps
+the two up directions aligned. Up is +Y on vertical walls and -Z on the
+floor and ceiling. The third axis follows from the other two to preserve
+handedness. A body crossing inside that rectangle keeps its remaining
+travel, rotates its pose, linear velocity and angular velocity, then
+continues under world gravity. A body crosses at most once per tick.
+
+`blockloom-runtime/src/doorways3.rs` copies nearby fixed and kinematic solids
+into the other room. A spanning dynamic body uses one opening at a time.
+`Hooks3` clips at the scenery anchor within the rectangle and uses the
+original collider's layers and surface. Contacts keep the source id through
+handover and map points, normals and relative velocities for each listener.
+Queries and controller sweeps exclude the copies. Rays follow up to two
+links and test the protruding part of a dynamic body from the far side.
+Other query shapes, triggers, dynamic pairs and joints stay local. Meshes
+draw once in the owning room. There is no through-door camera or mesh cut.
+
+The raw 3D test compares a cube resting on a turned split floor with two
+floor sections in one room. It also places an obstructing wall behind the
+opening. The separate timing diagnostic compares the awake cube on one
+floor, a shared split floor and the turned split floor. The 2D timing gate
+does not apply to this diagnostic.
+
+```sh
+cargo test --release -p blockloom-physics-probes --test doorway_3d
+cargo test --release -p blockloom-physics-probes --test doorway_3d -- --ignored --nocapture
+cargo test -p blockloom-runtime --lib doorways3
+```
