@@ -394,14 +394,13 @@ pub fn relight(
     points: Query<(&PointLight, &GlobalTransform, &InheritedVisibility)>,
     spots: Query<(&SpotLight, &GlobalTransform, &InheritedVisibility)>,
     suns: Query<(&DirectionalLight, &GlobalTransform, &InheritedVisibility)>,
-    (sky, device, queue): (
-        Option<Res<crate::sky::BounceSky>>,
+    (mut sky, device, queue): (
+        Option<ResMut<crate::sky::BounceSky>>,
         Option<Res<RenderDevice>>,
         Option<Res<RenderQueue>>,
     ),
 ) {
     let bounce = &mut *bounce;
-    let sky = sky.map_or_else(solver::SkyMap::black, |sky| sky.map.clone());
     for event in mesh_events.read() {
         if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
             bounce.shapes.remove(id);
@@ -428,9 +427,15 @@ pub fn relight(
         }
         keep
     });
+    if let Some(sky) = &mut sky
+        && sky.wanted == wanted.is_empty()
+    {
+        sky.wanted = !wanted.is_empty();
+    }
     if wanted.is_empty() {
         return;
     }
+    let sky = sky.map_or_else(solver::SkyMap::black, |sky| sky.map.clone());
     let compute = device
         .as_deref()
         .zip(queue.as_deref())

@@ -34,6 +34,23 @@ struct CloudUniforms {
     // Linear sky-light tint at the base (rgb).
     underside_tint: vec4<f32>,
 }
+// Whether the march covers one pixel of each 2x2 this frame, and which.
+fn sparse_march(c: CloudUniforms) -> bool {
+    return c.style.w > 0.5 && c.previous_camera.w > 0.0;
+}
+fn sparse_corner(c: CloudUniforms) -> vec2<i32> {
+    let phase = u32(c.camera.w) % 4u;
+    return vec2<i32>(vec2<u32>((phase ^ (phase >> 1u)) & 1u, phase & 1u));
+}
+// Where a ray enters and leaves the cloud slab, short of the scene. Empty
+// when it never does.
+fn slab_span(c: CloudUniforms, ray: vec3<f32>, scene_distance: f32) -> vec2<f32> {
+    if abs(ray.y) < 0.00001 { return vec2<f32>(0.0); }
+    let a = (c.layer.x - c.camera.y) / ray.y;
+    let b = (c.layer.y - c.camera.y) / ray.y;
+    let start = max(min(a, b), 0.0);
+    return select(vec2<f32>(start, min(max(a, b), scene_distance)), vec2<f32>(0.0), start > 200000.0);
+}
 fn atlas_uv(q: vec3<f32>, page: vec4<f32>, dims: vec3<f32>) -> vec3<f32> {
     // Pages share one atlas with no gutter between them, so clamp the
     // sample half a texel inside the page: linear filtering at the wrap
@@ -116,6 +133,10 @@ fn styled_density(at: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, r
     let base = smoothstep(mix(c.shape.w,0.0,soft),mix(c.detail.w,1.0,soft),clamp((n.x-(1.0-cover))/max(cover,0.001),0.0,1.0));
     let top = mix(0.35,1.0,c.shape.z);
     let height = smoothstep(0.0,c.profile.y,h)*(1.0-smoothstep(top-c.profile.z,top,h));
+    let blocky = step_amount(c, cone);
+    let edge = 0.01 + c.style.z * 0.15;
+    // Erosion only takes density away, so clear air can skip its three samples.
+    if base * height <= 0.0 && (blocky <= 0.0 || edge <= 0.12) { return 0.0; }
     var e = vec3<f32>(EROSION_MEAN);
     let kept = 1.0 - lost(footprint, c.layer.z / max(c.detail.x,0.001) / 8.0);
     if kept > 0.0 {
@@ -127,10 +148,8 @@ fn styled_density(at: vec3<f32>, c: CloudUniforms, noise_tex: texture_3d<f32>, r
     var shaped = max(base*height-erosion*(1.0-base*0.5),0.0);
     // Stepped cells are mostly full or empty, or the thin cells at a bank's
     // edge stack through the slab and blur the steps away.
-    let blocky = step_amount(c, cone);
     if blocky > 0.0 {
-        let w = 0.01 + c.style.z * 0.15;
-        shaped = mix(shaped, smoothstep(0.12 - w, 0.12 + w, shaped) * mix(0.6, 1.0, shaped), blocky);
+        shaped = mix(shaped, smoothstep(0.12 - edge, 0.12 + edge, shaped) * mix(0.6, 1.0, shaped), blocky);
     }
     return shaped*c.shape.y*0.004;
 }

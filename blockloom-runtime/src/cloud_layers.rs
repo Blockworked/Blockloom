@@ -10,6 +10,7 @@ use bevy::core_pipeline::{
     prepass::{DepthPrepass, ViewPrepassTextures},
 };
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
@@ -605,6 +606,8 @@ fn draw_layers(
     } else {
         vec![(v.pipelines[0], v.offsets[1])]
     };
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     for (id, offset) in draws {
         let (Some(draw), Some(offset)) = (cache.get_render_pipeline(id), offset) else {
             continue;
@@ -624,9 +627,11 @@ fn draw_layers(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+        let span = diagnostics.pass_span(&mut pass, "cloud_layers");
         pass.set_pipeline(draw);
         pass.set_bind_group(0, &group, &[offset]);
         pass.draw(0..3, 0..1);
+        span.end(&mut pass);
     }
 }
 

@@ -365,25 +365,7 @@ fn run_launch(launch: Launch) {
     }
     #[cfg(target_os = "android")]
     crate::android::register(&mut app);
-    // Serialize render schedules on Android to avoid concurrent Mali driver
-    // calls. Desktop keeps its threads.
-    #[cfg(target_os = "android")]
-    serial_render(&mut app);
     app.run();
-}
-
-/// Serializes the outer render schedule and its nested camera schedules.
-#[cfg(target_os = "android")]
-fn serial_render(app: &mut App) {
-    use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
-    use bevy::render::RenderApp;
-    let Some(render) = app.get_sub_app_mut(RenderApp) else {
-        return;
-    };
-    let mut schedules = render.world_mut().resource_mut::<Schedules>();
-    for (_, schedule) in schedules.iter_mut() {
-        schedule.set_executor(SingleThreadedExecutor::new());
-    }
 }
 
 /// Project assets live in the project's own folder, anywhere on disk, and
@@ -412,7 +394,11 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // Before Bevy's own: a refused HDR surface configure degrades to SDR
     // in the surface code, so it must not quit the run like other errors.
     display::install_render_error_handler(app);
-    app.add_plugins((RenderDiagnosticsPlugin, MeshAllocatorDiagnosticPlugin));
+    // Timers and draw statistics around every pass cost a game that shows
+    // them to no one.
+    if profile::passes_wanted() {
+        app.add_plugins((RenderDiagnosticsPlugin, MeshAllocatorDiagnosticPlugin));
+    }
     if let Some(profiler) = profile::Profiler::from_env() {
         app.insert_resource(profiler).add_systems(
             Last,
@@ -683,6 +669,8 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                     .before(VisibilitySystems::CheckVisibility),
                 batching::upload_instances,
                 culling::configure_cameras,
+                culling::cull_casters
+                    .after(bevy::light::SimulationLightSystems::CheckLightVisibility),
                 culling::cull_views
                     .after(VisibilitySystems::CheckVisibility)
                     .before(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible),
@@ -1058,6 +1046,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     }
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     lan::remote::observe_editor(app);
+    performance::run_in_order(app);
 }
 
 fn announce_ready() {

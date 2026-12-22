@@ -8,10 +8,16 @@
 use crate::batching::InstancedMaterial;
 use crate::materials::BoxMaterial;
 use crate::world::WorldCamera;
-use bevy::camera::primitives::Aabb;
-use bevy::camera::visibility::{NoCpuCulling, VisibleEntities};
-use bevy::math::Affine3A;
+use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::visibility::{
+    CascadesVisibleEntities, NoCpuCulling, NoFrustumCulling, VisibleEntities,
+};
+use bevy::core_pipeline::{Core3d, mip_generation::experimental::depth::late_downsample_depth};
+use bevy::ecs::schedule::ScheduleCleanupPolicy;
+use bevy::light::CascadeShadowConfig;
+use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
+use bevy::render::RenderApp;
 use bevy::render::occlusion_culling::OcclusionCulling;
 use std::any::TypeId;
 use std::collections::HashSet;
@@ -21,6 +27,16 @@ pub fn register(app: &mut App) {
         .init_resource::<OcclusionPolicy>()
         .init_resource::<Culling>()
         .init_resource::<CaveCulling>();
+    // The next frame's early cull is only a first guess, and the late one puts
+    // back what it got wrong. The early depth pyramid is guide enough, so skip
+    // building a second one after the frame is drawn.
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        let _ = render.remove_systems_in_set(
+            Core3d,
+            late_downsample_depth,
+            ScheduleCleanupPolicy::RemoveSystemsOnly,
+        );
+    }
 }
 
 /// One level: used while the screen size is at least `min_screen`. A level
@@ -501,6 +517,72 @@ pub fn cull_views(
     }
 }
 
+/// Takes casters whose shadow can't land in the world camera's view out of the
+/// sun's cascades: Bevy keeps every mesh in the box around each cascade.
+pub fn cull_casters(
+    mut suns: Query<(
+        &DirectionalLight,
+        &GlobalTransform,
+        &CascadeShadowConfig,
+        &mut CascadesVisibleEntities,
+    )>,
+    cameras: Query<(Entity, &GlobalTransform, &Frustum), With<WorldCamera>>,
+    bounds: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+) {
+    for (sun, transform, cascades, mut casters) in &mut suns {
+        if !sun.shadow_maps_enabled {
+            continue;
+        }
+        let light = transform.forward().as_vec3();
+        // Room for the shadow filter and bias to reach past the view's edge.
+        let margin = cascades.bounds.last().map_or(1.0, |far| 1.0 + far * 0.05);
+        for (camera, eye, frustum) in &cameras {
+            let Some(views) = casters.entities.get_mut(&camera) else {
+                continue;
+            };
+            let forward = eye.forward().as_vec3();
+            let depth = forward.dot(eye.translation());
+            for (i, view) in views.iter_mut().enumerate() {
+                let Some(far) = cascades.bounds.get(i) else {
+                    continue;
+                };
+                let near = i.checked_sub(1).map_or(0.0, |i| {
+                    cascades.bounds[i] * (1.0 - cascades.overlap_proportion)
+                });
+                let mut planes = [Vec4::ZERO; 8];
+                planes[0] = forward.extend(-depth - near);
+                planes[1] = (-forward).extend(depth + far);
+                for (plane, side) in planes[2..].iter_mut().zip(&frustum.half_spaces) {
+                    *plane = side.normal_d();
+                }
+                view.entities.retain(|&caster| {
+                    bounds.get(caster).map_or(true, |(aabb, transform)| {
+                        shadow_reaches(&planes, aabb, &transform.affine(), light, margin)
+                    })
+                });
+            }
+        }
+    }
+}
+
+/// Whether a box swept along the light can meet the space inside `planes`.
+fn shadow_reaches(
+    planes: &[Vec4],
+    aabb: &Aabb,
+    transform: &Affine3A,
+    light: Vec3,
+    margin: f32,
+) -> bool {
+    let center = transform.transform_point3a(aabb.center);
+    planes.iter().all(|plane| {
+        let normal = plane.truncate();
+        let reach = (transform.matrix3.transpose() * Vec3A::from(normal))
+            .abs()
+            .dot(aabb.half_extents);
+        normal.dot(light) > 0.0 || normal.dot(center.into()) + plane.w + reach + margin >= 0.0
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Lens {
     view: Affine3A,
@@ -755,6 +837,53 @@ mod tests {
                 mesh: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn casters_stay_whenever_their_shadow_lands_in_view() {
+        // A 90 degree view down -Z, between 10 and 50 metres out.
+        let planes = [
+            Vec4::new(0.0, 0.0, -1.0, -10.0),
+            Vec4::new(0.0, 0.0, 1.0, 50.0),
+            Vec4::new(1.0, 0.0, -1.0, 0.0) * 0.5f32.sqrt(),
+            Vec4::new(-1.0, 0.0, -1.0, 0.0) * 0.5f32.sqrt(),
+            Vec4::new(0.0, 1.0, -1.0, 0.0) * 0.5f32.sqrt(),
+            Vec4::new(0.0, -1.0, -1.0, 0.0) * 0.5f32.sqrt(),
+        ];
+        let aabb = Aabb::from_min_max(Vec3::splat(-4.0), Vec3::splat(4.0));
+        let mut culled = 0;
+        for light in [
+            Vec3::new(0.3, -1.0, 0.2),
+            Vec3::new(0.9, -0.3, -0.4),
+            Vec3::NEG_Y,
+        ] {
+            let light = light.normalize();
+            for x in -8..=8 {
+                for y in -2..=8 {
+                    for z in -8..=8 {
+                        let at = Affine3A::from_scale_rotation_translation(
+                            Vec3::new(1.0, 2.0, 1.0),
+                            Quat::from_rotation_y(x as f32),
+                            Vec3::new(x as f32, y as f32, z as f32) * 9.0,
+                        );
+                        let lands = (0..8).any(|corner| {
+                            let corner = Vec3::from_array(std::array::from_fn(|a| {
+                                if corner >> a & 1 == 0 { -4.0 } else { 4.0 }
+                            }));
+                            let from = at.transform_point3(corner);
+                            (0..400).any(|step| {
+                                let p = (from + light * step as f32 * 0.5).extend(1.0);
+                                planes.iter().all(|plane| plane.dot(p) >= 0.0)
+                            })
+                        });
+                        let kept = shadow_reaches(&planes, &aabb, &at, light, 0.0);
+                        assert!(kept || !lands, "{light} {x} {y} {z}");
+                        culled += usize::from(!kept);
+                    }
+                }
+            }
+        }
+        assert!(culled > 3000, "only {culled} culled");
     }
 
     #[test]

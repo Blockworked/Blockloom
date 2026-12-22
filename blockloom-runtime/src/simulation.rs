@@ -354,6 +354,7 @@ pub(crate) fn headless(mut engine: Engine, mode: Mode, rebuild: bool) -> App {
     engine.rebuild = rebuild;
     world::begin_run(&mut engine, 0.0, 0.0);
     add_simulation(&mut app, mode, engine);
+    crate::performance::run_in_order(&mut app);
     app
 }
 
@@ -383,6 +384,7 @@ pub(crate) fn headless_server(
     )));
     add_simulation(&mut app, mode, engine);
     app.add_systems(Update, world::pump_editor.before(world::RebuildSet));
+    crate::performance::run_in_order(&mut app);
     app
 }
 

@@ -33,11 +33,18 @@ pub fn register(app: &mut App) {
         .insert_resource(shared.clone())
         .init_resource::<GpuMemory>()
         .add_systems(PreUpdate, sync);
+    // An allocator report walks every allocation, and only the editor shows it.
+    let watched = crate::bridge::attached();
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        if watched {
+            render.init_resource::<MemoryClock>().add_systems(
+                Render,
+                sample_memory.in_set(RenderSystems::PrepareBindGroups),
+            );
+        }
         render
             .insert_resource(shared)
             .init_resource::<FrameClock>()
-            .init_resource::<MemoryClock>()
             .add_systems(
                 RenderGraph,
                 (
@@ -46,10 +53,6 @@ pub fn register(app: &mut App) {
                         .after(RenderGraphSystems::Render)
                         .before(RenderGraphSystems::Submit),
                 ),
-            )
-            .add_systems(
-                Render,
-                sample_memory.in_set(RenderSystems::PrepareBindGroups),
             );
     }
 }
@@ -64,6 +67,8 @@ struct Pending {
     timestamps: Option<bool>,
     frames: Vec<f64>,
     memory: Option<MemorySample>,
+    /// Whether anything reads the frame time.
+    timed: bool,
 }
 
 /// What a GPU allocation is for, as far as its label says.
@@ -189,8 +194,18 @@ pub struct GpuMemory {
     sample: Option<MemorySample>,
 }
 
-fn sync(shared: Res<GpuShared>, mut memory: ResMut<GpuMemory>, mut diagnostics: Diagnostics) {
+fn sync(
+    shared: Res<GpuShared>,
+    scaling: Option<Res<crate::quality::Scaling>>,
+    profiler: Option<Res<crate::profile::Profiler>>,
+    mut memory: ResMut<GpuMemory>,
+    mut diagnostics: Diagnostics,
+) {
     let mut pending = shared.0.lock().unwrap();
+    pending.timed = cfg!(test)
+        || profiler.is_some()
+        || crate::bridge::attached()
+        || scaling.is_some_and(|s| s.settings.dynamic_resolution || s.settings.auto_drop);
     for ms in pending.frames.drain(..) {
         diagnostics.add_measurement(&FRAME_GPU, || ms);
     }
@@ -312,6 +327,9 @@ fn begin_frame(
     shared: Res<GpuShared>,
     mut pending_buffers: ResMut<PendingCommandBuffers>,
 ) {
+    if !shared.0.lock().unwrap().timed {
+        return;
+    }
     if !clock.started {
         clock.started = true;
         let supported = timestamps_supported(device.features());

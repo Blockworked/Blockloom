@@ -25,6 +25,7 @@ use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::core_pipeline::skybox::{SkyboxBindGroup, SkyboxPipelineId};
 use bevy::light::{EnvironmentMapLight, GeneratedEnvironmentMapLight};
 use bevy::prelude::*;
+use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
@@ -55,8 +56,14 @@ pub const SKY_UNIT: f32 = 1000.0;
 const LIGHT_FACE: u32 = 256;
 /// The diffuse cube's, `DIFFUSE_RATIO` smaller in `shaders/sky_cube.wesl`.
 const DIFFUSE_FACE: u32 = LIGHT_FACE / 8;
-/// Frames the filter keeps running after the cubes were last written.
-const SETTLE_FRAMES: u32 = 4;
+/// Frames the filter keeps running after the cubes were last written. The
+/// write and the filter share a frame, so this only covers pipelining.
+const SETTLE_FRAMES: u32 = 1;
+/// Largest relative change in the sky's light the cubes may lag by: under
+/// half a step of an 8-bit display.
+const CUBE_TOLERANCE: f32 = 0.004;
+/// Directions the light is compared along.
+const CUBE_SAMPLES: usize = 5;
 
 const KIND_PHYSICAL: u32 = 1;
 const KIND_GRADIENT: u32 = 2;
@@ -302,6 +309,8 @@ pub struct SkyState {
     /// A few texels a side of the HDRI, kept on the CPU for `BounceSky`.
     hdri_light: Option<SkyMap>,
     cubes: Option<SkyCubes>,
+    /// Where and what the cubes' sky was sampled as when last written.
+    samples: [(Vec3, Vec3); CUBE_SAMPLES],
     generation: u64,
     /// Frames since the render world caught up with `generation`.
     quiet: u32,
@@ -311,6 +320,9 @@ pub struct SkyState {
 #[derive(Resource, Clone)]
 pub struct SkyRender {
     pub params: Option<SkyParams>,
+    /// The sky the cubes hold, which `params` leaves behind once the
+    /// difference shows.
+    pub cube: Option<SkyParams>,
     pub light: Handle<Image>,
     pub diffuse: Handle<Image>,
     /// The HDRI, or black.
@@ -429,6 +441,7 @@ fn resolve_sky(
         let written = Arc::new(AtomicU64::new(0));
         commands.insert_resource(SkyRender {
             params,
+            cube: params,
             light: cubes.light.clone(),
             diffuse: cubes.diffuse.clone(),
             source,
@@ -437,12 +450,25 @@ fn resolve_sky(
             written,
         });
         state.generation = 1;
+        if let Some(params) = &params {
+            state.samples = params.samples();
+        }
         return;
     };
-    let changed = render.params != params || render.source != source;
+    if render.params != params {
+        render.params = params;
+    }
+    let changed = render.source != source
+        || match (&render.cube, &params) {
+            (Some(was), Some(now)) => now.outgrows(was, &state.samples),
+            (was, now) => was.is_some() != now.is_some(),
+        };
     if changed {
         state.generation += 1;
-        render.params = params;
+        if let Some(params) = &params {
+            state.samples = params.samples();
+        }
+        render.cube = params;
         render.source = source;
         render.generation = state.generation;
     }
@@ -569,6 +595,8 @@ pub(crate) const BOUNCE_SKY_FACE: u32 = 8;
 #[derive(Resource, Clone, Debug)]
 pub struct BounceSky {
     pub map: SkyMap,
+    /// Off while no dynamic probe reads it, so it isn't kept up to date.
+    pub wanted: bool,
     /// What `map` was made from; `None` until it first is.
     made_for: Option<Option<(SkyParams, f32, bool)>>,
 }
@@ -577,6 +605,7 @@ impl Default for BounceSky {
     fn default() -> Self {
         BounceSky {
             map: SkyMap::black(),
+            wanted: true,
             made_for: None,
         }
     }
@@ -590,8 +619,11 @@ fn bounce_sky(
     render: Option<Res<SkyRender>>,
     mut bounce: ResMut<BounceSky>,
 ) {
+    if !bounce.wanted {
+        return;
+    }
     let params = render
-        .and_then(|render| render.params)
+        .and_then(|render| render.cube)
         .filter(|_| document.world.sky.lighting);
     let scale = environment.reflections.max(0.0);
     let made_for = Some(params.map(|p| (p, scale, state.hdri_light.is_some())));
@@ -606,6 +638,50 @@ fn bounce_sky(
 }
 
 impl SkyParams {
+    /// The light along the directions a moving sun changes first: overhead,
+    /// beside the sun, both horizons and the ground.
+    fn samples(&self) -> [(Vec3, Vec3); CUBE_SAMPLES] {
+        let sun = self.sun_dir.truncate();
+        let flat = Vec3::new(sun.x, 0.0, sun.z).normalize_or(Vec3::X);
+        [
+            Vec3::Y,
+            (sun + Vec3::new(0.0, 0.12, 0.0)).normalize_or(Vec3::Y),
+            (flat + Vec3::Y * 0.06).normalize(),
+            (Vec3::Y * 0.06 - flat).normalize(),
+            (flat - Vec3::Y * 0.3).normalize(),
+        ]
+        .map(|dir| (dir, self.radiance(dir)))
+    }
+
+    /// Whether this sky's light differs visibly from cubes written for
+    /// `was`, which gave `samples`. The disks aren't in the cubes.
+    fn outgrows(&self, was: &SkyParams, samples: &[(Vec3, Vec3)]) -> bool {
+        let look = |p: &SkyParams| SkyParams {
+            info: UVec4::new(p.info.x, 0, p.info.z, p.info.w),
+            sun: Vec4::ZERO,
+            sun_dir: Vec4::ZERO,
+            sun_disk: Vec4::ZERO,
+            moon_dir: Vec4::ZERO,
+            moon: Vec4::ZERO,
+            night: Vec4::ZERO,
+            warm: Vec4::ZERO,
+            scale: Vec4::new(0.0, 0.0, p.scale.z, p.scale.w),
+            ..*p
+        };
+        let far = |a: f32, b: f32| (a - b).abs() > a.abs().max(b.abs()) * CUBE_TOLERANCE;
+        if look(self) != look(was) || far(self.scale.y, was.scale.y) {
+            return true;
+        }
+        if self.info.x == KIND_HDRI {
+            return far(self.scale.x, was.scale.x);
+        }
+        samples.iter().any(|&(dir, held)| {
+            let now = self.radiance(dir);
+            (now - held).abs().max_element()
+                > now.max_element().max(held.max_element()) * CUBE_TOLERANCE
+        })
+    }
+
     /// The small cube of the sky's diffuse light, nits: the sky's radiance
     /// times its ambient dimmer and `scale`, read from `hdri` for an HDRI.
     pub(crate) fn diffuse_map(&self, hdri: Option<&SkyMap>, scale: f32) -> SkyMap {
@@ -1225,7 +1301,7 @@ fn write_cubes(
     let (Some(sky), Some(pipelines)) = (sky, pipelines) else {
         return;
     };
-    let Some(params) = sky.params else {
+    let Some(params) = sky.cube else {
         return;
     };
     if sky.written.load(Ordering::Relaxed) == sky.generation {
@@ -1263,16 +1339,20 @@ fn write_cubes(
         )),
     );
     {
+        let diagnostics = ctx.diagnostic_recorder();
+        let diagnostics = diagnostics.as_deref();
         let mut pass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
                 label: Some("sky_cube"),
                 timestamp_writes: None,
             });
+        let span = diagnostics.pass_span(&mut pass, "sky_cube");
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         let groups = LIGHT_FACE.div_ceil(8);
         pass.dispatch_workgroups(groups, groups, 6);
+        span.end(&mut pass);
     }
     sky.written.store(sky.generation, Ordering::Relaxed);
 }
@@ -1421,6 +1501,57 @@ mod tests {
         assert_eq!(params.info.y & FLAG_MOON, 0);
         // Day has no night glow.
         assert_eq!(params.night.x, 0.0);
+    }
+
+    #[test]
+    fn the_cubes_follow_a_moving_sun_only_when_it_shows() {
+        let mut sky = Sky {
+            kind: SkyKind::Physical,
+            ..default()
+        };
+        sky.sun.mode = SunMode::Manual;
+        let at = |elevation: f32, sky: &mut Sky| {
+            sky.sun.elevation = elevation;
+            SkyParams::resolve(sky, &environment(sky), 1).unwrap()
+        };
+        for elevation in [70.0, 30.0, 4.0, -4.0] {
+            let was = at(elevation, &mut sky);
+            let samples = was.samples();
+            assert!(!was.outgrows(&was, &samples));
+            // Walk the sun until the cubes are due: nothing sampled may have
+            // jumped by more than a hair over the tolerance.
+            let mut step = 0;
+            let due = loop {
+                step += 1;
+                let now = at(elevation + step as f32 * 0.005, &mut sky);
+                if now.outgrows(&was, &samples) {
+                    break now;
+                }
+                assert!(step < 400, "stuck at {elevation}");
+            };
+            assert!(
+                step > 1 || elevation < 5.0,
+                "every step shows at {elevation}"
+            );
+            for (dir, held) in samples {
+                let now = due.radiance(dir);
+                let far = (now - held).abs().max_element() / held.max_element().max(1e-9);
+                assert!(far < CUBE_TOLERANCE * 4.0, "{far} at {elevation}");
+            }
+        }
+        // Edits always show; the moon's disk isn't in the cubes.
+        let was = at(30.0, &mut sky);
+        let samples = was.samples();
+        let mut dimmed = was;
+        dimmed.scale.y *= 0.9;
+        assert!(dimmed.outgrows(&was, &samples));
+        let mut haze = was;
+        haze.mie.x *= 1.01;
+        assert!(haze.outgrows(&was, &samples));
+        let mut moon = was;
+        moon.moon.x += 100.0;
+        moon.info.y |= FLAG_MOON;
+        assert!(!moon.outgrows(&was, &samples));
     }
 
     #[test]

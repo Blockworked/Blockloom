@@ -107,6 +107,24 @@ pub fn publish_sim_split(mut split: ResMut<SimSplit>) {
     split.publish();
 }
 
+/// Runs every main and render schedule's systems in order on the thread that
+/// runs it. The schedules are long chains of short systems, so handing each to
+/// a worker costs more than the work; queries still split across the pool.
+/// Android needs it too: Mali drivers fail on concurrent calls.
+pub fn run_in_order(app: &mut App) {
+    use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
+    use bevy::render::RenderApp;
+    let serial = |world: &mut World| {
+        for (_, schedule) in world.resource_mut::<Schedules>().iter_mut() {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        }
+    };
+    serial(app.world_mut());
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        serial(render.world_mut());
+    }
+}
+
 /// Per-frame `Update` segments, for the profiler. One plain marker system
 /// brackets each group in the chained `Update` tuple (closures don't satisfy
 /// this Bevy's `.chain()` bounds); `publish` folds each span into a smoothed

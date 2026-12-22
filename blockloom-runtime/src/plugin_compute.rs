@@ -121,12 +121,17 @@ pub fn register(app: &mut App) {
 }
 
 fn extract_visible_meshes(
+    link: Res<ComputeLink>,
     mut visible: ResMut<VisibleMeshes>,
     meshes: Extract<Query<(&Mesh3d, &ViewVisibility, &InheritedVisibility)>>,
 ) {
     visible.0.clear();
+    let bound = link.bound_assets();
+    if bound.is_empty() {
+        return;
+    }
     for (mesh, view, inherited) in &meshes {
-        if inherited.get() && view.get() {
+        if inherited.get() && view.get() && bound.contains(&mesh.id()) {
             visible.0.insert(mesh.id());
         }
     }
@@ -210,10 +215,7 @@ fn run(
     // Prepared Bevy meshes use position, normal, color in a 40-byte vertex.
     let shared = link.0.lock().unwrap();
     copied.retain(|id| shared.meshes.contains_key(id));
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("plugin GPU meshes"),
-    });
-    let mut any = false;
+    let mut encoder = None;
     let mut completed = Vec::new();
     let mut pending: Vec<_> = shared
         .meshes
@@ -258,6 +260,11 @@ fn run(
             // Keep FIFO order among ready meshes, including a large oldest mesh.
             break;
         }
+        let encoder = encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("plugin GPU meshes"),
+            })
+        });
         encoder.copy_buffer_to_buffer(
             source,
             0,
@@ -267,10 +274,9 @@ fn run(
         );
         copied.insert(*id);
         completed.push((plugin.clone(), *vertices));
-        any = true;
     }
     drop(shared);
-    if any {
+    if let Some(encoder) = encoder {
         queue.submit([encoder.finish()]);
         link.0.lock().unwrap().completed_meshes.extend(completed);
     }

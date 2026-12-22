@@ -107,7 +107,7 @@ fn extract(
 ) {
     let bound = link.bound_assets();
     let mut candidates = Vec::new();
-    for (mesh, aabb, pose, view, inherited) in &meshes {
+    for (mesh, aabb, pose, view, inherited) in meshes.iter().take_while(|_| !bound.is_empty()) {
         if !bound.contains(&mesh.id()) || !view.get() || !inherited.get() {
             continue;
         }

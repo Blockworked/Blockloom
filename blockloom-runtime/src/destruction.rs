@@ -885,6 +885,8 @@ fn smoke_pixels(grid: &SmokeGrid) -> Vec<u8> {
 struct SurfaceTexture {
     image: Option<Handle<Image>>,
     pixels: Vec<u8>,
+    /// The cells `pixels` came from.
+    cells: Vec<[f32; 2]>,
 }
 
 fn upload_surface(
@@ -895,19 +897,21 @@ fn upload_surface(
     terrain: Option<ResMut<Assets<crate::terrain::material::TerrainMaterial>>>,
     instanced: Option<ResMut<Assets<crate::batching::InstancedMaterial>>>,
 ) {
-    let pixels: Vec<u8> = state
-        .map
-        .cells
-        .iter()
-        .flat_map(|c| {
-            [
-                (c[0] * 255.0).round() as u8,
-                (c[1] * 255.0).round() as u8,
-                0,
-                255,
-            ]
-        })
-        .collect();
+    let pixels: Vec<u8> = if texture.cells[..] == state.map.cells[..] {
+        texture.pixels.clone()
+    } else {
+        texture.cells = state.map.cells.to_vec();
+        (texture.cells.iter())
+            .flat_map(|c| {
+                [
+                    (c[0] * 255.0).round() as u8,
+                    (c[1] * 255.0).round() as u8,
+                    0,
+                    255,
+                ]
+            })
+            .collect()
+    };
     if texture.image.is_none() {
         let mut image = Image::new(
             Extent3d {

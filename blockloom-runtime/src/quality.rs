@@ -6,6 +6,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::VisibleEntities;
 use bevy::camera::{CameraOutputMode, CameraUpdateSystems, RenderTarget};
 use bevy::diagnostic::DiagnosticsStore;
+use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::render_resource::BlendState;
@@ -16,6 +17,7 @@ use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
 use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
+use std::collections::HashMap;
 
 #[derive(Resource)]
 pub struct Scaling {
@@ -827,7 +829,7 @@ fn fire_drop(mut engine: NonSendMut<Engine>, mut scaling: ResMut<Scaling>) {
 /// and custom materials count separately because their ordering can split draws.
 pub(crate) fn measure_draws(
     mut every: Local<u32>,
-    mut triangles_by_mesh: Local<std::collections::HashMap<AssetId<Mesh>, u64>>,
+    mut triangles_by_mesh: Local<HashMap<AssetId<Mesh>, u64, FixedHasher>>,
     mut mesh_events: MessageReader<AssetEvent<Mesh>>,
     mut scaling: ResMut<Scaling>,
     indirect: Option<ResMut<crate::indirect::IndirectDrawCounters>>,
@@ -871,7 +873,7 @@ pub(crate) fn measure_draws(
     if *every != 1 {
         return;
     }
-    let mut groups = std::collections::HashMap::new();
+    let mut groups = HashMap::<_, _, FixedHasher>::default();
     let mut triangles = 0;
     let mut meshes_seen = 0u32;
     let mut costs = [DrawCost::default(); 6];

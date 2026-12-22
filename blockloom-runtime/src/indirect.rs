@@ -64,7 +64,7 @@ impl IndirectDrawCounters {
     /// Fold the main world's visible-mesh grouping into the counters. The
     /// per-system membership always lands; the totals only land while the
     /// renderer hasn't taken over yet.
-    pub fn fill_membership<K>(&mut self, groups: &HashMap<(usize, K), u32>) {
+    pub fn fill_membership<K, S>(&mut self, groups: &HashMap<(usize, K), u32, S>) {
         let mut api = 0;
         let mut instances = 0;
         let mut per_system = [0; 6];

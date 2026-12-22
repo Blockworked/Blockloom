@@ -7,6 +7,8 @@
 //! its `Update` spans, and the fixed step's cost. It
 //! writes the summary as JSON and quits. Vsync is off unless
 //! `BLOCKLOOM_PROFILE_VSYNC=1`, so frame times are the game's, not the display's.
+//! `BLOCKLOOM_PROFILE_PASSES=0` leaves the per-pass timers out, which cost a
+//! little themselves.
 
 use crate::engine::Engine;
 use bevy::diagnostic::DiagnosticsStore;
@@ -32,11 +34,20 @@ pub struct Profiler {
     frames: Vec<f64>,
     gpu: Vec<f64>,
     fixed: Vec<f64>,
-    passes: BTreeMap<String, Vec<f64>>,
+    /// Each pass's summed measurements, how many, and when the last came.
+    passes: BTreeMap<String, (f64, usize, Instant)>,
     /// Main-world CPU per frame, and its `Update` spans.
     main: Vec<f64>,
     spans: BTreeMap<String, Vec<f64>>,
     done: bool,
+}
+
+/// Whether anything reads the per-pass timers and draw statistics: an editor's
+/// profiler, or a capture that wants them.
+pub fn passes_wanted() -> bool {
+    crate::bridge::attached()
+        || (std::env::var_os("BLOCKLOOM_PROFILE_SECONDS").is_some()
+            && std::env::var("BLOCKLOOM_PROFILE_PASSES").map_or(true, |v| v != "0"))
 }
 
 impl Profiler {
@@ -153,9 +164,30 @@ pub fn sample(
                 if d.path() == &crate::gpu::FRAME_GPU {
                     p.gpu.push(value);
                 } else if name.starts_with("render/")
-                    && (name.ends_with("/elapsed_gpu") || name.ends_with("/elapsed_cpu"))
+                    && [
+                        "/elapsed_gpu",
+                        "/elapsed_cpu",
+                        "/vertex_shader_invocations",
+                        "/clipper_primitives_out",
+                        "/fragment_shader_invocations",
+                    ]
+                    .iter()
+                    .any(|field| name.ends_with(field))
                 {
-                    p.passes.entry(name.to_string()).or_default().push(value);
+                    // A pass that skipped this frame still holds its last value,
+                    // and one drawn per view (shadow cascades) adds several.
+                    let Some(at) = d.measurement().map(|m| m.time) else {
+                        continue;
+                    };
+                    let pass = p.passes.entry(name.to_string()).or_insert((0.0, 0, began));
+                    if pass.2 != at {
+                        let sum: f64 = d
+                            .measurements()
+                            .filter(|m| m.time == at)
+                            .map(|m| m.value)
+                            .sum();
+                        *pass = (pass.0 + sum, pass.1 + 1, at);
+                    }
                 }
             }
         }
@@ -165,11 +197,13 @@ pub fn sample(
     }
     p.done = true;
     let seconds = now.duration_since(sampling).as_secs_f64();
-    let passes: BTreeMap<_, _> = p
+    // Per frame, so a pass that runs now and then counts for its share.
+    let measured = p.passes.values().map(|pass| pass.1).max().unwrap_or(1);
+    let (passes, counts): (BTreeMap<_, _>, BTreeMap<_, _>) = p
         .passes
         .iter()
-        .filter_map(|(name, values)| Some((name.clone(), stats(values)?.mean)))
-        .collect();
+        .map(|(name, (sum, ..))| (name.clone(), sum / measured.max(1) as f64))
+        .partition(|(name, _)| name.contains("/elapsed_"));
     let spans: BTreeMap<_, _> = p
         .spans
         .iter()
@@ -190,6 +224,7 @@ pub fn sample(
         "main_ms": stats(&p.main),
         "update_spans_ms": spans,
         "passes_ms": passes,
+        "pass_counts": counts,
         "adapter": info.map(|i| json!({
             "name": i.name,
             "backend": format!("{:?}", i.backend),

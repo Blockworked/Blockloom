@@ -240,6 +240,10 @@ impl ComputeEngine {
 
     /// Runs what the frame's budget allows, then collects finished reads.
     pub fn run(&mut self) -> Vec<Report> {
+        // An empty submission still costs a driver call every frame.
+        if self.plugins.values().all(|p| p.queue.is_empty()) {
+            return self.collect();
+        }
         let mut reports = Vec::new();
         let mut encoder = self
             .device
@@ -304,6 +308,9 @@ impl ComputeEngine {
 
     /// Reads that have landed since the last call.
     pub fn collect(&mut self) -> Vec<Report> {
+        if self.reading.is_empty() {
+            return Vec::new();
+        }
         let _ = self.device.poll(wgpu::PollType::Poll);
         let mut reports = Vec::new();
         let mut waiting = Vec::new();

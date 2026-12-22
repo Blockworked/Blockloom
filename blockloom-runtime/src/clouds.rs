@@ -278,15 +278,18 @@ pub fn register(app: &mut App) {
     if app.get_sub_app(RenderApp).is_none() {
         return;
     }
-    let handle = app
-        .world_mut()
-        .resource_mut::<Assets<ShaderBuffer>>()
-        .add(ShaderBuffer::with_size(16, RenderAssetUsages::RENDER_WORLD));
-    app.insert_resource(StatsBuffer(handle.clone()))
-        .add_plugins(ExtractResourcePlugin::<StatsBuffer>::default());
-    app.world_mut()
-        .spawn(Readback::buffer(handle))
-        .observe(read_stats);
+    // Only the editor's profiler reads the counts.
+    if crate::bridge::editor_attached() {
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .add(ShaderBuffer::with_size(16, RenderAssetUsages::RENDER_WORLD));
+        app.insert_resource(StatsBuffer(handle.clone()))
+            .add_plugins(ExtractResourcePlugin::<StatsBuffer>::default());
+        app.world_mut()
+            .spawn(Readback::buffer(handle))
+            .observe(read_stats);
+    }
     bevy::asset::embedded_asset!(app, "shaders/cloud_stats.wesl");
     bevy::asset::embedded_asset!(app, "shaders/cloud_bake.wesl");
     bevy::asset::embedded_asset!(app, "shaders/cloud_march.wesl");
@@ -426,8 +429,8 @@ struct CloudPipeline {
     shadow_layout: BindGroupLayoutDescriptor,
     shadow: CachedComputePipelineId,
     layouts: [BindGroupLayoutDescriptor; 2],
-    resolve_layout: BindGroupLayoutDescriptor,
-    resolve: CachedRenderPipelineId,
+    resolve_layouts: [BindGroupLayoutDescriptor; 2],
+    resolve: [CachedRenderPipelineId; 2],
     bake_layout: BindGroupLayoutDescriptor,
     bake: CachedComputePipelineId,
     shader: Handle<Shader>,
@@ -496,40 +499,54 @@ fn init(
     };
     // The march's raw output and last frame's history, folded into this
     // frame's history.
-    let resolve_layout = BindGroupLayoutDescriptor::new(
-        "cloud_resolve",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                uniform_buffer::<CloudUniforms>(true),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
+    let resolve_layouts = [false, true].map(|multi| {
+        BindGroupLayoutDescriptor::new(
+            "cloud_resolve",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    uniform_buffer::<CloudUniforms>(true),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: false }),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    sampler(SamplerBindingType::Filtering),
+                    if multi {
+                        texture_depth_2d_multisampled()
+                    } else {
+                        texture_depth_2d()
+                    },
+                ),
             ),
-        ),
-    );
-    let resolve = cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("cloud_resolve".into()),
-        layout: vec![resolve_layout.clone()],
-        vertex: fullscreen.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: bevy::asset::load_embedded_asset!(
-                assets.as_ref(),
-                "shaders/cloud_resolve.wesl"
-            ),
-            targets: vec![
-                Some(ColorTargetState {
-                    format: WORKING_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL
-                });
-                2
-            ],
+        )
+    });
+    let resolve = [false, true].map(|multi| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some("cloud_resolve".into()),
+            layout: vec![resolve_layouts[multi as usize].clone()],
+            vertex: fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: bevy::asset::load_embedded_asset!(
+                    assets.as_ref(),
+                    "shaders/cloud_resolve.wesl"
+                ),
+                shader_defs: if multi {
+                    vec!["MULTISAMPLED".into()]
+                } else {
+                    vec![]
+                },
+                targets: vec![
+                    Some(ColorTargetState {
+                        format: WORKING_FORMAT,
+                        blend: None,
+                        write_mask: ColorWrites::ALL
+                    });
+                    2
+                ],
+                ..default()
+            }),
             ..default()
-        }),
-        ..default()
+        })
     });
     let bake_layout = BindGroupLayoutDescriptor::new(
         "cloud_bake",
@@ -628,7 +645,7 @@ fn init(
         shadow_layout,
         shadow,
         layouts: [layout(false), layout(true)],
-        resolve_layout,
+        resolve_layouts,
         resolve,
         bake_layout,
         bake,
@@ -811,6 +828,8 @@ struct ViewCloud {
     offset: u32,
     pipeline: CachedRenderPipelineId,
     multi: bool,
+    /// The part of the raw target a sparse march fills, or all of it.
+    marched: UVec2,
 }
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare(
@@ -941,6 +960,12 @@ fn prepare(
             offset: buffer.0.push(&u),
             pipeline: id,
             multi,
+            // `sparse_march` in clouds.wesl.
+            marched: if u.style.w > 0.5 && u.previous_camera.w > 0.0 {
+                half.map(|side| side.div_ceil(2))
+            } else {
+                half
+            },
         });
     }
     buffer.0.write_buffer(&device, &queue);
@@ -963,7 +988,7 @@ fn draw(
     upsample_pipeline: Res<BilateralUpsample>,
     frame: Res<FrameUniformBuffer>,
     shadow: Option<Res<ShadowComposite>>,
-    stats: Res<StatsBuffer>,
+    stats: Option<Res<StatsBuffer>>,
     buffers: Res<RenderAssets<GpuShaderBuffer>>,
     mut ctx: RenderContext,
 ) {
@@ -973,7 +998,7 @@ fn draw(
     let (target, v, h, prepass, up, fu) = view.into_inner();
     let (Some(march), Some(resolve), Some(bake), Some(uniform), Some(depth), Some(sky)) = (
         cache.get_render_pipeline(v.pipeline),
-        cache.get_render_pipeline(pipeline.resolve),
+        cache.get_render_pipeline(pipeline.resolve[v.multi as usize]),
         cache.get_compute_pipeline(pipeline.bake),
         buffer.0.binding(),
         prepass.depth_only_view(),
@@ -985,6 +1010,8 @@ fn draw(
         return;
     }
     let device = ctx.render_device().clone();
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     if !h.baked.load(Ordering::Relaxed) {
         for (slot, page) in h.pages.iter().enumerate() {
             let size = page.x;
@@ -1066,9 +1093,11 @@ fn draw(
                     label: Some("cloud_shadow"),
                     timestamp_writes: None,
                 });
+            let span = diagnostics.pass_span(&mut pass, "cloud_shadow");
             pass.set_pipeline(compute);
             pass.set_bind_group(0, &group, &[v.offset]);
             pass.dispatch_workgroups(256, 256, 1);
+            span.end(&mut pass);
         }
         let post = target.post_process_write();
         let group = device.create_bind_group(
@@ -1097,9 +1126,11 @@ fn draw(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+        let span = diagnostics.pass_span(&mut pass, "cloud_shadow_composite");
         pass.set_pipeline(composite);
         pass.set_bind_group(0, &group, &[v.offset]);
         pass.draw(0..3, 0..1);
+        span.end(&mut pass);
     }
     let group = device.create_bind_group(
         "cloud_march",
@@ -1113,8 +1144,6 @@ fn draw(
             &pipeline.linear,
         )),
     );
-    let diagnostics = ctx.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
     {
         let attachments = [&h.raw[0].1, &h.raw[1].1].map(|view| {
             Some(RenderPassColorAttachment {
@@ -1135,6 +1164,7 @@ fn draw(
                 multiview_mask: None,
             });
         let span = diagnostics.pass_span(&mut pass, "cloud_march");
+        pass.set_viewport(0.0, 0.0, v.marched.x as f32, v.marched.y as f32, 0.0, 1.0);
         pass.set_pipeline(march);
         pass.set_bind_group(0, &group, &[v.offset]);
         pass.draw(0..3, 0..1);
@@ -1143,7 +1173,7 @@ fn draw(
     {
         let group = device.create_bind_group(
             "cloud_resolve",
-            &cache.get_bind_group_layout(&pipeline.resolve_layout),
+            &cache.get_bind_group_layout(&pipeline.resolve_layouts[v.multi as usize]),
             &BindGroupEntries::sequential((
                 uniform,
                 &h.raw[0].1,
@@ -1151,6 +1181,7 @@ fn draw(
                 &h.color[h.current ^ 1].1,
                 &h.depth[h.current ^ 1].1,
                 &pipeline.linear,
+                depth,
             )),
         );
         let attachments = [&h.color[h.current].1, &h.depth[h.current].1].map(|view| {
@@ -1171,13 +1202,15 @@ fn draw(
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+        let span = diagnostics.pass_span(&mut pass, "cloud_resolve");
         pass.set_pipeline(resolve);
         pass.set_bind_group(0, &group, &[v.offset]);
         pass.draw(0..3, 0..1);
+        span.end(&mut pass);
     }
     if let (Some(measure), Some(output)) = (
         cache.get_compute_pipeline(pipeline.stats),
-        buffers.get(&stats.0),
+        stats.as_ref().and_then(|stats| buffers.get(&stats.0)),
     ) {
         let group = device.create_bind_group(
             "cloud_stats",
@@ -1193,9 +1226,11 @@ fn draw(
                 label: Some("cloud_stats"),
                 timestamp_writes: None,
             });
+        let span = diagnostics.pass_span(&mut pass, "cloud_stats");
         pass.set_pipeline(measure);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(1, 1, 1);
+        span.end(&mut pass);
     }
     if upsample(
         &mut ctx,
@@ -1222,8 +1257,13 @@ mod tests {
             )
             .unwrap();
         }
-        blockloom_core::shader_lib::validate(include_str!("shaders/cloud_resolve.wesl"), &[])
+        for multi in [false, true] {
+            blockloom_core::shader_lib::validate(
+                include_str!("shaders/cloud_resolve.wesl"),
+                &[("MULTISAMPLED", multi)],
+            )
             .unwrap();
+        }
         blockloom_core::shader_lib::validate(include_str!("shaders/cloud_stats.wesl"), &[])
             .unwrap();
         blockloom_core::shader_lib::validate(include_str!("shaders/cloud_bake.wesl"), &[]).unwrap();

@@ -1,5 +1,5 @@
 import blockloom::blue_noise::blue_noise;
-import blockloom::clouds::{CloudUniforms,styled_density,step_amount,step_cell,cell_exit};
+import blockloom::clouds::{CloudUniforms,styled_density,step_amount,step_cell,cell_exit,slab_span,sparse_march,sparse_corner};
 import blockloom::sky::{SKY_UNIT,cube_lookup};
 import blockloom::scattering::{dual_lobe_phase,beer,powder};
 @group(0) @binding(0) var<uniform> c: CloudUniforms;
@@ -28,24 +28,21 @@ fn incident(p:vec3<f32>,ray:vec3<f32>,light:vec4<f32>,color:vec3<f32>,jitter:f32
     return color*phase*lit;
 }
 @fragment fn fragment(@builtin(position) pixel:vec4<f32>)->Output {
-    let full=min(vec2<i32>(pixel.xy)*2,vec2<i32>(c.screen.xy)-1);
+    // Temporal reuse: with valid history, march one pixel of each 2x2 a
+    // frame, visiting opposite corners first. They pack into a quarter of the
+    // target, so no GPU lane idles beside them, and the resolve unpacks them.
+    var at=vec2<i32>(pixel.xy);
+    if sparse_march(c) { at=at*2+sparse_corner(c); }
+    let full=min(at*2,vec2<i32>(c.screen.xy)-1);
     let uv=(vec2<f32>(full)+0.5)/c.screen.xy;
     let d=textureLoad(depth_tex,full,0);
     let ray=normalize(world(uv,0.00001)-c.camera.xyz);
     var scene_distance=200000.0;
     if d>0.0 { scene_distance=length(world(uv,d)-c.camera.xyz); }
     var out:Output; out.color=vec4<f32>(0.0); out.depths=vec4<f32>(0.0,scene_distance/1000.0,0.0,0.0);
-    if abs(ray.y)<0.00001 { return out; }
-    let a=(c.layer.x-c.camera.y)/ray.y; let b=(c.layer.y-c.camera.y)/ray.y;
-    let start=max(min(a,b),0.0); let end=min(max(a,b),scene_distance);
-    if end<=start || start>200000.0 { return out; }
-    // Temporal reuse: with valid history, march one pixel of each 2x2 a
-    // frame, visiting opposite corners first. The resolve fills the rest.
-    if c.style.w>0.5 && c.previous_camera.w>0.0 {
-        let phase=u32(c.camera.w)%4u;
-        let mine=vec2<u32>((phase^(phase>>1u))&1u,phase&1u);
-        if any(vec2<u32>(pixel.xy)%vec2<u32>(2u)!=mine) { out.depths.z=-1.0; return out; }
-    }
+    let slab=slab_span(c,ray,scene_distance);
+    let start=slab.x; let end=slab.y;
+    if end<=start { return out; }
     // Sparse weather needs fewer samples than a dense bank. Far rays cross a
     // slab thousands of metres long, so they get up to double the samples to
     // keep the step near what a pixel covers, and what is left over is
