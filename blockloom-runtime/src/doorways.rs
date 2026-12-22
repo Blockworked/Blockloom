@@ -3,13 +3,13 @@ mod dynamics;
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use crate::tiles::Level;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy_rapier2d::prelude as rp;
 use bevy_rapier2d::rapier::math::Pose;
 use blockloom_core::physics::doorway::{Doorway, Frame2, Side, room_doorway};
 use blockloom_core::tilemap::RoomBounds;
 pub use dynamics::solve;
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Link {
@@ -18,6 +18,19 @@ pub(crate) struct Link {
 }
 
 impl Link {
+    // Room edges turn in exact quarter turns. Keep distant origins out of the rounding error.
+    fn pose(self, side: Side) -> Pose {
+        let from = self.door.opening(side);
+        let to = self.door.opening(side.other());
+        let (s, c) = (to.facing - from.facing + std::f32::consts::PI).sin_cos();
+        let rot =
+            bevy_rapier2d::rapier::math::Rotation::from_cos_sin_unchecked(c.round(), s.round());
+        Pose::from_parts(
+            Vec2::from_array(to.centre.to_array()) - rot * Vec2::from_array(from.centre.to_array()),
+            rot,
+        )
+    }
+
     fn sides(&self) -> [(Side, RoomBounds); 2] {
         [(Side::A, self.rooms[0]), (Side::B, self.rooms[1])]
     }
@@ -104,6 +117,7 @@ impl Cached {
 #[derive(Resource, Default)]
 pub struct Doorways {
     scenery: EntityHashMap<Cached>,
+    pub crossed: EntityHashMap<Pose>,
     hooked: EntityHashSet,
     candidates: Vec<[Vec<dynamics::Candidate>; 2]>,
     pub contacts: dynamics::Contacts,
@@ -115,12 +129,57 @@ pub struct Doorways {
 }
 
 impl Doorways {
+    pub fn active(&self) -> bool {
+        !self.links.is_empty()
+    }
+
+    /// Initial joint route. Breadth first, with room id order breaking ties.
+    pub fn between(&self, from: Vec3, to: Vec3) -> Option<Pose> {
+        let owner = |point: Vec3| {
+            self.links
+                .iter()
+                .flat_map(|l| l.rooms)
+                .find(|room| room.contains(point.to_array()))
+        };
+        let (start, goal) = (owner(from)?, owner(to)?);
+        if start == goal {
+            return None;
+        }
+        let mut queue = vec![(start, Pose::IDENTITY)];
+        let mut head = 0;
+        while let Some(&(current, frame)) = queue.get(head) {
+            head += 1;
+            for link in &self.links {
+                for (side, room) in link.sides() {
+                    if room != current {
+                        continue;
+                    }
+                    let next = link.rooms[side.other() as usize];
+                    if queue.iter().any(|(seen, _)| *seen == next) {
+                        continue;
+                    }
+                    let map = link.pose(side) * frame;
+                    if next == goal {
+                        return Some(map);
+                    }
+                    queue.push((next, map));
+                }
+            }
+        }
+        None
+    }
+
     pub fn retired_source(&self, entity: Entity) -> Option<Entity> {
         self.retired.get(&entity).copied()
     }
 
     /// Nearest outward crossing on a segment starting inside a linked room.
     pub fn exit(&self, origin: Vec2, dir: Vec2, length: f32) -> Option<(f32, Frame2)> {
+        self.first_exit(origin, dir, length)
+            .map(|(distance, link, side)| (distance, link.door.map(side)))
+    }
+
+    fn first_exit(&self, origin: Vec2, dir: Vec2, length: f32) -> Option<(f32, Link, Side)> {
         self.links
             .iter()
             .flat_map(|link| {
@@ -134,7 +193,7 @@ impl Doorways {
                         dir.to_array().into(),
                         length,
                     )?;
-                    Some((distance, link.door.map(side)))
+                    Some((distance, *link, side))
                 })
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -647,13 +706,14 @@ pub fn sync(
 
 /// Carry the whole overshoot and the velocity into the new frame. Gravity stays world-relative.
 pub fn cross(
-    doors: Res<Doorways>,
+    mut doors: ResMut<Doorways>,
     engine: NonSend<Engine>,
     mut context: rp::WriteRapierContext,
     mut bodies: Query<
         (
             &rp::RigidBody,
             &rp::RapierRigidBodyHandle,
+            Entity,
             &mut Transform,
             &mut PhysicsPose,
             Option<&mut rp::Velocity>,
@@ -667,20 +727,26 @@ pub fn cross(
     let Ok(mut world) = context.single_mut() else {
         return;
     };
+    doors
+        .contacts
+        .readback(&world.joints.impulse_joints, &world.rigidbody_set.bodies);
     let mut moved = Vec::new();
-    for (kind, handle, mut pose, mut previous, velocity) in &mut bodies {
+    for (kind, handle, entity, mut pose, mut previous, velocity) in &mut bodies {
         if *kind == rp::RigidBody::Fixed {
             continue;
         }
         let from = previous.0.translation.truncate();
         let delta = pose.translation.truncate() - from;
-        let Some(dir) = delta.try_normalize() else {
-            continue;
-        };
-        if let Some((distance, map)) = doors.exit(from, dir, delta.length())
-            && distance < delta.length()
+        let length = delta.length();
+        if length > 0.
+            && let Some((distance, link, side)) = doors.first_exit(from, delta / length, length)
+            && distance < length
         {
-            *pose = mapped(*pose, map);
+            let map = link.pose(side);
+            let xy = map * pose.translation.truncate();
+            pose.translation = xy.extend(pose.translation.z);
+            pose.rotation = Quat::from_rotation_z(map.rotation.angle()) * pose.rotation;
+            doors.crossed.insert(entity, map);
             // record_poses must not interpolate through the gap between regions.
             previous.0 = *pose;
             let body = &mut world.rigidbody_set.bodies[handle.0];
@@ -692,10 +758,7 @@ pub fn cross(
                 true,
             );
             if let Some(mut velocity) = velocity {
-                velocity.linear = map
-                    .rotate(velocity.linear.to_array().into())
-                    .to_array()
-                    .into();
+                velocity.linear = map.rotation * velocity.linear;
                 body.set_linvel(velocity.linear, true);
             }
             moved.extend_from_slice(body.colliders());

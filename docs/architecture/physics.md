@@ -487,20 +487,34 @@ the match. Dynamic colliders opt into clipping only while they reach through a l
 This lets Rapier reuse ordinary contact manifolds elsewhere. The runtime preserves
 hooks installed for one-way surfaces, layer overrides and depenetration limits.
 
-### Two dynamic bodies
+### Dynamic contacts and joints
 
-After backend sync and before Rapier steps, `doorways/dynamics.rs` pairs solid
-dynamic colliders on opposite sides of a link. The broad phase compares their
-reach along the opening normal, including this tick's forward motion, and the
-overlap along the edge. Parry builds a manifold in the first room. Clipping a
-two-point face to the jambs also handles a face wider than the opening.
+After backend sync, `doorways/dynamics.rs` compares the reach of dynamic
+colliders on each side, including this tick's forward motion. A sweep along the
+opening finds overlapping intervals. Parry builds each manifold in the first
+room. The runtime reuses geometry when both shared shapes, relative pose and
+prediction distance match. It checks filters, response, velocities and jambs
+again every tick. Clipping the face to the jambs also handles wide boxes with
+both contact points outside the opening.
 
-The solver iterates normal and friction impulses on the two real bodies. Each
-body receives the impulse at its own mapped contact point, so inverse mass,
-rotation locks, off-centre torque and waking work in the body's room. Each
-room contributes its own world-space gravity to the predicted relative motion.
-The solver accounts for travel before impact and the timing of gravity across
-Rapier substeps. Overlap correction moves the bodies without adding launch speed.
+Each contacting face holds one internal Rapier impulse joint for as long as the
+pair touches. Losing the face, disabling a collider or changing a filter retires
+the joint. The Rapier 2D patch in `patches/rapier2d` solves one or two unilateral
+normal rows together with a shared friction limit. Impact travel and penetration
+repair affect the biased pass. The unbiased pass uses the rebound speed.
+Substep impulses add up to the load reported on the contact.
+
+These rows participate in the same solver island as local contacts and authored
+joints. For a mapped joint Rapier brings the second endpoint's pose, axis locks
+and velocity into the first endpoint's frame for each solve, then rotates its
+velocity back. Each room still integrates its own gravity. Anchors stay local
+to their bodies. The mapping assumes the quarter turns of axis-aligned rooms.
+
+`constraints::d2::map_joints` initializes a joint between linked rooms
+and resolves automatic anchors in that shared frame. On crossing, each end
+composes its turn into the joint's map. When the ends meet in one frame, the
+ordinary solver path resumes. World anchors stay in the original frame.
+Motor changes retain the map and reporters measure in the target frame.
 
 The pair uses its real collider ids through the handover to ordinary Rapier
 contacts. `ContactPayload.other_frame` carries the map when the sides differ.
@@ -508,10 +522,9 @@ contacts. `ContactPayload.other_frame` carries the map when the sides differ.
 2D and 3D tracker streams active manifolds directly and emits stays in the
 active map's pair order. Only ticks with transitions need sorting.
 
-This pass runs before the local solve. A local wall or joint can change the
-resulting velocity later in the tick. A stack spanning several rooms is not
-solved as a single island. Linear prediction does not sweep rotating shapes.
-Triggers and joint constraints stay local.
+Linear prediction does not sweep rotating shapes. Triggers stay local. A joint
+created across rooms takes the fewest links, breaking ties in room id order.
+It keeps that route until one of its endpoints crosses an opening.
 
 ### Crossing and queries
 
@@ -540,10 +553,13 @@ the proposed 1.15 times single-floor budget. It measures raw Rapier, excluding
 the runtime's proxy sync and event tracking. Query shapes do not split across
 rooms and there is no doorway camera.
 
-Run the following probes separately to measure proxy sync and steady contact
-event cost. Use the same profile and machine on both sides of a comparison.
+Run the following probes separately with the same profile and machine. The pair
+probe holds 1, 32 and 128 pairs still and awake. It includes doorway sync,
+contact preparation, the Rapier step and crossing checks. It excludes the VM,
+the rest of Bevy's backend sync and presentation.
 
 ```sh
 cargo test -p blockloom-runtime --lib doorway_sync_cost -- --ignored --nocapture
+cargo test -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
 cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture
 ```

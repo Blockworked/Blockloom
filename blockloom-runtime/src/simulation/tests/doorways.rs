@@ -1013,3 +1013,493 @@ fn sliding_impact_matches_a_shared_room_with_friction() {
         assert!(outcomes[1][i].distance(Vec2::new(60., 15.)) < 0.01);
     }
 }
+
+fn stack(count: usize) -> App {
+    let mut p = rooms();
+    p.world.gravity = [0., -600., 0.];
+    p.add_actor(rect("stop", [-24., 0.], [20., 80.], BodyKind::Static));
+    p.add_actor(rect("base", [-4., 0.], [20.; 2], BodyKind::Dynamic));
+    for i in 0..count {
+        p.add_actor(rect(
+            &format!("box{i}"),
+            [1000., 16. + i as f32 * 20.],
+            [20.; 2],
+            BodyKind::Dynamic,
+        ));
+    }
+    let mut app = run(p);
+    let base = entity(&app, "base");
+    app.world_mut()
+        .entity_mut(base)
+        .insert((rp::GravityScale(0.), rp::LockedAxes::ROTATION_LOCKED));
+    app
+}
+
+#[test]
+fn a_local_wall_supports_a_stack_through_a_turned_room() {
+    let mut app = stack(5);
+    let base = entity(&app, "base");
+    let bottom = entity(&app, "box0");
+    let top = entity(&app, "box4");
+    for tick in 0..360 {
+        app.update();
+        let (x, y, height) = (xy(&app, base).x, xy(&app, bottom).y, xy(&app, top).y);
+        assert!(
+            (x + 4.).abs() < 0.5 && (y - 16.).abs() < 1. && (height - 96.).abs() < 2.,
+            "tick {tick}: {x} {y} {height}"
+        );
+        assert!(
+            app.world()
+                .non_send::<Engine>()
+                .contacts
+                .is_touching("base", "box0"),
+            "tick {tick}"
+        );
+    }
+    assert!(speed(&app, "box4").length() < 1.);
+}
+
+fn linked_pair(
+    a: [f32; 2],
+    b: [f32; 2],
+    spec: blockloom_core::physics::joints::ConstraintSpec,
+) -> Project {
+    let mut p = rooms();
+    let library = p.physics.materials.clone();
+    for (id, at) in [("left", a), ("right", b)] {
+        p.add_actor(rect(id, at, [16.; 2], BodyKind::None));
+        let scene = p.active_scene_mut();
+        scene
+            .set_rigidbody(id, RigidbodySpec::default(), &library)
+            .unwrap();
+        scene
+            .add_collider(
+                id,
+                ColliderSpec::new(ColliderShape::Rect { size: [16.; 2] }),
+                &library,
+            )
+            .unwrap();
+    }
+    p.active_scene_mut()
+        .add_constraint(
+            "left",
+            blockloom_core::physics::joints::ConstraintSpec {
+                name: "link".into(),
+                target: "right".into(),
+                ..spec
+            },
+            &library,
+        )
+        .unwrap();
+    p
+}
+
+fn unfolded(xy: Vec2) -> Vec2 {
+    if xy.x > 500. {
+        Vec2::new(xy.y, 1000. - xy.x)
+    } else {
+        xy
+    }
+}
+
+#[test]
+fn a_fixed_joint_keeps_its_span_as_each_end_crosses() {
+    for start_split in [false, true] {
+        let mut app = run(linked_pair(
+            if start_split { [-12., 0.] } else { [-32., 0.] },
+            if start_split { [1000., 8.] } else { [-12., 0.] },
+            default(),
+        ));
+        let left = entity(&app, "left");
+        let right = entity(&app, "right");
+        velocity(&mut app, "left", Vec2::X * 120.);
+        velocity(
+            &mut app,
+            "right",
+            if start_split { Vec2::Y } else { Vec2::X } * 120.,
+        );
+        for tick in 0..48 {
+            if tick == 24 {
+                for name in ["left", "right"] {
+                    velocity(&mut app, name, Vec2::NEG_Y * 120.);
+                }
+            }
+            app.update();
+            let a = unfolded(xy(&app, left));
+            let b = unfolded(xy(&app, right));
+            assert!(
+                (b - a).distance(Vec2::X * 20.) < 0.1,
+                "tick {tick}: {a:?} {b:?}"
+            );
+            let report = blockloom_core::physics::joints::status("left", "link").unwrap();
+            assert!(report.position.abs() < 0.1, "tick {tick}: {report:?}");
+            if tick == 23 {
+                assert!(a.x > 10.);
+            }
+        }
+        assert!(xy(&app, left).x < 0.);
+    }
+}
+
+#[test]
+#[ignore = "timing probe, run alone with --ignored --nocapture"]
+fn doorway_pair_cost() {
+    use std::time::Instant;
+    for count in [1, 32, 128] {
+        let mut p = rooms();
+        let size = 90. / count as f32;
+        for i in 0..count {
+            let offset = -45. + size * (i as f32 + 0.5);
+            for (id, at) in [("a", [-4., offset]), ("b", [1000. - offset, 16.])] {
+                let dims = if id == "a" {
+                    [20., size * 0.8]
+                } else {
+                    [size * 0.8, 20.]
+                };
+                p.add_actor(rect(&format!("{id}{i}"), at, dims, BodyKind::Dynamic));
+            }
+        }
+        let mut app = run(p);
+        for i in 0..count {
+            for prefix in ["a", "b"] {
+                let id = entity(&app, &format!("{prefix}{i}"));
+                app.world_mut()
+                    .entity_mut(id)
+                    .insert(rp::Sleeping::disabled());
+            }
+        }
+        app.update();
+        // Keep both sides at rest and awake to include all constraint passes in every sample.
+        let mut schedule = Schedule::default();
+        schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        schedule.add_systems(
+            (
+                crate::doorways::sync,
+                crate::doorways::solve,
+                rp::RapierPhysicsPlugin::<crate::dim2::OneWayHooks>::get_systems(
+                    rp::PhysicsSet::StepSimulation,
+                ),
+                crate::doorways::cross,
+            )
+                .chain(),
+        );
+        let world = app.world_mut();
+        let mut samples = Vec::new();
+        for _ in 0..21 {
+            let start = Instant::now();
+            for _ in 0..50 {
+                schedule.run(world);
+            }
+            samples.push(start.elapsed().as_secs_f64() * 20000.);
+        }
+        samples.sort_by(f64::total_cmp);
+        assert_eq!(
+            world
+                .resource::<crate::doorways::Doorways>()
+                .contacts
+                .current
+                .len(),
+            count
+        );
+        let bodies = world
+            .query::<&rp::RapierRigidBodySet>()
+            .single(world)
+            .unwrap();
+        assert_eq!(
+            bodies
+                .bodies
+                .iter()
+                .filter(|(_, b)| b.is_dynamic() && !b.is_sleeping())
+                .count(),
+            2 * count
+        );
+        println!(
+            "{count} pairs: median doorway systems plus Rapier step {:.2} us",
+            samples[10]
+        );
+    }
+}
+
+#[test]
+fn a_distance_limit_pulls_both_ends_and_reports_the_unfolded_span() {
+    use blockloom_core::physics::joints::{self, ConstraintKind, ConstraintSpec};
+    let mut app = run(linked_pair(
+        [-10., 0.],
+        [1000., 10.],
+        ConstraintSpec {
+            kind: ConstraintKind::Distance,
+            auto_configure: false,
+            max_distance: 20.,
+            ..default()
+        },
+    ));
+    velocity(&mut app, "left", Vec2::NEG_X * 60.);
+    for tick in 0..8 {
+        app.update();
+        let report = joints::status("left", "link").unwrap();
+        let a = xy(&app, entity(&app, "left"));
+        let b = xy(&app, entity(&app, "right"));
+        assert!(
+            (unfolded(b).distance(a) - 20.).abs() < 0.3,
+            "tick {tick}: {a:?} {b:?}"
+        );
+        assert!(
+            (report.position - 20.).abs() < 0.3,
+            "tick {tick}: {report:?}"
+        );
+        assert!((speed(&app, "left").x + speed(&app, "right").y + 60.).abs() < 0.05);
+    }
+    assert!(speed(&app, "right").y < -25.);
+}
+
+#[test]
+fn a_jointed_stack_transmits_load_and_releases_on_break() {
+    use blockloom_core::physics::joints;
+    let mut p = linked_pair([-8., 0.], [1000., 8.], default());
+    p.world.gravity = [0., -600., 0.];
+    let mut app = run(p);
+    let left = entity(&app, "left");
+    let right = entity(&app, "right");
+    app.world_mut()
+        .entity_mut(left)
+        .insert(rp::LockedAxes::all());
+    for _ in 0..15 {
+        app.update();
+    }
+    assert!((xy(&app, right).y - 8.).abs() < 0.1);
+    let status = joints::status("left", "link").unwrap();
+    assert!(status.force > 1. && status.position < 0.1, "{status:?}");
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("left", "right")
+    );
+    joints::run_op("left", "break|link", 0.).unwrap();
+    app.update();
+    assert!(joints::status("left", "link").unwrap().broken);
+    velocity(&mut app, "right", Vec2::Y * 180.);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(xy(&app, right).y > 16.);
+}
+
+#[test]
+fn a_slider_keeps_its_motor_and_limits_in_the_target_frame() {
+    use blockloom_core::physics::joints::{self, ConstraintKind, ConstraintSpec, Limit};
+    let mut app = run(linked_pair(
+        [-16., 0.],
+        [1000., 12.],
+        ConstraintSpec {
+            kind: ConstraintKind::Slider,
+            limit: Limit {
+                enabled: true,
+                min: -5.,
+                max: 5.,
+            },
+            ..default()
+        },
+    ));
+    let right = entity(&app, "right");
+    app.world_mut()
+        .entity_mut(right)
+        .insert(rp::LockedAxes::all());
+    app.update();
+    joints::run_op("left", "motor speed|link", 60.).unwrap();
+    for _ in 0..50 {
+        app.update();
+    }
+    let a = xy(&app, entity(&app, "left"));
+    let status = joints::status("left", "link").unwrap();
+    assert!(
+        (a.x + 11.).abs() < 0.3 && a.y.abs() < 0.01,
+        "{a:?} {status:?}"
+    );
+    assert!((status.position - 5.).abs() < 0.3, "{status:?}");
+}
+
+#[test]
+fn a_removed_or_filtered_pair_leaves_no_solver_edge() {
+    let mut app = run(pair([-4., 0.], [1000., 16.], [1.; 2], 0.));
+    app.update();
+    let right = entity(&app, "right");
+    let count = |app: &mut App| {
+        app.world_mut()
+            .query::<&rp::RapierContextJoints>()
+            .single(app.world())
+            .unwrap()
+            .impulse_joints
+            .len()
+    };
+    assert_eq!(count(&mut app), 1);
+    app.world_mut().entity_mut(right).insert(rp::Sensor);
+    app.update();
+    assert_eq!(count(&mut app), 0);
+    app.world_mut().entity_mut(right).remove::<rp::Sensor>();
+    app.update();
+    assert_eq!(count(&mut app), 1);
+    app.world_mut()
+        .entity_mut(right)
+        .insert(rp::RigidBodyDisabled);
+    app.update();
+    assert_eq!(count(&mut app), 0);
+}
+
+fn add_loft(p: &mut Project) {
+    let shaft = p.actor_mut("shaft").unwrap();
+    shaft.components.placement_mut().position[1] = 20.;
+    shaft.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [400., 40.],
+            doorway: RoomDoorway {
+                to: "loft".into(),
+                edge: RoomEdge::Top,
+                to_edge: RoomEdge::Bottom,
+                width: 100.,
+                ..default()
+            },
+            ..default()
+        },
+    });
+    let mut loft = rect("loft", [2000., 200.], [1.; 2], BodyKind::None);
+    loft.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [400.; 2],
+            ..default()
+        },
+    });
+    p.add_actor(loft);
+}
+
+#[test]
+fn a_three_room_stack_wakes_when_its_support_leaves() {
+    let mut p = rooms();
+    add_loft(&mut p);
+    p.world.gravity = [0., -600., 0.];
+    p.add_actor(rect("stop", [-24., 0.], [20., 80.], BodyKind::Static));
+    for (id, at) in [
+        ("base", [-4., 0.]),
+        ("low", [1000., 16.]),
+        ("high", [1000., 36.]),
+        ("top", [2000., 16.]),
+    ] {
+        p.add_actor(rect(id, at, [20.; 2], BodyKind::Dynamic));
+    }
+    let mut app = run(p);
+    let base = entity(&app, "base");
+    let top = entity(&app, "top");
+    app.world_mut()
+        .entity_mut(base)
+        .insert((rp::GravityScale(0.), rp::LockedAxes::ROTATION_LOCKED));
+    for tick in 0..180 {
+        app.update();
+        let y = xy(&app, top).y;
+        assert!((y - 16.).abs() < 1.5, "tick {tick}: {y}");
+        let engine = app.world().non_send::<Engine>();
+        for (a, b) in [("base", "low"), ("low", "high"), ("high", "top")] {
+            assert!(engine.contacts.is_touching(a, b), "tick {tick}: {a} {b}");
+        }
+    }
+    app.world_mut()
+        .entity_mut(base)
+        .insert(rp::RigidBodyDisabled);
+    for _ in 0..10 {
+        app.update();
+    }
+    assert!(speed(&app, "top").y < -40., "{:?}", speed(&app, "top"));
+}
+
+#[test]
+fn unchanged_poses_still_pick_up_shape_and_surface_edits() {
+    let mut app = run(pair([-4., 0.], [1000., 16.], [1.; 2], 0.));
+    let right = entity(&app, "right");
+    app.update();
+    app.update();
+    app.world_mut()
+        .entity_mut(right)
+        .insert(rp::Collider::ball(3.));
+    app.update();
+    assert!(
+        !app.world()
+            .non_send::<Engine>()
+            .contacts
+            .is_touching("left", "right")
+    );
+    app.world_mut().entity_mut(right).insert((
+        rp::Collider::cuboid(10., 10.),
+        rp::Restitution {
+            coefficient: 1.,
+            combine_rule: rp::CoefficientCombineRule::Max,
+        },
+    ));
+    velocity(&mut app, "left", Vec2::X * 60.);
+    app.update();
+    assert!(speed(&app, "right").distance(Vec2::Y * 60.) < 0.1);
+}
+
+#[test]
+fn a_turned_hinge_reports_rotation_without_counting_the_room_turn() {
+    use blockloom_core::physics::joints::{self, ConstraintKind, ConstraintSpec};
+    let mut app = run(linked_pair(
+        [-10., 0.],
+        [1000., 10.],
+        ConstraintSpec::of(ConstraintKind::Hinge, Mode::TwoD),
+    ));
+    let left = entity(&app, "left");
+    let right = entity(&app, "right");
+    app.world_mut()
+        .entity_mut(right)
+        .insert(rp::LockedAxes::all());
+    app.world_mut()
+        .get_mut::<rp::Velocity>(left)
+        .unwrap()
+        .angular = 1.;
+    for _ in 0..30 {
+        app.update();
+        let report = joints::status("left", "link").unwrap();
+        let rotation = app.world().get::<PhysicsPose>(left).unwrap().0.rotation;
+        let angle = rotation.to_euler(EulerRot::ZYX).0.to_degrees();
+        let speed = app
+            .world()
+            .get::<rp::Velocity>(left)
+            .unwrap()
+            .angular
+            .to_degrees();
+        assert!(
+            (report.position - angle).abs() < 0.01,
+            "{report:?} angle {angle}"
+        );
+        assert!(
+            (report.speed - speed).abs() < 0.1 && speed > 50.,
+            "{report:?} speed {speed}"
+        );
+    }
+    assert!(xy(&app, left).distance(Vec2::new(-10., 0.)) < 0.1);
+}
+
+#[test]
+fn a_joint_can_start_two_openings_apart_and_reunite_in_the_loft() {
+    let mut p = linked_pair([-10., 0.], [2000., 10.], default());
+    add_loft(&mut p);
+    let mut app = run(p);
+    velocity(&mut app, "left", Vec2::X * 120.);
+    velocity(&mut app, "right", Vec2::Y * 120.);
+    for tick in 0..36 {
+        app.update();
+        let a = xy(&app, entity(&app, "left"));
+        let b = xy(&app, entity(&app, "right"));
+        let x = if a.x > 1500. {
+            a.y + 40.
+        } else {
+            unfolded(a).x
+        };
+        assert!(
+            (b.y + 40. - x - 60.).abs() < 0.1,
+            "tick {tick}: {a:?} {b:?}"
+        );
+        if tick == 35 {
+            assert!((a.x - 2000.).abs() < 0.1);
+        }
+    }
+}

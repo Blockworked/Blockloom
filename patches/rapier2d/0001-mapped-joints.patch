@@ -1,0 +1,257 @@
+--- a/src/dynamics/joint/generic_joint.rs
++++ b/src/dynamics/joint/generic_joint.rs
+@@ -270,10 +270,32 @@
+     Disabled,
+ }
+ 
++/// A contact face with one or two normal rows and optional Coulomb friction.
++#[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
++#[derive(Copy, Clone, Debug, PartialEq)]
++pub struct MappedContact {
++    /// Unit normal pointing from the first to the second body in the first frame.
++    pub normal: Vector,
++    /// Combined coefficient of friction.
++    pub friction: Real,
++    /// Speed of separation at impact.
++    pub rebound: Real,
++    /// Second point as local offsets from the first anchors, and its rebound speed.
++    pub second: Option<(Vector, Vector, Real)>,
++    /// Maximum separation speed for penetration repair.
++    pub max_correction: Real,
++}
++
+ #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
+ #[derive(Copy, Clone, Debug, PartialEq)]
+ /// A generic joint.
+ pub struct GenericJoint {
++    /// World of body two into world of body one. Rotation must be a quarter-turn multiple.
++    #[cfg_attr(feature = "serde-serialize", serde(default))]
++    pub second_to_first: Option<Pose>,
++    /// Replace a linear lock with unilateral contact through the mapped frame.
++    #[cfg_attr(feature = "serde-serialize", serde(default))]
++    pub mapped_contact: Option<MappedContact>,
+     /// The joint’s frame, expressed in the first rigid-body’s local-space.
+     pub local_frame1: Pose,
+     /// The joint’s frame, expressed in the second rigid-body’s local-space.
+@@ -316,6 +338,8 @@
+ impl Default for GenericJoint {
+     fn default() -> Self {
+         Self {
++            second_to_first: None,
++            mapped_contact: None,
+             local_frame1: Pose::IDENTITY,
+             local_frame2: Pose::IDENTITY,
+             locked_axes: JointAxesMask::empty(),
+@@ -353,7 +377,9 @@
+                 == 0;
+         #[cfg(feature = "dim3")]
+         let motors_ok = (self.motor_axes.bits() & !self.locked_axes.bits()) == 0;
+-        motors_ok && (self.limit_axes & self.coupled_axes).is_empty()
++        self.second_to_first.is_none()
++            && motors_ok
++            && (self.limit_axes & self.coupled_axes).is_empty()
+     }
+ 
+     /// The constraint-row layout signature of this joint: joints sharing it emit
+--- a/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraint_builder.rs
+@@ -20,7 +20,8 @@
+     body1: u32,
+     body2: u32,
+     joint_id: JointIndex,
+-    joint: GenericJoint,
++    pub(crate) joint: GenericJoint,
++    prior_normal: Real,
+     /// The limited angular axes' limits, in the form the rows consume. Pre-computed here so
+     /// the per-substep row rebuild never calls `sin`/`cos`.
+     ang_limits: [AngularLimitParams<Real>; ANG_DIM],
+@@ -48,6 +49,7 @@
+             body2: solver_body2,
+             joint_id,
+             joint: joint.data,
++            prior_normal: 0.0,
+             ang_limits: core::array::from_fn(|ang_axis| {
+                 let limits = &joint.data.limits[crate::math::DIM + ang_axis];
+                 AngularLimitParams::new(limits.min, limits.max)
+@@ -78,8 +80,14 @@
+         }
+     }
+ 
++    pub fn writeback_contact(&self, joints: &mut [crate::dynamics::JointGraphEdge]) {
++        if self.joint.mapped_contact.is_some() {
++            joints[self.joint_id].weight.impulses[0] += self.prior_normal;
++        }
++    }
++
+     pub fn update(
+-        &self,
++        &mut self,
+         params: &IntegrationParameters,
+         substep_id: usize,
+         // `Some(warmstart_coefficient)` when joint warm-starting is enabled.
+@@ -91,7 +99,14 @@
+         //       constraints. Could we make this more incremental?
+ 
+         let rb1 = bodies.get_pose(self.body1);
+-        let rb2 = bodies.get_pose(self.body2);
++        let mut rb2 = bodies.get_pose(self.body2);
++        if let Some(map) = self.joint.second_to_first {
++            rb2.translation = map * rb2.translation;
++            rb2.rotation = map.rotation * rb2.rotation;
++            if map.rotation.im.abs() > 0.5 {
++                rb2.im = crate::math::Vector::new(rb2.im.y, rb2.im.x);
++            }
++        }
+         let frame1 = rb1.pose() * self.joint.local_frame1;
+         let frame2 = rb2.pose() * self.joint.local_frame2;
+         let world_com1 = rb1.translation;
+@@ -111,6 +126,67 @@
+         };
+ 
+         let out_rows = &mut out[self.constraint_id..];
++
++        if let (Some(contact), Some(map)) = (self.joint.mapped_contact, self.joint.second_to_first) {
++            use super::JointConstraintHelper;
++            let normals = 1 + usize::from(contact.second.is_some());
++            if substep_id == 0 {
++                self.prior_normal = 0.0;
++            } else {
++                self.prior_normal += out_rows[..normals].iter().map(|r| r.impulse).sum::<Real>();
++            }
++            let n = contact.normal;
++            let mut v2 = bodies.get_vel(self.body2);
++            v2.linear = map.rotation * v2.linear;
++            let v1 = bodies.get_vel(self.body1);
++            let mut first = frame1;
++            let mut second = frame2;
++            first.rotation = crate::math::Rotation::from_cos_sin_unchecked(n.x, n.y);
++            let mut rebound = contact.rebound;
++            for i in 0..normals {
++                if i == 1 {
++                    let (da, db, speed) = contact.second.unwrap();
++                    first.translation += rb1.rotation * da;
++                    second.translation += rb2.rotation * db;
++                    rebound = speed;
++                }
++                let helper = JointConstraintHelper::<Real>::new(
++                    &first, &second, &world_com1, &world_com2, crate::dynamics::JointAxesMask::LIN_AXES.bits(),
++                );
++                let make_row = |axis, id| {
++                    let mut row = helper.lock_linear(
++                        params, [self.joint_id], &joint_body1, &joint_body2, axis,
++                        WritebackId::Dof(id), 0.0, 0.0,
++                    );
++                    JointConstraintHelper::finalize_constraints(core::slice::from_mut(&mut row));
++                    row
++                };
++                if i == 0 && contact.friction > 0.0 {
++                    out_rows[normals] = make_row(1, normals);
++                }
++                let row = &mut out_rows[i];
++                *row = make_row(0, i);
++                row.impulse_bounds[1] = 0.0;
++                let gap = (second.translation - first.translation).dot(n);
++                let speed = n.dot(v2.linear - v1.linear)
++                    + row.ang_jac2 * v2.angular - row.ang_jac1 * v1.angular;
++                // Integrate up to impact, then use the outgoing speed in the unbiased pass.
++                if gap > 0.0 && gap + speed * params.dt > 0.0 {
++                    row.rhs = gap / params.dt;
++                    row.rhs_wo_bias = row.rhs;
++                } else {
++                    let before = if speed < 0.0 {
++                        (gap.max(0.0) / (-speed * params.dt)).min(1.0)
++                    } else {
++                        0.0
++                    };
++                    row.rhs_wo_bias = -rebound;
++                    row.rhs = row.rhs_wo_bias * (1.0 - before) - speed * before
++                        + (0.25 * gap.min(0.0) / params.dt).max(-contact.max_correction);
++                }
++            }
++            return;
++        }
+ 
+         // When warm-starting, keep the impulses accumulated by the previous substep
+         // across the row rebuild (the row layout only depends on the static joint
+--- a/src/dynamics/solver/staged_island_solver/solve.rs
++++ b/src/dynamics/solver/staged_island_solver/solve.rs
+@@ -106,6 +106,56 @@
+         // overflow stage) touch bodies no other concurrent constraint touches.
+         let vs = unsafe { &mut *ctx.velocity_solver };
+         let joints = unsafe { &mut *ctx.joint_constraints };
++        let joint = &joints.velocity_constraints_builder[joint_id].joint;
++        if let Some(map) = joint.second_to_first {
++            let rows = &mut joints.velocity_constraints[ctx.joint_rows[joint_id].clone()];
++            let Some(first) = rows.first() else { return };
++            let (a, b) = (first.solver_vel1[0], first.solver_vel2[0]);
++            let mut va = vs.solver_bodies.get_vel(a);
++            let mut vb = vs.solver_bodies.get_vel(b);
++            vb.linear = map.rotation * vb.linear;
++            if wo_bias {
++                for row in rows.iter_mut() {
++                    row.remove_bias_from_rhs();
++                }
++            }
++            if let Some(contact) = joint.mapped_contact {
++                let count = 1 + usize::from(contact.second.is_some());
++                let (normals, tangent) = rows.split_at_mut(count);
++                // Resolve the face together before another constraint sees its angular impulse.
++                for _ in 0..6 {
++                    let mut changed = false;
++                    let mut normal = 0.0;
++                    for row in normals.iter_mut() {
++                        let prev = row.impulse;
++                        row.solve_generic(&mut va, &mut vb);
++                        normal -= row.impulse;
++                        changed |= row.impulse != prev;
++                    }
++                    if let Some(row) = tangent.first_mut() {
++                        let limit = contact.friction * normal;
++                        row.impulse_bounds = [-limit, limit];
++                        let prev = row.impulse;
++                        row.solve_generic(&mut va, &mut vb);
++                        changed |= row.impulse != prev;
++                    }
++                    if !changed || count == 1 && tangent.is_empty() {
++                        break;
++                    }
++                }
++            } else {
++                for row in rows {
++                    if warmstart_joints {
++                        row.warmstart_generic(&mut va, &mut vb);
++                    }
++                    row.solve_generic(&mut va, &mut vb);
++                }
++            }
++            vb.linear = map.rotation.inverse() * vb.linear;
++            vs.solver_bodies.set_vel(a, va);
++            vs.solver_bodies.set_vel(b, vb);
++            return;
++        }
+         for row in ctx.joint_rows[joint_id].clone() {
+             let c = &mut joints.velocity_constraints[row];
+             if wo_bias {
+--- a/src/dynamics/solver/joint_constraint/joint_constraints_set.rs
++++ b/src/dynamics/solver/joint_constraint/joint_constraints_set.rs
+@@ -145,5 +145,8 @@
+         for mut c in constraints {
+             c.writeback_impulses(joints_all);
+         }
++        for builder in &self.velocity_constraints_builder {
++            builder.writeback_contact(joints_all);
++        }
+     }
+ }
+--- a/src/dynamics/solver/contact_constraint/contact_constraints_set.rs
++++ b/src/dynamics/solver/contact_constraint/contact_constraints_set.rs
+@@ -22,6 +22,9 @@
+ 
+ /// The number of velocity-constraint rows generated by a joint with data `joint`.
+ pub fn joint_data_num_constraints(joint: &crate::dynamics::GenericJoint) -> usize {
++    if let (Some(contact), Some(_)) = (joint.mapped_contact, joint.second_to_first) {
++        return 1 + usize::from(contact.second.is_some()) + usize::from(contact.friction > 0.0);
++    }
+     let locked_axes = joint.locked_axes.bits();
+     let motor_axes = joint.motor_axes.bits() & !locked_axes;
+     let limit_axes = joint.limit_axes.bits() & !locked_axes;

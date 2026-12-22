@@ -25,6 +25,8 @@ pub struct ConstraintLink {
     pub handle: String,
 }
 
+type BodyPose = ([f32; 4], [f32; 3]);
+
 /// One installed constraint.
 struct Installed {
     entity: Entity,
@@ -232,7 +234,7 @@ macro_rules! dimension {
             time: Res<Time<Fixed>>,
             installed: Option<ResMut<Constraints>>,
             mut joints_q: Query<(&mut rp::ImpulseJoint, &rp::ImpulseJointImpulses)>,
-            poses: Query<&GlobalTransform>,
+            poses: Query<(&GlobalTransform, &Transform, Has<ChildOf>)>,
         ) {
             let Some(mut installed) = installed else {
                 return;
@@ -270,7 +272,9 @@ macro_rules! dimension {
                         if apply_command(&mut item.spec, verb, command.value)
                             && let Ok((mut joint, _)) = joints_q.get_mut(item.entity)
                         {
-                            joint.data = build(&item.plan, &item.spec).into();
+                            let mut updated = build(&item.plan, &item.spec);
+                            keep_frame(&mut updated, joint.data.as_ref());
+                            joint.data = updated.into();
                         }
                     }
                 }
@@ -279,7 +283,7 @@ macro_rules! dimension {
                 if item.broken {
                     continue;
                 }
-                let Ok((_, impulses)) = joints_q.get(item.entity) else {
+                let Ok((joint, impulses)) = joints_q.get(item.entity) else {
                     continue;
                 };
                 let force = impulses_len(impulses.linear) / dt * force_scale();
@@ -291,8 +295,13 @@ macro_rules! dimension {
                 let pose = |e: Entity| {
                     poses
                         .get(e)
-                        .map(|g| {
-                            let (_, r, t) = g.to_scale_rotation_translation();
+                        .map(|(global, local, child)| {
+                            // Rapier has written local poses. Global propagation runs later.
+                            let (_, r, t) = if MODE == Mode::TwoD && !child {
+                                (local.scale, local.rotation, local.translation)
+                            } else {
+                                global.to_scale_rotation_translation()
+                            };
                             (r.normalize().to_array(), pos_to_doc(t).to_array())
                         })
                         .unwrap_or(([0.0, 0.0, 0.0, 1.0], [0.0; 3]))
@@ -303,10 +312,14 @@ macro_rules! dimension {
                     None => Some(([0.0, 0.0, 0.0, 1.0], [0.0; 3])),
                 };
                 let position = match (a, b) {
-                    (Some(a), Some(b)) => joints::measure(&item.spec, &item.plan.frames, a, b),
+                    (Some(a), Some(b)) => measure(item, joint.data.as_ref(), a, b),
                     _ => item.last_position,
                 };
-                let speed = (position - item.last_position) / dt;
+                let mut delta = position - item.last_position;
+                if MODE == Mode::TwoD && item.spec.kind == joints::ConstraintKind::Hinge {
+                    delta = (delta + 180.).rem_euclid(360.) - 180.;
+                }
+                let speed = delta / dt;
                 item.last_position = position;
                 joints::publish(
                     &item.actor,
@@ -350,6 +363,12 @@ pub mod d3 {
     use blockloom_core::physics::joints::JointAxis;
 
     const MODE: Mode = Mode::ThreeD;
+
+    fn keep_frame(_: &mut rp::GenericJoint, _: &rp::GenericJoint) {}
+
+    fn measure(item: &Installed, _: &rp::GenericJoint, a: BodyPose, b: BodyPose) -> f32 {
+        joints::measure(&item.spec, &item.plan.frames, a, b)
+    }
 
     fn axis_of(axis: JointAxis) -> rp::JointAxis {
         match axis {
@@ -396,9 +415,110 @@ pub mod d3 {
 pub mod d2 {
     use super::*;
     use bevy_rapier2d::prelude as rp;
+    use bevy_rapier2d::rapier::math::Pose;
     use blockloom_core::physics::joints::JointAxis;
 
     const MODE: Mode = Mode::TwoD;
+
+    fn keep_frame(updated: &mut rp::GenericJoint, previous: &rp::GenericJoint) {
+        updated.raw.second_to_first = previous.raw.second_to_first;
+    }
+
+    fn measure(item: &Installed, joint: &rp::GenericJoint, mut a: BodyPose, b: BodyPose) -> f32 {
+        if let Some(map) = joint.raw.second_to_first {
+            a.0 = (Quat::from_rotation_z(map.rotation.angle()) * Quat::from_array(a.0)).to_array();
+            a.1 = (map * Vec3::from_array(a.1).truncate())
+                .extend(0.)
+                .to_array();
+        }
+        if item.spec.kind == joints::ConstraintKind::Hinge {
+            // Rapier's single angular axis is the document's Z turn.
+            let holder = rot_of(quat(a.0)) + joint.local_basis2();
+            let target = rot_of(quat(b.0)) + joint.local_basis1();
+            let delta = holder - target;
+            return delta.sin().atan2(delta.cos()).to_degrees();
+        }
+        joints::measure(&item.spec, &item.plan.frames, a, b)
+    }
+
+    /// Carry the constraint through the same crossings as its endpoints.
+    pub fn map_joints(
+        mut doors: ResMut<crate::doorways::Doorways>,
+        mut installed: Option<ResMut<Constraints>>,
+        mut joints: Query<
+            (Entity, &mut rp::ImpulseJoint, Option<&ChildOf>),
+            Or<(With<ConstraintLink>, With<rp::RigidBody>)>,
+        >,
+        bodies: Query<&Transform, With<rp::RigidBody>>,
+    ) {
+        if !doors.active() && doors.crossed.is_empty() {
+            return;
+        }
+        for (entity, mut joint, child) in &mut joints {
+            if !joint.is_added() && doors.crossed.is_empty() {
+                continue;
+            }
+            let holder = if bodies.contains(entity) {
+                entity
+            } else if let Some(parent) = child {
+                parent.parent()
+            } else {
+                continue;
+            };
+            let target = joint.parent;
+            let raw = &joint.data.as_ref().raw;
+            let next = if joint.is_added() {
+                let (Ok(a), Ok(b)) = (bodies.get(holder), bodies.get(target)) else {
+                    continue;
+                };
+                let Some(map) = doors.between(a.translation, b.translation) else {
+                    continue;
+                };
+                if let Some(item) = installed
+                    .as_mut()
+                    .and_then(|items| items.items.iter_mut().find(|i| i.entity == entity))
+                {
+                    // World anchors start in the holder's frame, even if the origin lies in a room.
+                    if item.target.is_none() {
+                        continue;
+                    }
+                    if item.spec.auto_configure {
+                        let pose = |t: &Transform| {
+                            Pose::new(
+                                t.translation.truncate(),
+                                t.rotation.to_euler(EulerRot::ZYX).0,
+                            )
+                        };
+                        let anchor = pose(b).inverse() * map * pose(a) * raw.local_frame2;
+                        item.plan.frames.position_b = anchor.translation.extend(0.).to_array();
+                        item.plan.frames.rotation_b =
+                            Quat::from_rotation_z(anchor.rotation.angle()).to_array();
+                        joint.data.as_mut().raw.local_frame1 = anchor;
+                    }
+                }
+                Some(map)
+            } else {
+                let a = doors.crossed.get(&holder);
+                let b = doors.crossed.get(&target);
+                if a.is_none() && b.is_none() {
+                    continue;
+                }
+                let mut map = raw.second_to_first.unwrap_or_default();
+                if let Some(a) = a {
+                    map = map * a.inverse();
+                }
+                if let Some(b) = b {
+                    map = *b * map;
+                }
+                (map.rotation != Pose::IDENTITY.rotation || map.translation.length_squared() > 1e-6)
+                    .then_some(map)
+            };
+            if joint.data.as_ref().raw.second_to_first != next {
+                joint.data.as_mut().raw.second_to_first = next;
+            }
+        }
+        doors.crossed.clear();
+    }
 
     fn axis_of(axis: JointAxis) -> rp::JointAxis {
         match axis {

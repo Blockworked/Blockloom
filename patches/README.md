@@ -38,6 +38,13 @@ bash scripts/test-patched-deps.sh
 `--check` fails when a generated crate is missing or its input stamp is stale.
 The integration test uses isolated local archives and does not access the network.
 
+## Mapped joints
+
+- rapier2d 0.36.1 adds a quarter-turn map for scalar impulse joints and contact
+  rows across room boundaries. The runtime uses these rows to solve stacks and
+  constraints with local contacts. See [Doorways](../docs/architecture/physics.md#doorways-between-turned-rooms-study-027).
+  After an upgrade run the runtime's `doorways` tests, including the timing probes.
+
 ## Preserved Workarounds
 
 - wgpu-hal 30.0.1: descriptor allocation retries once in a fresh pool instead of

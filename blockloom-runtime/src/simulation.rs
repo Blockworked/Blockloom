@@ -269,7 +269,8 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     )
     .add_systems(
         FixedUpdate,
-        crate::doorways::sync
+        (crate::doorways::sync, constraints::d2::map_joints)
+            .chain()
             .after(world::SimulationSet)
             .before(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
             .run_if(crate::is_2d)
