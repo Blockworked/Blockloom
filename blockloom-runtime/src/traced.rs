@@ -75,7 +75,17 @@ pub struct TracedPlugin;
 
 impl Plugin for TracedPlugin {
     fn build(&self, app: &mut App) {
-        bevy::asset::embedded_asset!(app, "shaders/traced_paths.wesl");
+        let source = concat!(
+            include_str!("shaders/traced_paths.wesl"),
+            include_str!("shaders/path_integrator.wesl")
+        );
+        app.world()
+            .resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+            .insert_asset(
+                Default::default(),
+                &bevy::asset::embedded_path!("shaders/traced_paths.wesl"),
+                source.as_bytes(),
+            );
         bevy::asset::embedded_asset!(app, "shaders/denoise.wesl");
     }
 

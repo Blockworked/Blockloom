@@ -144,7 +144,7 @@ pub struct TracedScene {
 }
 
 /// Unit meshes the emitters are scaled from.
-struct EmitterShapes {
+pub(crate) struct EmitterShapes {
     sphere: Handle<Mesh>,
     disk: Handle<Mesh>,
     rect: Handle<Mesh>,
@@ -1043,7 +1043,27 @@ fn proxy_material(
 }
 
 impl EmitterShapes {
-    fn new(meshes: &mut Assets<Mesh>) -> Self {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn web_light(
+        &self,
+        spec: &LightSpec,
+        transform: &GlobalTransform,
+    ) -> (AssetId<Mesh>, GlobalTransform, Vec3, f32) {
+        let key = EmitterKey::of(spec);
+        let cutoff = if key.cone == 0 {
+            0.
+        } else {
+            (key.cone as f32).to_radians().cos()
+        };
+        (
+            self.of(key.kind).id(),
+            emitter_pose(transform, &key).into(),
+            key.radiance,
+            cutoff,
+        )
+    }
+
+    pub(crate) fn new(meshes: &mut Assets<Mesh>) -> Self {
         let mut shape = |mesh: Mesh| meshes.add(traceable(&mesh).unwrap_or(mesh));
         Self {
             sphere: shape(

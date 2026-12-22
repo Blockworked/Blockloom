@@ -36,12 +36,38 @@ pub(super) fn update(world: &crate::World, eye: [f32; 3], enabled: bool) {
                 u32::from_le_bytes([r, g, b, a])
             })
         });
-        let cells = world
-            .grid
-            .gather(low, [SIDE; 3])
-            .into_iter()
-            .map(|id| palette.get(id as usize).copied().unwrap_or(0))
+        let ids = world.grid.gather(low, [SIDE; 3]);
+        let mut cells: Vec<u32> = ids
+            .iter()
+            .map(|&id| palette.get(id as usize).copied().unwrap_or(0))
             .collect();
+        let mut tiles = Vec::new();
+        let mut table = [None; 256];
+        let seed = crate::worldgen::seed32(world.seed);
+        let count = cells.len();
+        for (i, &id) in ids.iter().enumerate() {
+            let mut word = 0;
+            if cells[i] != 0 {
+                let index = *table[id as usize]
+                    .get_or_insert_with(|| super::hand::ray_tiles(world, id, &mut tiles));
+                if index != 0 {
+                    let j = i as i32;
+                    let pos = [
+                        low[0] + j % SIDE,
+                        low[1] + j / SIDE % SIDE,
+                        low[2] + j / (SIDE * SIDE),
+                    ];
+                    let turn = crate::pack::orientation(seed, pos, crate::pack::turns(id, true));
+                    word = (index << 2) | u32::from(turn);
+                }
+            }
+            cells.push(word);
+        }
+        if tiles.is_empty() {
+            cells.truncate(count);
+        } else {
+            cells.extend(tiles);
+        }
         let origin =
             Vec3::from_array([0, 1, 2].map(|i| world.origin[i] + (low[i] - world.shift[i]) as f32));
         state.key = Some(key);

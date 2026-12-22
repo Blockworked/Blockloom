@@ -563,8 +563,25 @@ A tree of instances points to cached triangle trees. Moving an actor updates
 its transform without rebuilding the local mesh. The scene budget is 512
 instances and 120,000 unique triangles. Engine plugins can also supply a
 local `WebRayGrid`. Off-camera geometry can reflect light into view.
-The web pass bounds ray travel and bounce counts and does not run the
-desktop path tracer or its denoiser.
+Hybrid uses a bounded reflection and diffuse pass. PathTraced uses the
+same `path_integrator.wesl` bounce loop as the desktop player, with
+`web_paths.wesl` supplying software traversal, GGX sampling and visibility
+on WebGPU. It takes 1 to 16 fresh paths per pixel and 1 to 8 bounces,
+samples the sun and emissive triangles, and reads the camera environment
+map or ambient light on escape. Point, spot, rect and disk lights use the
+desktop emitter shapes and power. Spot cutoff is evaluated at the disk.
+
+The path pass runs between opaque and transparent drawing. It matches
+raster depth to the world geometry, and writes radiance, a compact surface
+buffer and previous-frame motion and depth. The latter uses the previous
+instance and camera transforms so PBR materials keep their texture slots.
+Auto and Filter run the shared `denoise.wesl` temporal and five wavelet
+passes, then resolve to a color attachment. None and Restir keep raw paths.
+Unsupported surfaces keep forward shading. A bounded atlas holds the CPU
+readable RGBA8 base color, metallic-roughness and emission maps. Packed
+voxel hits use the plugin palette or 16x16 face tiles. Cairnlight supplies
+the pack's top, side and bottom tiles, cutouts and seeded top rotations.
+The web player has no editor accumulation or EXR capture mode.
 
 On desktop, `blockloom-runtime/src/ray_tracing.rs`, 3D only, behind the runtime's default
 `ray_tracing` cargo feature (Bevy Solari, pinned with Bevy).

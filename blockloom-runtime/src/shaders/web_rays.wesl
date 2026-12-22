@@ -8,6 +8,13 @@ struct Frame {
     sky: vec4<f32>,
     grid: vec4<f32>,
     size: vec4<f32>,
+    counts: vec4<u32>,
+    map: vec4<f32>,
+    flat: vec4<f32>,
+    direct: vec4<f32>,
+    light_from_world: mat4x4<f32>,
+    previous_clip: mat4x4<f32>,
+    previous_depth: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -21,11 +28,29 @@ struct Frame {
 
 @group(0) @binding(5) var<storage,read> cells: array<u32>;
 
+@group(0) @binding(6) var<storage,read> texels: array<u32>;
+@group(0) @binding(7) var sky_map: texture_cube<f32>;
+@group(0) @binding(8) var sky_sampler: sampler;
+
+fn texel(index: f32, uv: vec2<f32>) -> vec4<f32> {
+    let offset = u32(index);
+    if offset == 0u { return vec4(1.0); }
+    let size = vec2(texels[offset], texels[offset+1u]);
+    let p = min(vec2<u32>(fract(uv)*vec2<f32>(size)),size-1u);
+    let value = unpack4x8unorm(texels[offset+3u+p.y*size.x+p.x]);
+    if texels[offset+2u] == 0u { return value; }
+    return vec4(pow(value.rgb,vec3(2.2)),value.a);
+}
+
 struct Hit {
     normal: vec3<f32>,
     distance: f32,
     base: vec4<f32>,
     glow: vec4<f32>,
+    face: vec3<f32>,
+    area: f32,
+    reflectance: f32,
+    previous: vec3<f32>,
 }
 
 fn reciprocal(d:vec3<f32>)->vec3<f32>{
@@ -40,9 +65,29 @@ fn intersects(lo:vec3<f32>, hi:vec3<f32>, p:vec3<f32>, inv:vec3<f32>, limit:f32)
     return max(max(near.x,near.y),max(near.z,0.0001))<=min(min(far.x,far.y),min(far.z,limit));
 }
 
+// Optional top, side and bottom tiles follow the plugin's cell and index arrays.
+fn grid_texel(index: u32, count: u32, p: vec3<f32>, n: vec3<f32>, fallback: vec3<f32>) -> vec4<f32> {
+    let solid = vec4(fallback, 1.0);
+    if arrayLength(&cells) <= count { return solid; }
+    let word = cells[count + index];
+    let tile = word >> 2u;
+    if tile == 0u || tile > (arrayLength(&cells)-2u*count)/768u { return solid; }
+    let face = select(1u, select(2u, 0u, n.y > 0.0), abs(n.y) > 0.5);
+    let wall = select(p.xy, p.zy, abs(n.x) > 0.5) * vec2(1.0,-1.0);
+    var uv = select(wall, p.zx, face != 1u);
+    if face == 0u {
+        if (word & 1u) != 0u { uv = vec2(-uv.y, uv.x); }
+        if (word & 2u) != 0u { uv = -uv; }
+    }
+    let xy = min(vec2<u32>(fract(uv)*16.0),vec2(15u));
+    let offset = 2u*count+(tile-1u)*768u+face*256u;
+    return unpack4x8unorm(cells[offset+16u*xy.y+xy.x]);
+}
+
 // Amanatides-Woo traversal of the plugin's local volume, including off-camera cells.
 fn trace_grid(start:vec3<f32>, dir:vec3<f32>, limit:f32)->Hit {
-    var hit=Hit(vec3<f32>(0.0),limit,vec4<f32>(0.0),vec4<f32>(0.0));
+    var hit: Hit;
+    hit.distance = limit;
     let size=i32(frame.grid.w);
     if size==0 {return hit;}
     let origin=start-frame.grid.xyz;
@@ -53,13 +98,16 @@ fn trace_grid(start:vec3<f32>, dir:vec3<f32>, limit:f32)->Hit {
     let delta=select(vec3<i32>(-1),vec3<i32>(1),dir>=vec3<f32>(0.0));
     var times=(vec3<f32>(cell+max(delta,vec3<i32>(0)))-origin)*inv;
     var normal=-dir;
-    for(var step=0;step<96;step++){
+    for(var step=0;step<3*size+1;step++){
         if t>=limit || any(cell<vec3<i32>(0)) || any(cell>=vec3<i32>(size)){break;}
-        let value=cells[cell.x+size*(cell.y+size*cell.z)];
+        let index=u32(cell.x+size*(cell.y+size*cell.z));
+        let value=cells[index];
         if value!=0u && t>0.0001 {
-            let color=unpack4x8unorm(value).rgb;
-            let emission=f32((value>>24u)-1u)/16.0;
-            return Hit(normal,t,vec4<f32>(color,0.0),vec4<f32>(color*emission,0.9));
+            let tile=grid_texel(index,u32(size*size*size),origin+t*dir,normal,unpack4x8unorm(value).rgb);
+            if tile.a >= 0.5 {
+                let emission=f32((value>>24u)-1u)/16.0;
+                return Hit(normal,t,vec4<f32>(tile.rgb,0.0),vec4<f32>(tile.rgb*emission,0.9),normal,0.0,0.5,start+t*dir);
+            }
         }
         var axis=select(1u,0u,times.x<times.y);
         if times.z<times[axis]{axis=2u;}
@@ -79,7 +127,8 @@ fn cast_ray(start:vec3<f32>, dir:vec3<f32>, limit:f32, shadow:bool)->Hit {
     var node=0u;
     let end=u32(objects[0].w);
     var work=0u;
-    while node<end && work<320u {
+    let budget = select(320u, 0xffffffffu, frame.counts.x>0u);
+    while node<end && work<budget {
         work++;
         let low=objects[node];
         let high=objects[node+1u];
@@ -90,7 +139,7 @@ fn cast_ray(start:vec3<f32>, dir:vec3<f32>, limit:f32, shadow:bool)->Hit {
         node+=2u;
         if high.w==0.0 {continue;}
         let slot=node;
-        node+=6u;
+        node+=12u;
         let a=objects[slot];
         let b=objects[slot+1u];
         let c=objects[slot+2u];
@@ -100,7 +149,7 @@ fn cast_ray(start:vec3<f32>, dir:vec3<f32>, limit:f32, shadow:bool)->Hit {
         let local_inv=reciprocal(direction);
         var i=u32(objects[slot+5u].x);
         let last=i+u32(mesh[i].w);
-        while i<last && work<320u {
+        while i<last && work<budget {
             work++;
             let lo=mesh[i];
             let hi=mesh[i+1u];
@@ -125,13 +174,37 @@ fn cast_ray(start:vec3<f32>, dir:vec3<f32>, limit:f32, shadow:bool)->Hit {
                 if w<0.0 || u+w>1.0 {continue;}
                 let t=dot(f.xyz,q)/det;
                 if t<=0.0001 || t>=hit.distance {continue;}
+                let props=objects[slot+5u];
+                let maps=objects[slot+6u];
+                var uv=vec2(0.0);
+                if any(maps.xyz>vec3(0.0)) {
+                    let local=unpack2x16float(bitcast<u32>(mesh[i-3u].w))*(1.0-u-w)
+                        +unpack2x16float(bitcast<u32>(mesh[i-2u].w))*u
+                        +unpack2x16float(bitcast<u32>(mesh[i-1u].w))*w;
+                    let axes=objects[slot+7u];
+                    uv=mat2x2<f32>(axes.xy,axes.zw)*local+objects[slot+8u].xy;
+                }
+                let albedo=texel(maps.x,uv);
+                if albedo.a<maps.w {continue;}
                 hit.distance=t;
                 if shadow {return hit;}
                 let n=mesh[i-3u].xyz*(1.0-u-w)+mesh[i-2u].xyz*u+mesh[i-1u].xyz*w;
                 let normal=normalize(normal_matrix*n);
                 hit.normal=select(normal,-normal,dot(normal,dir)>0.0);
-                hit.base=objects[slot+3u]*vec4<f32>(v.w,e.w,f.w,1.0);
-                hit.glow=objects[slot+4u];
+                let face=normal_matrix*cross(e.xyz,f.xyz);
+                let facing=dot(normalize(face),-dir);
+                hit.face=normalize(select(-face,face,facing>=0.0));
+                hit.reflectance=props.y;
+                let mr=texel(maps.y,uv);
+                hit.base=objects[slot+3u]*vec4<f32>(vec3(v.w,e.w,f.w)*albedo.rgb,mr.b);
+                hit.glow=objects[slot+4u]*vec4(texel(maps.z,uv).rgb,mr.g);
+                hit.area=0.0;
+                if frame.counts.x>0u {
+                    let local_hit = vec4(origin+direction*t,1.0);
+                    hit.previous = vec3(dot(objects[slot+9u],local_hit),dot(objects[slot+10u],local_hit),dot(objects[slot+11u],local_hit));
+                    if facing<=props.z { hit.glow=vec4(vec3(0.0),hit.glow.w); }
+                    if props.w>0.0 { hit.area=0.5*length(face)/abs(determinant(normal_matrix)); }
+                }
             }
         }
     }

@@ -11,8 +11,10 @@ map once. This fits 16 sampled textures in the fragment stage while keeping
 normal and depth bindings available. Native layouts keep their own slots.
 
 Web ray tracing uses a separate pass with its own storage buffers for
-geometry and voxel cells. It reads the camera depth without adding texture
-bindings to the forward material shaders.
+geometry, voxel cells and material texels. Path tracing writes a surface
+guide and motion alongside the color target, using all 32 bytes per sample
+when rendering in FP16. Its filter uses four writable textures per compute
+pass. No extra texture is bound on the forward material shaders.
 
 ## Instancing and batching
 

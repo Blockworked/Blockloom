@@ -66,6 +66,8 @@ pub fn say(actor: &str, text: &str) {
 /// Optional local ray volume for engine plugins that generate geometry in a shader.
 /// One metre per cell, X fastest. Linear RGB8 and one plus emission in sixteenths.
 /// A zero word is air. Replace the shared data when the underlying cells change.
+/// Optionally append one word per cell (one-based tile set << 2 | top turns),
+/// then sets of three 16x16 linear RGBA8 tiles in top, side, bottom order.
 #[cfg(target_arch = "wasm32")]
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct WebRayGrid {

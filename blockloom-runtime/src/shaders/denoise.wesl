@@ -35,11 +35,15 @@ struct DenoiseUniforms {
 // fit a half float.
 const MAX_SIGNAL: f32 = 200.0;
 
+@if(WEB_PATHS)
+@group(0) @binding(0) var raw: texture_2d<f32>;
+@if(!WEB_PATHS)
 @group(0) @binding(0) var output: texture_storage_2d<rgba16float, read_write>;
 @group(0) @binding(1) var gbuffer: texture_2d<u32>;
 @group(0) @binding(2) var depth_buffer: texture_depth_2d;
 @group(0) @binding(3) var motion_vectors: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> view: View;
+@if(!WEB_PATHS)
 @group(0) @binding(5) var<uniform> previous_view: PreviousView;
 @group(0) @binding(6) var<uniform> settings: DenoiseUniforms;
 // Last frame's accumulated signal, moments (luminance, its square, history
@@ -155,6 +159,9 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let s = load_surface(pixel, depth);
+    @if(WEB_PATHS)
+    let traced = textureLoad(raw, pixel, 0).rgb;
+    @if(!WEB_PATHS)
     let traced = textureLoad(output, pixel).rgb;
     var signal = max(traced - s.emissive * view.exposure, vec3(0.0)) / albedo(s);
     // NaNs and infinities go; fireflies are clipped, which also keeps the
@@ -166,6 +173,9 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     // Where this point stood last frame, and how far from that camera.
     let motion = textureLoad(motion_vectors, pixel, 0).xy;
     let previous = vec2<f32>(pixel) - motion * vec2<f32>(size);
+    @if(WEB_PATHS)
+    let expected = textureLoad(motion_vectors, pixel, 0).z;
+    @if(!WEB_PATHS)
     let expected = view_depth(previous_view.view_from_world, s.position);
 
     var history = vec3(0.0);
@@ -288,6 +298,7 @@ fn atrous(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+@if(!WEB_PATHS)
 @compute @workgroup_size(8, 8, 1)
 fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= view_size()) { return; }
@@ -297,4 +308,15 @@ fn resolve(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = load_surface(pixel, depth);
     let light = textureLoad(filter_in, pixel, 0).rgb;
     textureStore(output, pixel, vec4(light * albedo(s) + s.emissive * view.exposure, 1.0));
+}
+
+// WebGPU resolves into the next color attachment without read-write storage.
+@if(WEB_PATHS)
+@fragment
+fn web_resolve(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(pos.xy);
+    let depth = textureLoad(depth_buffer, pixel, 0);
+    if !traced(pixel, depth) { return textureLoad(raw, pixel, 0); }
+    let s = load_surface(pixel, depth);
+    return vec4(textureLoad(filter_in, pixel, 0).rgb * albedo(s) + s.emissive * view.exposure, 1.0);
 }

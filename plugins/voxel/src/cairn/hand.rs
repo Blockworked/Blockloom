@@ -99,6 +99,26 @@ fn paint(w: &crate::World, id: u16, face: &str) -> Paint {
     }
 }
 
+// Bake the same tint as the held block into the small ray volume.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn ray_tiles(w: &crate::World, id: u16, out: &mut Vec<u32>) -> u32 {
+    let faces = ["top", "side", "bottom"].map(|face| paint(w, id, face));
+    if faces.iter().all(|f| f.pixels.is_none()) {
+        return 0;
+    }
+    let index = out.len() / 768 + 1;
+    for f in faces {
+        let tint = Vec3::from_array(f.rgb);
+        for p in f.pixels.as_deref().unwrap_or(&[255; 1024]).chunks_exact(4) {
+            let color = LinearRgba::from(Srgba::rgba_u8(p[0], p[1], p[2], p[3]));
+            let rgb = color.to_vec4().truncate() * tint;
+            let [r, g, b] = rgb.to_array().map(|v| (v * 255.).round() as u8);
+            out.push(u32::from_le_bytes([r, g, b, p[3]]));
+        }
+    }
+    index as u32
+}
+
 fn named(w: &crate::World, name: &str) -> Option<u16> {
     w.registry.defs().find(|d| d.name == name).map(|d| d.id)
 }

@@ -71,6 +71,7 @@ pub(super) fn mesh_tree(mesh: &Mesh) -> Option<(Bounds, Vec<Vec4>)> {
         return None;
     };
     let normals = mesh.try_attribute(Mesh::ATTRIBUTE_NORMAL).ok();
+    let texcoords = mesh.try_attribute(Mesh::ATTRIBUTE_UV_0).ok();
     let colors = mesh.try_attribute(Mesh::ATTRIBUTE_COLOR).ok();
     let indices: Vec<_> = mesh
         .indices()
@@ -89,6 +90,13 @@ pub(super) fn mesh_tree(mesh: &Mesh) -> Option<(Bounds, Vec<Vec4>)> {
             Some(VertexAttributeValues::Float32x3(v)) if i < v.len() => Vec3::from_array(v[i]),
             _ => face,
         });
+        let uv = ids.map(|i| match texcoords {
+            Some(VertexAttributeValues::Float32x2(v)) if i < v.len() => {
+                let [x, y] = v[i].map(|f| half::f16::from_f32(f).to_bits() as u32);
+                f32::from_bits(x | (y << 16))
+            }
+            _ => 0.,
+        });
         let tint = match colors {
             Some(VertexAttributeValues::Float32x4(v)) if ids[0] < v.len() => {
                 Vec4::from_array(v[ids[0]]).truncate()
@@ -102,9 +110,9 @@ pub(super) fn mesh_tree(mesh: &Mesh) -> Option<(Bounds, Vec<Vec4>)> {
                 a.extend(tint.x),
                 (b - a).extend(tint.y),
                 (c - a).extend(tint.z),
-                na.extend(0.),
-                nb.extend(0.),
-                nc.extend(0.),
+                na.extend(uv[0]),
+                nb.extend(uv[1]),
+                nc.extend(uv[2]),
             ],
         ));
     }
@@ -114,4 +122,40 @@ pub(super) fn mesh_tree(mesh: &Mesh) -> Option<(Bounds, Vec<Vec4>)> {
     let mut data = Vec::new();
     let bounds = build(&mut triangles, 4, &mut data);
     Some((bounds, data))
+}
+
+// Match the tree's leaf records, transformed into world space for light sampling.
+pub(super) fn emitter(
+    data: &[Vec4],
+    transform: Mat4,
+    glow: Vec4,
+    cutoff: f32,
+    out: &mut Vec<Vec4>,
+) -> bool {
+    let start = out.len();
+    let mut index = 0;
+    while index < data.len() {
+        let count = data[index + 1].w as usize;
+        index += 2;
+        for _ in 0..count {
+            if out.len() >= 4 * 120_000 {
+                out.truncate(start);
+                return false;
+            }
+            out.extend([
+                transform
+                    .transform_point3(data[index].truncate())
+                    .extend(cutoff),
+                transform
+                    .transform_vector3(data[index + 1].truncate())
+                    .extend(0.),
+                transform
+                    .transform_vector3(data[index + 2].truncate())
+                    .extend(0.),
+                glow,
+            ]);
+            index += 6;
+        }
+    }
+    true
 }
