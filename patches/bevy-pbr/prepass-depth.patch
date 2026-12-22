@@ -1,0 +1,25 @@
+--- a/src/material.rs
++++ b/src/material.rs
+@@ -563,6 +563,22 @@
+                 .depth_write_enabled = Some(false);
+         }
+ 
++        // The prepass already wrote this depth. Writing it again stops the GPU
++        // rejecting hidden pixels early in any shader that can discard.
++        let prepass_matches = self.properties.prepass_enabled
++            && (self.properties.get_shader(MaterialVertexShader).is_none()
++                || self.properties.get_shader(PrepassVertexShader).is_some());
++        if concrete_mesh_key.contains(MeshPipelineKey::DEPTH_PREPASS)
++            && prepass_matches
++            && matches!(
++                self.properties.render_phase_type,
++                RenderPhaseType::Opaque | RenderPhaseType::AlphaMask
++            )
++            && let Some(depth_stencil) = descriptor.depth_stencil.as_mut()
++        {
++            depth_stencil.depth_write_enabled = Some(false);
++        }
++
+         // If bindless mode is on, add a `BINDLESS` define.
+         if self.properties.bindless {
+             descriptor.vertex.shader_defs.push("BINDLESS".into());

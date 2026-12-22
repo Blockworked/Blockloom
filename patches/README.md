@@ -45,7 +45,20 @@ The integration test uses isolated local archives and does not access the networ
   resource release every 64 resets. The latter remains experimental.
 - bevy_pbr 0.20.1: Mali-only view and preprocessing bind-group reuse caches.
 
-These are the changes from the former vendor copies, not new stability fixes.
+## Preserved Optimizations
+
+- bevy_pbr 0.20.1 (`prepass-depth.patch`): the main pass doesn't write depth
+  again for materials the depth prepass already drew. Without it, a cut-out
+  material (or any shader with `discard`) shades hidden pixels in full, because
+  the GPU can't reject them early while the shader may still change depth.
+  Materials with no prepass, or a vertex shader the prepass doesn't share, keep
+  writing depth.
+- bevy_pbr 0.20.1 (`shadow-indirect.patch`): the sun's cascades build their
+  indirect draws together, before the first one draws. Doing it cascade by
+  cascade stalls the GPU between them. The late pass skips cascades that have no
+  occlusion culling, which never drew anything there.
+
+The workarounds are the changes from the former vendor copies, not new stability fixes.
 See [the Android investigation](../docs/android-mali-debugging.md) for evidence
 and limitations. To retire an override, remove its Cargo patch entry and its row
 in `dependencies.txt`, then remove that crate's patch directory and update Cargo.lock.

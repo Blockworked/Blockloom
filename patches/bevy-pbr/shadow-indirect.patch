@@ -1,0 +1,189 @@
+--- a/src/render/light.rs
++++ b/src/render/light.rs
+@@ -2968,48 +2968,50 @@
+     let diagnostics = diagnostics.as_deref();
+     let time_span = diagnostics.time_span(ctx.command_encoder(), "per_view_shadow_pass");
+ 
+-    for view_light_entity in view_lights.lights.iter().copied() {
+-        let Ok((
+-            view_light,
+-            extracted_light_view,
+-            occlusion_culling,
+-            has_preprocess_bind_groups,
+-            has_skip_gpu_preprocess,
+-            has_no_indirect_drawing,
+-        )) = view_light_query.get(view_light_entity)
+-        else {
+-            continue;
+-        };
++    // Only views with occlusion culling draw anything late.
++    let views: Vec<_> = view_lights
++        .lights
++        .iter()
++        .filter_map(|&entity| Some((entity, view_light_query.get(entity).ok()?)))
++        .filter(|(_, (_, _, occlusion_culling, ..))| !IS_LATE || *occlusion_culling)
++        .collect();
+ 
+-        // Make sure to build indirect parameters here, as the normal
+-        // `*_prepass_build_indirect_parameters` functions only run for root
+-        // views, and this shadow view isn't a root view.
+-        if has_preprocess_bind_groups
+-            && !has_skip_gpu_preprocess
+-            && !has_no_indirect_drawing
+-            && let (Some(preprocess_pipelines), Some(build_indirect_parameters_metadata)) =
+-                (&preprocess_pipelines, &build_indirect_parameters_metadata)
+-        {
+-            run_build_indirect_parameters(
+-                &mut ctx,
+-                extracted_light_view.retained_view_entity,
+-                build_indirect_params_bind_groups.as_deref(),
+-                &pipeline_cache,
+-                indirect_parameters_buffers.as_deref(),
+-                build_indirect_parameters_metadata,
+-                if IS_LATE {
+-                    &preprocess_pipelines.late_phase
+-                } else {
+-                    &preprocess_pipelines.early_phase
+-                },
+-                if IS_LATE {
+-                    "late_view_shadow_indirect_parameters_building"
+-                } else {
+-                    "early_view_shadow_indirect_parameters_building"
+-                },
+-            );
+-        }
++    // Make sure to build indirect parameters here, as the normal
++    // `*_prepass_build_indirect_parameters` functions only run for root
++    // views, and these shadow views aren't root views. Building them all
++    // before the first draw saves the GPU a stall per view.
++    let indirect_views: Vec<_> = views
++        .iter()
++        .filter(|(_, (_, _, _, bind_groups, skip_gpu_preprocess, no_indirect))| {
++            *bind_groups && !skip_gpu_preprocess && !no_indirect
++        })
++        .map(|(_, (_, view, ..))| view.retained_view_entity)
++        .collect();
++    if !indirect_views.is_empty()
++        && let (Some(preprocess_pipelines), Some(build_indirect_parameters_metadata)) =
++            (&preprocess_pipelines, &build_indirect_parameters_metadata)
++    {
++        run_build_indirect_parameters(
++            &mut ctx,
++            &indirect_views,
++            build_indirect_params_bind_groups.as_deref(),
++            &pipeline_cache,
++            indirect_parameters_buffers.as_deref(),
++            build_indirect_parameters_metadata,
++            if IS_LATE {
++                &preprocess_pipelines.late_phase
++            } else {
++                &preprocess_pipelines.early_phase
++            },
++            if IS_LATE {
++                "late_view_shadow_indirect_parameters_building"
++            } else {
++                "early_view_shadow_indirect_parameters_building"
++            },
++        );
++    }
+ 
++    for (view_light_entity, (view_light, extracted_light_view, occlusion_culling, ..)) in views {
+         // Draw the shadow map.
+         view_shadow_pass::<IS_LATE>(
+             view_light_entity,
+--- a/src/render/gpu_preprocess.rs
++++ b/src/render/gpu_preprocess.rs
+@@ -1187,7 +1187,7 @@
+ ) {
+     run_build_indirect_parameters(
+         &mut ctx,
+-        current_view.into_inner().retained_view_entity,
++        &[current_view.into_inner().retained_view_entity],
+         build_indirect_params_bind_groups.as_deref(),
+         &pipeline_cache,
+         indirect_parameters_buffers.as_deref(),
+@@ -1214,7 +1214,7 @@
+ ) {
+     run_build_indirect_parameters(
+         &mut ctx,
+-        current_view.into_inner().retained_view_entity,
++        &[current_view.into_inner().retained_view_entity],
+         build_indirect_params_bind_groups.as_deref(),
+         &pipeline_cache,
+         indirect_parameters_buffers.as_deref(),
+@@ -1238,7 +1238,7 @@
+ ) {
+     run_build_indirect_parameters(
+         &mut ctx,
+-        current_view.into_inner().retained_view_entity,
++        &[current_view.into_inner().retained_view_entity],
+         build_indirect_params_bind_groups.as_deref(),
+         &pipeline_cache,
+         indirect_parameters_buffers.as_deref(),
+@@ -1250,9 +1250,11 @@
+ 
+ /// Shared logic common to all render graph systems that build indirect
+ /// parameters for multi-draw indirect calls.
++///
++/// The views must draw before the next call, which resets every count.
+ pub(crate) fn run_build_indirect_parameters(
+     ctx: &mut RenderContext,
+-    retained_view_entity: RetainedViewEntity,
++    retained_view_entities: &[RetainedViewEntity],
+     build_indirect_params_bind_groups: Option<&BuildIndirectParametersBindGroups>,
+     pipeline_cache: &PipelineCache,
+     indirect_parameters_buffers: Option<&IndirectParametersBuffers>,
+@@ -1266,11 +1268,13 @@
+     let Some(indirect_parameters_buffers) = indirect_parameters_buffers else {
+         return;
+     };
+-    let Some(view_build_indirect_parameters_uniform_indices) =
+-        build_indirect_parameters_uniform_indices.get(&retained_view_entity)
+-    else {
++    let views_build_indirect_parameters_uniform_indices: Vec<_> = retained_view_entities
++        .iter()
++        .filter_map(|view| build_indirect_parameters_uniform_indices.get(view))
++        .collect();
++    if views_build_indirect_parameters_uniform_indices.is_empty() {
+         return;
+-    };
++    }
+ 
+     let command_encoder = ctx.command_encoder();
+ 
+@@ -1324,11 +1328,13 @@
+         else {
+             continue;
+         };
+-        let Some(build_indirect_parameters_uniform_index) =
+-            view_build_indirect_parameters_uniform_indices.get(phase_type_id)
+-        else {
++        let phase_uniform_indices: Vec<_> = views_build_indirect_parameters_uniform_indices
++            .iter()
++            .filter_map(|view| view.get(phase_type_id))
++            .collect();
++        if phase_uniform_indices.is_empty() {
+             continue;
+-        };
++        }
+ 
+         // Build indexed indirect parameters.
+         if let (
+@@ -1350,7 +1356,7 @@
+             compute_pass.set_pipeline(build_indexed_indirect_params_pipeline);
+ 
+             for indexed_build_indirect_parameters_metadata in
+-                &build_indirect_parameters_uniform_index.indexed
++                phase_uniform_indices.iter().flat_map(|view| &view.indexed)
+             {
+                 compute_pass.set_bind_group(
+                     0,
+@@ -1386,7 +1392,7 @@
+             compute_pass.set_pipeline(build_non_indexed_indirect_params_pipeline);
+ 
+             for non_indexed_build_indirect_parameters_metadata in
+-                &build_indirect_parameters_uniform_index.non_indexed
++                phase_uniform_indices.iter().flat_map(|view| &view.non_indexed)
+             {
+                 compute_pass.set_bind_group(
+                     0,
