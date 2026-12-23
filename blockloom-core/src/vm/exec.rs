@@ -21,9 +21,11 @@ use blockstitch_core::graph::{
     DictEntry, DictItem, ListItem, dict_remove, dict_set, list_index, parse_json_array,
     parse_json_object, resolve_dict_reporter, resolve_list_reporter,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 /// A scene transition by the name a block spells it. Unknown spellings read
@@ -425,6 +427,21 @@ pub const STEP_BUDGET: usize = 10_000;
 /// How deeply reporter blocks may call each other.
 pub const MAX_REPORTER_DEPTH: usize = 32;
 
+/// How many live scripts make an index worth building for a batch of starts.
+const INDEXED_SCRIPTS: usize = 32;
+
+/// An entry point an event matched.
+struct Start {
+    actor: Rc<str>,
+    strand: Rc<str>,
+    program: Rc<Loaded>,
+    pc: usize,
+}
+
+fn start_hash(actor: &str, strand: &str) -> u64 {
+    FxBuildHasher.hash_one((actor, strand))
+}
+
 /// Something that can start scripts.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
@@ -639,10 +656,12 @@ enum Frame {
 
 #[derive(Debug, Clone)]
 struct Script {
-    actor: String,
-    /// `(actor, strand)` of the entry point, so re-triggering restarts the
-    /// same script rather than stacking a second copy - as in Scratch.
-    key: Option<(String, String)>,
+    actor: Rc<str>,
+    /// The entry point's strand, so re-triggering restarts the same script
+    /// rather than stacking a second copy - as in Scratch.
+    strand: Option<Rc<str>>,
+    /// The actor's program, held so a tick needn't look it up.
+    program: Rc<Loaded>,
     pc: usize,
     frames: Vec<Frame>,
     status: Status,
@@ -651,22 +670,6 @@ struct Script {
     ui: bool,
     /// Reporter results waiting for the step that asked for them.
     temps: Vec<Evaluated>,
-}
-
-impl Script {
-    /// A finished, empty script - the stand-in left in the list while the real
-    /// one is being stepped.
-    fn spent() -> Self {
-        Self {
-            actor: String::new(),
-            key: None,
-            pc: 0,
-            frames: Vec::new(),
-            status: Status::Done,
-            ui: false,
-            temps: Vec::new(),
-        }
-    }
 }
 
 /// The block virtual machine: compiled programs, live scripts and variables
@@ -680,7 +683,7 @@ pub struct Vm {
     clones: FxHashMap<String, String>,
     /// Actors deleted during this tick. Their scripts are dropped at the end
     /// of it, and the one that ran the block stops where it stands.
-    deleted: Vec<String>,
+    deleted: FxHashSet<String>,
     variables: Variables,
     /// The program being stepped, whose slots `eval` lowers and caches.
     current: Option<Rc<Loaded>>,
@@ -689,6 +692,9 @@ pub struct Vm {
     lists: Lists,
     dicts: Dicts,
     scripts: Vec<Script>,
+    /// Where each script sits in `scripts`, by a hash of its actor and strand.
+    /// Built while a tick starts many at once, and empty otherwise.
+    starts: FxHashMap<u64, usize>,
     /// Events to start scripts for, drained at the top of the next tick.
     pending: Vec<Event>,
     now: f64,
@@ -725,13 +731,14 @@ impl Vm {
             programs: FxHashMap::default(),
             names: FxHashMap::default(),
             clones: FxHashMap::default(),
-            deleted: Vec::new(),
+            deleted: FxHashSet::default(),
             variables,
             current: None,
             scope: None,
             lists,
             dicts,
             scripts: Vec::new(),
+            starts: FxHashMap::default(),
             pending: Vec::new(),
             now: 0.0,
             wall: 0.0,
@@ -795,7 +802,7 @@ impl Vm {
         self.deleted.retain(|id| keep.contains(id));
         // Survivors keep running; everyone else's strands go with the old
         // scene. Their `when scene starts` strands fire via SceneStarted.
-        self.scripts.retain(|script| keep.contains(&script.actor));
+        self.scripts.retain(|script| keep.contains(&*script.actor));
         self.pending.clear();
         self.stopping = false;
         self.made = 0;
@@ -926,47 +933,55 @@ impl Vm {
         self.now = now;
         self.wall = wall;
         let events = std::mem::take(&mut self.pending);
-        for event in events {
-            self.start_for(event);
-        }
+        self.start_all(events);
 
-        let mut index = 0;
-        while index < self.scripts.len() {
+        // Taken out while it runs, since stepping a script borrows the VM.
+        let mut scripts = std::mem::take(&mut self.scripts);
+        for script in &mut scripts {
             // A paused world advances only what the interface started.
-            if self.paused && !self.scripts[index].ui {
-                index += 1;
+            if self.paused && !script.ui {
                 continue;
             }
-            let mut script = std::mem::replace(&mut self.scripts[index], Script::spent());
-            let Some(program) = self.programs.get(&script.actor).map(Rc::clone) else {
-                index += 1;
+            // Deleted earlier in this tick, so nothing of it runs again.
+            if self.deleted.contains(&*script.actor) {
                 continue;
-            };
-            let actor = script.actor.clone();
-            let ui = script.ui;
-            sense::with_script(&actor, ui, || {
-                self.run(&mut script, &program, false, out);
+            }
+            let (actor, program) = (Rc::clone(&script.actor), Rc::clone(&script.program));
+            sense::with_script(&actor, script.ui, || {
+                self.run(script, &program, false, out);
             });
             if self.stopping {
-                // `stop all` emptied the list; everything after is gone too.
+                // `stop all` ends everything, this script included.
                 self.stopping = false;
-                self.scripts.clear();
                 out.push(Effect::Stopped);
                 return;
             }
-            self.scripts[index] = script;
-            index += 1;
         }
+        self.scripts = scripts;
         self.scripts.retain(|script| script.status != Status::Done);
         // A deleted actor's other strands go with it, wherever in the tick
         // they were - the one that ran the block already stopped itself.
         if !self.deleted.is_empty() {
             let gone = std::mem::take(&mut self.deleted);
-            self.scripts.retain(|script| !gone.contains(&script.actor));
+            self.scripts.retain(|script| !gone.contains(&*script.actor));
         }
     }
 
     // ─── Starting scripts ───────────────────────────────────────────────────
+
+    fn start_all(&mut self, events: Vec<Event>) {
+        // The same message twice restarts the same strands to the same place.
+        let mut heard: HashSet<String> = HashSet::new();
+        for event in events {
+            if let Event::Message(name) = &event
+                && !heard.insert(name.clone())
+            {
+                continue;
+            }
+            self.start_for(event);
+        }
+        self.starts.clear();
+    }
 
     fn start_for(&mut self, event: Event) {
         // Escape is the pause key: while paused it starts key strands as
@@ -982,7 +997,7 @@ impl Vm {
                 });
         // An event about one actor can only start that actor's strands, so a
         // crowd's worth of collisions doesn't walk every program each.
-        let matches: Vec<(String, String, usize)> = match event.actor() {
+        let matches: Vec<Start> = match event.actor() {
             Some(target) => self
                 .programs
                 .get_key_value(target)
@@ -995,22 +1010,27 @@ impl Vm {
                 .flat_map(|(actor, program)| self.matching_entries(actor, program, &event))
                 .collect(),
         };
-        for (actor, strand_id, pc) in matches {
-            self.start(actor, strand_id, pc, ui);
+        for start in matches {
+            self.start(start, ui);
         }
     }
 
     fn matching_entries<'a>(
         &'a self,
         actor: &'a str,
-        program: &'a Loaded,
+        program: &'a Rc<Loaded>,
         event: &'a Event,
-    ) -> impl Iterator<Item = (String, String, usize)> + 'a {
+    ) -> impl Iterator<Item = Start> + 'a {
         program
             .entries
             .iter()
             .filter(move |entry| self.entry_matches(actor, &entry.trigger, event))
-            .map(move |entry| (actor.to_string(), entry.strand_id.clone(), entry.pc))
+            .map(move |entry| Start {
+                actor: actor.into(),
+                strand: Rc::clone(&entry.strand_id),
+                program: Rc::clone(program),
+                pc: entry.pc,
+            })
     }
 
     fn entry_matches(&self, actor: &str, trigger: &Trigger, event: &Event) -> bool {
@@ -1113,24 +1133,50 @@ impl Vm {
     }
 
     /// Starts an entry point, restarting it if it's already running.
-    fn start(&mut self, actor: String, strand_id: String, pc: usize, ui: bool) {
-        let key = (actor.clone(), strand_id);
+    fn start(&mut self, start: Start, ui: bool) {
+        let slot = self.slot_of(&start.actor, &start.strand);
         let fresh = Script {
-            actor,
-            key: Some(key.clone()),
-            pc,
+            actor: start.actor,
+            strand: Some(start.strand),
+            program: start.program,
+            pc: start.pc,
             frames: Vec::new(),
             status: Status::Run,
             ui,
             temps: Vec::new(),
         };
-        match self
-            .scripts
-            .iter_mut()
-            .find(|script| script.key.as_ref() == Some(&key))
-        {
-            Some(existing) => *existing = fresh,
+        match slot {
+            Some(slot) => self.scripts[slot] = fresh,
             None => self.scripts.push(fresh),
+        }
+    }
+
+    /// Where the script of `strand` on `actor` sits, if it is live. A new one
+    /// is expected to be pushed next, so its place is noted here.
+    fn slot_of(&mut self, actor: &str, strand: &str) -> Option<usize> {
+        let is =
+            |script: &Script| script.strand.as_deref() == Some(strand) && *script.actor == *actor;
+        // A short list is quicker to scan than to index.
+        if self.scripts.len() < INDEXED_SCRIPTS {
+            return self.scripts.iter().position(is);
+        }
+        if self.starts.is_empty() {
+            for (at, script) in self.scripts.iter().enumerate() {
+                if let Some(strand) = &script.strand {
+                    self.starts
+                        .entry(start_hash(&script.actor, strand))
+                        .or_insert(at);
+                }
+            }
+        }
+        match self.starts.entry(start_hash(actor, strand)) {
+            Entry::Vacant(entry) => {
+                entry.insert(self.scripts.len());
+                None
+            }
+            Entry::Occupied(entry) if is(&self.scripts[*entry.get()]) => Some(*entry.get()),
+            // Two strands with one hash: ask the list itself.
+            Entry::Occupied(_) => self.scripts.iter().position(is),
         }
     }
 
@@ -1194,7 +1240,7 @@ impl Vm {
                     self.perform(action, &script.actor, params, temps, out);
                     // `delete myself` ends the strand that ran it where it
                     // stands, as `stop all` ends everything.
-                    if self.deleted.iter().any(|gone| gone == &script.actor) {
+                    if self.deleted.contains(&*script.actor) {
                         script.status = Status::Done;
                         return None;
                     }
@@ -1367,7 +1413,7 @@ impl Vm {
                         .max(0.0);
                     let position = self.eval_vec3(target, &script.actor, params, temps, out);
                     out.push(Effect::Glide {
-                        actor: script.actor.clone(),
+                        actor: script.actor.to_string(),
                         seconds: seconds as f32,
                         target: position,
                         easing: *easing,
@@ -1392,7 +1438,7 @@ impl Vm {
                         .unwrap_or(0.0)
                         .max(0.0);
                     out.push(Effect::TweenScale {
-                        actor: script.actor.clone(),
+                        actor: script.actor.to_string(),
                         factor,
                         seconds: seconds as f32,
                         easing: *easing,
@@ -1418,7 +1464,7 @@ impl Vm {
                         .unwrap_or(0.0)
                         .max(0.0);
                     out.push(Effect::TweenRotation {
-                        actor: script.actor.clone(),
+                        actor: script.actor.to_string(),
                         axis: *axis,
                         degrees,
                         seconds: seconds as f32,
@@ -1446,7 +1492,7 @@ impl Vm {
                         .unwrap_or(0.0)
                         .max(0.0);
                     out.push(Effect::TweenColor {
-                        actor: script.actor.clone(),
+                        actor: script.actor.to_string(),
                         color,
                         seconds: seconds as f32,
                         easing: *easing,
@@ -2807,9 +2853,7 @@ impl Vm {
         self.dicts.forget_actor(actor);
         self.pending
             .retain(|event| !matches!(event, Event::Cloned { actor: fresh } if fresh == actor));
-        if !self.deleted.iter().any(|gone| gone == actor) {
-            self.deleted.push(actor.to_string());
-        }
+        self.deleted.insert(actor.to_string());
     }
 
     /// A runtime actor's id. Clones and created actors get one the moment
@@ -3055,8 +3099,9 @@ impl Vm {
             .collect();
         let bound = Params { names, values };
         let mut script = Script {
-            actor: actor.to_string(),
-            key: None,
+            actor: actor.into(),
+            strand: None,
+            program: Rc::clone(&program),
             pc: start,
             frames: vec![Frame::Call {
                 return_pc: usize::MAX,

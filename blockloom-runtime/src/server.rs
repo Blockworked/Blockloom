@@ -610,12 +610,11 @@ fn send_tick(
         };
     // Everyone at a start or a stop, so nothing outlives the run it is from.
     let partial = ran.replace(engine.running) == Some(engine.running);
-    let mut poses: Vec<ActorPose> = if partial {
+    let poses: Vec<ActorPose> = if partial {
         changed.iter().map(pose_of).collect()
     } else {
         actors.iter().map(pose_of).collect()
     };
-    poses.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let tick = ServerTick {
         #[cfg(test)]
         authority_times: Some((link.received, Instant::now())),
@@ -672,14 +671,17 @@ impl Poses {
             self.everyone = true;
         }
         for pose in poses {
-            if !self.everyone {
-                self.fresh.push(pose.id.clone());
-            }
             match self.all.get_mut(&pose.id) {
-                Some(held) => *held = pose,
-                None => {
-                    self.all.insert(pose.id.clone(), pose);
+                Some(held) => {
+                    held.transform = pose.transform;
+                    held.visible = pose.visible;
                 }
+                None => {
+                    self.all.insert(pose.id.clone(), pose.clone());
+                }
+            }
+            if !self.everyone {
+                self.fresh.push(pose.id);
             }
         }
     }
@@ -1176,6 +1178,15 @@ fn pose_from_server(
     let poses = &following.poses;
     let link = following.server.lock().expect("server link");
     if !link.remote() && !everyone {
+        // With most of the cast moving, one walk beats finding each by id.
+        if fresh.len() * 2 > actors.iter().len() {
+            for (id, mut transform, physics, mut visible, _) in &mut actors {
+                if let Some(pose) = poses.get(&id.0) {
+                    settle(pose, pose.transform, &mut transform, physics, &mut visible);
+                }
+            }
+            return;
+        }
         for (id, mut transform, physics, mut visible, _) in &mut actors {
             if (transform.is_changed()
                 || visible.is_changed()

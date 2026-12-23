@@ -4,6 +4,45 @@
 release build, 1920x1440 window, vsync off. Raw summaries are in
 `tests/perf/<label>/` when a run is checked in.
 
+## 2026-12-23, branch engine-performance over 3c5e6c83 (repeated work)
+
+RTX 5080 Laptop (Vulkan), 1920x1080, release, vsync off, load 3 to 6 on 24
+cores. Both builds run in turn, two runs each unless noted. Main CPU is the mean
+in ms.
+
+| game | fps before | fps after | main CPU before | main CPU after |
+|---|---|---|---|---|
+| 400 enemies chasing through 1,000 props, 3D | 11, 10 | 622, 610 | 87.3, 95.1 | 1.21, 1.23 |
+| 3,000 movers, 3D | 238, 247 | 260, 256 | 3.16, 3.22 | 3.06, 3.08 |
+| 3,000 movers, 2D | 499, 418 | 535, 443 | 1.46, 1.71 | 1.30, 1.61 |
+| 6,000 still props, 3D | 346, 391 | 466, 470 | 2.41, 2.14 | 1.76, 1.74 |
+| 1,500 dynamic crates, 3D | 631, 615 | 692, 690 | 1.21, 1.24 | 1.08, 1.08 |
+| 1,200 dynamic crates, 2D | 828, 868 | 888, 912 | 0.78, 0.75 | 0.73, 0.71 |
+| 100 point lights over 1,500 props, five runs | 554 to 625 | 558 to 612 | 1.30 to 1.46 | 1.32 to 1.45 |
+| 2,000 listeners to a message a step, 2D | 642, 646 | 649, 681 | 1.07, 1.06 | 1.05, 1.01 |
+| 10 guns cloning a bullet a step, 2D | 900, 880 | 927, 936 | 0.70, 0.71 | 0.69, 0.69 |
+| playground-3d | 685, 680 | 728, 742 | 0.74, 0.76 | 0.72, 0.71 |
+| third-person | 655, 650 | 700, 708 | 0.85, 0.85 | 0.83, 0.82 |
+| platformer | 1194, 1196 | 1253, 1202 | 0.52, 0.52 | 0.50, 0.52 |
+| Cairnlight, 4 chunks, 1440p | 351, 346 | 358, 354 | 1.02, 1.13 | 1.00, 1.03 |
+| Cairnlight, 200 chunks, 1440p | 191, 194 | 193, 196 | 1.96, 1.84 | 1.87, 1.76 |
+
+### What it showed
+
+- Enemies cost the most by far: each one copied and searched the whole world's
+  positions, on the client and the server.
+- Small 3D scenes gained about 8%, though their main CPU barely moved: the time
+  was light clustering on the render thread.
+- The frame rate hides the server thread. With 2,000 listeners its `step_vm` went
+  from 5.0 to 1.6 ms a step, traced.
+- Four of the five lit runs gained 2 to 8% and one lost 11%: call it no change.
+- Cairnlight gained 1 to 2%, which is within noise. It waits for the GPU.
+- `batch_meshes` first rested in its test but never in a game: `quality` wrote the
+  same numbers to its policy every frame. Trace a shortcut in a real game.
+- The lit scene's screenshot is identical, and no pixel of the still props or the
+  crates differs visibly. The templates differ by as little as two runs of the
+  old build do.
+
 ## 2026-12-22, branch engine-performance over 141a0eac (crowds)
 
 RTX 5080 Laptop (Vulkan), 1920x1080, release, vsync off, load 3 to 6 on 24

@@ -21,6 +21,7 @@ use bevy::asset::UntypedAssetId;
 use bevy::camera::primitives::MeshAabb;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
+use bevy::ecs::system::SystemParam;
 use bevy::math::{Affine3A, Vec3A};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -159,6 +160,8 @@ pub struct InstanceTable {
     buffer: Option<Handle<ShaderBuffer>>,
     uploaded: usize,
     dirty: bool,
+    /// Counts changes to any record.
+    version: u64,
 }
 
 impl Default for InstanceTable {
@@ -170,6 +173,7 @@ impl Default for InstanceTable {
             buffer: None,
             uploaded: 0,
             dirty: true,
+            version: 0,
         }
     }
 }
@@ -207,6 +211,7 @@ impl InstanceTable {
         {
             *current = record;
             self.dirty = true;
+            self.version += 1;
         }
     }
 
@@ -219,6 +224,7 @@ impl InstanceTable {
             self.records[slot as usize] = InstanceRecord::IDENTITY;
             self.free.push(slot);
             self.dirty = true;
+            self.version += 1;
         }
     }
 
@@ -356,7 +362,7 @@ pub fn upload_instances(
 
 /// The numbers the batcher works to. Phase 5 tunes these per content type;
 /// the mechanism reads nothing else.
-#[derive(Resource, Clone, Debug)]
+#[derive(Resource, Clone, Debug, PartialEq)]
 pub struct BatchPolicy {
     pub static_batching: bool,
     /// Frames an actor must hold still before it merges.
@@ -455,8 +461,14 @@ pub struct Batches {
     moved: EntityHashSet,
     dynamic: HashMap<Surface, DynamicGroup>,
     hidden: EntityHashSet,
+    /// Actors whose place is part of a merge, or could become part of one.
+    placed: EntityHashSet,
+    /// Nothing is settling or merging, so only a change can alter a batch.
+    steady: bool,
     /// How many actors could batch last frame.
     seen: usize,
+    #[cfg(test)]
+    passes: usize,
     merging: CellTasks<GroupKey, (u64, Option<Mesh>)>,
     pub stats: BatchStats,
 }
@@ -476,7 +488,79 @@ struct Candidate {
     kind: usize,
 }
 
+/// Everything a merge is made from, besides where an actor stands.
 #[allow(clippy::type_complexity)]
+type LookChanged = (
+    With<ActorId>,
+    Or<(
+        Changed<Mesh3d>,
+        Changed<MeshMaterial3d<InstancedMaterial>>,
+        Changed<MeshMaterial3d<BoxMaterial>>,
+        Changed<InstanceSlot>,
+        Changed<InheritedVisibility>,
+        Changed<rp::RigidBody>,
+        Changed<crate::culling::LodGroup>,
+        Added<crate::materials::AnimatedTiles>,
+        Added<crate::materials::TilemapLook>,
+        Added<crate::model::ModelChild>,
+        Added<crate::light_probes::ProbeOwner>,
+    )>,
+);
+
+/// Whether anything since the last pass could change a batch.
+#[derive(SystemParam)]
+pub struct BatchChanges<'w, 's> {
+    looks: Query<'w, 's, (), LookChanged>,
+    moved: Query<'w, 's, Entity, (With<ActorId>, Changed<GlobalTransform>)>,
+    removed: (
+        RemovedComponents<'w, 's, ActorId>,
+        RemovedComponents<'w, 's, Mesh3d>,
+        RemovedComponents<'w, 's, MeshMaterial3d<InstancedMaterial>>,
+        RemovedComponents<'w, 's, MeshMaterial3d<BoxMaterial>>,
+        RemovedComponents<'w, 's, InstanceSlot>,
+        RemovedComponents<'w, 's, rp::RigidBody>,
+        RemovedComponents<'w, 's, crate::culling::LodGroup>,
+        RemovedComponents<'w, 's, crate::model::ModelChild>,
+    ),
+    meshes: Option<MessageReader<'w, 's, AssetEvent<Mesh>>>,
+    instanced: Option<MessageReader<'w, 's, AssetEvent<InstancedMaterial>>>,
+    boxes: Option<MessageReader<'w, 's, AssetEvent<BoxMaterial>>>,
+    /// The instance table's version and the numbers, as last seen.
+    last: Local<'s, (u64, BatchPolicy)>,
+}
+
+impl BatchChanges<'_, '_> {
+    /// Runs every frame, or a later pass hears the same change again.
+    fn any(&mut self, batches: &Batches, table: &InstanceTable, policy: &BatchPolicy) -> bool {
+        // Quality writes the same numbers each frame: compare them.
+        let now = (table.version, policy.clone());
+        let mut any = *self.last != now;
+        *self.last = now;
+        let gone = &mut self.removed;
+        any |= gone.0.read().count() > 0;
+        any |= gone.1.read().count() > 0;
+        any |= gone.2.read().count() > 0;
+        any |= gone.3.read().count() > 0;
+        any |= gone.4.read().count() > 0;
+        any |= gone.5.read().count() > 0;
+        any |= gone.6.read().count() > 0;
+        any |= gone.7.read().count() > 0;
+        any |= self.meshes.as_mut().is_some_and(|r| r.read().count() > 0);
+        any |= self
+            .instanced
+            .as_mut()
+            .is_some_and(|r| r.read().count() > 0);
+        any |= self.boxes.as_mut().is_some_and(|r| r.read().count() > 0);
+        any || !batches.steady
+            || !self.looks.is_empty()
+            || self
+                .moved
+                .iter()
+                .any(|entity| batches.placed.contains(&entity))
+    }
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn batch_meshes(
     mut commands: Commands,
     policy: Res<BatchPolicy>,
@@ -487,6 +571,7 @@ pub fn batch_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     instanced: Res<Assets<InstancedMaterial>>,
     boxes: Res<Assets<BoxMaterial>>,
+    mut changes: BatchChanges,
     actors: Query<
         (
             Entity,
@@ -509,6 +594,13 @@ pub fn batch_meshes(
     >,
 ) {
     let batches = &mut *batches;
+    if !changes.any(batches, &table, &policy) {
+        return;
+    }
+    #[cfg(test)]
+    {
+        batches.passes += 1;
+    }
     let mut candidates: Vec<Candidate> = Vec::with_capacity(batches.seen);
     // Copies of one prop sit together in the query: ask the assets once.
     let mut last: Option<(AssetId<Mesh>, Option<usize>)> = None;
@@ -870,6 +962,14 @@ pub fn batch_meshes(
     }
     stats.instanced_draws = drawn.iter().filter(|drawn| **drawn).count();
     batches.stats = stats;
+    batches.placed.clear();
+    batches.placed.extend(
+        candidates
+            .iter()
+            .filter(|c| !repeated(c) && (c.fixed || !one_call))
+            .map(|c| c.entity),
+    );
+    batches.steady = batches.settling.is_empty() && batches.merging.is_idle();
 }
 
 fn spawn_batch(commands: &mut Commands, surface: &Surface, mesh: Handle<Mesh>) -> Entity {
@@ -1099,5 +1199,141 @@ mod tests {
                 .map_uv(uv)
                 .abs_diff_eq(affine.transform_point2(uv), 1e-5)
         );
+    }
+
+    /// Leaving a quiet scene alone must end where batching it every frame
+    /// does, whatever changes in between.
+    #[test]
+    fn a_skipped_pass_leaves_what_a_full_one_would() {
+        let mut seed = 5u32;
+        let mut random = move |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % below
+        };
+        let build = || {
+            let mut app = App::new();
+            app.init_resource::<InstanceTable>()
+                .insert_resource(BatchPolicy {
+                    settle_frames: 2,
+                    instance_threshold: 2,
+                    ..default()
+                })
+                .init_resource::<Batches>()
+                .init_resource::<StreamingCells>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<InstancedMaterial>>()
+                .init_resource::<Assets<BoxMaterial>>()
+                .add_systems(Update, batch_meshes);
+            let boxes: Vec<_> = (0..12)
+                .map(|_| app.world_mut().resource_mut::<Assets<Mesh>>().add(cube()))
+                .collect();
+            let looks: Vec<_> = (0..2)
+                .map(|_| {
+                    let mut materials = app.world_mut().resource_mut::<Assets<BoxMaterial>>();
+                    materials.add(BoxMaterial {
+                        base: StandardMaterial::default(),
+                        extension: crate::materials::BoxProjection {
+                            scale_offset: Vec4::ZERO,
+                            options: Vec4::ZERO,
+                            albedo: None,
+                            normal: None,
+                            roughness: None,
+                            masks: default(),
+                            detail: default(),
+                            macro_map: None,
+                            detail_map: None,
+                            globals: default(),
+                            surface_state: None,
+                            wet_state: None,
+                        },
+                    })
+                })
+                .collect();
+            let actors: Vec<Entity> = (0..24)
+                .map(|i| {
+                    // A mesh each for half, and one shared by the rest.
+                    let mesh = if i < 11 { &boxes[i] } else { &boxes[11] };
+                    app.world_mut()
+                        .spawn((
+                            ActorId(format!("{i}")),
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(looks[i % 2].clone()),
+                            GlobalTransform::from_xyz(i as f32, 0.0, 0.0),
+                            InheritedVisibility::VISIBLE,
+                            if i % 5 == 0 {
+                                rp::RigidBody::Dynamic
+                            } else {
+                                rp::RigidBody::Fixed
+                            },
+                        ))
+                        .id()
+                })
+                .collect();
+            (app, actors)
+        };
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+        let ((mut lazy, actors), (mut eager, same)) = (build(), build());
+        assert_eq!(actors, same);
+        let mut frames = 0;
+        for round in 0..60 {
+            let (what, who) = (random(6), actors[random(actors.len())]);
+            for app in [&mut lazy, &mut eager] {
+                let world = app.world_mut();
+                let Ok(mut actor) = world.get_entity_mut(who) else {
+                    continue;
+                };
+                match what {
+                    0 => {
+                        actor.insert(GlobalTransform::from_xyz(round as f32, 3.0, 0.0));
+                    }
+                    1 => {
+                        actor.insert(InheritedVisibility::HIDDEN);
+                    }
+                    2 => {
+                        actor.insert(InheritedVisibility::VISIBLE);
+                    }
+                    3 => {
+                        actor.remove::<rp::RigidBody>();
+                    }
+                    4 if round % 4 == 0 => actor.despawn(),
+                    _ => {}
+                }
+            }
+            // Long enough for the merges both have running to land.
+            for _ in 0..40 {
+                eager.world_mut().resource_mut::<Batches>().steady = false;
+                // As `quality::feedback` does.
+                lazy.world_mut()
+                    .resource_mut::<BatchPolicy>()
+                    .instance_threshold = 2;
+                frames += 1;
+                lazy.update();
+                eager.update();
+                let done = |app: &App| app.world().resource::<Batches>().steady;
+                if done(&lazy) && done(&eager) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let end = |app: &App| {
+                let batches = app.world().resource::<Batches>();
+                let mut hidden: Vec<Entity> = batches.hidden.iter().copied().collect();
+                hidden.sort();
+                (format!("{:?}", batches.stats), hidden)
+            };
+            assert_eq!(end(&lazy), end(&eager), "round {round}, change {what}");
+        }
+        let passes = |app: &App| app.world().resource::<Batches>().passes;
+        assert_eq!(passes(&eager), frames);
+        // With nothing going on, not one more.
+        let before = passes(&lazy);
+        assert!(before < frames);
+        for _ in 0..5 {
+            lazy.world_mut()
+                .resource_mut::<BatchPolicy>()
+                .instance_threshold = 2;
+            lazy.update();
+        }
+        assert_eq!(passes(&lazy), before);
     }
 }

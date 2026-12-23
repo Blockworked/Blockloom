@@ -57,6 +57,9 @@ pub struct LodGroup {
     levels: Vec<LodLevel>,
     radius: f32,
     current: Option<usize>,
+    /// The lens it was last looked at through, and how far the eye may have
+    /// travelled before its level could differ.
+    settled: (u32, f64),
 }
 
 impl LodGroup {
@@ -66,6 +69,7 @@ impl LodGroup {
             levels: Vec::new(),
             radius,
             current: Some(0),
+            settled: (0, 0.0),
         }
     }
 
@@ -83,6 +87,7 @@ impl LodGroup {
     }
 
     /// The level drawn now, or `None` while culled.
+    #[cfg(test)]
     pub fn current(&self) -> Option<usize> {
         self.current
     }
@@ -222,6 +227,8 @@ impl CaveCulling {
 #[derive(Resource, Default)]
 pub struct Culling {
     hiz: HiZ,
+    /// Everything past its last level, as `select_lod` left it.
+    lod_hidden: EntityHashSet,
     pub stats: CullStats,
 }
 
@@ -271,15 +278,64 @@ fn max_scale(transform: &GlobalTransform) -> f32 {
         .max(m.z_axis.length())
 }
 
+/// What every group's level depends on besides where it and the eye stand.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct LodLens {
+    /// Tangent of half the view angle, or zero when size ignores distance.
+    tan: f32,
+    /// The orthographic view's height.
+    height: f32,
+    bias: f32,
+    factors: [f32; 3],
+    hysteresis: f32,
+    enabled: bool,
+}
+
+/// How far the eye has come, which says whose level could have changed.
+#[derive(Default)]
+pub struct LodTravel {
+    lens: LodLens,
+    /// Counts lenses. Zero is a group never looked at.
+    epoch: u32,
+    eye: Vec3,
+    distance: f64,
+}
+
+/// How far the eye can move before a group `distance` away leaves `level`.
+fn lod_margin(
+    levels: &[LodLevel],
+    level: Option<usize>,
+    distance: f32,
+    radius: f32,
+    scale: f32,
+    lens: &LodLens,
+) -> f32 {
+    if lens.tan <= 0.0 || !lens.enabled {
+        return f32::INFINITY;
+    }
+    let at = |screen: f32| radius * scale / (screen.max(1e-9) * lens.tan);
+    let band = 1.0 + lens.hysteresis;
+    let level = level.unwrap_or(levels.len());
+    let farther = levels
+        .get(level)
+        .map_or(f32::INFINITY, |l| at(l.min_screen / band) - distance);
+    let nearer = level.checked_sub(1).map_or(f32::INFINITY, |finer| {
+        distance - at(levels[finer].min_screen * band).max(radius)
+    });
+    // Short of the edge, so rounding only ever looks a little early.
+    farther.min(nearer) * 0.999 - 1e-3
+}
+
 pub fn select_lod(
     mut commands: Commands,
     policy: Res<LodPolicy>,
     scaling: Option<Res<crate::quality::Scaling>>,
     mut culling: ResMut<Culling>,
+    mut travel: Local<LodTravel>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), With<WorldCamera>>,
     mut groups: Query<(
         Entity,
-        &GlobalTransform,
+        Ref<GlobalTransform>,
         &mut LodGroup,
         Option<&mut Mesh3d>,
         Has<crate::terrain::TerrainChunk>,
@@ -287,27 +343,59 @@ pub fn select_lod(
     )>,
 ) {
     let camera = cameras.iter().find(|(.., camera)| camera.is_active);
+    let mut lens = LodLens {
+        bias: policy.bias,
+        factors: scaling.as_ref().map_or([1.0; 3], |s| {
+            let [terrain, vegetation, rest, ..] = s.geometry.factors;
+            [terrain, vegetation, rest]
+        }),
+        hysteresis: policy.hysteresis,
+        enabled: policy.enabled && camera.is_some(),
+        ..default()
+    };
+    if let Some((eye, projection, _)) = camera {
+        match projection {
+            Projection::Perspective(p) => lens.tan = (p.fov * 0.5).tan(),
+            Projection::Orthographic(o) => lens.height = o.area.height(),
+            _ => {}
+        }
+        travel.distance += f64::from(eye.translation().distance(travel.eye));
+        travel.eye = eye.translation();
+    }
+    if travel.epoch == 0 || travel.lens != lens {
+        travel.lens = lens;
+        travel.epoch = travel.epoch.wrapping_add(1).max(1);
+    }
     let mut stats = CullStats::default();
     for (entity, transform, mut group, mesh, terrain, vegetation) in &mut groups {
         if group.levels.is_empty() {
             continue;
         }
         stats.lod_groups += 1;
+        let settled = group.settled.0 == travel.epoch
+            && travel.distance < group.settled.1
+            && !group.is_changed()
+            && !transform.is_changed();
         let level = match camera {
+            _ if settled => group.current,
             Some((eye, projection, _)) if policy.enabled => {
                 let distance = eye.translation().distance(transform.translation());
-                let radius = group.radius * max_scale(transform);
-                let local_bias = scaling.as_ref().map_or(1.0, |s| {
-                    if terrain {
-                        s.geometry.factors[0]
+                let radius = group.radius * max_scale(&transform);
+                let scale = policy.bias
+                    * if terrain {
+                        lens.factors[0]
                     } else if vegetation {
-                        s.geometry.factors[1]
+                        lens.factors[1]
                     } else {
-                        s.geometry.factors[2]
-                    }
-                });
-                let screen = screen_size(projection, distance, radius) * policy.bias * local_bias;
-                next_level(&group.levels, group.current, screen, policy.hysteresis)
+                        lens.factors[2]
+                    };
+                let screen = screen_size(projection, distance, radius) * scale;
+                let level = next_level(&group.levels, group.current, screen, policy.hysteresis);
+                let margin = lod_margin(&group.levels, level, distance, radius, scale, &lens);
+                // Not a change anyone after a level is waiting for.
+                group.bypass_change_detection().settled =
+                    (travel.epoch, travel.distance + f64::from(margin));
+                level
             }
             _ => Some(0),
         };
@@ -321,6 +409,11 @@ pub fn select_lod(
         }
         let previous = group.current;
         group.current = level;
+        if level.is_none() {
+            culling.lod_hidden.insert(entity);
+        } else {
+            culling.lod_hidden.remove(&entity);
+        }
         if let (Some(level), Some(mut mesh)) = (level, mesh)
             && let Some(handle) = &group.levels[level].mesh
             && mesh.0 != *handle
@@ -332,6 +425,14 @@ pub fn select_lod(
             level,
             previous,
         });
+    }
+    // Groups that went away while culled are still listed.
+    if culling.lod_hidden.len() != stats.lod_culled {
+        culling.lod_hidden = groups
+            .iter()
+            .filter(|(_, _, group, ..)| group.is_culled())
+            .map(|(entity, ..)| entity)
+            .collect();
     }
     culling.stats.lod_groups = stats.lod_groups;
     culling.stats.lod_reduced = stats.lod_reduced;
@@ -394,7 +495,6 @@ pub fn cull_views(
         (&GlobalTransform, &Projection, &Camera, &mut VisibleEntities),
         With<WorldCamera>,
     >,
-    groups: Query<(Entity, &LodGroup)>,
     occluders: Query<(
         &Occluder,
         &GlobalTransform,
@@ -426,11 +526,13 @@ pub fn cull_views(
     else {
         return;
     };
-    let mut removed: EntityHashSet = groups
-        .iter()
-        .filter(|(_, group)| !group.levels.is_empty() && group.current().is_none())
-        .map(|(entity, _)| entity)
-        .collect();
+    let Culling {
+        hiz,
+        lod_hidden,
+        stats,
+    } = &mut *culling;
+    let lod_hidden = &*lod_hidden;
+    let mut removed = EntityHashSet::default();
 
     if policy.caves
         && let Some(caves) = caves.as_deref()
@@ -445,7 +547,7 @@ pub fn cull_views(
                 && !seen.contains(&tile.tile)
                 && removed.insert(*entity)
             {
-                culling.stats.caves_hidden += 1;
+                stats.caves_hidden += 1;
             }
         }
     }
@@ -465,15 +567,20 @@ pub fn cull_views(
             near: perspective.near.max(1e-3),
         };
         let opaque = |alpha: AlphaMode| alpha == AlphaMode::Opaque;
+        // Squared, so the many small boxes are turned down without a root.
+        let least = (tan_y * policy.min_occluder_screen).powi(2);
         let mut chosen: Vec<(f32, Aabb, Affine3A)> = occluders
             .iter()
             .filter(|(_, _, visible, ..)| visible.get())
             .filter_map(|(occluder, transform, _, s, i, b)| {
                 let affine = transform.affine();
                 let center = affine.transform_point3a(occluder.0.center);
-                let radius = (affine.matrix3 * occluder.0.half_extents).length();
-                let distance = center.distance(eye.translation_vec3a());
-                let screen = screen_size(projection, distance, radius);
+                let radius = (affine.matrix3 * occluder.0.half_extents).length_squared();
+                let distance = center.distance_squared(eye.translation_vec3a());
+                if radius < distance * least && radius < distance {
+                    return None;
+                }
+                let screen = screen_size(projection, distance.sqrt(), radius.sqrt());
                 (screen >= policy.min_occluder_screen)
                     .then_some((screen, occluder.0, affine, s, i, b))
             })
@@ -495,8 +602,7 @@ pub fn cull_views(
         chosen.sort_by(|a, b| b.0.total_cmp(&a.0));
         chosen.truncate(policy.max_occluders);
         if !chosen.is_empty() {
-            culling.stats.occluders = chosen.len();
-            let hiz = &mut culling.hiz;
+            stats.occluders = chosen.len();
             hiz.begin(width, height, lens);
             for (_, aabb, affine) in &chosen {
                 hiz.draw_box(aabb, affine);
@@ -506,7 +612,7 @@ pub fn cull_views(
             let test = |entities: &[Entity]| {
                 let (mut tested, mut occluded) = (0, Vec::new());
                 for entity in entities {
-                    if removed.contains(entity) {
+                    if removed.contains(entity) || lod_hidden.contains(entity) {
                         continue;
                     }
                     let Ok((aabb, transform)) = bounds.get(*entity) else {
@@ -531,16 +637,16 @@ pub fn cull_views(
                 })
             };
             for (tested, occluded) in results {
-                culling.stats.tested += tested;
-                culling.stats.occluded += occluded.len();
+                stats.tested += tested;
+                stats.occluded += occluded.len();
                 removed.extend(occluded);
             }
         }
     }
-    if !removed.is_empty() {
+    if !removed.is_empty() || !lod_hidden.is_empty() {
         visible
             .get_mut(TypeId::of::<Mesh3d>())
-            .retain(|entity| !removed.contains(entity));
+            .retain(|entity| !removed.contains(entity) && !lod_hidden.contains(entity));
     }
 }
 
@@ -569,6 +675,7 @@ pub fn cull_casters(
             };
             let forward = eye.forward().as_vec3();
             let depth = forward.dot(eye.translation());
+            let mut work = Vec::with_capacity(views.len());
             for (i, view) in views.iter_mut().enumerate() {
                 let Some(far) = cascades.bounds.get(i) else {
                     continue;
@@ -582,10 +689,25 @@ pub fn cull_casters(
                 for (plane, side) in planes[2..].iter_mut().zip(&frustum.half_spaces) {
                     *plane = side.normal_d();
                 }
-                view.entities.retain(|&caster| {
+                work.push((planes, &mut view.entities));
+            }
+            let keep = |planes: &[Vec4; 8], entities: &mut Vec<Entity>| {
+                entities.retain(|&caster| {
                     bounds.get(caster).map_or(true, |(aabb, transform)| {
-                        shadow_reaches(&planes, aabb, &transform.affine(), light, margin)
+                        shadow_reaches(planes, aabb, &transform.affine(), light, margin)
                     })
+                });
+            };
+            if work.iter().map(|(_, list)| list.len()).sum::<usize>() <= TESTS_PER_TASK {
+                for (planes, entities) in work {
+                    keep(&planes, entities);
+                }
+            } else {
+                ComputeTaskPool::get_or_init(Default::default).scope(|scope| {
+                    for (planes, entities) in work {
+                        let keep = &keep;
+                        scope.spawn(async move { keep(&planes, entities) });
+                    }
                 });
             }
         }
@@ -1359,5 +1481,81 @@ mod tests {
         assert!(left.contains(&rock) && left.contains(&other));
         assert!(!left.contains(&behind));
         assert_eq!(app.world().resource::<Culling>().stats.caves_hidden, 1);
+    }
+
+    /// Skipping groups the eye hasn't come far enough for must give the levels
+    /// that looking at every one would.
+    #[test]
+    fn a_skipped_group_has_the_level_a_look_would_give() {
+        let mut seed = 11u32;
+        let mut random = move |from: f32, to: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            from + (seed >> 8) as f32 / (1 << 24) as f32 * (to - from)
+        };
+        let mut app = App::new();
+        app.init_resource::<LodPolicy>()
+            .init_resource::<Culling>()
+            .add_systems(Update, select_lod);
+        let eye = app
+            .world_mut()
+            .spawn((
+                WorldCamera,
+                Camera::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let groups: Vec<Entity> = (0..300)
+            .map(|i| {
+                let at = Vec3::new(random(-90.0, 90.0), 0.0, random(-90.0, 90.0));
+                let group = LodGroup::new(random(0.1, 3.0))
+                    .level(0.2, None)
+                    .level(0.05, None)
+                    .level(if i % 2 == 0 { 0.02 } else { 0.0 }, None);
+                app.world_mut()
+                    .spawn((GlobalTransform::from_translation(at), group))
+                    .id()
+            })
+            .collect();
+        let mut expected: Vec<Option<usize>> = vec![Some(0); groups.len()];
+        let mut skipped = 0;
+        for frame in 0..200 {
+            // Mostly a walk, with a jump, a zoom and a moved prop now and then.
+            let step = if frame % 50 == 49 { 40.0 } else { 0.4 };
+            let by = Vec3::new(random(-step, step), 0.0, random(-step, step));
+            let from = app
+                .world()
+                .get::<GlobalTransform>(eye)
+                .unwrap()
+                .translation();
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+                GlobalTransform::from_translation(from + by);
+            if frame % 70 == 69
+                && let Projection::Perspective(p) =
+                    &mut *app.world_mut().get_mut::<Projection>(eye).unwrap()
+            {
+                p.fov = random(0.4, 1.4);
+            }
+            if frame % 7 == 0 {
+                *app.world_mut()
+                    .get_mut::<GlobalTransform>(groups[frame])
+                    .unwrap() = GlobalTransform::from_translation(from);
+            }
+            app.update();
+            let world = app.world();
+            let projection = world.get::<Projection>(eye).unwrap();
+            for (level, entity) in expected.iter_mut().zip(&groups) {
+                let group = world.get::<LodGroup>(*entity).unwrap();
+                let at = world.get::<GlobalTransform>(*entity).unwrap();
+                let distance = (from + by).distance(at.translation());
+                let screen = screen_size(projection, distance, group.radius);
+                *level = next_level(&group.levels, *level, screen, 0.1);
+                assert_eq!(group.current, *level, "frame {frame}");
+                skipped += usize::from(group.settled.1 > 1.0);
+            }
+            let hidden = expected.iter().filter(|level| level.is_none()).count();
+            assert_eq!(world.resource::<Culling>().lod_hidden.len(), hidden);
+        }
+        assert!(skipped > 0);
     }
 }

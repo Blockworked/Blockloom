@@ -18,6 +18,7 @@ use crate::engine::{
     PendingEffects, PhysicsPose, PrevPose, TweeningColor, TweeningRotation, TweeningScale,
 };
 use crate::{bridge, dim2, dim3};
+use bevy::ecs::entity::EntityHashMap;
 use bevy::ecs::message::MessageCursor;
 use bevy::input::ButtonState;
 use bevy::input::gamepad::{

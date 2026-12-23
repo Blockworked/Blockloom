@@ -444,6 +444,14 @@ pub struct CastStamp {
     actors: (usize, usize),
 }
 
+/// The first two ids of each lower-cased name, while the cast stays as it was.
+#[derive(Default)]
+struct Names {
+    stamp: CastStamp,
+    asked: u32,
+    first: HashMap<String, Vec<String>>,
+}
+
 pub struct Engine {
     pub lan: crate::lan::Session,
     pub incoming: Receiver<EditorMessage>,
@@ -597,6 +605,8 @@ pub struct Engine {
     /// Where `project.actors` last held each id looked up. Checked against the
     /// actor found there, so a stale slot is a miss, never a wrong answer.
     actor_slots: std::cell::RefCell<IdMap<usize>>,
+    /// Actors by name, for [`Engine::first_named`].
+    names: std::cell::RefCell<Names>,
     /// Clone id -> the authored actor it was copied from. Only clones are in
     /// here, which is what "am I a clone?" reads.
     pub clones: Watched<String>,
@@ -790,6 +800,7 @@ impl Engine {
             veil: crate::transition::SceneVeil::default(),
             survivor_keep: Default::default(),
             actor_slots: Default::default(),
+            names: Default::default(),
         }
     }
 
@@ -892,6 +903,50 @@ impl Engine {
         }
         slots.insert(id.to_string(), found);
         actors.get(found)
+    }
+
+    /// The first actor in id order, other than `except`, that is called
+    /// `name` in any case.
+    pub fn first_named(&self, name: &str, except: &str) -> Option<String> {
+        let mut names = self.names.borrow_mut();
+        let stamp = self.cast_stamp();
+        if names.stamp != stamp {
+            *names = Names { stamp, ..default() };
+        }
+        names.asked += 1;
+        let ids = || {
+            self.entities
+                .keys()
+                .filter_map(|id| Some((id, self.actor(id)?)))
+        };
+        // One question is cheaper walked than indexed.
+        if names.asked <= 2 {
+            return ids()
+                .filter(|(id, actor)| *id != except && actor.name.eq_ignore_ascii_case(name))
+                .map(|(id, _)| id)
+                .min()
+                .cloned();
+        }
+        if names.first.is_empty() {
+            let mut sorted: Vec<_> = ids().collect();
+            sorted.sort_unstable_by_key(|(id, _)| *id);
+            for (id, actor) in sorted {
+                let firsts = names
+                    .first
+                    .entry(actor.name.to_ascii_lowercase())
+                    .or_default();
+                // Two answer for everyone: the second is for the first itself.
+                if firsts.len() < 2 {
+                    firsts.push(id.clone());
+                }
+            }
+        }
+        names
+            .first
+            .get(&name.to_ascii_lowercase())?
+            .iter()
+            .find(|id| *id != except)
+            .cloned()
     }
 
     /// The per-axis stretch an actor was authored with, which no block moves.
@@ -1093,6 +1148,39 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_finds_the_first_actor_by_id_however_often_it_is_asked() {
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let add = |engine: &mut Engine, id: &str, name: &str| {
+            let look = blockloom_core::scene::Visual::Rect {
+                color: "#FFFFFF".into(),
+                size: [1.0; 2],
+            };
+            let mut actor = Actor::new(name, look);
+            actor.id = id.into();
+            engine.set_live(actor);
+            engine.entities.insert(id.into(), Entity::PLACEHOLDER);
+        };
+        add(&mut engine, "c", "Enemy");
+        add(&mut engine, "b", "enemy");
+        add(&mut engine, "d", "Hero");
+        // Walked at first, then answered from the index.
+        for _ in 0..5 {
+            assert_eq!(engine.first_named("ENEMY", "").as_deref(), Some("b"));
+            assert_eq!(engine.first_named("enemy", "b").as_deref(), Some("c"));
+            assert_eq!(engine.first_named("hero", "d"), None);
+        }
+        add(&mut engine, "a", "Enemy");
+        for _ in 0..5 {
+            assert_eq!(engine.first_named("enemy", "").as_deref(), Some("a"));
+        }
+        engine.entities.remove("a");
+        for _ in 0..5 {
+            assert_eq!(engine.first_named("enemy", "").as_deref(), Some("b"));
+        }
+    }
 
     #[test]
     fn authored_widget_actions_broadcast_and_write_variables() {

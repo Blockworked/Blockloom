@@ -828,14 +828,7 @@ pub fn resolve_actor(engine: &Engine, running: &str, wanted: &str) -> Option<Str
     if engine.entities.contains_key(wanted) {
         return Some(wanted.to_string());
     }
-    engine
-        .actor_ids()
-        .find(|id| {
-            engine
-                .actor(id)
-                .is_some_and(|actor| actor.name.eq_ignore_ascii_case(wanted))
-        })
-        .cloned()
+    engine.first_named(wanted, "")
 }
 
 /// Where `child` stands in its parent's frame: the parent's world transform

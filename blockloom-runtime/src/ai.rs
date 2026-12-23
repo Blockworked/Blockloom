@@ -190,39 +190,32 @@ pub fn tick(
     if !engine.attached.any("Brain") {
         return;
     }
-    let mut ids: Vec<_> = engine.entities.keys().collect();
-    ids.sort();
     queries.scope(engine.contact_ticks, || {
-        for id in &ids {
-            if !engine.has_component(id, "Brain") {
-                continue;
-            }
+        for id in engine.attached.carriers("Brain") {
             let Some(brain) = engine.actor(id).and_then(|a| a.components.brain()) else {
                 continue;
             };
-            let Some(entity) = engine.entities.get(*id) else {
+            let Some(entity) = engine.entities.get(id) else {
                 continue;
             };
             let Ok(transform) = transforms.get(*entity) else {
                 continue;
             };
-            let target_id = ids
-                .iter()
-                .find(|candidate| {
-                    candidate.as_str() != id.as_str()
-                        && (candidate.as_str() == brain.target
-                            || engine
-                                .actor(candidate)
-                                .is_some_and(|a| a.name.eq_ignore_ascii_case(&brain.target)))
-                })
-                .map(|s| s.as_str());
+            // By id or by name, whichever comes first in id order.
+            let by_id = (*id != brain.target && engine.entities.contains_key(&brain.target))
+                .then(|| brain.target.clone());
+            let target_id = by_id
+                .into_iter()
+                .chain(engine.first_named(&brain.target, id))
+                .min();
             let to = target_id
+                .as_ref()
                 .and_then(|id| engine.entities.get(id))
                 .and_then(|e| transforms.get(*e).ok())
                 .map(|t| t.translation);
             let decision = Decision {
                 actor: id,
-                target_id,
+                target_id: target_id.as_deref(),
                 from: transform.translation,
                 to,
                 facing: forward_of(transform, dimension.0),

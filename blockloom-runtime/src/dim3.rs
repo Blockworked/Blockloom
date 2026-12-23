@@ -582,18 +582,17 @@ pub fn apply_effects(
     // keeps its falling or cruising speed; an axis walks canceled out on
     // still writes zero, stopping instead of cruising stale.
     let mut walks: HashMap<String, (Vec3, [bool; 3])> = HashMap::new();
+    let mut last = crate::world::LastActor::default();
     for effect in &effects.0 {
-        let actor = match effect {
-            Effect::Move { actor, .. }
-            | Effect::ChangePosition { actor, .. }
-            | Effect::NavigateTo { actor, .. } => actor,
-            _ => continue,
-        };
-        if crate::world::is_dynamic(&engine, actor) {
-            driven.insert(actor.clone());
+        if let Effect::Move { actor, .. }
+        | Effect::ChangePosition { actor, .. }
+        | Effect::NavigateTo { actor, .. } = effect
+        {
+            last.entity(&engine, actor);
+            if last.is_dynamic(&engine) && !driven.contains(actor) {
+                driven.insert(actor.clone());
+            }
         }
-    }
-    for effect in &effects.0 {
         match effect {
             // A dynamic body's turns land here rather than in
             // `world::apply_common`, in effect order with the deferred
@@ -606,13 +605,13 @@ pub fn apply_effects(
                 axis,
                 degrees,
             } => {
-                let Some(entity) = engine.entities.get(actor) else {
+                let Some(entity) = last.entity(&engine, actor) else {
                     continue;
                 };
-                if !crate::world::is_dynamic(&engine, actor) {
+                if !last.is_dynamic(&engine) {
                     continue;
                 }
-                if let Ok(mut transform) = transforms.get_mut(*entity) {
+                if let Ok(mut transform) = transforms.get_mut(entity) {
                     crate::world::turn_3d(&mut transform, *axis, degrees.to_radians());
                 }
             }
@@ -624,11 +623,11 @@ pub fn apply_effects(
             // facing clobber another move's axis, and W+A would walk purely
             // sideways.
             Effect::Move { actor, steps } => {
-                let Some(entity) = engine.entities.get(actor) else {
+                let Some(entity) = last.entity(&engine, actor) else {
                     continue;
                 };
-                if let Ok(mut controller) = controllers.get_mut(*entity) {
-                    if let Ok(transform) = transforms.get(*entity) {
+                if let Ok(mut controller) = controllers.get_mut(entity) {
+                    if let Ok(transform) = transforms.get(entity) {
                         let delta = crate::world::forward_of(
                             transform,
                             blockloom_core::scene::Mode::ThreeD,
@@ -638,14 +637,14 @@ pub fn apply_effects(
                     }
                     continue;
                 }
-                if !driven.contains(actor) {
+                if !last.is_dynamic(&engine) {
                     continue;
                 }
-                let Ok(transform) = transforms.get_mut(*entity) else {
+                let Ok(transform) = transforms.get(entity) else {
                     continue;
                 };
                 let forward =
-                    crate::world::forward_of(&transform, blockloom_core::scene::Mode::ThreeD);
+                    crate::world::forward_of(transform, blockloom_core::scene::Mode::ThreeD);
                 let walk = walks
                     .entry(actor.clone())
                     .or_insert((Vec3::ZERO, [false; 3]));
@@ -658,19 +657,19 @@ pub fn apply_effects(
                 }
             }
             Effect::ChangePosition { actor, axis, by } => {
-                let Some(entity) = engine.entities.get(actor) else {
+                let Some(entity) = last.entity(&engine, actor) else {
                     continue;
                 };
-                if let Ok(mut controller) = controllers.get_mut(*entity) {
+                if let Ok(mut controller) = controllers.get_mut(entity) {
                     let mut delta = controller.translation.unwrap_or(Vec3::ZERO);
                     delta[axis.index()] += *by;
                     controller.translation = Some(delta);
                     continue;
                 }
-                if !driven.contains(actor) {
+                if !last.is_dynamic(&engine) {
                     continue;
                 }
-                if let Ok((mut velocity, _)) = bodies.get_mut(*entity) {
+                if let Ok((mut velocity, _)) = bodies.get_mut(entity) {
                     velocity.linear[axis.index()] = *by / dt;
                 }
             }

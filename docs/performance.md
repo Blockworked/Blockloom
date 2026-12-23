@@ -70,6 +70,28 @@ client, so 3,000 actors cost 40 ms a step even when nothing moved.
 - **Small movers aren't merged** where one call can draw many meshes: the merge
   uploaded a new mesh every frame.
 
+## Work that repeats itself (2026-12-23)
+
+- **Starting scripts** looks a running copy up in an index once a batch is worth
+  one (`INDEXED_SCRIPTS`), and a message sent twice in a step starts its
+  listeners once. It used to compare every start with every script.
+- **Names** resolve through `Engine::first_named`, which keeps an index until the
+  cast changes. Don't scan `engine.entities` for a name in a system.
+- **Effects in a row about one actor** share a lookup (`LastActor`).
+- **Separation** between Brains checks those near in one axis, not everybody.
+- **`select_lod`** remembers how far the eye can travel before a group's level
+  could change, and leaves the group alone until then.
+- **`batch_meshes`** returns at once while nothing a merge is made from has
+  changed (`BatchChanges`). Add to that list when a merge starts reading
+  something new, or batches go stale.
+  Compare settings by value: `is_changed` is true after writing the same number.
+- **Light clustering** keeps its GPU buffers, and a view with nothing to cluster
+  skips the passes (`patches/bevy-pbr/cluster-buffers.patch`).
+
+The tests for `select_lod` and `batch_meshes` compare the shortcut with doing all
+the work, after random changes. Do the same for the next one: a stale result
+looks fine in a still screenshot.
+
 ## Edit cost baseline (2026-11-21)
 
 Every editor edit still copies the whole document several times: an undo
@@ -155,17 +177,14 @@ Readings:
    and sets `Time<Virtual>::max_delta` to as many steps as fit in 100 ms, up
    to Bevy's 250 ms, so a cheap sim behind a slow GPU keeps catching up and
    an expensive one slows down instead of spiralling.
-3. **VM strand bookkeeping.** `Vm::start` scans every script and clones two
-   strings per start; `tick_at` clones the actor id per strand per tick.
-   Reporter arguments allocate a `Vec<Evaluated>` and `String`s per call
+3. **VM reporter arguments** allocate a `Vec<Evaluated>` and `String`s per call
    (about 350 ns each in the sensing bench).
 4. **Active scene lookup.** `Project` derefs through `active_scene_ref` (a
    scene scan) on every `project.world...` access. It wants a cached scene.
-5. **Moving crowds.** With 3,000 scripted movers a step is about 2.5 ms: the VM
-   first, then `apply_common` and `dim2|3::apply_effects`, which each look the
-   actor up again for every effect.
+5. **Moving crowds.** Most of a step with thousands of scripted movers is the
+   VM, then publishing the new poses on both sides.
 6. **Per-frame systems to profile next** (not yet read closely):
-   `tiles::redraw_maps`, `ai::tick`, `sync_lights`.
+   `tiles::redraw_maps`, `sync_lights`.
 
 ## Interface designer
 

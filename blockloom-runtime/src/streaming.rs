@@ -310,6 +310,11 @@ impl<K: Eq + Hash + Clone, T: Send + 'static> CellTasks<K, T> {
         });
     }
 
+    /// Nothing queued or running.
+    pub fn is_idle(&self) -> bool {
+        self.queued.is_empty() && self.running.is_empty()
+    }
+
     /// Whatever finished since the last poll.
     pub fn poll(&mut self, cells: &mut StreamingCells) -> Vec<(K, T)> {
         self.promote(cells);

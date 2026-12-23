@@ -66,6 +66,10 @@ The integration test uses isolated local archives and does not access the networ
   indirect draws together, before the first one draws. Doing it cascade by
   cascade stalls the GPU between them. The late pass skips cascades that have no
   occlusion culling, which never drew anything there.
+- bevy_pbr 0.20.1 (`cluster-buffers.patch`): a view keeps its light clustering
+  buffers while their sizes hold, instead of making new ones each frame, and
+  only the counts are cleared. A view with no lights, probes or decals skips
+  the clustering passes.
 
 The workarounds are the changes from the former vendor copies, not new stability fixes.
 See [the Android investigation](../docs/android-mali-debugging.md) for evidence

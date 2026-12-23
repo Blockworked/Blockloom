@@ -15,6 +15,7 @@ use crate::ui::{UiAnchor, UiKind, UiProp, UiTheme};
 use crate::value::Value;
 use blockstitch_core::graph::BlockKind;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// What starts a script.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -111,7 +112,7 @@ impl Trigger {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub trigger: Trigger,
-    pub strand_id: String,
+    pub strand_id: Rc<str>,
     pub pc: usize,
 }
 
@@ -763,7 +764,7 @@ fn compile_graph(graph: &ActorGraph) -> Program {
             }
             (_, Some(trigger)) => program.entries.push(Entry {
                 trigger,
-                strand_id: strand.id.clone(),
+                strand_id: strand.id.as_str().into(),
                 pc,
             }),
             (_, None) => {}

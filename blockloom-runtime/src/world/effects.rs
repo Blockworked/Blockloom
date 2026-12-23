@@ -28,25 +28,38 @@ pub fn apply_common(
         return;
     }
     // Where everyone stood before the step, for the two effects that ask.
-    let positions: HashMap<String, Vec3> = if effects.0.iter().any(|effect| {
-        matches!(
-            effect,
-            Effect::NavigateTo { .. } | Effect::PointTowards { .. }
-        )
-    }) {
+    let standing = |entity: &Entity| Some(transforms.get(*entity).ok()?.0.translation);
+    let (mut navigates, mut points) = (false, false);
+    for effect in &effects.0 {
+        navigates |= matches!(effect, Effect::NavigateTo { .. });
+        points |= matches!(effect, Effect::PointTowards { .. });
+    }
+    let positions: EntityHashMap<Vec3> = if points {
         engine
             .entities
-            .iter()
-            .filter_map(|(id, entity)| {
-                transforms
-                    .get(*entity)
-                    .ok()
-                    .map(|(transform, _, _)| (id.clone(), transform.translation))
+            .values()
+            .filter_map(|entity| Some((*entity, standing(entity)?)))
+            .collect()
+    } else {
+        default()
+    };
+    // Everyone with a Brain, by their first coordinate: a mover keeps clear of
+    // the ones beside it without reading the rest.
+    let mut brains: Vec<([f32; 2], Entity)> = if navigates {
+        engine
+            .attached
+            .carriers("Brain")
+            .filter_map(|id| {
+                let entity = engine.entities.get(id)?;
+                let at = standing(entity)?.to_array();
+                Some((nav::plane_coords(dimension.0, at), *entity))
             })
             .collect()
     } else {
-        HashMap::new()
+        Vec::new()
     };
+    brains.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    let mut last = LastActor::default();
 
     for (index, effect) in effects.0.iter().enumerate() {
         let Some(actor) = effect_actor(effect) else {
@@ -91,7 +104,7 @@ pub fn apply_common(
             }
             continue;
         };
-        let Some(entity) = engine.entities.get(actor).copied() else {
+        let Some(entity) = last.entity(&engine, actor) else {
             continue;
         };
         let Ok((mut transform, mut visibility, mut global)) = transforms.get_mut(entity) else {
@@ -103,7 +116,7 @@ pub fn apply_common(
                 // dimension's own system - teleporting one every frame stops
                 // the solver ever resolving a contact, and it walks through
                 // walls and floors. See `dim2::apply_effects`.
-                if moved_by_physics(&engine, actor) {
+                if last.moved_by_physics(&engine) {
                     continue;
                 }
                 let forward = forward_of(&transform, dimension.0);
@@ -172,11 +185,14 @@ pub fn apply_common(
                         .filter(|radius| *radius > 0.0)
                 {
                     let mut away = Vec2::ZERO;
-                    for (other, position) in &positions {
-                        if other == actor || !engine.has_component(other, "Brain") {
+                    let near = brains.partition_point(|(at, _)| at[0] <= from[0] - radius);
+                    for (point, other) in &brains[near..] {
+                        if point[0] >= from[0] + radius {
+                            break;
+                        }
+                        if *other == entity {
                             continue;
                         }
-                        let point = nav::plane_coords(mode, position.to_array());
                         if (point[0] - to[0]).hypot(point[1] - to[1]) < radius * 0.5 {
                             continue;
                         }
@@ -196,7 +212,7 @@ pub fn apply_common(
                 };
                 if linked {
                     transform.translation = destination;
-                } else if is_character(&engine, actor) {
+                } else if last.is_character(&engine) {
                     let delta = destination - from3;
                     match mode {
                         Mode::TwoD => {
@@ -213,7 +229,7 @@ pub fn apply_common(
                             }
                         }
                     }
-                } else if is_dynamic(&engine, actor) {
+                } else if last.is_dynamic(&engine) {
                     let delta = (destination - from3) * rate;
                     match mode {
                         Mode::TwoD => {
@@ -233,7 +249,7 @@ pub fn apply_common(
                 }
             }
             Effect::ChangePosition { axis, by, .. } => {
-                if moved_by_physics(&engine, actor) {
+                if last.moved_by_physics(&engine) {
                     continue;
                 }
                 if let Some(index) = position_axis(dimension.0, *axis) {
@@ -246,7 +262,7 @@ pub fn apply_common(
                 // net a turn-move-turn sandwich (how strafe is spelled) back
                 // to zero before the move ever sees the turn, so both strafe
                 // keys would walk forward. See `dim2|3::apply_effects`.
-                if is_dynamic(&engine, actor) {
+                if last.is_dynamic(&engine) {
                     continue;
                 }
                 if dimension.0 == Mode::ThreeD {

@@ -3041,3 +3041,89 @@ fn a_plugin_reporter_asks_the_installed_reader_each_time_it_is_evaluated() {
     );
     sense::set_plugin_reader(None);
 }
+
+/// `n` actors that each move and then wait when "go" is heard.
+fn listeners(n: usize) -> Vm {
+    let mut project = project_with(vec![]);
+    let hears = Strand::with_instructions(
+        0,
+        0,
+        vec![
+            ins(InstructionKind::WhenMessage {
+                name: "go".to_string(),
+            }),
+            ins(move_by(1.0)),
+            ins(InstructionKind::Wait {
+                duration: Value::number(1.0),
+            }),
+            ins(move_by(100.0)),
+        ],
+    );
+    let template = project.scenes[0].actors[0].clone();
+    project.scenes[0].actors = (0..n)
+        .map(|i| {
+            let mut actor = template.clone();
+            actor.id = format!("a{i}");
+            actor.graph.strands = vec![std::sync::Arc::new(hears.clone())];
+            actor
+        })
+        .collect();
+    let mut vm = Vm::new();
+    vm.load(&project);
+    vm
+}
+
+fn moves_by_actor(effects: &[Effect]) -> Vec<(String, f32)> {
+    let mut moves: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Move { actor, steps } => Some((actor.clone(), *steps)),
+            _ => None,
+        })
+        .collect();
+    moves.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    moves
+}
+
+#[test]
+fn a_message_restarts_each_listener_once_however_many_there_are() {
+    for n in [3, 200] {
+        let mut vm = listeners(n);
+        let mut expected: Vec<_> = (0..n).map(|i| (format!("a{i}"), 1.0)).collect();
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // Heard twice in one step, and again while everyone still waits.
+        for step in 0..3 {
+            vm.fire(Event::Message("go".to_string()));
+            vm.fire(Event::Message("go".to_string()));
+            let mut out = Vec::new();
+            vm.tick(step as f64 * 0.5, &mut out);
+            assert_eq!(moves_by_actor(&out), expected, "{n} listeners, step {step}");
+        }
+        // One script each is left to finish, a second after its last start.
+        let mut out = Vec::new();
+        vm.tick(2.0, &mut out);
+        assert_eq!(out.len(), n);
+        assert!(
+            moves_by_actor(&out)
+                .iter()
+                .all(|(_, steps)| *steps == 100.0)
+        );
+        assert!(!vm.is_running());
+    }
+}
+
+#[test]
+fn a_crowd_wakes_only_the_actors_its_events_name() {
+    let mut vm = listeners(100);
+    vm.fire(Event::Message("go".to_string()));
+    vm.tick(0.0, &mut Vec::new());
+    for i in [7, 93] {
+        vm.delete_actor("", &format!("a{i}"));
+    }
+    let mut out = Vec::new();
+    vm.fire(Event::Message("go".to_string()));
+    vm.tick(0.1, &mut out);
+    let heard = moves_by_actor(&out);
+    assert_eq!(heard.len(), 98);
+    assert!(heard.iter().all(|(id, _)| id != "a7" && id != "a93"));
+}

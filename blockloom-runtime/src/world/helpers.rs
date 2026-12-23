@@ -168,15 +168,51 @@ fn dynamic(actor: &Actor) -> bool {
         })
 }
 
-/// Whether a walk block goes through physics: a dynamic body or a character.
-pub fn moved_by_physics(engine: &Engine, actor: &str) -> bool {
-    engine
-        .actor(actor)
-        .is_some_and(|actor| dynamic(actor) || character(actor))
+/// The actor the last effect was about. A script's effects come in a row, so
+/// they share one lookup.
+#[derive(Default)]
+pub(crate) struct LastActor<'e> {
+    id: Option<&'e str>,
+    entity: Option<Entity>,
+    /// Whether it is a dynamic body and whether it is a character, once asked.
+    body: Option<(bool, bool)>,
 }
 
-pub fn is_character(engine: &Engine, actor: &str) -> bool {
-    engine.actor(actor).is_some_and(character)
+impl<'e> LastActor<'e> {
+    /// The entity of `id`, which later questions are then about.
+    pub fn entity(&mut self, engine: &Engine, id: &'e str) -> Option<Entity> {
+        if self.id != Some(id) {
+            *self = Self {
+                id: Some(id),
+                entity: engine.entities.get(id).copied(),
+                body: None,
+            };
+        }
+        self.entity
+    }
+
+    fn body(&mut self, engine: &Engine) -> (bool, bool) {
+        let id = self.id.unwrap_or_default();
+        *self.body.get_or_insert_with(|| {
+            engine
+                .actor(id)
+                .map_or((false, false), |actor| (dynamic(actor), character(actor)))
+        })
+    }
+
+    pub fn is_dynamic(&mut self, engine: &Engine) -> bool {
+        self.body(engine).0
+    }
+
+    pub fn is_character(&mut self, engine: &Engine) -> bool {
+        self.body(engine).1
+    }
+
+    /// Whether a walk block goes through physics.
+    pub fn moved_by_physics(&mut self, engine: &Engine) -> bool {
+        let (dynamic, character) = self.body(engine);
+        dynamic || character
+    }
 }
 
 fn character(actor: &Actor) -> bool {
@@ -294,7 +330,7 @@ pub fn stop_axes(gravity: Vec3) -> [bool; 3] {
 /// Where a `point towards` target is: another actor, or the mouse.
 pub(crate) fn target_position(
     engine: &Engine,
-    positions: &HashMap<String, Vec3>,
+    positions: &EntityHashMap<Vec3>,
     target: &str,
     here: Vec3,
 ) -> Option<Vec3> {
@@ -304,7 +340,7 @@ pub(crate) fn target_position(
         });
     }
     let id = resolve_actor(engine, target, target)?;
-    positions.get(&id).copied()
+    positions.get(engine.entities.get(&id)?).copied()
 }
 
 /// Our name for a key, matching what the blocks are written with.
