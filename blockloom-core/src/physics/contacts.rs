@@ -257,8 +257,33 @@ struct Active {
     kind: ContactKind,
     a: Endpoint,
     b: Endpoint,
-    payload: Option<ContactPayload>,
+    /// Where its payload is kept.
+    slot: usize,
     entered: u64,
+}
+
+/// One touching pair's payload, apart from the ordered map so a tick can
+/// refresh thousands without comparing ids.
+#[derive(Debug, Clone)]
+struct Slot {
+    /// Which pair holds the slot. No two ever share a number.
+    life: u64,
+    payload: Option<ContactPayload>,
+}
+
+/// A way back to a touching pair without its ids. Stops working, rather than
+/// finding another pair, once that pair ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairHandle {
+    slot: usize,
+    life: u64,
+    flipped: bool,
+}
+
+fn next_life() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Debug, Clone)]
@@ -280,6 +305,8 @@ enum Transition {
 #[derive(Debug, Clone, Default)]
 pub struct ContactTracker {
     active: BTreeMap<PairKey, Active>,
+    slots: Vec<Slot>,
+    free: Vec<usize>,
     transitions: Vec<Transition>,
     outbox: VecDeque<ContactEvent>,
     /// Active collider pairs per ordered pair of actors, for `touching?`.
@@ -419,13 +446,27 @@ impl ContactTracker {
                         payload: payload.clone(),
                         edge,
                     });
+                    let held = Slot {
+                        life: next_life(),
+                        payload,
+                    };
+                    let slot = match self.free.pop() {
+                        Some(slot) => {
+                            self.slots[slot] = held;
+                            slot
+                        }
+                        None => {
+                            self.slots.push(held);
+                            self.slots.len() - 1
+                        }
+                    };
                     self.active.insert(
                         key,
                         Active {
                             kind,
                             a,
                             b,
-                            payload,
+                            slot,
                             entered: tick,
                         },
                     );
@@ -435,6 +476,9 @@ impl ContactTracker {
                     let Some(pair) = self.active.remove(&key) else {
                         continue;
                     };
+                    self.slots[pair.slot].life = 0;
+                    self.slots[pair.slot].payload = None;
+                    self.free.push(pair.slot);
                     self.count(&pair.a.actor, &pair.b.actor, -1);
                     let edge = self.edge(&pair.a.actor, &pair.b.actor, pair.kind, -1);
                     self.outbox.push_back(ContactEvent {
@@ -464,7 +508,7 @@ impl ContactTracker {
                     a: pair.a.clone(),
                     b: pair.b.clone(),
                     reason: None,
-                    payload: pair.payload.clone(),
+                    payload: self.slots[pair.slot].payload.clone(),
                     edge,
                 });
             }
@@ -476,15 +520,46 @@ impl ContactTracker {
     }
 
     /// Fresh numbers for a pair that is still touching, for the next Stay.
-    pub fn refresh(&mut self, a: &ColliderId, b: &ColliderId, mut payload: ContactPayload) {
-        if let Some(pair) = self.active.get_mut(&key_of(a, b))
-            && pair.kind == ContactKind::Collision
-        {
-            if a > b {
+    pub fn refresh(&mut self, a: &ColliderId, b: &ColliderId, payload: ContactPayload) {
+        if let Some(pair) = self.handle(a, b) {
+            self.refresh_with(pair, false, |held| *held = payload);
+        }
+    }
+
+    /// The solid pair `a` and `b` make, for `refresh_with`.
+    pub fn handle(&self, a: &ColliderId, b: &ColliderId) -> Option<PairHandle> {
+        let pair = self.active.get(&key_of(a, b))?;
+        (pair.kind == ContactKind::Collision).then(|| PairHandle {
+            slot: pair.slot,
+            life: self.slots[pair.slot].life,
+            flipped: a > b,
+        })
+    }
+
+    /// `refresh`, writing over the numbers the pair has. `fill` answers from
+    /// the side the handle was asked from. A `still` pair keeps what it has.
+    /// False once the pair has ended.
+    pub fn refresh_with(
+        &mut self,
+        pair: PairHandle,
+        still: bool,
+        fill: impl FnOnce(&mut ContactPayload),
+    ) -> bool {
+        let Some(slot) = self
+            .slots
+            .get_mut(pair.slot)
+            .filter(|slot| slot.life == pair.life)
+        else {
+            return false;
+        };
+        if !(still && slot.payload.is_some()) {
+            let payload = slot.payload.get_or_insert_default();
+            fill(payload);
+            if pair.flipped {
                 payload.reverse();
             }
-            pair.payload = Some(payload);
         }
+        true
     }
 
     /// Events made before `tick`, oldest first. Events made in `tick` itself wait
@@ -557,6 +632,15 @@ impl ContactTracker {
             .unwrap_or(0)
     }
 
+    /// How many pairs touch now.
+    pub fn len(&self) -> usize {
+        self.active.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_empty()
+    }
+
     /// Every pair touching now, in pair order.
     pub fn active_pairs(&self) -> impl Iterator<Item = (&Endpoint, &Endpoint, ContactKind)> {
         self.active
@@ -568,22 +652,29 @@ impl ContactTracker {
     /// points down away from it, so the other side is below. Needs no
     /// controller move, unlike the controller's own `grounded`.
     pub fn grounded(&self, actor: &str) -> bool {
-        self.active.values().any(|pair| {
-            if pair.kind != ContactKind::Collision {
-                return false;
-            }
-            let Some(payload) = pair.payload.as_ref() else {
-                return false;
-            };
-            let normal = if pair.a.actor == actor {
-                payload.normal
-            } else if pair.b.actor == actor {
-                payload.reverse_vector(payload.normal)
-            } else {
-                return false;
-            };
-            normal[1] <= -SUPPORT_NORMAL_Y
-        })
+        self.held_up().any(|held| held == actor)
+    }
+
+    /// Every actor a solid contact holds up, in one pass over the pairs:
+    /// asking `grounded` per actor would walk them all each time.
+    pub fn supported(&self) -> HashSet<&str> {
+        self.held_up().collect()
+    }
+
+    fn held_up(&self) -> impl Iterator<Item = &str> {
+        self.active
+            .values()
+            .filter(|pair| pair.kind == ContactKind::Collision)
+            .filter_map(|pair| Some((pair, self.slots[pair.slot].payload.as_ref()?)))
+            .flat_map(|(pair, payload)| {
+                let below = |normal: [f32; 3]| normal[1] <= -SUPPORT_NORMAL_Y;
+                let a = below(payload.normal).then_some(pair.a.actor.as_str());
+                // One actor's own pair answers from its first side.
+                let b = (pair.a.actor != pair.b.actor
+                    && below(payload.reverse_vector(payload.normal)))
+                .then_some(pair.b.actor.as_str());
+                [a, b].into_iter().flatten()
+            })
     }
 }
 
@@ -617,6 +708,46 @@ mod tests {
 
     fn phases(events: &[ContactEvent]) -> Vec<(u64, ContactPhase)> {
         events.iter().map(|e| (e.tick, e.phase)).collect()
+    }
+
+    #[test]
+    fn a_handle_refreshes_its_own_pair_and_no_other() {
+        let hit = |x: f32| ContactPayload {
+            normal: [x, 0.0, 0.0],
+            ..Default::default()
+        };
+        let normal = |t: &mut ContactTracker, tick: u64| {
+            t.end_tick(tick, awake);
+            let events = t.deliver(tick + 1);
+            events.last().unwrap().payload.as_ref().map(|p| p.normal[0])
+        };
+        let mut t = ContactTracker::new();
+        let start = |t: &mut ContactTracker, other: &str| {
+            t.started(
+                end("c1", "ball"),
+                scenery(other, "floor"),
+                ContactKind::Collision,
+                Some(hit(1.0)),
+            );
+        };
+        start(&mut t, "c2");
+        t.end_tick(1, awake);
+        let (c1, c2) = (ColliderId::from("c1"), ColliderId::from("c2"));
+        let near = t.handle(&c1, &c2).unwrap();
+        let far = t.handle(&c2, &c1).unwrap();
+        assert!(t.refresh_with(near, false, |held| *held = hit(2.0)));
+        assert_eq!(normal(&mut t, 2), Some(2.0));
+        assert!(t.refresh_with(far, false, |held| *held = hit(3.0)));
+        assert_eq!(normal(&mut t, 3), Some(-3.0), "told from the other side");
+        assert!(t.refresh_with(near, true, |_| panic!("a still pair is left alone")));
+        // Its slot goes to the next pair, which the old handle must not reach.
+        t.stopped(&c1, &c2);
+        t.end_tick(4, awake);
+        start(&mut t, "c3");
+        t.end_tick(5, awake);
+        assert!(!t.refresh_with(near, false, |held| *held = hit(9.0)));
+        assert!(t.handle(&c1, &c2).is_none());
+        assert_eq!(normal(&mut t, 6), Some(1.0));
     }
 
     #[test]
@@ -957,6 +1088,7 @@ mod tests {
         t.end_tick(1, awake);
         assert!(t.grounded("ball"));
         assert!(!t.grounded("floor"), "the floor is above nothing");
+        assert_eq!(t.supported(), HashSet::from(["ball"]));
         // A wall at the same height is a touch but not support.
         t.started(
             end("a", "ball"),

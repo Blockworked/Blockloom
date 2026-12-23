@@ -189,21 +189,9 @@ fn only_persist_carriers_survive_a_scene_switch_and_never_clones() {
             .attached
             .insert(id.clone(), ["Place".to_string()].into_iter().collect());
     }
-    engine
-        .attached
-        .get_mut(&carrier_id)
-        .unwrap()
-        .insert("Persist".to_string());
-    engine
-        .attached
-        .get_mut(&clone_id)
-        .unwrap()
-        .insert("Persist".to_string());
-    engine
-        .attached
-        .get_mut(&made_id)
-        .unwrap()
-        .insert("Persist".to_string());
+    engine.attached.attach(&carrier_id, "Persist");
+    engine.attached.attach(&clone_id, "Persist");
+    engine.attached.attach(&made_id, "Persist");
     let keep = collect_survivors(&engine);
     assert!(keep.contains(&carrier_id));
     assert!(keep.contains(&made_id));
@@ -2746,7 +2734,7 @@ fn the_snapshot_is_refreshed_in_place_as_actors_change() {
         engine.parents.insert("A2".into(), "A0".into());
         engine
             .touching
-            .insert("A2".into(), ["A0".to_string()].into_iter().collect());
+            .insert("A2".into(), HashSet::from(["A0".to_string()]).into());
         engine.last_created.insert("A2".into(), "~1".into());
     }
     app.update();
@@ -2783,6 +2771,140 @@ fn the_snapshot_is_refreshed_in_place_as_actors_change() {
             Some([10.0, 4.0, 0.0])
         );
     });
+}
+
+/// Only what changed is read again, so whatever is edited the snapshot has to
+/// match one read from nothing.
+#[test]
+fn an_incremental_snapshot_matches_a_whole_one() {
+    let snapshot = || {
+        blockloom_core::sense::read(|sensors| {
+            let mut all: Vec<_> = sensors
+                .actors
+                .iter()
+                .map(|(id, sense)| {
+                    let sorted = |set: &HashSet<String>| {
+                        let mut names: Vec<_> = set.iter().cloned().collect();
+                        names.sort();
+                        names
+                    };
+                    let (touching, attached) = (sorted(&sense.touching), sorted(&sense.attached));
+                    let mut rest = sense.clone();
+                    rest.touching = Default::default();
+                    rest.attached = Default::default();
+                    (id.clone(), touching, attached, format!("{rest:?}"))
+                })
+                .collect();
+            all.sort();
+            all
+        })
+    };
+    let mut app = sensing_app(12);
+    let mut seed = 7u64;
+    let mut roll = |below: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % below
+    };
+    for step in 0..400 {
+        for _ in 0..=roll(3) {
+            let id = format!("A{}", roll(14));
+            let other = format!("A{}", roll(14));
+            let entity = app.world().non_send::<Engine>().entities.get(&id).copied();
+            let n = roll(20) as f32;
+            let (what, on) = (roll(14), roll(2) == 0);
+            let Some(entity) = entity else {
+                let entity = app
+                    .world_mut()
+                    .spawn((
+                        ActorId(id.clone()),
+                        Transform::from_xyz(n, 1.0, 0.0),
+                        Visibility::Inherited,
+                    ))
+                    .id();
+                let mut engine = app.world_mut().non_send_mut::<Engine>();
+                let made = project_of(&[(id.as_str(), at(n, 1.0))], &[]);
+                engine.spawned.insert(id.clone(), made.actors[0].clone());
+                engine.entities.insert(id, entity);
+                continue;
+            };
+            let mut world = app.world_mut().entity_mut(entity);
+            match (what, on) {
+                (0, _) => world.get_mut::<Transform>().unwrap().translation.x = n,
+                (1, true) => *world.get_mut::<Visibility>().unwrap() = Visibility::Hidden,
+                (1, false) => *world.get_mut::<Visibility>().unwrap() = Visibility::Inherited,
+                (2, true) => {
+                    world.insert(AnimationPlayer::default());
+                }
+                (2, false) => {
+                    world.remove::<AnimationPlayer>();
+                }
+                (3, true) => {
+                    world.insert(bevy_rapier2d::prelude::Velocity {
+                        linear: Vec2::splat(n),
+                        angular: 1.0,
+                    });
+                }
+                (3, false) => {
+                    world.remove::<bevy_rapier2d::prelude::Velocity>();
+                }
+                (4, true) => {
+                    world.insert(PhysicsPose(Transform::from_xyz(n, 2.0, 0.0)));
+                }
+                (5, true) if step % 5 == 0 => {
+                    world.despawn();
+                    let mut engine = app.world_mut().non_send_mut::<Engine>();
+                    engine.entities.remove(&id);
+                    engine.spawned.remove(&id);
+                    engine.attached.remove(&id);
+                }
+                _ => {
+                    let mut engine = app.world_mut().non_send_mut::<Engine>();
+                    match (what, on) {
+                        (6, true) => drop(engine.parents.insert(id, other)),
+                        (6, false) => drop(engine.parents.remove(&id)),
+                        (7, true) => {
+                            let touched = HashSet::from([other]).into();
+                            drop(engine.touching.insert(id, touched));
+                        }
+                        (7, false) => drop(engine.touching.remove(&id)),
+                        (8, true) => drop(engine.last_created.insert(id, other)),
+                        (8, false) => drop(engine.last_created.remove(&id)),
+                        (9, true) => engine.attached.attach(&id, "Body"),
+                        (9, false) => engine.attached.detach(&id, "Body"),
+                        (10, true) => drop(engine.physics_filter.insert(id, (3, 5, true))),
+                        (10, false) => drop(engine.physics_filter.remove(&id)),
+                        (11, true) => drop(engine.clones.insert(id, other)),
+                        (11, false) => drop(engine.clones.remove(&id)),
+                        (12, _) => {
+                            if let Some(mut actor) = engine.actor(&id).cloned() {
+                                actor.name = format!("Name{n}");
+                                engine.set_live(actor);
+                            }
+                        }
+                        (13, _) if step % 40 == 0 => {
+                            engine.project.actors[0].name = format!("Edited{n}");
+                            engine.document = crate::watched::stamp();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        app.update();
+        let kept = snapshot();
+        let named = blockloom_core::sense::read(|s| s.find("Name3").map(|a| a.position));
+        blockloom_core::sense::publish_actors(Default::default());
+        app.world().non_send::<Engine>().senses_stale.set(true);
+        app.update();
+        assert_eq!(kept, snapshot(), "step {step}");
+        assert_eq!(
+            named,
+            blockloom_core::sense::read(|s| s.find("Name3").map(|a| a.position)),
+            "step {step}"
+        );
+    }
 }
 
 /// `cargo test --release -p blockloom-runtime -- --ignored --nocapture

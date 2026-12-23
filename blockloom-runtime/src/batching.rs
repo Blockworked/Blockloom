@@ -17,19 +17,23 @@ use crate::engine::ActorId;
 use crate::materials::BoxMaterial;
 use crate::streaming::{CellTasks, StreamingCells};
 use bevy::asset::RenderAssetUsages;
+use bevy::asset::UntypedAssetId;
 use bevy::camera::primitives::MeshAabb;
 use bevy::camera::visibility::RenderLayers;
+use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::math::{Affine3A, Vec3A};
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::renderer::RenderDevice;
+use bevy::render::settings::WgpuFeatures;
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::material::SurfaceMaterial;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub type InstancedMaterial = ExtendedMaterial<StandardMaterial, InstanceData>;
@@ -443,14 +447,16 @@ pub struct BatchStats {
 
 #[derive(Resource, Default)]
 pub struct Batches {
-    settling: HashMap<Entity, (Snapshot, u32)>,
-    members: HashMap<Entity, (GroupKey, Snapshot)>,
+    settling: EntityHashMap<(Snapshot, u32)>,
+    members: EntityHashMap<(GroupKey, Snapshot)>,
     groups: HashMap<GroupKey, StaticGroup>,
     /// Members that moved after merging. They broke the promise, so they
     /// draw themselves for the rest of the run.
-    moved: HashSet<Entity>,
+    moved: EntityHashSet,
     dynamic: HashMap<Surface, DynamicGroup>,
-    hidden: HashSet<Entity>,
+    hidden: EntityHashSet,
+    /// How many actors could batch last frame.
+    seen: usize,
     merging: CellTasks<GroupKey, (u64, Option<Mesh>)>,
     pub stats: BatchStats,
 }
@@ -466,12 +472,15 @@ struct Candidate {
     snapshot: Snapshot,
     fixed: bool,
     vertices: usize,
+    /// Its mesh and surface, as an index into the frame's copy counts.
+    kind: usize,
 }
 
 #[allow(clippy::type_complexity)]
 pub fn batch_meshes(
     mut commands: Commands,
     policy: Res<BatchPolicy>,
+    device: Option<Res<RenderDevice>>,
     table: Res<InstanceTable>,
     mut batches: ResMut<Batches>,
     mut cells: ResMut<StreamingCells>,
@@ -500,7 +509,18 @@ pub fn batch_meshes(
     >,
 ) {
     let batches = &mut *batches;
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::with_capacity(batches.seen);
+    // Copies of one prop sit together in the query: ask the assets once.
+    let mut last: Option<(AssetId<Mesh>, Option<usize>)> = None;
+    let mut look: Option<(UntypedAssetId, bool)> = None;
+    let mut opaque = |id: UntypedAssetId, read: &dyn Fn() -> bool| match look {
+        Some((seen, opaque)) if seen == id => opaque,
+        _ => {
+            let opaque = read();
+            look = Some((id, opaque));
+            opaque
+        }
+    };
     for (entity, mesh, inst, boxed, slot, transform, visible, body, lod) in &actors {
         // A merged mesh can't change level, so mesh-swapping actors stay
         // instanced; a culled prop stays out entirely rather than costing
@@ -510,31 +530,41 @@ pub fn batch_meshes(
         }
         let surface = match (inst, boxed) {
             (Some(handle), _) => {
-                let opaque = instanced
-                    .get(&handle.0)
-                    .is_some_and(|m| m.base.alpha_mode == AlphaMode::Opaque);
-                if !opaque {
+                if !opaque(handle.0.id().untyped(), &|| {
+                    instanced
+                        .get(&handle.0)
+                        .is_some_and(|m| m.base.alpha_mode == AlphaMode::Opaque)
+                }) {
                     continue;
                 }
                 Surface::Instanced(handle.0.clone())
             }
             (None, Some(handle)) => {
-                let opaque = boxes
-                    .get(&handle.0)
-                    .is_some_and(|m| m.base.alpha_mode == AlphaMode::Opaque);
-                if !opaque {
+                if !opaque(handle.0.id().untyped(), &|| {
+                    boxes
+                        .get(&handle.0)
+                        .is_some_and(|m| m.base.alpha_mode == AlphaMode::Opaque)
+                }) {
                     continue;
                 }
                 Surface::Boxed(handle.0.clone())
             }
             _ => continue,
         };
-        let Some(asset) = meshes.get(&mesh.0) else {
+        let vertices = match last {
+            Some((seen, vertices)) if seen == mesh.0.id() => vertices,
+            _ => {
+                let vertices = meshes
+                    .get(&mesh.0)
+                    .filter(|asset| asset.primitive_topology() == PrimitiveTopology::TriangleList)
+                    .map(|asset| asset.count_vertices());
+                last = Some((mesh.0.id(), vertices));
+                vertices
+            }
+        };
+        let Some(vertices) = vertices else {
             continue;
         };
-        if asset.primitive_topology() != PrimitiveTopology::TriangleList {
-            continue;
-        }
         let record = match surface {
             Surface::Instanced(_) => slot.and_then(|slot| table.get(slot.0)),
             Surface::Boxed(_) => None,
@@ -548,19 +578,45 @@ pub fn batch_meshes(
                 record,
             },
             fixed: body.is_none_or(|body| *body == rp::RigidBody::Fixed),
-            vertices: asset.count_vertices(),
+            vertices,
+            kind: 0,
         });
     }
-    let mut copies: HashMap<(AssetId<Mesh>, &Surface), usize> = HashMap::new();
-    for candidate in &candidates {
-        *copies
-            .entry((candidate.snapshot.mesh, &candidate.surface))
-            .or_default() += 1;
+    batches.seen = candidates.len();
+    // How many actors share each mesh and surface.
+    let mut copies: Vec<usize> = Vec::new();
+    let mut known: HashMap<(AssetId<Mesh>, Surface), usize> = HashMap::new();
+    for index in 0..candidates.len() {
+        let kind = match index.checked_sub(1).map(|before| &candidates[before]) {
+            Some(before)
+                if before.snapshot.mesh == candidates[index].snapshot.mesh
+                    && before.surface == candidates[index].surface =>
+            {
+                before.kind
+            }
+            _ => {
+                let new = copies.len();
+                let candidate = &candidates[index];
+                *known
+                    .entry((candidate.snapshot.mesh, candidate.surface.clone()))
+                    .or_insert_with(|| {
+                        copies.push(0);
+                        new
+                    })
+            }
+        };
+        candidates[index].kind = kind;
+        copies[kind] += 1;
     }
-    let repeated = |candidate: &Candidate| {
-        copies[&(candidate.snapshot.mesh, &candidate.surface)] >= policy.instance_threshold
+    let repeated = |candidate: &Candidate| copies[candidate.kind] >= policy.instance_threshold;
+    // Only what was merged, or is about to be, needs finding again.
+    let tracked =
+        !(batches.members.is_empty() && batches.moved.is_empty() && batches.settling.is_empty());
+    let current: EntityHashMap<&Candidate> = if tracked {
+        candidates.iter().map(|c| (c.entity, c)).collect()
+    } else {
+        default()
     };
-    let current: HashMap<Entity, &Candidate> = candidates.iter().map(|c| (c.entity, c)).collect();
 
     // Static members that changed leave their group.
     let members: Vec<Entity> = batches.members.keys().copied().collect();
@@ -651,7 +707,7 @@ pub fn batch_meshes(
     for (entity, (key, _)) in &batches.members {
         by_group.entry(key).or_default().push(*entity);
     }
-    let mut hidden = HashSet::new();
+    let mut hidden = EntityHashSet::default();
     let mut stats = BatchStats::default();
     let mut emptied = Vec::new();
     for (key, group) in &mut batches.groups {
@@ -710,9 +766,14 @@ pub fn batch_meshes(
         batches.groups.remove(&key);
     }
 
-    // Small movers instancing can't group merge per surface, every frame.
+    // Small movers instancing can't group merge per surface, every frame. A GPU
+    // that draws many meshes in one call has nothing to gain from it.
+    let one_call = device.is_some_and(|device| {
+        let features = device.features();
+        features.contains(WgpuFeatures::MULTI_DRAW_INDIRECT_COUNT)
+    });
     let mut wanted: HashMap<Surface, Vec<(Entity, Snapshot)>> = HashMap::new();
-    if policy.dynamic_batching {
+    if policy.dynamic_batching && !one_call {
         for candidate in &candidates {
             if candidate.vertices <= policy.dynamic_max_vertices
                 && !repeated(candidate)
@@ -798,16 +859,16 @@ pub fn batch_meshes(
     }
     batches.hidden = hidden;
 
-    let mut draws = HashSet::new();
+    let mut drawn = vec![false; copies.len()];
     for candidate in &candidates {
-        if let Surface::Instanced(handle) = &candidate.surface
+        if matches!(candidate.surface, Surface::Instanced(_))
             && !batches.hidden.contains(&candidate.entity)
         {
-            draws.insert((candidate.snapshot.mesh, handle.id()));
+            drawn[candidate.kind] = true;
             stats.instanced_actors += 1;
         }
     }
-    stats.instanced_draws = draws.len();
+    stats.instanced_draws = drawn.iter().filter(|drawn| **drawn).count();
     batches.stats = stats;
 }
 

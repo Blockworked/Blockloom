@@ -12,9 +12,15 @@ use crate::value::Evaluated;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+/// A map keyed by actor id. Ids are long and looked up many times a tick, and
+/// none come from an attacker, so it hashes with the quick hasher.
+pub type IdMap<V> = rustc_hash::FxHashMap<String, V>;
+
 /// One actor, as its own blocks, its script, and other actors can see it.
 #[derive(Debug, Clone)]
 pub struct ActorSense {
+    /// The transform scale `scale` and `shape` were read at.
+    pub sized: [f32; 3],
     pub name: String,
     pub position: [f32; 3],
     /// Where the actor stands in its parent's frame - the parent's world
@@ -24,8 +30,9 @@ pub struct ActorSense {
     pub rotation: [f32; 3],
     pub scale: f32,
     pub visible: bool,
-    /// Ids of the actors this one is currently touching.
-    pub touching: HashSet<String>,
+    /// Ids of the actors this one is currently touching. Shared, as `attached`
+    /// is: most ticks change neither.
+    pub touching: std::sync::Arc<HashSet<String>>,
     /// The actor this one hangs off right now, by id, or empty for none.
     pub parent: String,
     /// True for an actor a `create clone` block made rather than the editor.
@@ -46,7 +53,7 @@ pub struct ActorSense {
     pub last_created: String,
     /// Which components the actor is carrying right now, which an `attach`
     /// or `detach` earlier in the run may have changed.
-    pub attached: HashSet<String>,
+    pub attached: std::sync::Arc<HashSet<String>>,
     /// The actor's custom components as they stand this frame, by component
     /// name then field name. Live values, not the authored ones: a block that
     /// wrote a field last frame reads its own number back.
@@ -203,7 +210,7 @@ pub struct Sensors {
     /// Held gamepad buttons by canonical name (`south`, `dpadup`, ...).
     pub gamepad_buttons: HashSet<String>,
     #[serde(skip)]
-    pub actors: HashMap<String, ActorSense>,
+    pub actors: IdMap<ActorSense>,
     /// The world camera's pose as of this frame. What `camera position` and
     /// `camera direction` read, so aim blocks can use the live view itself
     /// instead of tracking one by hand.
@@ -279,11 +286,7 @@ type NamedActors = HashMap<String, (usize, String)>;
 impl NameIndex {
     /// Runs `f` on the index of `actors`, or `None` while scanning is still
     /// the cheaper way to answer.
-    fn with<R>(
-        &self,
-        actors: &HashMap<String, ActorSense>,
-        f: impl FnOnce(&NamedActors) -> R,
-    ) -> Option<R> {
+    fn with<R>(&self, actors: &IdMap<ActorSense>, f: impl FnOnce(&NamedActors) -> R) -> Option<R> {
         let seen = self.lookups.get();
         self.lookups.set(seen.saturating_add(1));
         let mut built = self.built.borrow_mut();
@@ -540,6 +543,7 @@ impl ActorSpec {
 impl Default for ActorSense {
     fn default() -> Self {
         Self {
+            sized: [0.0; 3],
             name: String::new(),
             position: [0.0; 3],
             local_position: [0.0; 3],
@@ -553,8 +557,8 @@ impl Default for ActorSense {
             anim_frame: 0,
             anim_playing: false,
             last_created: String::new(),
-            touching: HashSet::new(),
-            attached: HashSet::new(),
+            touching: Default::default(),
+            attached: Default::default(),
             components: HashMap::new(),
             has_body: false,
             trigger: false,
@@ -623,7 +627,7 @@ impl Sensors {
     }
 
     /// Looks an actor up by id first, then by name (case-insensitively), so a
-    /// block can name either.
+    /// block can name either. Actors sharing a name answer by smallest id.
     pub fn find(&self, id_or_name: &str) -> Option<&ActorSense> {
         if let Some(actor) = self.actors.get(id_or_name) {
             return Some(actor);
@@ -637,8 +641,10 @@ impl Sensors {
             Some(found) => found,
             None => self
                 .actors
-                .values()
-                .find(|actor| actor.name.eq_ignore_ascii_case(id_or_name)),
+                .iter()
+                .filter(|(_, actor)| actor.name.eq_ignore_ascii_case(id_or_name))
+                .min_by_key(|(id, _)| id.as_str())
+                .map(|(_, actor)| actor),
         }
     }
 
@@ -749,12 +755,18 @@ pub fn publish(sensors: Sensors) {
 /// Hands the published actors back to the host, leaving none, so a frame's
 /// snapshot can be refreshed in place instead of rebuilt from nothing. The
 /// next [`publish`] puts them back.
-pub fn take_actors() -> HashMap<String, ActorSense> {
+pub fn take_actors() -> IdMap<ActorSense> {
     SENSORS.with(|slot| std::mem::take(&mut slot.borrow_mut().actors))
 }
 
+/// Puts back what [`take_actors`] took. For actors whose names, comings and
+/// goings are as they were: the name index is kept.
+pub fn return_actors(actors: IdMap<ActorSense>) {
+    SENSORS.with(|slot| slot.borrow_mut().actors = actors);
+}
+
 /// Replaces authoritative actors without changing client input or UI.
-pub fn publish_actors(actors: HashMap<String, ActorSense>) {
+pub fn publish_actors(actors: IdMap<ActorSense>) {
     SENSORS.with(|slot| {
         let mut sensors = slot.borrow_mut();
         sensors.actors = actors;

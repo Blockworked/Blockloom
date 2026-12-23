@@ -152,7 +152,7 @@ macro_rules! dimension {
         pub fn install(
             commands: &mut Commands,
             planned: &[ConstraintPlan],
-            entities: &HashMap<String, Entity>,
+            entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
         ) {
             let items = spawn_items(commands, planned, entities);
             commands.insert_resource(Constraints { items });
@@ -162,7 +162,7 @@ macro_rules! dimension {
         pub fn install_more(
             commands: &mut Commands,
             planned: &[ConstraintPlan],
-            entities: &HashMap<String, Entity>,
+            entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
         ) {
             let items = spawn_items(commands, planned, entities);
             commands.queue(move |world: &mut World| {
@@ -176,7 +176,7 @@ macro_rules! dimension {
         fn spawn_items(
             commands: &mut Commands,
             planned: &[ConstraintPlan],
-            entities: &HashMap<String, Entity>,
+            entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
         ) -> Vec<Installed> {
             let mut items = Vec::new();
             let mut world_anchor: Option<Entity> = None;

@@ -915,7 +915,7 @@ mod cost {
         components.insert(
             crate::registry::default_component("Light", crate::scene::Mode::ThreeD).unwrap(),
         );
-        let mut actors = std::collections::HashMap::new();
+        let mut actors = sense::IdMap::default();
         actors.insert(
             "a1".to_string(),
             sense::ActorSense {

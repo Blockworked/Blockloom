@@ -4,6 +4,34 @@
 release build, 1920x1440 window, vsync off. Raw summaries are in
 `tests/perf/<label>/` when a run is checked in.
 
+## 2026-12-22, branch engine-performance over 141a0eac (crowds)
+
+RTX 5080 Laptop (Vulkan), 1920x1080, release, vsync off, load 3 to 6 on 24
+cores. Both builds run in turn, two runs each. The crowds are generated games:
+plain shapes from the starter scene, and a mover turns and moves in a `forever`
+block.
+
+| game | fps before | fps after | main CPU before | main CPU after |
+|---|---|---|---|---|
+| 6,000 still props, 3D | 9, 9 | 443, 450 | 104.9, 106.5 | 1.90, 1.87 |
+| 3,000 movers, 3D | 21, 22 | 299, 322 | 44.3, 42.1 | 2.71, 2.53 |
+| 3,000 movers, 2D | 33, 33 | 505, 506 | 28.1, 28.3 | 1.40, 1.45 |
+| 1,500 dynamic crates, 3D | 162, 174 | 690, 692 | 5.07, 4.70 | 1.13, 1.12 |
+| 1,200 dynamic crates, 2D | 359, 363 | 889, 935 | 2.03, 2.00 | 0.71, 0.70 |
+| playground-3d | 639, 648 | 736, 740 | 1.28, 1.27 | 0.67, 0.68 |
+| third-person | 625, 629 | 695, 711 | 1.32, 1.31 | 0.76, 0.78 |
+| platformer | 1255, 1274 | 1200, 1282 | 0.50, 0.50 | 0.49, 0.49 |
+| Cairnlight, 200 chunks, 1440p | 204, 203 | 205, 203 | 1.46, 1.55 | 1.52, 1.52 |
+
+"Before" is the build the pass below ended on.
+
+### What it showed
+
+- Cairnlight didn't move: it has two actors and waits for the GPU.
+- Movers still have a p99 of 7 to 9 ms, the frames a fixed step lands on.
+- Check the picture as well as the frame rate. A reordered schedule once left
+  Cairnlight on an empty title screen, which read as twice the frame rate.
+
 ## 2026-12-22, branch engine-performance over 7cba93b0 (Cairnlight and the frame's fixed cost)
 
 RTX 5080 Laptop (Vulkan), 2560x1440, release, MSAA 4, vsync off, pass timers on.

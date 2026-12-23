@@ -39,9 +39,12 @@ use bevy::light::EnvironmentMapLight;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::DefaultOpaqueRendererMethod;
 use bevy::prelude::*;
+use bevy::render::mesh::RenderMesh;
+use bevy::render::render_asset::{AssetExtractionSystems, ExtractedAssets};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::renderer::RenderDevice;
 use bevy::render::view::Msaa;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
 use blockloom_core::components::{LightKind, LightSpec};
 use blockloom_core::scene::{Mode, RayTracingSettings, TracingMode};
 use blockloom_core::vm::Effect;
@@ -98,6 +101,28 @@ pub fn register(app: &mut App, mode: Mode) {
         crate::solari_patch::register(app);
         // Solari asks for deferred everywhere; only a traced camera needs it.
         app.insert_resource(DefaultOpaqueRendererMethod::forward());
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(
+                ExtractSchedule,
+                skip_untraced_meshes.after(AssetExtractionSystems),
+            );
+        }
+    }
+}
+
+/// Solari builds an acceleration structure for every mesh that could be
+/// traced. With tracing off nothing reads them, and tracing makes its own
+/// copies when it comes on.
+#[cfg(feature = "ray_tracing")]
+fn skip_untraced_meshes(
+    scene: Extract<Res<TracedScene>>,
+    mut meshes: ResMut<ExtractedAssets<RenderMesh>>,
+) {
+    if scene.tracing || meshes.extracted.is_empty() {
+        return;
+    }
+    for (_, mesh) in &mut meshes.extracted {
+        mesh.enable_raytracing = false;
     }
 }
 
@@ -125,6 +150,8 @@ pub struct PathTraceProgress {
 /// The traced copy of the world.
 #[derive(Resource, Default)]
 pub struct TracedScene {
+    /// Whether anything traces this frame.
+    tracing: bool,
     /// Source mesh entity -> its proxy.
     proxies: HashMap<Entity, Entity>,
     /// Light child entity -> its emitter.
@@ -600,6 +627,7 @@ pub fn sync_traced_scene(
 ) {
     scene.changed = false;
     let tracing = state.active || state.path_tracing;
+    scene.tracing = tracing;
     if !tracing {
         if !scene.proxies.is_empty() || !scene.emitters.is_empty() {
             let scene = &mut *scene;

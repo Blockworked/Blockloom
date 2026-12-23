@@ -45,6 +45,12 @@ pub enum SimStep {
     FinishStep,
 }
 
+/// Every step that reads the tick's effects up to `world::apply_common`.
+/// Plugins know it as `apply_common`: before it is before all of them, so
+/// an effect queued there is never too late for one, and after it is after.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EffectReaders;
+
 /// Resources, physics and the fixed-step simulation. The engine moves in
 /// because every simulation system reaches it as a `NonSend`.
 pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
@@ -128,6 +134,16 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             .chain()
             .in_set(world::SimulationSet),
     );
+    app.configure_sets(
+        FixedUpdate,
+        (
+            SimStep::SavedData,
+            SimStep::Verbs,
+            SimStep::Lifetimes,
+            SimStep::Common,
+        )
+            .in_set(EffectReaders),
+    );
     // A client of an integrated server applies the server's effects but
     // never runs the blocks, scripts, plugins' gameplay or saves itself.
     app.configure_sets(
@@ -204,8 +220,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .in_set(SimStep::Common),
             volumes::apply_volume_effects.in_set(SimStep::VolumeEffects),
             (
-                dim2::apply_effects,
-                dim3::apply_effects,
+                // Both would turn a dynamic body, so it would turn twice.
+                dim2::apply_effects.run_if(crate::is_2d),
+                dim3::apply_effects.run_if(crate::is_3d),
                 physics_install::d2::apply_forces.run_if(crate::is_2d),
                 physics_install::d3::apply_forces.run_if(crate::is_3d),
             )
@@ -224,7 +241,10 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                 .chain()
                 .in_set(SimStep::ComponentEffects),
             plugins::stage(Stage::EffectApplication).in_set(SimStep::PluginEffects),
-            (dim2::sync_joints, dim3::sync_joints)
+            (
+                dim2::sync_joints.run_if(crate::is_2d),
+                dim3::sync_joints.run_if(crate::is_3d),
+            )
                 .chain()
                 .in_set(SimStep::Joints),
             (
@@ -450,6 +470,38 @@ mod tests {
         let mut project = Project::starter("headless", mode);
         project.actors = vec![actor];
         project
+    }
+
+    /// Both dimensions once applied a dynamic body's turn, so it turned twice.
+    #[test]
+    fn a_turn_block_turns_a_dynamic_body_once() {
+        for mode in [Mode::TwoD, Mode::ThreeD] {
+            let mut project = mover(mode, 0.0);
+            let actor = &mut project.actors[0];
+            let mut physics = actor.physics();
+            physics.body = blockloom_core::scene::BodyKind::Dynamic;
+            actor.components.set_physics(physics);
+            actor.graph.strands = vec![std::sync::Arc::new(Strand::with_instructions(
+                0,
+                0,
+                vec![
+                    Instruction::new(InstructionKind::WhenStarted),
+                    Instruction::new(InstructionKind::Turn {
+                        axis: blockloom_core::scene::Axis::Z,
+                        degrees: Value::number(10.0),
+                    }),
+                ],
+            ))];
+            let id = actor.id.clone();
+            let mut app = headless_built(project, mode, None);
+            for _ in 0..6 {
+                app.update();
+            }
+            let entity = app.world().non_send::<Engine>().entities[&id];
+            let turned = app.world().get::<Transform>(entity).unwrap().rotation;
+            let z = turned.to_euler(EulerRot::XYZ).2.to_degrees();
+            assert!((z - 10.0).abs() < 0.1, "{mode:?}: {z}");
+        }
     }
 
     /// The simulation alone: no window, renderer, asset server or asset
@@ -1442,6 +1494,7 @@ mod tests {
         app.add_systems(
             FixedUpdate,
             crate::overlay::apply_ui_effects
+                .in_set(EffectReaders)
                 .after(SimStep::PluginFixed)
                 .before(SimStep::SavedData),
         );
@@ -1453,6 +1506,52 @@ mod tests {
             app.world_mut().insert_resource(manager);
         }
         app
+    }
+
+    /// Where the plugin guide says to queue effects: one system in many must
+    /// never land behind the interface or the spawns.
+    #[test]
+    fn effects_a_plugin_queues_before_apply_common_reach_every_reader() {
+        use blockloom_core::{ui::UiElement, vm::Effect};
+        for seed in 0..6 {
+            let project = mover(Mode::TwoD, 0.0);
+            let template = project.actors[0].id.clone();
+            let mut app = direct_switch_app(project, std::path::Path::new("."));
+            for n in 0..=seed {
+                let (template, mut left) = (template.clone(), true);
+                let queue = move |engine: NonSend<Engine>, mut effects: ResMut<PendingEffects>| {
+                    if engine.running && std::mem::take(&mut left) {
+                        effects.0.push(Effect::ShowElement {
+                            element: UiElement {
+                                id: format!("menu {n}"),
+                                ..default()
+                            },
+                        });
+                        effects.0.push(Effect::CreateClone {
+                            actor: template.clone(),
+                            of: template.clone(),
+                            clone: format!("clone {n}"),
+                        });
+                    }
+                };
+                app.add_systems(
+                    FixedUpdate,
+                    queue
+                        .after(crate::api::FixedPluginStep)
+                        .before(crate::api::apply_common),
+                );
+            }
+            app.world_mut().non_send_mut::<Engine>().starting = true;
+            for _ in 0..8 {
+                app.update();
+            }
+            let manager = app.world().resource::<crate::ui::UiManager>();
+            let engine = app.world().non_send::<Engine>();
+            for n in 0..=seed {
+                assert!(manager.get(&format!("menu {n}")).is_some(), "menu {n}");
+                assert!(engine.entities.contains_key(&format!("clone {n}")), "{n}");
+            }
+        }
     }
 
     fn assert_switched(app: &mut App) {

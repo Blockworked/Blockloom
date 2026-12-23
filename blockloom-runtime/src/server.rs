@@ -82,6 +82,9 @@ pub struct ServerTick {
     pub tick: u64,
     pub effects: Vec<Effect>,
     pub poses: Vec<ActorPose>,
+    /// `poses` holds only who changed since the last tick, not everyone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     /// Every actor the server has, by id and the actor it was cloned from,
     /// when this world may have missed how they came and went (a LAN guest
     /// joining late). Its own server never sends one.
@@ -300,6 +303,10 @@ impl Drop for IntegratedServer {
     }
 }
 
+/// Effects the world is done with, on their way to the client.
+#[derive(Resource, Default)]
+pub struct Outgoing(pub Vec<Effect>);
+
 #[derive(Resource)]
 struct Link {
     inbox: std::sync::Mutex<Receiver<ToServer>>,
@@ -349,6 +356,7 @@ impl SteppedServer {
             last_scene,
             last_switch_serial,
         });
+        app.init_resource::<Outgoing>();
         register(&mut app);
         Self { app }
     }
@@ -464,11 +472,9 @@ fn register(app: &mut App) {
             // Pause and interface effects are simulation state too: the server
             // must freeze when a block pauses, not only the client showing it.
             crate::overlay::apply_ui_effects
+                .in_set(crate::simulation::EffectReaders)
                 .after(SimStep::PluginFixed)
                 .before(SimStep::SavedData),
-            keep_effects
-                .after(SimStep::Animation)
-                .before(SimStep::ClearEffects),
         )
             .in_set(crate::world::SimulationSet),
     )
@@ -540,10 +546,6 @@ fn receive(
     }
 }
 
-fn keep_effects(mut link: ResMut<Link>, effects: Res<PendingEffects>) {
-    link.effects.extend(effects.0.iter().cloned());
-}
-
 fn local_ack(link: &Link, engine: &Engine) -> SeatAck {
     let mut ack = SeatAck {
         epoch: engine.scene_serial,
@@ -567,12 +569,29 @@ fn local_ack(link: &Link, engine: &Engine) -> SeatAck {
     ack
 }
 
+type Posed<'a> = (
+    &'a ActorId,
+    &'a Transform,
+    Option<&'a PhysicsPose>,
+    &'a Visibility,
+);
+type PoseChanged = Or<(
+    Changed<Transform>,
+    Changed<PhysicsPose>,
+    Changed<Visibility>,
+)>;
+
 fn send_tick(
     mut link: ResMut<Link>,
+    mut outgoing: ResMut<Outgoing>,
     engine: NonSendMut<Engine>,
-    actors: Query<(&ActorId, &Transform, Option<&PhysicsPose>, &Visibility)>,
+    actors: Query<Posed>,
+    changed: Query<Posed, PoseChanged>,
+    // Whether the last tick was sent by a running world.
+    mut ran: Local<Option<bool>>,
 ) {
     link.tick += 1;
+    link.effects.append(&mut outgoing.0);
     let scene = (engine.project.active_scene != link.last_scene).then(|| {
         link.last_scene = engine.project.active_scene.clone();
         engine.project.active_scene.clone()
@@ -581,15 +600,22 @@ fn send_tick(
         link.last_switch_serial = engine.scene_serial;
         engine.scene_transition.clone()
     });
-    let mut poses: Vec<ActorPose> = actors
-        .iter()
-        .map(|(id, t, pose, visible)| ActorPose {
-            id: id.0.clone(),
-            transform: pose.map_or(*t, |p| p.0),
-            visible: *visible != Visibility::Hidden,
-        })
-        .collect();
-    poses.sort_by(|a, b| a.id.cmp(&b.id));
+    let pose_of =
+        |(id, t, pose, visible): (&ActorId, &Transform, Option<&PhysicsPose>, &Visibility)| {
+            ActorPose {
+                id: id.0.clone(),
+                transform: pose.map_or(*t, |p| p.0),
+                visible: *visible != Visibility::Hidden,
+            }
+        };
+    // Everyone at a start or a stop, so nothing outlives the run it is from.
+    let partial = ran.replace(engine.running) == Some(engine.running);
+    let mut poses: Vec<ActorPose> = if partial {
+        changed.iter().map(pose_of).collect()
+    } else {
+        actors.iter().map(pose_of).collect()
+    };
+    poses.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let tick = ServerTick {
         #[cfg(test)]
         authority_times: Some((link.received, Instant::now())),
@@ -599,6 +625,7 @@ fn send_tick(
         seat: (link.frame != 0).then(|| local_ack(&link, &engine)),
         effects: std::mem::take(&mut link.effects),
         poses,
+        partial,
         roster: None,
         scene,
         transition,
@@ -614,13 +641,48 @@ fn send_tick(
 #[derive(Resource)]
 pub struct Following {
     pub(crate) server: std::sync::Mutex<Box<dyn ServerLink>>,
-    /// The newest tick's poses, applied after this world's own step.
-    pub(crate) poses: Vec<ActorPose>,
+    /// Where the server last left each actor, applied after this world's own
+    /// step.
+    pub(crate) poses: Poses,
     pub last_tick: u64,
     #[cfg(test)]
     pub trace: Option<Vec<(Instant, ServerTick)>>,
     /// This world's own player, moved ahead of the authority.
     pub(crate) prediction: crate::predict::Prediction,
+}
+
+/// Each actor's newest pose, and who has one this world has yet to apply.
+#[derive(Default)]
+pub(crate) struct Poses {
+    all: blockloom_core::sense::IdMap<ActorPose>,
+    fresh: Vec<String>,
+    /// Apply everyone's: the set was replaced, or this world stopped following.
+    pub everyone: bool,
+}
+
+impl Poses {
+    pub fn get(&self, actor: &str) -> Option<&ActorPose> {
+        self.all.get(actor)
+    }
+
+    fn take(&mut self, poses: Vec<ActorPose>, partial: bool) {
+        if !partial {
+            self.all.clear();
+            self.fresh.clear();
+            self.everyone = true;
+        }
+        for pose in poses {
+            if !self.everyone {
+                self.fresh.push(pose.id.clone());
+            }
+            match self.all.get_mut(&pose.id) {
+                Some(held) => *held = pose,
+                None => {
+                    self.all.insert(pose.id.clone(), pose);
+                }
+            }
+        }
+    }
 }
 
 impl Following {
@@ -641,7 +703,7 @@ impl Following {
     pub fn new(server: Box<dyn ServerLink>) -> Self {
         Self {
             server: std::sync::Mutex::new(server),
-            poses: Vec::new(),
+            poses: Poses::default(),
             last_tick: 0,
             #[cfg(test)]
             trace: None,
@@ -983,7 +1045,13 @@ fn take_ticks(
     let ticks = following.server.lock().expect("server link").ticks();
     // A world that isn't running draws the document, not the server's run.
     if !engine.running {
-        following.poses.clear();
+        // Later ticks only say what changed, so these still count.
+        for tick in ticks {
+            if !tick.poses.is_empty() || tick.roster.is_some() {
+                following.poses.take(tick.poses, tick.partial);
+            }
+        }
+        following.poses.everyone = true;
         following.prediction = Default::default();
         return;
     }
@@ -1022,7 +1090,7 @@ fn take_ticks(
         }
         following.last_tick = tick.tick;
         if !tick.poses.is_empty() || tick.roster.is_some() {
-            following.poses = tick.poses;
+            following.poses.take(tick.poses, tick.partial);
         }
         if let Some(seat) = tick.seat {
             following.prediction.acknowledge(seat);
@@ -1082,30 +1150,59 @@ fn catch_up(engine: &Engine, roster: &Roster, effects: &mut Vec<Effect>) {
     effects.extend(made);
 }
 
+type PoseParts<'a> = (
+    &'a ActorId,
+    &'a mut Transform,
+    Option<&'a mut PhysicsPose>,
+    &'a mut Visibility,
+    Option<&'a mut crate::engine::PrevPose>,
+);
+
+/// Settles this world where the server left it: everyone it hasn't posed yet,
+/// and everyone this world's own step moved.
 fn pose_from_server(
     frame: Res<Time<Virtual>>,
-    following: Res<Following>,
+    mut following: ResMut<Following>,
     engine: NonSend<Engine>,
     fixed: Res<Time<Fixed>>,
-    mut actors: Query<(
-        &mut Transform,
-        Option<&mut PhysicsPose>,
-        &mut Visibility,
-        Option<&mut crate::engine::PrevPose>,
-    )>,
+    mut actors: Query<PoseParts>,
 ) {
     if !engine.running {
         return;
     }
+    let following = &mut *following;
+    let everyone = std::mem::take(&mut following.poses.everyone);
+    let fresh = std::mem::take(&mut following.poses.fresh);
+    let poses = &following.poses;
     let link = following.server.lock().expect("server link");
+    if !link.remote() && !everyone {
+        for (id, mut transform, physics, mut visible, _) in &mut actors {
+            if (transform.is_changed()
+                || visible.is_changed()
+                || physics.as_ref().is_some_and(|p| p.is_changed()))
+                && let Some(pose) = poses.get(&id.0)
+            {
+                settle(pose, pose.transform, &mut transform, physics, &mut visible);
+            }
+        }
+        for id in &fresh {
+            if let Some(&entity) = engine.entities.get(id)
+                && let Some(pose) = poses.get(id)
+                && let Ok((_, mut transform, physics, mut visible, _)) = actors.get_mut(entity)
+            {
+                settle(pose, pose.transform, &mut transform, physics, &mut visible);
+            }
+        }
+        return;
+    }
     // A local preview belongs to display only. Fixed poses stay authoritative.
     let own = following.prediction.predicted().filter(|_| link.remote());
     let dt = fixed.timestep().as_secs_f32();
-    for pose in &following.poses {
+    for pose in poses.all.values() {
         let Some(entity) = engine.entities.get(&pose.id) else {
             continue;
         };
-        let Ok((mut transform, physics, mut visible, previous)) = actors.get_mut(*entity) else {
+        let Ok((_, mut transform, physics, mut visible, previous)) = actors.get_mut(*entity) else {
             continue;
         };
         // This world moves its own player: the host only turns and sizes it.
@@ -1130,20 +1227,33 @@ fn pose_from_server(
                 previous.0 = remote;
             }
         }
-        if *transform != pose_transform {
-            *transform = pose_transform;
-        }
-        if let Some(mut physics) = physics {
-            physics.0 = pose_transform;
-        }
-        let want = if pose.visible {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        if *visible != want {
-            *visible = want;
-        }
+        settle(pose, pose_transform, &mut transform, physics, &mut visible);
+    }
+}
+
+/// Writes only what differs, so an actor already there stays unmarked.
+fn settle(
+    pose: &ActorPose,
+    at: Transform,
+    transform: &mut Mut<Transform>,
+    physics: Option<Mut<PhysicsPose>>,
+    visible: &mut Mut<Visibility>,
+) {
+    if **transform != at {
+        **transform = at;
+    }
+    if let Some(mut physics) = physics
+        && physics.0 != at
+    {
+        physics.0 = at;
+    }
+    let want = if pose.visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if **visible != want {
+        **visible = want;
     }
 }
 
@@ -1187,7 +1297,10 @@ fn send_input(
         following.editor(EditorMessage::Start);
     }
     let events = std::mem::take(&mut engine.forwarded);
+    // Set aside, not copied: there can be thousands, and none are sent.
+    let actors = blockloom_core::sense::take_actors();
     let sensors = blockloom_core::sense::read(seat_sensors);
+    blockloom_core::sense::return_actors(actors);
     following
         .server
         .lock()
@@ -1260,9 +1373,11 @@ mod tests {
             assert!(Instant::now() < end, "the server stopped ticking");
             std::thread::sleep(Duration::from_millis(2));
         }
+        // A tick where nothing moved carries no poses.
         let x = got
-            .last()
-            .and_then(|t| t.poses.first())
+            .iter()
+            .rev()
+            .find_map(|t| t.poses.first())
             .map_or(f32::NAN, |p| p.transform.translation.x);
         (x, got)
     }
@@ -1332,8 +1447,9 @@ mod tests {
         let moved = run(&mut server, 20, true);
         let x = |ticks: &[ServerTick]| {
             ticks
-                .last()
-                .and_then(|t| t.poses.first())
+                .iter()
+                .rev()
+                .find_map(|t| t.poses.first())
                 .map_or(f32::NAN, |p| p.transform.translation.x)
         };
         assert!(
@@ -1660,6 +1776,7 @@ mod tests {
             client.add_systems(
                 FixedUpdate,
                 crate::overlay::apply_ui_effects
+                    .in_set(crate::simulation::EffectReaders)
                     .after(SimStep::PluginFixed)
                     .before(SimStep::SavedData),
             );

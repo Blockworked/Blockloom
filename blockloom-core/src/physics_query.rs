@@ -403,7 +403,7 @@ mod tests {
                 has_body: true,
                 layer,
                 shape: ColliderShape::Box { half },
-                attached: HashSet::from(["Body".to_string()]),
+                attached: HashSet::from(["Body".to_string()]).into(),
                 ..Default::default()
             },
         )

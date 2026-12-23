@@ -173,11 +173,7 @@ pub(crate) fn attach(
         });
         return;
     }
-    engine
-        .attached
-        .entry(actor.to_string())
-        .or_default()
-        .insert(component.to_string());
+    engine.attached.attach(actor, component);
     if is_dimensions_own(component) {
         return;
     }
@@ -198,11 +194,7 @@ pub(crate) fn attach(
         }
         "Camera" => {
             // One camera: taking it means taking it off whoever had it.
-            for (other, held) in engine.attached.iter_mut() {
-                if other != actor {
-                    held.remove("Camera");
-                }
-            }
+            engine.attached.detach_others(actor, "Camera");
             for (id, other) in &engine.entities {
                 if id != actor {
                     commands.entity(*other).remove::<CameraRig>();
@@ -292,9 +284,7 @@ pub(crate) fn detach(
     if component == "Place" || !engine.has_component(actor, component) {
         return;
     }
-    if let Some(held) = engine.attached.get_mut(actor) {
-        held.remove(component);
-    }
+    engine.attached.detach(actor, component);
     if is_dimensions_own(component) {
         return;
     }
@@ -658,11 +648,7 @@ pub(crate) fn spawn_actor_entity(
 
 /// Takes the camera off everyone but `actor`.
 pub(crate) fn claim_camera(commands: &mut Commands, engine: &mut Engine, actor: &str) {
-    for (other, held) in engine.attached.iter_mut() {
-        if other != actor {
-            held.remove("Camera");
-        }
-    }
+    engine.attached.detach_others(actor, "Camera");
     for (id, entity) in &engine.entities {
         if id != actor {
             commands.entity(*entity).remove::<CameraRig>();
@@ -761,7 +747,9 @@ pub(crate) fn forget_actor(commands: &mut Commands, engine: &mut Engine, actor: 
     engine.parents.retain(|_, parent| parent != actor);
     engine.last_created.retain(|_, made| made != actor);
     for touching in engine.touching.values_mut() {
-        touching.remove(actor);
+        if touching.contains(actor) {
+            std::sync::Arc::make_mut(touching).remove(actor);
+        }
     }
 }
 
@@ -987,7 +975,9 @@ pub fn apply_parenting(engine: NonSend<Engine>, mut posed: Query<(&mut Transform
 /// so one pass carries a move all the way down a chain. `prune_parents` and
 /// `set_parent` between them rule loops out, and the depth cap is what keeps
 /// a hand-made one from hanging this.
-pub(crate) fn roots_first(parents: &HashMap<String, String>) -> Vec<String> {
+pub(crate) fn roots_first(
+    parents: &HashMap<String, String, impl std::hash::BuildHasher>,
+) -> Vec<String> {
     let mut depths: Vec<(usize, &String)> = parents
         .values()
         .collect::<HashSet<&String>>()
@@ -1000,7 +990,10 @@ pub(crate) fn roots_first(parents: &HashMap<String, String>) -> Vec<String> {
 
 /// How many parents deep `id` sits. The cap is the whole map, so a loop that
 /// somehow got in answers rather than spinning.
-pub(crate) fn depth_of(parents: &HashMap<String, String>, id: &str) -> usize {
+pub(crate) fn depth_of(
+    parents: &HashMap<String, String, impl std::hash::BuildHasher>,
+    id: &str,
+) -> usize {
     let mut at = id;
     for depth in 0..parents.len() {
         match parents.get(at) {

@@ -5,11 +5,13 @@
 //! wanted: every system that touches it is therefore scheduled on the main
 //! thread, and so is the thread-local sensor snapshot the VM reads through.
 
+use crate::watched::{Dirt, Watched};
 use bevy::prelude::*;
 use blockloom_core::components::CameraAttach;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
+use blockloom_core::sense::IdMap;
 use blockloom_core::value::Evaluated;
 use blockloom_core::vm::{Dicts, Effect, Lists, Variables, Vm};
 use blockloom_protocol::PreviewInput;
@@ -434,6 +436,14 @@ impl SceneDocument {
     }
 }
 
+/// See [`Engine::cast_stamp`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CastStamp {
+    maps: [u64; 4],
+    document: u64,
+    actors: (usize, usize),
+}
+
 pub struct Engine {
     pub lan: crate::lan::Session,
     pub incoming: Receiver<EditorMessage>,
@@ -469,7 +479,7 @@ pub struct Engine {
     /// shape of their own and the two can never collide.
     made: usize,
     /// Actor id -> its entity, for as long as the world stands.
-    pub entities: HashMap<String, Entity>,
+    pub entities: Watched<Entity>,
     pub running: bool,
     /// False in a client of an integrated server: the server runs the blocks
     /// and physics, and events this world sees go to it instead.
@@ -515,9 +525,12 @@ pub struct Engine {
     /// UI strand sleeps against counts from here and never pauses or scales.
     pub wall_started_at: f64,
     /// Who is touching whom, from collision messages, by actor id.
-    pub touching: HashMap<String, HashSet<String>>,
+    pub touching: IdMap<std::sync::Arc<HashSet<String>>>,
     /// Every collider pair that touches, with the events they made.
     pub contacts: blockloom_core::physics::ContactTracker,
+    pub contact_pairs: crate::contacts::Pairs,
+    /// Whether a block hears `Stay`, and the document that was read from.
+    pub stays_heard: Option<((u64, usize, usize), bool)>,
     /// Fixed ticks the contact tracker has closed this run.
     pub contact_ticks: u64,
     /// Motor problems already logged this run.
@@ -562,31 +575,36 @@ pub struct Engine {
     pub system_tick: u64,
     /// Interface animations asked for since the last frame: (name, play or stop).
     pub ui_animations: Vec<(String, bool)>,
+    /// Set when the sensor snapshot was last filled outside a run, so the
+    /// next tick reads every actor again.
+    pub senses_stale: std::cell::Cell<bool>,
+    /// Moved by whatever edits `project` in place.
+    pub document: u64,
     /// Which components each actor is carrying right now. Seeded from the
     /// project on every rebuild and moved by `attach`/`detach`, so it - not
     /// the document - is what a mid-run question about a component answers.
-    pub attached: HashMap<String, HashSet<String>>,
+    pub attached: crate::attached::Attached,
     /// Actors the run made that the document never had: clones, and actors a
     /// `create actor` block conjured. Looked up before the project, so the
     /// rest of the runtime asks one question to find any actor at all.
-    pub spawned: HashMap<String, Actor>,
+    pub spawned: Watched<Actor>,
     /// Authored actors as `set property` left them this run, looked up
     /// before the document. Cleared on every rebuild.
-    live: HashMap<String, Actor>,
+    live: Watched<Actor>,
     /// Each actor's components as the run has them, shared with the sensor
     /// snapshot so `property of` reads without a copy per frame.
-    specs: std::cell::RefCell<HashMap<String, std::sync::Arc<blockloom_core::sense::ActorSpec>>>,
+    specs: std::cell::RefCell<IdMap<std::sync::Arc<blockloom_core::sense::ActorSpec>>>,
     /// Where `project.actors` last held each id looked up. Checked against the
     /// actor found there, so a stale slot is a miss, never a wrong answer.
-    actor_slots: std::cell::RefCell<HashMap<String, usize>>,
+    actor_slots: std::cell::RefCell<IdMap<usize>>,
     /// Clone id -> the authored actor it was copied from. Only clones are in
     /// here, which is what "am I a clone?" reads.
-    pub clones: HashMap<String, String>,
+    pub clones: Watched<String>,
     /// Child actor id -> the actor it hangs off. Seeded from every `Parent`
     /// component on a rebuild and moved by `set my parent to` after that.
-    pub parents: HashMap<String, String>,
+    pub parents: Watched<String>,
     /// Actor id -> the last actor or clone it made, for "the actor I made".
-    pub last_created: HashMap<String, String>,
+    pub last_created: Watched<String>,
     /// Set once on Mali GPUs: their driver holds per-shadow-view memory to
     /// OOM, so point and spot lights never get shadow maps there. Latched
     /// by `lights::sync_lights`; the sun keeps its own maps.
@@ -607,7 +625,7 @@ pub struct Engine {
     /// the document on every rebuild and moved by the `set trigger` /
     /// `set collision` blocks, so queries read this run's values rather than
     /// the authored ones.
-    pub physics_filter: HashMap<String, (u8, u8, bool)>,
+    pub physics_filter: Watched<(u8, u8, bool)>,
     /// Whether each action was held last frame, by lowercase name. What
     /// turns a held action into a one-frame `pressed`/`released`.
     pub prev_action_held: HashMap<String, bool>,
@@ -704,7 +722,7 @@ impl Engine {
             logic: None,
             plugins: Default::default(),
             made: 0,
-            entities: HashMap::new(),
+            entities: Default::default(),
             running: false,
             authority: true,
             forwarded: Vec::new(),
@@ -717,8 +735,10 @@ impl Engine {
             pause_began: None,
             started_at: 0.0,
             wall_started_at: 0.0,
-            touching: HashMap::new(),
+            touching: Default::default(),
             contacts: Default::default(),
+            contact_pairs: Default::default(),
+            stays_heard: None,
             contact_ticks: 0,
             motor_warned: Default::default(),
             filter_touched: HashSet::new(),
@@ -741,18 +761,20 @@ impl Engine {
             // `script/*` rows. Timed around each entry's callbacks so one
             // heavy file stands out from a busy project.
             script_times: HashMap::new(),
-            attached: HashMap::new(),
-            spawned: HashMap::new(),
-            live: HashMap::new(),
+            senses_stale: Default::default(),
+            document: 0,
+            attached: Default::default(),
+            spawned: Default::default(),
+            live: Default::default(),
             specs: Default::default(),
-            clones: HashMap::new(),
-            parents: HashMap::new(),
+            clones: Default::default(),
+            parents: Default::default(),
             no_point_shadow_maps: false,
             weather: Default::default(),
             terrain_previews: Vec::new(),
-            last_created: HashMap::new(),
+            last_created: Default::default(),
             driven: HashSet::new(),
-            physics_filter: HashMap::new(),
+            physics_filter: Default::default(),
             prev_action_held: HashMap::new(),
             preview_inputs: Vec::new(),
             pause_after_tick: false,
@@ -791,6 +813,47 @@ impl Engine {
         } else {
             self.live.insert(actor.id.clone(), actor);
         }
+    }
+
+    /// Whose answers may differ from the last call's, by every map an actor's
+    /// snapshot is made from. `touching` is kept apart: it moves every tick
+    /// in a world full of physics, and only one field reads it.
+    pub fn take_dirt(&mut self) -> Dirt {
+        let mut dirt = Dirt::none();
+        for each in [
+            &mut self.entities.dirt,
+            &mut self.clones.dirt,
+            &mut self.parents.dirt,
+            &mut self.last_created.dirt,
+            &mut self.physics_filter.dirt,
+            &mut self.spawned.dirt,
+            &mut self.live.dirt,
+            self.attached.dirt(),
+        ] {
+            each.take(&mut dirt);
+        }
+        dirt
+    }
+
+    /// Moves whenever which actors there are, what they hold or what they
+    /// look like may have changed. Where they stand is not part of it.
+    pub fn cast_stamp(&self) -> CastStamp {
+        let actors = &self.project.actors;
+        CastStamp {
+            maps: [
+                self.entities.dirt.stamp,
+                self.spawned.dirt.stamp,
+                self.live.dirt.stamp,
+                self.attached.stamp(),
+            ],
+            document: self.document,
+            actors: (actors.as_ptr() as usize, actors.len()),
+        }
+    }
+
+    /// Actors this run made or rewrote, over the ones the document holds.
+    pub fn run_actors(&self) -> impl Iterator<Item = &Actor> {
+        self.spawned.values().chain(self.live.values())
     }
 
     /// Forgets every property write, as a rebuild does.
@@ -850,19 +913,22 @@ impl Engine {
 
     /// Whether `actor` is carrying `component` at this moment in the run.
     pub fn has_component(&self, actor: &str, component: &str) -> bool {
-        self.attached
-            .get(actor)
-            .is_some_and(|held| held.contains(component))
+        self.attached.holds(actor, component)
     }
 
     /// This run's collision filter for `actor`: live overrides first, then
     /// what the document authored. Always clamped, so a stray value can't
     /// shift a bit out of the mask.
     pub fn filter_of(&self, id: &str) -> (u8, u8, bool) {
+        self.filter_for(id, self.actor(id))
+    }
+
+    /// `filter_of` for a caller that already holds the actor.
+    pub fn filter_for(&self, id: &str, actor: Option<&Actor>) -> (u8, u8, bool) {
         if let Some(filter) = self.physics_filter.get(id) {
             return *filter;
         }
-        match self.actor(id) {
+        match actor {
             Some(actor) => {
                 let physics = actor.physics();
                 (physics.layer(), physics.collision_mask, physics.trigger)

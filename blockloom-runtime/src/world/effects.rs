@@ -27,16 +27,26 @@ pub fn apply_common(
     if !engine.running || engine.paused {
         return;
     }
-    let positions: HashMap<String, Vec3> = engine
-        .entities
-        .iter()
-        .filter_map(|(id, entity)| {
-            transforms
-                .get(*entity)
-                .ok()
-                .map(|(transform, _, _)| (id.clone(), transform.translation))
-        })
-        .collect();
+    // Where everyone stood before the step, for the two effects that ask.
+    let positions: HashMap<String, Vec3> = if effects.0.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::NavigateTo { .. } | Effect::PointTowards { .. }
+        )
+    }) {
+        engine
+            .entities
+            .iter()
+            .filter_map(|(id, entity)| {
+                transforms
+                    .get(*entity)
+                    .ok()
+                    .map(|(transform, _, _)| (id.clone(), transform.translation))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
 
     for (index, effect) in effects.0.iter().enumerate() {
         let Some(actor) = effect_actor(effect) else {
@@ -93,7 +103,7 @@ pub fn apply_common(
                 // dimension's own system - teleporting one every frame stops
                 // the solver ever resolving a contact, and it walks through
                 // walls and floors. See `dim2::apply_effects`.
-                if is_dynamic(&engine, actor) || is_character(&engine, actor) {
+                if moved_by_physics(&engine, actor) {
                     continue;
                 }
                 let forward = forward_of(&transform, dimension.0);
@@ -223,7 +233,7 @@ pub fn apply_common(
                 }
             }
             Effect::ChangePosition { axis, by, .. } => {
-                if is_dynamic(&engine, actor) || is_character(&engine, actor) {
+                if moved_by_physics(&engine, actor) {
                     continue;
                 }
                 if let Some(index) = position_axis(dimension.0, *axis) {

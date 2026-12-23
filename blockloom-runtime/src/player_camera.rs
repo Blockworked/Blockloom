@@ -66,13 +66,14 @@ pub fn seat_actor(engine: &Engine, seat: u8) -> Option<String> {
 }
 
 pub fn wants_lock(engine: &Engine) -> bool {
-    engine.project.actors.iter().any(|actor| {
-        actor.components.contains("Camera")
-            && actor
-                .components
-                .player_camera()
-                .is_some_and(|spec| spec.enabled && spec.look)
-    })
+    engine.attached.any("PlayerCamera")
+        && engine.project.actors.iter().any(|actor| {
+            actor.components.contains("Camera")
+                && actor
+                    .components
+                    .player_camera()
+                    .is_some_and(|spec| spec.enabled && spec.look)
+        })
 }
 
 /// How far a crouch has pulled the top of the controller down.

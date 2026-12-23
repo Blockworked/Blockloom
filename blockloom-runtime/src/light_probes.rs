@@ -142,6 +142,9 @@ pub struct ProbeOf {
 /// Every probe actor, with its spec as this run has it: a block's property
 /// write counts.
 pub(crate) fn probe_actors(engine: &Engine) -> Vec<(String, String, ProbeSpec)> {
+    if !engine.attached.any("Probe") {
+        return Vec::new();
+    }
     engine
         .project
         .actors
@@ -289,6 +292,7 @@ pub fn sync_probes(
     loaded: Res<LoadedProbes>,
     environment: Option<Res<Environment>>,
     actors: Query<(Entity, &ActorId, &GlobalTransform, Has<ProbeOwner>)>,
+    marked: Query<(), With<ProbeOwner>>,
     mut probes: Query<(
         Entity,
         &ProbeOf,
@@ -308,11 +312,14 @@ pub fn sync_probes(
                 ProbeKind::Irradiance => indirect,
             }
     };
+    let owners = probe_actors(&engine);
+    if owners.is_empty() && marked.is_empty() && probes.is_empty() {
+        return;
+    }
     let places: HashMap<&str, &GlobalTransform> = actors
         .iter()
         .map(|(_, id, at, _)| (id.0.as_str(), at))
         .collect();
-    let owners = probe_actors(&engine);
     for (entity, id, _, marked) in &actors {
         let owns = owners.iter().any(|(owner, ..)| *owner == id.0);
         if owns && !marked {
@@ -783,11 +790,7 @@ mod tests {
             },
         });
         let id = actor.id.clone();
-        engine
-            .attached
-            .entry(id.clone())
-            .or_default()
-            .insert("Probe".to_string());
+        engine.attached.attach(&id, "Probe");
         let mut app = App::new();
         app.insert_engine(engine)
             .init_resource::<Assets<Image>>()

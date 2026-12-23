@@ -43,6 +43,33 @@ invisible in a screenshot; `docs/perf-results.md` has the numbers.
 When adding a pass or a per-frame system, check it against a near-empty scene
 first: whatever it costs there, every game pays.
 
+## What a crowd costs (2026-12-22)
+
+Every fixed step used to read every actor, on the server and again on the
+client, so 3,000 actors cost 40 ms a step even when nothing moved.
+
+- **Read what changed.** `watched.rs` marks the actors whose engine state was
+  written, and `publish_simulation_actors` refreshes only those and the ones
+  whose components changed. Write to `engine.entities`, `parents`, `live` and
+  the like through their own methods, or the snapshot goes stale.
+  `an_incremental_snapshot_matches_a_whole_one` compares the two after random
+  edits.
+- **Ask who carries a component.** `attached.rs` answers both ways: a system
+  after emitters or lights asks `attached.carriers("Emitter")` and never walks
+  the world.
+- **Ticks carry changed poses only** (`ServerTick.partial`), and everyone's at
+  the start and the end of a run.
+- **Actor ids hash with Fx** (`sense::IdMap`). Component getters match the enum,
+  not a name.
+- **Contacts** refresh through a handle instead of two id lookups, resting pairs
+  are skipped, and `Stay` events are only made while something can hear one.
+- **`cull_views`** fills its depth buffer a row at a time, and tests boxes in
+  parallel.
+- **No acceleration structures without ray tracing.** Solari built one for every
+  mesh, and again for a mesh that changed.
+- **Small movers aren't merged** where one call can draw many meshes: the merge
+  uploaded a new mesh every frame.
+
 ## Edit cost baseline (2026-11-21)
 
 Every editor edit still copies the whole document several times: an undo
@@ -132,17 +159,13 @@ Readings:
    strings per start; `tick_at` clones the actor id per strand per tick.
    Reporter arguments allocate a `Vec<Evaluated>` and `String`s per call
    (about 350 ns each in the sensing bench).
-4. **Component lookup by name.** `Components::get("Body")` compares strings
-   per component; `Project` derefs through `active_scene_ref` (a scene scan)
-   on every `project.world...` access. Both want a discriminant match and a
-   cached active scene.
-5. **`publish_sensors` remainder** (about 0.6-1.3 us per actor per frame):
-   `filter_of`, `casts_shadows` and `collider_shape` recomputed for every
-   actor every frame although they only change on a tick or an effect.
+4. **Active scene lookup.** `Project` derefs through `active_scene_ref` (a
+   scene scan) on every `project.world...` access. It wants a cached scene.
+5. **Moving crowds.** With 3,000 scripted movers a step is about 2.5 ms: the VM
+   first, then `apply_common` and `dim2|3::apply_effects`, which each look the
+   actor up again for every effect.
 6. **Per-frame systems to profile next** (not yet read closely):
-   `apply_common` (per-effect lookups), `batch_meshes` (small movers merge
-   every frame), `cull_views` (CPU Hi-Z raster), `tiles::redraw_maps`,
-   `ai::tick`, `sync_lights`.
+   `tiles::redraw_maps`, `ai::tick`, `sync_lights`.
 
 ## Interface designer
 

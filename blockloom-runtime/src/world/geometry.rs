@@ -54,21 +54,15 @@ pub(crate) fn half_extents3(visual: &Visual) -> Vec3 {
 }
 
 /// What a physics query sees: the actor's collider in world units, or
-/// nothing for an actor with no body. Scale is folded in; the query turns it
+/// nothing for one with nothing to look at; the caller has checked it has a
+/// body. Scale is folded in; the query turns it
 /// by the actor's rotation.
 pub(crate) fn collider_shape(
-    engine: &Engine,
-    id: &str,
+    actor: &Actor,
     mode: Mode,
     transform: &Transform,
 ) -> blockloom_core::sense::ColliderShape {
     use blockloom_core::sense::ColliderShape;
-    if !engine.has_component(id, "Body") {
-        return ColliderShape::None;
-    }
-    let Some(actor) = engine.actor(id) else {
-        return ColliderShape::None;
-    };
     let Some(visual) = actor.visual() else {
         return ColliderShape::None;
     };

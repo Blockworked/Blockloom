@@ -399,7 +399,12 @@ fn step_emitters(
         .map_or(0, |size| size.x * size.y);
     frame.uploads.clear();
     frame.steps.clear();
-    let (shapes, shape_ids) = collider_shapes(eye);
+    // Nothing reads the shapes while nothing sprays.
+    let (shapes, shape_ids) = if engine.attached.any("Emitter") || previewing.is_some() {
+        collider_shapes(eye)
+    } else {
+        Default::default()
+    };
     frame.shapes = meter.shapes(&mut assets.buffers, &shapes, &mut frame.uploads);
     frame
         .uploads
@@ -429,8 +434,14 @@ fn step_emitters(
     let mut sensed = HashMap::new();
     let mut fired = Vec::new();
     let gravity = Vec3::from_array(engine.project.world.gravity);
-    let mut order: Vec<_> = emitters
-        .iter()
+    let previewed = previewing
+        .as_ref()
+        .filter(|id| !engine.has_component(id, "Emitter"));
+    let mut order: Vec<_> = engine
+        .attached
+        .carriers("Emitter")
+        .chain(previewed)
+        .filter_map(|id| emitters.get(*engine.entities.get(id)?).ok())
         .map(|(entity, id, pose, _)| {
             let used = draws.0.get(&id.0).map_or(0.0, |d| d.last_used);
             (
@@ -880,8 +891,8 @@ pub const GPU_COLLIDERS: usize = 128;
 /// the ids in the same order.
 fn collider_shapes(eye: Vec3) -> (Vec<[f32; 8]>, Vec<String>) {
     use blockloom_core::sense::ColliderShape;
-    let mut found: Vec<(f32, String, [f32; 8])> = sense::read(|sensors| {
-        sensors
+    sense::read(|sensors| {
+        let mut found: Vec<(f32, &String, [f32; 8])> = sensors
             .actors
             .iter()
             .filter(|(_, actor)| actor.has_body)
@@ -909,16 +920,26 @@ fn collider_shapes(eye: Vec3) -> (Vec<[f32; 8]>, Vec<String>) {
                             .collect()
                     }
                 };
-                lanes.into_iter().map(|lanes| {
+                lanes.into_iter().map(move |lanes| {
                     let far = Vec3::new(lanes[0], lanes[1], lanes[2]).distance_squared(eye);
-                    (far, id.clone(), lanes)
+                    (far, id, lanes)
                 })
             })
-            .collect()
-    });
-    found.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    found.truncate(GPU_COLLIDERS);
-    found.into_iter().map(|(_, id, lanes)| (lanes, id)).unzip()
+            .collect();
+        let nearer = |a: &(f32, &String, _), b: &(f32, &String, _)| {
+            a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1))
+        };
+        // Only the nearest few are kept: the rest need no order.
+        if found.len() > GPU_COLLIDERS {
+            found.select_nth_unstable_by(GPU_COLLIDERS, nearer);
+            found.truncate(GPU_COLLIDERS);
+        }
+        found.sort_by(nearer);
+        found
+            .into_iter()
+            .map(|(_, id, lanes)| (lanes, id.clone()))
+            .unzip()
+    })
 }
 
 /// The overdraw meter: one counter every particle draw adds its shaded
@@ -1302,11 +1323,16 @@ mod tests {
             .init_resource::<VfxFrame>()
             .add_systems(Update, step_emitters);
         for id in ["a", "b"] {
-            app.world_mut().spawn((
-                ActorId(id.into()),
-                Transform::default(),
-                EmitterState::fresh(),
-            ));
+            let entity = app
+                .world_mut()
+                .spawn((
+                    ActorId(id.into()),
+                    Transform::default(),
+                    EmitterState::fresh(),
+                ))
+                .id();
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            engine.entities.insert(id.into(), entity);
         }
         app.update();
         assert_eq!(app.world().resource::<VfxStats>().allocated, 160);

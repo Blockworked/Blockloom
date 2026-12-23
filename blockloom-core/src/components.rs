@@ -656,6 +656,17 @@ impl ComponentField {
 #[serde(transparent)]
 pub struct Components(pub Vec<ActorComponent>);
 
+/// The first component of a kind, told by its variant: these are asked for every
+/// actor every tick, where comparing names adds up.
+macro_rules! first {
+    ($components:expr, $kind:ident) => {
+        $components
+            .0
+            .iter()
+            .find(|component| matches!(component, ActorComponent::$kind { .. }))
+    };
+}
+
 impl Components {
     /// The components a freshly made actor has: somewhere to stand, something
     /// to draw, and drawn. A body is added when the actor needs one.
@@ -883,7 +894,7 @@ impl Components {
     /// What the actor looks like, or `None` when it has no `Look` - a
     /// positioned actor its blocks can still drive, with nothing to draw.
     pub fn visual(&self) -> Option<&Visual> {
-        match self.get("Look") {
+        match first!(self, Look) {
             Some(ActorComponent::Look { visual }) => Some(visual),
             _ => None,
         }
@@ -894,7 +905,7 @@ impl Components {
     }
 
     pub fn placement(&self) -> Placement {
-        match self.get("Place") {
+        match first!(self, Place) {
             Some(ActorComponent::Place { placement }) => *placement,
             _ => Placement::default(),
         }
@@ -923,7 +934,7 @@ impl Components {
 
     /// The actor's physics, or the inert default when it has no `Body`.
     pub fn physics(&self) -> Physics {
-        match self.get("Body") {
+        match first!(self, Body) {
             Some(ActorComponent::Body { physics }) => *physics,
             _ => Physics::default(),
         }
@@ -934,14 +945,14 @@ impl Components {
     }
 
     pub fn joint(&self) -> Option<&JointSpec> {
-        match self.get("Joint") {
+        match first!(self, Joint) {
             Some(ActorComponent::Joint { joint }) => Some(joint),
             _ => None,
         }
     }
 
     pub fn brain(&self) -> Option<&BrainSpec> {
-        match self.get("Brain") {
+        match first!(self, Brain) {
             Some(ActorComponent::Brain { brain }) => Some(brain),
             _ => None,
         }
@@ -949,7 +960,7 @@ impl Components {
 
     /// Whether the actor is drawn. An actor with no `Render` is visible.
     pub fn visible(&self) -> bool {
-        match self.get("Render") {
+        match first!(self, Render) {
             Some(ActorComponent::Render { visible, .. }) => *visible,
             _ => true,
         }
@@ -962,7 +973,7 @@ impl Components {
 
     /// The 2D sort layer. An actor with no `Render` sorts on layer 0.
     pub fn layer(&self) -> i32 {
-        match self.get("Render") {
+        match first!(self, Render) {
             Some(ActorComponent::Render { layer, .. }) => *layer,
             _ => 0,
         }
@@ -975,7 +986,7 @@ impl Components {
 
     /// The surface material, if the actor carries one.
     pub fn material(&self) -> Option<&SurfaceMaterial> {
-        match self.get("Material") {
+        match first!(self, Material) {
             Some(ActorComponent::Material { material, .. }) => Some(material),
             _ => None,
         }
@@ -983,7 +994,7 @@ impl Components {
 
     /// The particle emitter, if the actor carries one.
     pub fn emitter(&self) -> Option<&ParticleSpec> {
-        match self.get("Emitter") {
+        match first!(self, Emitter) {
             Some(ActorComponent::Emitter { emitter }) => Some(emitter),
             _ => None,
         }
@@ -991,7 +1002,7 @@ impl Components {
 
     /// The motion trail, if the actor carries one.
     pub fn trail(&self) -> Option<&TrailSpec> {
-        match self.get("Trail") {
+        match first!(self, Trail) {
             Some(ActorComponent::Trail { trail }) => Some(trail),
             _ => None,
         }
@@ -999,7 +1010,7 @@ impl Components {
 
     /// The volume, if the actor carries one.
     pub fn volume(&self) -> Option<&VolumeSpec> {
-        match self.get("Volume") {
+        match first!(self, Volume) {
             Some(ActorComponent::Volume { volume }) => Some(volume),
             _ => None,
         }
@@ -1007,7 +1018,7 @@ impl Components {
 
     /// The light probe, if the actor carries one.
     pub fn probe(&self) -> Option<&ProbeSpec> {
-        match self.get("Probe") {
+        match first!(self, Probe) {
             Some(ActorComponent::Probe { probe }) => Some(probe),
             _ => None,
         }
@@ -1015,7 +1026,7 @@ impl Components {
 
     /// The terrain, if the actor carries one.
     pub fn terrain(&self) -> Option<&TerrainSpec> {
-        match self.get("Terrain") {
+        match first!(self, Terrain) {
             Some(ActorComponent::Terrain { terrain }) => Some(terrain),
             _ => None,
         }
@@ -1023,7 +1034,7 @@ impl Components {
 
     /// The water, if the actor carries some.
     pub fn water(&self) -> Option<&WaterSpec> {
-        match self.get("Water") {
+        match first!(self, Water) {
             Some(ActorComponent::Water { water }) => Some(water),
             _ => None,
         }
@@ -1031,7 +1042,7 @@ impl Components {
 
     /// How the actor floats, if it does.
     pub fn buoyancy(&self) -> Option<&BuoyancySpec> {
-        match self.get("Buoyancy") {
+        match first!(self, Buoyancy) {
             Some(ActorComponent::Buoyancy { buoyancy }) => Some(buoyancy),
             _ => None,
         }
@@ -1039,7 +1050,7 @@ impl Components {
 
     /// How the actor holds water, if it does.
     pub fn moisture(&self) -> Option<&crate::material_flow::MoistureSpec> {
-        match self.get("Moisture") {
+        match first!(self, Moisture) {
             Some(ActorComponent::Moisture { moisture }) => Some(moisture),
             _ => None,
         }
@@ -1047,7 +1058,7 @@ impl Components {
 
     /// The parallax layer, if the actor is one.
     pub fn parallax(&self) -> Option<&ParallaxSpec> {
-        match self.get("Parallax") {
+        match first!(self, Parallax) {
             Some(ActorComponent::Parallax { parallax }) => Some(parallax),
             _ => None,
         }
@@ -1061,7 +1072,7 @@ impl Components {
 
     /// The room, if the actor is one.
     pub fn room(&self) -> Option<&RoomSpec> {
-        match self.get("Room") {
+        match first!(self, Room) {
             Some(ActorComponent::Room { room }) => Some(room),
             _ => None,
         }
@@ -1069,7 +1080,7 @@ impl Components {
 
     /// The light, if the actor carries one.
     pub fn light(&self) -> Option<&LightSpec> {
-        match self.get("Light") {
+        match first!(self, Light) {
             Some(ActorComponent::Light { light }) => Some(light),
             _ => None,
         }
@@ -1077,7 +1088,7 @@ impl Components {
 
     /// The 2D light, if the actor carries one.
     pub fn light2d(&self) -> Option<&Light2dSpec> {
-        match self.get("Light2D") {
+        match first!(self, Light2d) {
             Some(ActorComponent::Light2d { light2d }) => Some(light2d),
             _ => None,
         }
@@ -1085,7 +1096,7 @@ impl Components {
 
     /// The conveyor belt, if the actor is one.
     pub fn conveyor(&self) -> Option<&crate::movers::ConveyorSpec> {
-        match self.get("Conveyor") {
+        match first!(self, Conveyor) {
             Some(ActorComponent::Conveyor { conveyor }) => Some(conveyor),
             _ => None,
         }
@@ -1093,7 +1104,7 @@ impl Components {
 
     /// The sound zone, if the actor is one.
     pub fn sound_zone(&self) -> Option<&crate::soundscape::SoundZoneSpec> {
-        match self.get("SoundZone") {
+        match first!(self, SoundZone) {
             Some(ActorComponent::SoundZone { zone }) => Some(zone),
             _ => None,
         }
@@ -1101,7 +1112,7 @@ impl Components {
 
     /// The hurt volume, if the actor is one.
     pub fn hazard(&self) -> Option<&crate::movers::HazardSpec> {
-        match self.get("Hazard") {
+        match first!(self, Hazard) {
             Some(ActorComponent::Hazard { hazard }) => Some(hazard),
             _ => None,
         }
@@ -1109,7 +1120,7 @@ impl Components {
 
     /// The authored flipbooks and states, if the actor carries them.
     pub fn animation(&self) -> Option<&AnimationSpec> {
-        match self.get("Animation") {
+        match first!(self, Animation) {
             Some(ActorComponent::Animation { animation }) => Some(animation),
             _ => None,
         }
@@ -1117,14 +1128,14 @@ impl Components {
 
     /// The 2D sprite dials, if the actor carries them.
     pub fn sprite(&self) -> Option<&SpriteSpec> {
-        match self.get("Sprite") {
+        match first!(self, Sprite) {
             Some(ActorComponent::Sprite { sprite }) => Some(sprite),
             _ => None,
         }
     }
 
     pub fn camera(&self) -> Option<&CameraAttach> {
-        match self.get("Camera") {
+        match first!(self, Camera) {
             Some(ActorComponent::Camera { camera }) => Some(camera),
             _ => None,
         }
@@ -1134,7 +1145,7 @@ impl Components {
     /// several scripts, run in list order; this is the first one, kept for
     /// callers that predate multiples.
     pub fn script(&self) -> Option<&str> {
-        match self.get("Script") {
+        match first!(self, Script) {
             Some(ActorComponent::Script { path }) => Some(path),
             _ => None,
         }
@@ -1191,7 +1202,7 @@ impl Components {
 
     /// The actor this one hangs off, by id, if any.
     pub fn parent(&self) -> Option<&str> {
-        match self.get("Parent") {
+        match first!(self, Parent) {
             Some(ActorComponent::Parent { parent, .. }) if !parent.is_empty() => Some(parent),
             _ => None,
         }
@@ -1200,7 +1211,7 @@ impl Components {
     /// Where this actor stands in its parent's frame, if it was authored
     /// that way. Nothing reads it without a parent to read it against.
     pub fn parent_offset(&self) -> Option<[f32; 3]> {
-        match self.get("Parent") {
+        match first!(self, Parent) {
             Some(ActorComponent::Parent { parent, offset }) if !parent.is_empty() => *offset,
             _ => None,
         }

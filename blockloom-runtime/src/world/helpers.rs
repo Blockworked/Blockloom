@@ -158,19 +158,30 @@ pub fn forward_of(transform: &Transform, mode: Mode) -> Vec3 {
 
 /// True when the physics engine owns this actor's movement.
 pub fn is_dynamic(engine: &Engine, actor: &str) -> bool {
-    engine.actor(actor).is_some_and(|actor| {
-        actor.physics().body == BodyKind::Dynamic
-            || actor.components.rigidbody().is_some_and(|body| {
-                body.simulated && body.body_type == blockloom_core::physics::BodyType::Dynamic
-            })
-    })
+    engine.actor(actor).is_some_and(dynamic)
+}
+
+fn dynamic(actor: &Actor) -> bool {
+    actor.physics().body == BodyKind::Dynamic
+        || actor.components.rigidbody().is_some_and(|body| {
+            body.simulated && body.body_type == blockloom_core::physics::BodyType::Dynamic
+        })
+}
+
+/// Whether a walk block goes through physics: a dynamic body or a character.
+pub fn moved_by_physics(engine: &Engine, actor: &str) -> bool {
+    engine
+        .actor(actor)
+        .is_some_and(|actor| dynamic(actor) || character(actor))
 }
 
 pub fn is_character(engine: &Engine, actor: &str) -> bool {
-    engine.actor(actor).is_some_and(|actor| {
-        let physics = actor.physics();
-        physics.body == BodyKind::Kinematic && physics.character_controller
-    })
+    engine.actor(actor).is_some_and(character)
+}
+
+fn character(actor: &Actor) -> bool {
+    let physics = actor.physics();
+    physics.body == BodyKind::Kinematic && physics.character_controller
 }
 
 /// Which coordinate an axis names. A 2D project has no depth to change, so Z

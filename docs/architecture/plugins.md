@@ -364,6 +364,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   interpolation. Mesh readback uses the settled pose. Steps over five metres
   reset the blend. An engine plugin can deliver its actor effects after
   `FixedPluginStep` and before `apply_common` to move a rider in the same tick.
+  `apply_common` there names every step that reads the tick's effects, so the
+  interface, saves, verbs and spawns see them too.
 
   A mesh with `member: {incarnation, shape_revision, grid_origin?, sockets?,
   center_of_mass?}` is a stable plugin member. A later mesh with the same name

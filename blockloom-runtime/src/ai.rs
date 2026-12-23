@@ -187,6 +187,9 @@ pub fn tick(
     if !engine.running || engine.paused {
         return;
     }
+    if !engine.attached.any("Brain") {
+        return;
+    }
     let mut ids: Vec<_> = engine.entities.keys().collect();
     ids.sort();
     queries.scope(engine.contact_ticks, || {

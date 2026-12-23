@@ -591,40 +591,59 @@ pub fn publish_level(
     engine: NonSend<Engine>,
     level: Res<Level>,
     dimension: Res<crate::engine::Dimension>,
-    placed: Query<(&ActorId, &Transform)>,
+    placed: Query<&Transform, With<ActorId>>,
     mut shapes: Local<HashMap<String, ((Vec3, u64), blockloom_core::sense::ColliderShape)>>,
+    // The bodied actors drawn as a map, and the cast they were read from.
+    mut solid: Local<((crate::engine::CastStamp, usize), Vec<String>)>,
 ) {
     // Solid maps are queried cell by cell, the live map where there is one.
     if level.is_added() {
         shapes.clear();
     }
-    for (id, t) in &placed {
-        if !engine.has_component(&id.0, "Body") {
-            continue;
+    let cast = (engine.cast_stamp(), level.maps.len());
+    if solid.0 != cast {
+        solid.0 = cast;
+        solid.1.clear();
+        for id in engine.attached.carriers("Body") {
+            if level.maps.contains_key(id)
+                || matches!(
+                    engine.actor(id).and_then(|actor| actor.visual()),
+                    Some(Visual::Tilemap { .. })
+                )
+            {
+                solid.1.push(id.clone());
+            }
         }
-        let live = level.maps.get(&id.0).map(Arc::as_ref);
-        let authored = || match engine.actor(&id.0)?.visual()? {
+    }
+    let place = |id: &String| engine.entities.get(id).and_then(|e| placed.get(*e).ok());
+    for id in &solid.1 {
+        let Some(t) = place(id) else {
+            continue;
+        };
+        let live = level.maps.get(id).map(Arc::as_ref);
+        let authored = || match engine.actor(id)?.visual()? {
             Visual::Tilemap { tilemap } => Some(tilemap),
             _ => None,
         };
         let Some(map) = live.or_else(authored) else {
             continue;
         };
-        let key = (t.scale, level.revisions.get(&id.0).copied().unwrap_or(0));
-        let shape = match shapes.get(&id.0) {
+        let key = (t.scale, level.revisions.get(id).copied().unwrap_or(0));
+        let shape = match shapes.get(id) {
             Some((held, shape)) if *held == key => shape.clone(),
             _ => {
                 let shape = tile_shape(map, t.scale, dimension.0);
-                shapes.insert(id.0.clone(), (key, shape.clone()));
+                shapes.insert(id.clone(), (key, shape.clone()));
                 shape
             }
         };
-        blockloom_core::sense::publish_shape(&id.0, shape);
+        blockloom_core::sense::publish_shape(id, shape);
     }
-    let placed: HashMap<String, Transform> = placed
-        .iter()
-        .filter(|(id, _)| level.maps.contains_key(&id.0) || level.rooms.contains_key(&id.0))
-        .map(|(id, t)| (id.0.clone(), *t))
+    let placed: HashMap<String, Transform> = level
+        .maps
+        .keys()
+        .chain(level.rooms.keys())
+        .filter_map(|id| Some((id.clone(), *place(id)?)))
         .collect();
     blockloom_core::sense::publish_level(LevelSense {
         tilemaps: level.map_senses(&engine, &placed),
@@ -1276,8 +1295,12 @@ pub fn sync_parallax_copies(
         Option<&TilemapMesh>,
         Option<&ParallaxCopies>,
     )>,
+    copied: Query<(), With<ParallaxCopies>>,
     drawing: Query<(&Mesh2d, &MeshMaterial2d<ColorMaterial>)>,
 ) {
+    if level.parallax.is_empty() && copied.is_empty() {
+        return;
+    }
     for (entity, id, sprite, marker, copies) in &layers {
         let wrap = level
             .parallax
@@ -1458,7 +1481,11 @@ pub fn sync_parallax_copies_3d(
         Option<&MeshTag>,
         Option<&ParallaxCopies>,
     )>,
+    copied: Query<(), With<ParallaxCopies>>,
 ) {
+    if level.parallax.is_empty() && copied.is_empty() {
+        return;
+    }
     for (entity, id, mesh, standard, instanced, tag, copies) in &layers {
         let wrap = level
             .parallax

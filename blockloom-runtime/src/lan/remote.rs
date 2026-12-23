@@ -701,8 +701,7 @@ mod tests {
             app.world()
                 .resource::<Following>()
                 .poses
-                .iter()
-                .find(|p| p.id == two)
+                .get(&two)
                 .map_or(f32::NAN, |p| p.transform.translation.x)
         };
         let end = Instant::now() + Duration::from_secs(30);
@@ -1033,8 +1032,7 @@ mod tests {
                 .world()
                 .resource::<Following>()
                 .poses
-                .iter()
-                .find(|p| p.id == id)
+                .get(&id)
                 .map(|p| p.transform.translation.x)
         };
         let mut settled = 0;

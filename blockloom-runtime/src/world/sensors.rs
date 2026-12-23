@@ -1,90 +1,367 @@
 //! Publishing the sensor snapshot the reporter blocks and scripts read.
 
 use super::*;
+use bevy::ecs::system::SystemParam;
+use blockloom_core::sense::{ActorSense, IdMap};
 
-/// Samples authoritative actor state before the fixed-step schedulers.
+/// What an actor's snapshot reads off its entity.
+type Sensed<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ActorId,
+        &'static Transform,
+        &'static Visibility,
+        Option<&'static CustomComponents>,
+        Option<&'static Gliding>,
+        Option<&'static TweeningScale>,
+        Option<&'static TweeningRotation>,
+        Option<&'static TweeningColor>,
+        Option<&'static AnimationPlayer>,
+        Option<&'static PhysicsPose>,
+        Option<&'static bevy_rapier2d::prelude::Velocity>,
+        Option<&'static bevy_rapier3d::prelude::Velocity>,
+        Option<&'static bevy_rapier2d::prelude::ReadMassProperties>,
+        Option<&'static bevy_rapier3d::prelude::ReadMassProperties>,
+    ),
+>;
+
+type SensedActor<'a> = (
+    &'a ActorId,
+    &'a Transform,
+    &'a Visibility,
+    Option<&'a CustomComponents>,
+    Option<&'a Gliding>,
+    Option<&'a TweeningScale>,
+    Option<&'a TweeningRotation>,
+    Option<&'a TweeningColor>,
+    Option<&'a AnimationPlayer>,
+    Option<&'a PhysicsPose>,
+    Option<&'a bevy_rapier2d::prelude::Velocity>,
+    Option<&'a bevy_rapier3d::prelude::Velocity>,
+    Option<&'a bevy_rapier2d::prelude::ReadMassProperties>,
+    Option<&'a bevy_rapier3d::prelude::ReadMassProperties>,
+);
+
+/// What a snapshot reads of an actor that only moved.
+type Moved = (
+    &'static ActorId,
+    &'static Transform,
+    Option<&'static PhysicsPose>,
+    Option<&'static bevy_rapier2d::prelude::Velocity>,
+    Option<&'static bevy_rapier3d::prelude::Velocity>,
+);
+
+/// The actors whose entity changed since the last tick, by what `Sensed`
+/// reads. What the engine's own maps say is `Engine::take_dirt`.
+#[derive(SystemParam)]
+pub struct SenseChanges<'w, 's> {
+    #[allow(clippy::type_complexity)]
+    changed: Query<
+        'w,
+        's,
+        Entity,
+        (
+            With<ActorId>,
+            Or<(
+                Changed<Visibility>,
+                Changed<CustomComponents>,
+                Changed<Gliding>,
+                Changed<TweeningScale>,
+                Changed<TweeningRotation>,
+                Changed<TweeningColor>,
+                Changed<AnimationPlayer>,
+                Changed<bevy_rapier2d::prelude::ReadMassProperties>,
+                Changed<bevy_rapier3d::prelude::ReadMassProperties>,
+            )>,
+        ),
+    >,
+    /// Who moved. In a busy world that is nearly everyone, so it has its own
+    /// short way through.
+    #[allow(clippy::type_complexity)]
+    moved: Query<
+        'w,
+        's,
+        (Entity, Moved),
+        (
+            With<ActorId>,
+            Or<(
+                Changed<Transform>,
+                Changed<PhysicsPose>,
+                Changed<bevy_rapier2d::prelude::Velocity>,
+                Changed<bevy_rapier3d::prelude::Velocity>,
+            )>,
+        ),
+    >,
+    glides: RemovedComponents<'w, 's, Gliding>,
+    scales: RemovedComponents<'w, 's, TweeningScale>,
+    rotations: RemovedComponents<'w, 's, TweeningRotation>,
+    colors: RemovedComponents<'w, 's, TweeningColor>,
+    players: RemovedComponents<'w, 's, AnimationPlayer>,
+    customs: RemovedComponents<'w, 's, CustomComponents>,
+    bodies: (
+        RemovedComponents<'w, 's, bevy_rapier2d::prelude::Velocity>,
+        RemovedComponents<'w, 's, bevy_rapier3d::prelude::Velocity>,
+    ),
+    /// Who the snapshot last had touching something, and held up.
+    touching: Local<'s, HashSet<String>>,
+    grounded: Local<'s, HashSet<String>>,
+    /// The document the snapshot was read from.
+    document: Local<'s, u64>,
+}
+
+/// Samples authoritative actor state before the fixed-step schedulers. Only
+/// actors something happened to are read again: most of a world stands still.
 pub fn publish_simulation_actors(
-    engine: NonSend<Engine>,
+    mut engine: NonSendMut<Engine>,
     dimension: Res<Dimension>,
-    actors: Query<(
-        &ActorId,
-        &Transform,
-        &Visibility,
-        Option<&CustomComponents>,
-        Option<&Gliding>,
-        Option<&TweeningScale>,
-        Option<&TweeningRotation>,
-        Option<&TweeningColor>,
-        Option<&AnimationPlayer>,
-        Option<&PhysicsPose>,
-        Option<&bevy_rapier2d::prelude::Velocity>,
-        Option<&bevy_rapier3d::prelude::Velocity>,
-        Option<&bevy_rapier2d::prelude::ReadMassProperties>,
-        Option<&bevy_rapier3d::prelude::ReadMassProperties>,
-    )>,
+    actors: Sensed,
+    mut changes: SenseChanges,
     (particles, lights): (
         Option<Res<crate::vfx::ParticleSenses>>,
         Option<Res<crate::lights::LightsRun>>,
     ),
 ) {
-    if engine.running {
-        let none = crate::lights::LightsRun::default();
-        let lights = lights.as_deref().unwrap_or(&none);
-        let actors =
-            sample_actor_senses(&engine, dimension.0, &actors, particles.as_deref(), lights);
-        blockloom_core::sense::publish_actors(actors);
+    if !engine.running {
+        return;
+    }
+    let none = crate::lights::LightsRun::default();
+    let reading = Reading {
+        mode: dimension.0,
+        particles: particles.as_deref(),
+        lights: lights.as_deref().unwrap_or(&none),
+        renamed: Default::default(),
+    };
+    let dirt = engine.take_dirt();
+    let engine = &*engine;
+    let mut senses = blockloom_core::sense::take_actors();
+    let everyone = actors.iter().len();
+    let edited = std::mem::replace(&mut *changes.document, engine.document) != engine.document;
+    let mut full = dirt.all || engine.senses_stale.take() || edited;
+    let supported = engine.contacts.supported();
+    if !full {
+        let again = |entity: Entity, senses: &mut IdMap<ActorSense>| {
+            if let Ok(actor) = actors.get(entity) {
+                reading.refresh(engine, &actors, &supported, actor, senses);
+            }
+        };
+        for id in &dirt.ids {
+            match engine.entities.get(id) {
+                Some(&entity) if actors.contains(entity) => again(entity, &mut senses),
+                _ => {
+                    if senses.remove(id).is_some() {
+                        reading.renamed.set(true);
+                    }
+                }
+            }
+        }
+        for entity in &changes.changed {
+            again(entity, &mut senses);
+        }
+        for (entity, moved) in &changes.moved {
+            if !move_only(moved, &mut senses) {
+                again(entity, &mut senses);
+            }
+        }
+        let removed = changes
+            .glides
+            .read()
+            .chain(changes.scales.read())
+            .chain(changes.rotations.read())
+            .chain(changes.colors.read())
+            .chain(changes.players.read())
+            .chain(changes.customs.read())
+            .chain(changes.bodies.0.read())
+            .chain(changes.bodies.1.read());
+        for entity in removed {
+            again(entity, &mut senses);
+        }
+        // Where a child stands in its parent's frame moves with the parent.
+        for child in engine.parents.keys() {
+            if let Some(&entity) = engine.entities.get(child) {
+                again(entity, &mut senses);
+            }
+        }
+        for id in engine.attached.carriers("Light") {
+            if let Some(sense) = senses.get_mut(id) {
+                sense.casts_shadows = crate::lights::casts_shadows(engine, reading.lights, id);
+            }
+        }
+        for id in engine.attached.carriers("Emitter") {
+            if let Some(sense) = senses.get_mut(id) {
+                sense.particles = reading.particles_of(id);
+            }
+        }
+        // Someone came or went without the engine's maps hearing of it.
+        full = senses.len() != everyone;
+    }
+    if full {
+        reading.refresh_all(engine, &actors, &supported, &mut senses);
+    }
+    for id in changes.touching.iter() {
+        if !engine.touching.contains_key(id)
+            && let Some(sense) = senses.get_mut(id)
+        {
+            sense.touching = Default::default();
+        }
+    }
+    for (id, touching) in &engine.touching {
+        if let Some(sense) = senses.get_mut(id)
+            && !Arc::ptr_eq(&sense.touching, touching)
+        {
+            sense.touching = touching.clone();
+        }
+    }
+    keep_names(&mut changes.touching, engine.touching.keys());
+    for id in changes.grounded.iter() {
+        if !supported.contains(id.as_str())
+            && let Some(sense) = senses.get_mut(id)
+        {
+            sense.grounded = false;
+        }
+    }
+    for id in &supported {
+        if !changes.grounded.contains(*id)
+            && let Some(sense) = senses.get_mut(*id)
+        {
+            sense.grounded = true;
+        }
+    }
+    keep_names(&mut changes.grounded, supported.iter().copied());
+    // Same cast under the same names: what was looked up by name still holds.
+    if reading.renamed.get() {
+        blockloom_core::sense::publish_actors(senses);
+    } else {
+        blockloom_core::sense::return_actors(senses);
     }
 }
 
-pub(crate) fn sample_actor_senses(
-    engine: &Engine,
-    mode: Mode,
-    actors: &Query<(
+/// Moves an actor's entry to where it stands. False when it needs the whole
+/// reading: it is new, or changed size, which its collider follows.
+fn move_only(
+    (id, transform, pose, velocity_2d, velocity_3d): (
         &ActorId,
         &Transform,
-        &Visibility,
-        Option<&CustomComponents>,
-        Option<&Gliding>,
-        Option<&TweeningScale>,
-        Option<&TweeningRotation>,
-        Option<&TweeningColor>,
-        Option<&AnimationPlayer>,
         Option<&PhysicsPose>,
         Option<&bevy_rapier2d::prelude::Velocity>,
         Option<&bevy_rapier3d::prelude::Velocity>,
-        Option<&bevy_rapier2d::prelude::ReadMassProperties>,
-        Option<&bevy_rapier3d::prelude::ReadMassProperties>,
-    )>,
-    particles: Option<&crate::vfx::ParticleSenses>,
-    lights: &crate::lights::LightsRun,
-) -> HashMap<String, ActorSense> {
-    // Retained entries are refreshed in place: most of an actor's strings
-    // and sets are unchanged, so `clone_from` keeps their allocations.
-    let mut senses = blockloom_core::sense::take_actors();
-    let mut seen = 0usize;
-    for (
-        id,
-        transform,
-        visibility,
-        custom,
-        glide,
-        scale,
-        rotation,
-        color,
-        player,
-        pose,
-        velocity_2d,
-        velocity_3d,
-        mass_2d,
-        mass_3d,
-    ) in actors
-    {
+    ),
+    senses: &mut IdMap<ActorSense>,
+) -> bool {
+    let transform = pose.map_or(transform, |pose| &pose.0);
+    let Some(sense) = senses.get_mut(&id.0) else {
+        return false;
+    };
+    if sense.sized != transform.scale.to_array() {
+        return false;
+    }
+    sense.position = transform.translation.to_array();
+    // A child's place in its parent's frame is read after everyone moved.
+    if sense.parent.is_empty() {
+        sense.local_position = sense.position;
+    }
+    sense.rotation = degrees_of(transform);
+    (sense.velocity, sense.angular_velocity) = motion_of(velocity_2d, velocity_3d);
+    true
+}
+
+fn degrees_of(transform: &Transform) -> [f32; 3] {
+    let (x, y, z) = transform.rotation.to_euler(EulerRot::XYZ);
+    [x.to_degrees(), y.to_degrees(), z.to_degrees()]
+}
+
+/// A 2D body turns about z only; anything with no body reads zero.
+fn motion_of(
+    velocity_2d: Option<&bevy_rapier2d::prelude::Velocity>,
+    velocity_3d: Option<&bevy_rapier3d::prelude::Velocity>,
+) -> ([f32; 3], [f32; 3]) {
+    match (velocity_2d, velocity_3d) {
+        (Some(body), _) => (
+            [body.linear.x, body.linear.y, 0.0],
+            [0.0, 0.0, body.angular],
+        ),
+        (_, Some(body)) => (body.linear.to_array(), body.angular.to_array()),
+        _ => ([0.0; 3], [0.0; 3]),
+    }
+}
+
+/// Makes `held` the names in `now`, touching nothing when it already is.
+fn keep_names(
+    held: &mut HashSet<String>,
+    now: impl ExactSizeIterator<Item = impl AsRef<str>> + Clone,
+) {
+    if held.len() == now.len() && now.clone().all(|id| held.contains(id.as_ref())) {
+        return;
+    }
+    held.clear();
+    held.extend(now.map(|id| id.as_ref().to_string()));
+}
+
+/// What a snapshot reads besides the engine and the actor's own entity.
+struct Reading<'a> {
+    mode: Mode,
+    particles: Option<&'a crate::vfx::ParticleSenses>,
+    lights: &'a crate::lights::LightsRun,
+    /// Set once an actor came, went or changed its name.
+    renamed: std::cell::Cell<bool>,
+}
+
+impl Reading<'_> {
+    fn particles_of(&self, id: &str) -> blockloom_core::vfx::ParticleSense {
+        self.particles
+            .and_then(|particles| particles.0.get(id).copied())
+            .unwrap_or_default()
+    }
+
+    fn refresh_all(
+        &self,
+        engine: &Engine,
+        actors: &Sensed,
+        supported: &HashSet<&str>,
+        senses: &mut IdMap<ActorSense>,
+    ) {
+        let mut seen = 0usize;
+        for actor in actors {
+            seen += 1;
+            self.refresh(engine, actors, supported, actor, senses);
+        }
+        // Actors that left the world since the last sample.
+        if senses.len() != seen {
+            let live: HashSet<&str> = actors.iter().map(|(id, ..)| id.0.as_str()).collect();
+            senses.retain(|id, _| live.contains(id.as_str()));
+            self.renamed.set(true);
+        }
+    }
+
+    /// Reads one actor into its entry, reusing what the entry holds.
+    fn refresh(
+        &self,
+        engine: &Engine,
+        actors: &Sensed,
+        supported: &HashSet<&str>,
+        (
+            id,
+            transform,
+            visibility,
+            custom,
+            glide,
+            scale,
+            rotation,
+            color,
+            player,
+            pose,
+            velocity_2d,
+            velocity_3d,
+            mass_2d,
+            mass_3d,
+        ): SensedActor<'_>,
+        senses: &mut IdMap<ActorSense>,
+    ) {
         let transform = if engine.running {
             pose.map(|pose| &pose.0).unwrap_or(transform)
         } else {
             transform
         };
-        seen += 1;
         // The parent's world transform inverted onto this actor's own: the
         // world position itself when it hangs off nothing, or its parent is
         // gone. The inverse of `world_of`, which places an offset.
@@ -101,24 +378,35 @@ pub(crate) fn sample_actor_senses(
                 local_of(parent, transform.translation)
             })
             .unwrap_or(transform.translation.to_array());
-        let (rx, ry, rz) = transform.rotation.to_euler(EulerRot::XYZ);
-        let (layer, mask, trigger) = engine.filter_of(&id.0);
-        let has_body = engine.has_component(&id.0, "Body");
-        let shape = collider_shape(engine, &id.0, mode, transform);
+        // One lookup: an actor's id is a long string to hash.
+        let actor = engine.actor(&id.0);
+        let (layer, mask, trigger) = engine.filter_for(&id.0, actor);
+        let attached = engine.attached.get(&id.0);
+        let has_body = attached.is_some_and(|held| held.contains("Body"));
+        let shape = match actor {
+            Some(actor) if has_body => collider_shape(actor, self.mode, transform),
+            _ => blockloom_core::sense::ColliderShape::None,
+        };
         if !senses.contains_key(id.0.as_str()) {
             senses.insert(id.0.clone(), ActorSense::default());
+            self.renamed.set(true);
         }
         let Some(sense) = senses.get_mut(id.0.as_str()) else {
-            continue;
+            return;
         };
-        match engine.actor(&id.0) {
-            Some(actor) => sense.name.clone_from(&actor.name),
-            None => sense.name.clear(),
+        let name = actor.map_or("", |actor| actor.name.as_str());
+        if sense.name != name {
+            sense.name = name.to_string();
+            self.renamed.set(true);
         }
         sense.position = transform.translation.to_array();
         sense.local_position = local_position;
-        sense.rotation = [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()];
-        sense.scale = size_of(transform, engine.stretch_of(&id.0));
+        sense.rotation = degrees_of(transform);
+        sense.sized = transform.scale.to_array();
+        sense.scale = size_of(
+            transform,
+            actor.map_or([1.0; 3], |actor| actor.placement().stretch),
+        );
         sense.visible = *visibility != Visibility::Hidden;
         match parent {
             Some(parent) => sense.parent.clone_from(parent),
@@ -144,12 +432,13 @@ pub(crate) fn sample_actor_senses(
             None => sense.last_created.clear(),
         }
         match engine.touching.get(&id.0) {
-            Some(touching) => sense.touching.clone_from(touching),
-            None => sense.touching.clear(),
+            Some(touching) => sense.touching = touching.clone(),
+            None if sense.touching.is_empty() => {}
+            None => sense.touching = Default::default(),
         }
-        match engine.attached.get(&id.0) {
-            Some(attached) => sense.attached.clone_from(attached),
-            None => sense.attached.clear(),
+        match attached {
+            Some(attached) => sense.attached = attached.clone(),
+            None => sense.attached = Default::default(),
         }
         match custom {
             Some(custom) => sense.components.clone_from(&custom.0),
@@ -157,31 +446,19 @@ pub(crate) fn sample_actor_senses(
         }
         sense.has_body = has_body;
         sense.trigger = trigger;
-        sense.casts_shadows = crate::lights::casts_shadows(engine, lights, &id.0);
+        sense.casts_shadows = crate::lights::casts_shadows(engine, self.lights, &id.0);
         sense.layer = layer;
         sense.mask = mask;
         sense.shape = shape;
         // Rapier's own motion and mass, sampled with the rest of the fixed
-        // tick so blocks, compiled logic and scripts agree. A 2D body turns
-        // about z only; anything with no body reads zero.
-        let (linear, angular) = match (velocity_2d, velocity_3d) {
-            (Some(body), _) => (
-                [body.linear.x, body.linear.y, 0.0],
-                [0.0, 0.0, body.angular],
-            ),
-            (_, Some(body)) => (body.linear.to_array(), body.angular.to_array()),
-            _ => ([0.0; 3], [0.0; 3]),
-        };
-        sense.velocity = linear;
-        sense.angular_velocity = angular;
+        // tick so blocks, compiled logic and scripts agree.
+        (sense.velocity, sense.angular_velocity) = motion_of(velocity_2d, velocity_3d);
         sense.mass = mass_2d
             .map(|mass| mass.get().mass)
             .or_else(|| mass_3d.map(|mass| mass.get().mass))
             .unwrap_or(0.0);
-        sense.grounded = engine.contacts.grounded(&id.0);
-        sense.particles = particles
-            .and_then(|particles| particles.0.get(&id.0).copied())
-            .unwrap_or_default();
+        sense.grounded = supported.contains(id.0.as_str());
+        sense.particles = self.particles_of(&id.0);
         let spec = engine.spec_of(&id.0);
         if sense.spec.as_ref().map(std::sync::Arc::as_ptr)
             != spec.as_ref().map(std::sync::Arc::as_ptr)
@@ -189,13 +466,6 @@ pub(crate) fn sample_actor_senses(
             sense.spec = spec;
         }
     }
-    // Actors that left the world since the last sample.
-    if senses.len() != seen {
-        let live: HashSet<&str> = actors.iter().map(|(id, ..)| id.0.as_str()).collect();
-        senses.retain(|id, _| live.contains(id.as_str()));
-    }
-
-    senses
 }
 
 /// Publishes the snapshot reporter blocks read, and starts `when key pressed`
@@ -218,22 +488,7 @@ pub fn publish_sensors(
     mut focus: MessageReader<WindowFocused>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
-    actors: Query<(
-        &ActorId,
-        &Transform,
-        &Visibility,
-        Option<&CustomComponents>,
-        Option<&Gliding>,
-        Option<&TweeningScale>,
-        Option<&TweeningRotation>,
-        Option<&TweeningColor>,
-        Option<&AnimationPlayer>,
-        Option<&PhysicsPose>,
-        Option<&bevy_rapier2d::prelude::Velocity>,
-        Option<&bevy_rapier3d::prelude::Velocity>,
-        Option<&bevy_rapier2d::prelude::ReadMassProperties>,
-        Option<&bevy_rapier3d::prelude::ReadMassProperties>,
-    )>,
+    actors: Sensed,
     (sound, cine, input_run): (
         Res<crate::sound::SoundState>,
         Option<Res<crate::cinematic::CinePlayer>>,
@@ -303,7 +558,18 @@ pub fn publish_sensors(
     } else {
         let none = crate::lights::LightsRun::default();
         let lights = lights.as_deref().unwrap_or(&none);
-        sample_actor_senses(&engine, dimension.0, &actors, particles.as_deref(), lights)
+        // The editable transforms, which the next run's first tick rereads.
+        engine.senses_stale.set(true);
+        let mut senses = blockloom_core::sense::take_actors();
+        let reading = Reading {
+            mode: dimension.0,
+            particles: particles.as_deref(),
+            lights,
+            renamed: Default::default(),
+        };
+        let supported = engine.contacts.supported();
+        reading.refresh_all(&engine, &actors, &supported, &mut senses);
+        senses
     };
 
     // Wanted and focused reads as held: the component alone would still say

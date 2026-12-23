@@ -401,8 +401,15 @@ pub fn report_status(
 }
 
 /// Empties the effect list once every apply system has seen it.
-pub fn clear_effects(mut effects: ResMut<PendingEffects>) {
-    effects.0.clear();
+pub fn clear_effects(
+    mut effects: ResMut<PendingEffects>,
+    outgoing: Option<ResMut<crate::server::Outgoing>>,
+) {
+    // A server's effects go on to its client.
+    match outgoing {
+        Some(mut outgoing) => outgoing.0.append(&mut effects.0),
+        None => effects.0.clear(),
+    }
 }
 
 /// Run-scoped input remaps: lowercase action name -> bindings. The `bind`

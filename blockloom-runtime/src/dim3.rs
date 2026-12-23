@@ -464,7 +464,11 @@ pub fn sync_joints(
         Option<&rp::RigidBody>,
     )>,
     bodies: Query<&rp::RigidBody>,
+    jointed: Query<(), (With<crate::engine::ActorId>, With<rp::ImpulseJoint>)>,
 ) {
+    if !engine.attached.any("Joint") && jointed.is_empty() {
+        return;
+    }
     for (entity, id, installed, body) in &actors {
         let desired = engine
             .has_component(&id.0, "Joint")
@@ -634,7 +638,7 @@ pub fn apply_effects(
                     }
                     continue;
                 }
-                if !crate::world::is_dynamic(&engine, actor) {
+                if !driven.contains(actor) {
                     continue;
                 }
                 let Ok(transform) = transforms.get_mut(*entity) else {
@@ -663,7 +667,7 @@ pub fn apply_effects(
                     controller.translation = Some(delta);
                     continue;
                 }
-                if !crate::world::is_dynamic(&engine, actor) {
+                if !driven.contains(actor) {
                     continue;
                 }
                 if let Ok((mut velocity, _)) = bodies.get_mut(*entity) {
@@ -996,8 +1000,15 @@ pub fn track_contacts(
         })
         .collect();
     let rapier = context.single().ok();
-    let read = |pair: rp::ContactPairView<'_>| {
-        let mut out = blockloom_core::physics::ContactPayload::default();
+    let read = |pair: &rp::ContactPairView<'_>,
+                out: &mut blockloom_core::physics::ContactPayload| {
+        // Written over: the points keep their room from tick to tick.
+        let mut points = std::mem::take(&mut out.points);
+        points.clear();
+        *out = blockloom_core::physics::ContactPayload {
+            points,
+            ..Default::default()
+        };
         let mut speed = Vec3::ZERO;
         for manifold in pair.manifolds() {
             out.normal = manifold.normal().to_array();
@@ -1017,7 +1028,6 @@ pub fn track_contacts(
             speed = velocity(manifold.rigid_body2()) - velocity(manifold.rigid_body1());
         }
         out.relative_velocity = speed.to_array();
-        out
     };
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
         let rapier = rapier.as_ref()?;
@@ -1025,19 +1035,36 @@ pub fn track_contacts(
             .simulation
             .contact_pair(rapier.colliders, rapier.rigidbody_set, a, b)?;
         let swapped = pair.collider1() != Some(a);
-        let mut out = read(pair);
+        let mut out = blockloom_core::physics::ContactPayload::default();
+        read(&pair, &mut out);
         if swapped {
             out.reverse();
         }
         Some(out)
     };
-    let refresh = rapier.iter().flat_map(|world| {
-        world
-            .simulation
-            .contact_pairs(world.colliders, world.rigidbody_set)
-            .filter(|pair| pair.has_any_active_contact())
-            .filter_map(|pair| Some((pair.collider1()?, pair.collider2()?, read(pair))))
-    });
+    let still = |body: Option<Entity>| {
+        body.and_then(|entity| bodies.get(entity).ok())
+            .is_none_or(|(body, sleeping)| {
+                matches!(body, rp::RigidBody::Fixed) || sleeping.is_some_and(|s| s.sleeping)
+            })
+    };
+    let refresh = |each: &mut crate::contacts::Refresh<'_>| {
+        if let Some(world) = &rapier {
+            for pair in world
+                .simulation
+                .contact_pairs(world.colliders, world.rigidbody_set)
+                .filter(|pair| pair.has_any_active_contact())
+            {
+                let (Some(a), Some(b)) = (pair.collider1(), pair.collider2()) else {
+                    continue;
+                };
+                let quiet = pair
+                    .manifolds()
+                    .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
+                each.pair(a, b, quiet, |out| read(&pair, out));
+            }
+        }
+    };
     let awake = |engine: &Engine, endpoint: &blockloom_core::physics::Endpoint| {
         endpoint
             .body
@@ -1083,9 +1110,14 @@ pub fn sync_timestep(
 /// exactly where the actor settled - physics bodies at the pose physics wrote,
 /// and everyone else at the pose the step's effects pushed it to.
 pub fn record_poses(mut posed: Query<(&Transform, &mut PhysicsPose, &mut PrevPose)>) {
+    // An unmoved actor stays unmarked, so what follows changes can skip it.
     for (transform, mut current, mut previous) in &mut posed {
-        previous.0 = current.0;
-        current.0 = *transform;
+        if previous.0 != current.0 {
+            previous.0 = current.0;
+        }
+        if current.0 != *transform {
+            current.0 = *transform;
+        }
     }
 }
 

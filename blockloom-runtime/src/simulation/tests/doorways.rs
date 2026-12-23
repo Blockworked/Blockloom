@@ -52,6 +52,7 @@ fn rooms() -> Project {
                 ..default()
             },
         });
+        crate::contacts::listen_for_stays(&mut room);
         project.add_actor(room);
     }
     project

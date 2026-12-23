@@ -10,8 +10,11 @@ pub use blockloom_core;
 
 pub use crate::engine::{ActorId, Dimension, PendingEffects, PluginComponents, SceneDocument};
 pub use crate::module::{AddModule, Modules, RunState, WorldRebuilt};
+/// A set now, so `.before(apply_common)` also comes before the interface,
+/// saves, verbs and spawns, which read the same effects earlier in the tick.
+pub use crate::simulation::EffectReaders as apply_common;
 pub use crate::simulation::SimStep::PluginFixed as FixedPluginStep;
-pub use crate::world::{SimulationSet, WorldCamera, apply_common, clear_effects};
+pub use crate::world::{SimulationSet, WorldCamera, clear_effects};
 pub use blockloom_plugin_api::record::PluginRecord;
 
 static ENGINE_MODULES: Mutex<Vec<Box<dyn BlockloomModule>>> = Mutex::new(Vec::new());

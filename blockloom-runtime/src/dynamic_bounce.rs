@@ -673,11 +673,7 @@ mod tests {
             },
         });
         let id = actor.id.clone();
-        engine
-            .attached
-            .entry(id.clone())
-            .or_default()
-            .insert("Probe".to_string());
+        engine.attached.attach(&id, "Probe");
         let mut app = App::new();
         app.insert_engine(engine)
             .init_resource::<Time>()

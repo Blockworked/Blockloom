@@ -1574,7 +1574,7 @@ mod tests {
         let spec = std::sync::Arc::new(sense::ActorSpec::new(actor.components.clone()));
         project.actors.push(actor);
         let publish = || {
-            let mut actors = std::collections::HashMap::new();
+            let mut actors = sense::IdMap::default();
             actors.insert(
                 "a1".to_string(),
                 sense::ActorSense {

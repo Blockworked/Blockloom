@@ -339,7 +339,7 @@ pub mod d3 {
     pub fn install(
         commands: &mut Commands,
         plan: &blockloom_core::physics::PhysicsPlan,
-        entities: &HashMap<String, Entity>,
+        entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
     ) -> ControllerEntities {
         let mut out = ControllerEntities::default();
         for planned in &plan.controllers {
@@ -596,7 +596,7 @@ pub mod d2 {
     pub fn install(
         commands: &mut Commands,
         plan: &blockloom_core::physics::PhysicsPlan,
-        entities: &HashMap<String, Entity>,
+        entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
     ) -> ControllerEntities {
         let mut out = ControllerEntities::default();
         for planned in &plan.controllers {

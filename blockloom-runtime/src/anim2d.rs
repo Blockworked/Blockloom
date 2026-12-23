@@ -515,16 +515,40 @@ pub fn step_animations(
         Has<AnimationBooted>,
         &mut Transform,
     )>,
+    animated: Query<
+        Entity,
+        (
+            With<ActorId>,
+            Or<(With<AnimationPlayer>, With<RigInstance>)>,
+        ),
+    >,
     mut ghosts: Query<&mut Sprite, (With<FadeGhostSprite>, Without<ActorId>)>,
 ) {
     if !engine.running || engine.paused {
+        return;
+    }
+    // Whoever plays something, and whoever is due to start.
+    let mut playing: Vec<Entity> = animated.iter().collect();
+    playing.extend(
+        engine
+            .attached
+            .carriers("Animation")
+            .filter_map(|id| engine.entities.get(id).copied())
+            .filter(|entity| !animated.contains(*entity)),
+    );
+    if playing.is_empty() {
         return;
     }
     let dt = time.delta_secs();
     let dir = engine.project_dir.clone();
     let three_d = engine.project.active_scene().world.mode.is_3d();
     let mut events: Vec<Event> = Vec::new();
-    for (entity, id, player, sprite, rig, dials, ghost, booted, mut transform) in &mut actors {
+    for entity in playing {
+        let Ok((entity, id, player, sprite, rig, dials, ghost, booted, mut transform)) =
+            actors.get_mut(entity)
+        else {
+            continue;
+        };
         let actor = id.0.as_str();
         let spec = engine
             .actor(actor)
@@ -931,7 +955,11 @@ pub fn ensure_rigs(
     engine: NonSend<Engine>,
     mut cache: ResMut<RigCache>,
     actors: Query<(Entity, &ActorId, Option<&RigInstance>)>,
+    rigged: Query<(), With<RigInstance>>,
 ) {
+    if !engine.attached.any("Animation") && rigged.is_empty() {
+        return;
+    }
     let dir = engine.project_dir.clone();
     for (entity, id, instance) in &actors {
         let wanted = engine

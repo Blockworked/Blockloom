@@ -29,6 +29,7 @@ mod anim2d;
 mod anim_layers;
 pub mod api;
 mod atmosphere;
+mod attached;
 mod batching;
 mod beams;
 mod bounce_gpu;
@@ -153,6 +154,7 @@ mod verbs;
 mod vfx;
 mod volume_heat;
 mod volumes;
+mod watched;
 mod water;
 mod weather2d;
 #[cfg(target_arch = "wasm32")]
@@ -745,6 +747,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                     .after(SimStep::PluginPreSimulation)
                     .before(SimStep::Vm),
                 overlay::apply_ui_effects
+                    .in_set(simulation::EffectReaders)
                     .after(SimStep::PluginFixed)
                     .before(SimStep::SavedData),
                 (

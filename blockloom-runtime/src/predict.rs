@@ -280,7 +280,7 @@ pub fn rewind(
     let Some(&entity) = engine.entities.get(actor) else {
         return;
     };
-    let Some(server) = following.poses.iter().find(|pose| pose.id == *actor) else {
+    let Some(server) = following.poses.get(actor) else {
         return;
     };
     let Ok((mut transform, mut physics)) = posed.get_mut(entity) else {
@@ -502,7 +502,7 @@ pub fn drive(
         if let Some(ride) = earlier.first().and_then(|s| s.ride.as_ref())
             && motor::support_of(&actor).as_ref() == Some(&ride.actor)
             && link.support_reset(&ride.actor) == Some(ride.reset)
-            && let Some(deck) = following.poses.iter().find(|a| a.id == ride.actor)
+            && let Some(deck) = following.poses.get(&ride.actor)
         {
             replayed += Ride::delta(deck.transform, ride.before, replayed);
         } else if let Some((tick, _)) = playback

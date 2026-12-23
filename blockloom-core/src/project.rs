@@ -2304,7 +2304,11 @@ fn rename_action_in_value(value: &mut crate::value::Value, old: &str, new: &str)
 /// Whether following `start`'s parents ever arrives at `target` - which is
 /// what makes attaching `target` to `start` a loop. The visited set is what
 /// ends the walk when the chain is already one.
-pub fn reaches(parents: &HashMap<String, String>, start: &str, target: &str) -> bool {
+pub fn reaches(
+    parents: &HashMap<String, String, impl std::hash::BuildHasher>,
+    start: &str,
+    target: &str,
+) -> bool {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut at = start;
     loop {

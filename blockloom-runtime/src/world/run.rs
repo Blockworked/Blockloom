@@ -89,6 +89,7 @@ pub fn pump_editor(
                     continue;
                 }
                 change.apply(&mut engine.project, true);
+                engine.document = crate::watched::stamp();
                 let idle = !engine.running && !engine.starting && !engine.rebuild;
                 match respawnable(&engine, &change).filter(|_| idle) {
                     Some(ids) => {
@@ -119,6 +120,7 @@ pub fn pump_editor(
                 }
                 crate::lan::close(&mut engine);
                 engine.project = *project;
+                engine.document = crate::watched::stamp();
                 engine.project_dir = dir.map(std::path::PathBuf::from);
                 let loaded = engine.project.clone();
                 engine.vm.load(&loaded);

@@ -1319,6 +1319,7 @@ fn bounds_of(spec: &VolumeSpec) -> VolumeBounds {
 /// Puts `spec` on the document's copy for the drag, so the bounds, the heat
 /// map and the blend follow it live. The reload after `Placed` settles it.
 fn set_volume(engine: &mut Engine, actor: &str, spec: VolumeSpec) {
+    engine.document = crate::watched::stamp();
     if let Some(actor) = engine.project.actor_mut(actor) {
         actor
             .components
@@ -2645,11 +2646,7 @@ mod tests {
             .unwrap()
             .components
             .insert(ActorComponent::Volume { volume: spec });
-        engine
-            .attached
-            .entry(parent.clone())
-            .or_default()
-            .insert("Volume".to_string());
+        engine.attached.attach(&parent, "Volume");
         app.world_mut().resource_mut::<SceneEditor>().selected = Some(parent.clone());
         (app, parent)
     }

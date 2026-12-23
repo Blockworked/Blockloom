@@ -881,7 +881,7 @@ mod tests {
     use blockloom_core::sense::{ActorSense, Sensors};
     use blockloom_core::value::Evaluated;
     use blockloom_core::vm::{Dicts, Effect, Lists, Variables};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     /// A project folder of its own, removed when the test ends.
     struct TempProject(std::path::PathBuf);
@@ -923,7 +923,7 @@ mod tests {
             ActorSense {
                 name: "Player".to_string(),
                 position: [3.0, 7.0, 0.0],
-                attached: ["Place", "Body"].iter().map(|s| s.to_string()).collect(),
+                attached: HashSet::from(["Place", "Body"].map(String::from)).into(),
                 components: HashMap::from([(
                     "Stats".to_string(),
                     HashMap::from([("hp".to_string(), Evaluated::Number(5.0))]),
@@ -1132,7 +1132,7 @@ blockloom::export!(start = start);
             )
             .unwrap(),
         );
-        let mut actors = std::collections::HashMap::new();
+        let mut actors = sense::IdMap::default();
         actors.insert(
             "a1".to_string(),
             sense::ActorSense {

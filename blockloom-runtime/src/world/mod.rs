@@ -34,7 +34,7 @@ use blockloom_core::input::{ActionSense, LiveInput, normalize_pad_axis, normaliz
 use blockloom_core::nav;
 use blockloom_core::project::Actor;
 use blockloom_core::scene::{Axis, BodyKind, Mode, Visual};
-use blockloom_core::sense::{ActorSense, Sensors, TouchSense, normalize_key};
+use blockloom_core::sense::{Sensors, TouchSense, normalize_key};
 use blockloom_core::ui::UiKind;
 use blockloom_core::value::Evaluated;
 use blockloom_core::vm::{Effect, Event};
@@ -83,6 +83,9 @@ pub struct NavMesh {
     pub mode: Mode,
     pub settings: nav::NavSettings,
     signature: Vec<(String, [f32; 3], Visual)>,
+    /// The static bodies as last looked over, and the cast they were read
+    /// from. `None` looks again.
+    looked: Option<(crate::engine::CastStamp, HashSet<Entity>)>,
 }
 
 /// Re-bake when a running static collider changes. Dynamic actors stay out of
@@ -91,14 +94,32 @@ pub fn sync_navmesh(
     engine: NonSend<Engine>,
     mut navmesh: ResMut<NavMesh>,
     transforms: Query<&Transform, With<ActorId>>,
+    moved: Query<Entity, (With<ActorId>, Changed<Transform>)>,
 ) {
     if !engine.running || engine.paused {
+        navmesh.looked = None;
         return;
     }
+    // A plugin that changed the ground asks for a rebake whatever the actors say.
+    let dirty = engine.plugins.nav_dirty.replace(false);
+    let cast = engine.cast_stamp();
+    if !dirty
+        && let Some((seen, statics)) = &navmesh.looked
+        && *seen == cast
+        && !moved.iter().any(|entity| statics.contains(&entity))
+    {
+        return;
+    }
+    let mut statics = HashSet::new();
+    let mut waiting = false;
     // Borrowed, so a tick where nothing moved clones nothing.
     let mut signature: Vec<(&String, [f32; 3], &Visual)> = Vec::new();
-    for (id, entity) in &engine.entities {
-        if !engine.has_component(id, "Body") || !engine.has_component(id, "Look") {
+    // Carriers come in id order, which is the order a signature is kept in.
+    for id in engine.attached.carriers("Body") {
+        let Some(entity) = engine.entities.get(id) else {
+            continue;
+        };
+        if !engine.has_component(id, "Look") {
             continue;
         }
         let Some(actor) = engine.actor(id) else {
@@ -108,16 +129,17 @@ pub fn sync_navmesh(
             continue;
         }
         let Ok(transform) = transforms.get(*entity) else {
+            // Still on its way into the world: look again next tick.
+            waiting = true;
             continue;
         };
         let Some(visual) = actor.visual() else {
             continue;
         };
+        statics.insert(*entity);
         signature.push((id, transform.translation.to_array(), visual));
     }
-    signature.sort_by(|a, b| a.0.cmp(b.0));
-    // A plugin that changed the ground asks for a rebake whatever the actors say.
-    let dirty = engine.plugins.nav_dirty.replace(false);
+    let looked = (!waiting).then_some((cast, statics));
     let unchanged = !dirty
         && signature.len() == navmesh.signature.len()
         && signature
@@ -125,6 +147,7 @@ pub fn sync_navmesh(
             .zip(&navmesh.signature)
             .all(|(now, then)| *now.0 == then.0 && now.1 == then.1 && *now.2 == then.2);
     if unchanged {
+        navmesh.looked = looked;
         return;
     }
     let mut actors = Vec::with_capacity(signature.len());
@@ -146,6 +169,7 @@ pub fn sync_navmesh(
         .map_err(|error| tracing::warn!("navmesh rebake failed: {error}"))
         .ok()
         .map(Arc::new);
+    navmesh.looked = looked;
     navmesh.mode = project.world.mode;
     navmesh.settings = project.world.navigation.clone();
     crate::plugins::publish_nav(&navmesh);
@@ -324,7 +348,10 @@ pub fn sync_touching(engine: &mut Engine) {
                 .insert(a.actor.clone());
         }
     }
-    engine.touching = touching;
+    engine.touching = touching
+        .into_iter()
+        .map(|(id, others)| (id, others.into()))
+        .collect();
 }
 
 // ─── Editor messages ───────────────────────────────────────────────────────

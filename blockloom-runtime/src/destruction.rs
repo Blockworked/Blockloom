@@ -13,7 +13,7 @@ use blockloom_core::destruction::{
 };
 use blockloom_core::scene::{Mode, Visual};
 use blockloom_core::vm::Effect;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub fn register(app: &mut App) {
     app.init_resource::<Destruction>()
@@ -203,18 +203,18 @@ fn hits(
     time: Res<Time<Fixed>>,
     actors: Query<&ActorId>,
     mut commands: Commands,
-    bodies: Query<(Entity, &ActorId), With<rp::Collider>>,
+    bodies: Query<(), (With<ActorId>, With<rp::Collider>)>,
     mut effects: ResMut<PendingEffects>,
 ) {
     if !engine.running || engine.paused {
         events.clear();
         return;
     }
-    for (entity, id) in &bodies {
-        if let Some(ActorComponent::Fracture { fracture }) = engine
-            .actor(&id.0)
-            .and_then(|a| a.components.get("Fracture"))
-            && engine.has_component(&id.0, "Fracture")
+    for id in engine.attached.carriers("Fracture") {
+        if let Some(ActorComponent::Fracture { fracture }) =
+            engine.actor(id).and_then(|a| a.components.get("Fracture"))
+            && let Some(&entity) = engine.entities.get(id)
+            && bodies.contains(entity)
         {
             commands.entity(entity).insert((
                 rp::ActiveEvents::COLLISION_EVENTS | rp::ActiveEvents::CONTACT_FORCE_EVENTS,
@@ -410,6 +410,58 @@ type Inherited = (
     rp::Restitution,
 );
 
+/// Ripples where actors moved across the water since they last made one.
+fn stir_feet(
+    engine: &Engine,
+    mode: Mode,
+    sources: &Sources,
+    feet: &mut HashMap<Entity, Vec3>,
+    water: &mut crate::water::WaterState,
+) {
+    // Entity ids are never reused, so a gone actor's entry only takes room.
+    if feet.len() > engine.entities.len() {
+        let live: HashSet<Entity> = engine.entities.values().copied().collect();
+        feet.retain(|entity, _| live.contains(entity));
+    }
+    for (id, entity) in &engine.entities {
+        let Ok((transform, ..)) = sources.actors.get(*entity) else {
+            continue;
+        };
+        let half = engine
+            .actor(id)
+            .and_then(|a| a.visual())
+            .map_or(0.0, |visual| {
+                if mode == Mode::TwoD {
+                    crate::world::half_extents(visual).y
+                } else {
+                    crate::world::half_extents3(visual).y
+                }
+            })
+            * transform.scale.y.abs();
+        let position = transform.translation - Vec3::Y * half;
+        let old = feet.get(entity).copied();
+        if old.is_none() {
+            feet.insert(*entity, position);
+        }
+        if old.is_some_and(|p| p.distance_squared(position) > 0.0625) {
+            feet.insert(*entity, position);
+            let z = if mode == Mode::TwoD { 0.0 } else { position.z };
+            let bodies: Vec<_> = water
+                .bodies
+                .iter()
+                .filter(|b| {
+                    b.body.covers(position.x, z)
+                        && (position.y - b.body.height_at(position.x, z, water.time)).abs() < 0.5
+                })
+                .map(|b| b.body.id.clone())
+                .collect();
+            for body in bodies {
+                water.disturb(&body, [position.x, z], 0.3, 0.05, false);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn simulate(
     scaling: Option<Res<crate::quality::Scaling>>,
@@ -454,7 +506,20 @@ fn simulate(
     }
     let before = state.map.cells.clone();
     state.map.step(dt, atmosphere.rain);
-    let pending = effects.0.clone();
+    let pending: Vec<Effect> = effects
+        .0
+        .iter()
+        .filter(|effect| {
+            matches!(
+                effect,
+                Effect::Splash { .. }
+                    | Effect::PuffSmoke { .. }
+                    | Effect::StrikeLightning { .. }
+                    | Effect::Fracture { .. }
+            )
+        })
+        .cloned()
+        .collect();
     for effect in pending {
         match effect {
             Effect::Splash {
@@ -681,50 +746,11 @@ fn simulate(
             _ => {}
         }
     }
-    state
-        .feet
-        .retain(|entity, _| engine.entities.values().any(|e| e == entity));
     // Moving feet stir existing water; rain uses a deterministic cell sequence.
-    for (id, entity) in &engine.entities {
-        let Ok((transform, ..)) = sources.actors.get(*entity) else {
-            continue;
-        };
-        let half = engine
-            .actor(id)
-            .and_then(|a| a.visual())
-            .map_or(0.0, |visual| {
-                if dimension.0 == Mode::TwoD {
-                    crate::world::half_extents(visual).y
-                } else {
-                    crate::world::half_extents3(visual).y
-                }
-            })
-            * transform.scale.y.abs();
-        let position = transform.translation - Vec3::Y * half;
-        let old = state.feet.get(entity).copied();
-        if old.is_none() {
-            state.feet.insert(*entity, position);
-        }
-        if old.is_some_and(|p| p.distance_squared(position) > 0.0625) {
-            state.feet.insert(*entity, position);
-            let z = if dimension.0 == Mode::TwoD {
-                0.0
-            } else {
-                position.z
-            };
-            let bodies: Vec<_> = water
-                .bodies
-                .iter()
-                .filter(|b| {
-                    b.body.covers(position.x, z)
-                        && (position.y - b.body.height_at(position.x, z, water.time)).abs() < 0.5
-                })
-                .map(|b| b.body.id.clone())
-                .collect();
-            for body in bodies {
-                water.disturb(&body, [position.x, z], 0.3, 0.05, false);
-            }
-        }
+    if water.bodies.is_empty() {
+        state.feet.clear();
+    } else {
+        stir_feet(&engine, dimension.0, &sources, &mut state.feet, &mut water);
     }
     if atmosphere.rain > 0.0 {
         state.rain_tick = state.rain_tick.wrapping_add(1);

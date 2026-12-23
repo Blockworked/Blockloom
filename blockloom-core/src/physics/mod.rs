@@ -37,7 +37,7 @@ pub mod validate;
 
 pub use contacts::{
     ContactEvent, ContactKind, ContactPayload, ContactPhase, ContactPoint, ContactScope,
-    ContactTracker, Endpoint, ExitReason,
+    ContactTracker, Endpoint, ExitReason, PairHandle,
 };
 pub use cook::{CollisionLookup, CookSettings, Cooked, MeshKind};
 pub use ids::{ColliderId, ComponentId, ConstraintId};

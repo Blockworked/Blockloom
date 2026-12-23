@@ -38,7 +38,8 @@ fn replay_vm(project: &Project, scenario: Scenario) -> Vec<String> {
                     },
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
             ..Default::default()
         });
         if let Some(element) = sim.click() {

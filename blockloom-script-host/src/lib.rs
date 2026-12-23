@@ -2451,7 +2451,7 @@ pub fn forget_script_data(actor: &str) {
 mod tests {
     use super::*;
     use blockloom_core::sense::{ActorSense, Sensors};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     /// Publishes one actor the script can read, as the runtime would.
     fn publish_one(actor: &str) {
@@ -2461,7 +2461,7 @@ mod tests {
             ActorSense {
                 name: "Player".to_string(),
                 position: [3.0, 7.0, 0.0],
-                attached: ["Place", "Body"].iter().map(|s| s.to_string()).collect(),
+                attached: HashSet::from(["Place", "Body"].map(String::from)).into(),
                 components: HashMap::from([(
                     "Stats".to_string(),
                     HashMap::from([("hp".to_string(), Evaluated::Number(5.0))]),

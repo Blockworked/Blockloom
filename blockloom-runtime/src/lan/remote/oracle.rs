@@ -545,7 +545,7 @@ fn resets(mode: Mode, rtt: u64, loss: f64) {
             .play(&mut guest);
             if prediction(&guest).reset_tick() != reset {
                 let snapshot = guest.world().resource::<Following>();
-                let server = snapshot.poses.iter().find(|a| a.id == id).unwrap();
+                let server = snapshot.poses.get(&id).unwrap();
                 let x = server.transform.translation.x;
                 assert!(
                     (drawn(&guest, &id).x - x).abs() < 0.001 * u,

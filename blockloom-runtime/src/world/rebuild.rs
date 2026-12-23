@@ -113,6 +113,7 @@ pub fn rebuild_world(
         project_sound(&engine),
         engine.project.world.soundscape.clone(),
     );
+    engine.document = crate::watched::stamp();
     engine.entities.clear();
     engine.touching.clear();
     engine.contacts.clear();
@@ -129,7 +130,7 @@ pub fn rebuild_world(
     engine.clear_live();
     // Survivor live state the reseed below would otherwise drop: attached
     // components, parents and collision filters ride along.
-    let mut kept_attached: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut kept_attached: HashMap<String, std::sync::Arc<HashSet<String>>> = HashMap::new();
     let mut kept_parents: HashMap<String, String> = HashMap::new();
     let mut kept_filters: HashMap<String, (u8, u8, bool)> = HashMap::new();
     for id in &keep {
@@ -187,7 +188,7 @@ pub fn rebuild_world(
     // Survivors ride along: their live components, parents and filters
     // survive the reseed above.
     for (id, held) in kept_attached {
-        engine.attached.insert(id, held);
+        engine.attached.insert_shared(id, held);
     }
     for (id, parent) in kept_parents {
         // A survivor hanging off something gone hangs off nothing now.

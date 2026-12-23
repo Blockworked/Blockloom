@@ -107,7 +107,11 @@ const SPECULATIVE_PREDICTION: f32 = 0.5;
 /// entities. A plan with errors installs nothing and says why in the log; Play
 /// refuses such a project before the world is built.
 #[cfg(test)]
-pub fn install(commands: &mut Commands, project: &Project, entities: &HashMap<String, Entity>) {
+pub fn install(
+    commands: &mut Commands,
+    project: &Project,
+    entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
+) {
     install_with(
         commands,
         project,
@@ -121,7 +125,7 @@ pub fn install(commands: &mut Commands, project: &Project, entities: &HashMap<St
 pub fn install_with(
     commands: &mut Commands,
     project: &Project,
-    entities: &HashMap<String, Entity>,
+    entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
     lookup: &dyn CollisionLookup,
 ) {
     let mode = project.world.mode;
@@ -183,7 +187,7 @@ pub fn install_actor(
     project: &Project,
     actor: &Actor,
     others: &[Actor],
-    entities: &HashMap<String, Entity>,
+    entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
 ) {
     let mode = project.world.mode;
     let mut actors = vec![actor.clone()];
@@ -309,7 +313,7 @@ pub mod d3 {
     pub fn install(
         commands: &mut Commands,
         plan: &PhysicsPlan,
-        entities: &HashMap<String, Entity>,
+        entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
     ) {
         for body in &plan.bodies {
             let Some(&entity) = entities.get(&body.actor) else {
@@ -688,7 +692,7 @@ pub mod d2 {
     pub fn install(
         commands: &mut Commands,
         plan: &PhysicsPlan,
-        entities: &HashMap<String, Entity>,
+        entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
     ) {
         for body in &plan.bodies {
             let Some(&entity) = entities.get(&body.actor) else {
@@ -1544,7 +1548,7 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
         engine.running = true;
-        engine.entities = ids.clone();
+        engine.entities = ids.clone().into();
         app.insert_engine(engine);
         app.insert_resource(PendingEffects(vec![effect]));
         let mut system = IntoSystem::into_system(d3::apply_forces);
@@ -1861,6 +1865,7 @@ mod tests {
         let (_sender, incoming) = std::sync::mpsc::channel();
         let mut engine = Engine::new(incoming, Mode::ThreeD);
         engine.running = true;
+        engine.project = project.clone();
         let mut ids = HashMap::new();
         for actor in &project.actors {
             let entity = app
@@ -1902,6 +1907,7 @@ mod tests {
         floor(&mut p);
         let ball_id = add(&mut p, "Ball", [0.0, 1.0, 0.0]);
         body(&mut p, &ball_id, RigidbodySpec::default(), vec![ball()]);
+        crate::contacts::listen_for_stays(&mut p.actors[0]);
         let (mut app, _) = contact_world(&p, 1.0 / 64.0);
         let events = contact_events(&mut app, 40);
         let enters = lifecycle(&events, ContactPhase::Enter);
@@ -1912,6 +1918,7 @@ mod tests {
         assert!(!payload.points.is_empty());
         assert!(lifecycle(&events, ContactPhase::Exit).is_empty());
         let stays = lifecycle(&events, ContactPhase::Stay);
+        assert!(!stays.is_empty());
         let mut seen = std::collections::HashSet::new();
         assert!(
             stays.iter().all(|e| seen.insert(e.tick)),
@@ -2369,7 +2376,7 @@ mod tests_2d {
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::TwoD);
         engine.running = true;
-        engine.entities = ids.clone();
+        engine.entities = ids.clone().into();
         app.insert_engine(engine);
         app.insert_resource(PendingEffects(vec![effect]));
         let mut system = IntoSystem::into_system(d2::apply_forces);
@@ -3630,7 +3637,7 @@ mod controller_tests_2d {
         let (_sender, incoming) = std::sync::mpsc::channel();
         let mut engine = crate::engine::Engine::new(incoming, Mode::TwoD);
         engine.running = motors;
-        engine.entities = ids.clone();
+        engine.entities = ids.clone().into();
         app.insert_engine(engine);
         let actor = project
             .actors
@@ -3837,7 +3844,7 @@ mod constraint_tests {
         app.world_mut().flush();
         let (_sender, incoming) = std::sync::mpsc::channel();
         let mut engine = crate::engine::Engine::new(incoming, Mode::ThreeD);
-        engine.entities = ids.clone();
+        engine.entities = ids.clone().into();
         app.insert_engine(engine);
         app.add_systems(
             FixedUpdate,
@@ -4206,7 +4213,7 @@ mod deck_ride_tests {
         let (_sender, incoming) = std::sync::mpsc::channel();
         let mut engine = crate::engine::Engine::new(incoming, Mode::ThreeD);
         engine.running = true;
-        engine.entities = ids.clone();
+        engine.entities = ids.clone().into();
         app.insert_engine(engine);
         app.init_resource::<crate::player_camera::BodyFacing>();
         app.add_systems(

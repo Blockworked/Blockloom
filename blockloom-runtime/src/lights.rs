@@ -512,11 +512,7 @@ mod tests {
         lamp.components
             .insert(ActorComponent::Light { light: spec });
         let id = lamp.id.clone();
-        engine
-            .attached
-            .entry(id.clone())
-            .or_default()
-            .insert("Light".to_string());
+        engine.attached.attach(&id, "Light");
         let mut app = App::new();
         app.insert_engine(engine)
             .init_resource::<PendingEffects>()
@@ -588,9 +584,7 @@ mod tests {
         app.world_mut()
             .non_send_mut::<Engine>()
             .attached
-            .get_mut(&id)
-            .unwrap()
-            .remove("Light");
+            .detach(&id, "Light");
         app.update();
         assert!(light_child(&mut app).is_none());
         assert!(app.world().get::<Lit>(actor).is_none());

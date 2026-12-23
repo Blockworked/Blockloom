@@ -12,6 +12,7 @@ use blockloom_core::scene::{Axis, Mode, Visual, World};
 use blockloom_core::sense::{self, Sensors};
 use blockloom_core::value::{Op, Value};
 use blockloom_core::vm::{Event, Vm};
+use std::collections::HashSet;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -343,11 +344,9 @@ fn world_of(project: &Project, crowd: usize) -> Sensors {
             sense::ActorSense {
                 name: actor.name.clone(),
                 position: [i as f32, 2.0, 3.0],
-                touching: [format!("other{i}")].into_iter().collect(),
-                attached: ["Place", "Look", "Render", "Body"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
+                touching: HashSet::from([format!("other{i}")]).into(),
+                attached: HashSet::from(["Place", "Look", "Render", "Body"].map(String::from))
+                    .into(),
                 anim_clip: "idle".to_string(),
                 parent: String::new(),
                 ..Default::default()

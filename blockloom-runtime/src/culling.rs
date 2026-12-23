@@ -13,12 +13,14 @@ use bevy::camera::visibility::{
     CascadesVisibleEntities, NoCpuCulling, NoFrustumCulling, VisibleEntities,
 };
 use bevy::core_pipeline::{Core3d, mip_generation::experimental::depth::late_downsample_depth};
+use bevy::ecs::entity::EntityHashSet;
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
 use bevy::light::CascadeShadowConfig;
 use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::occlusion_culling::OcclusionCulling;
+use bevy::tasks::ComputeTaskPool;
 use std::any::TypeId;
 use std::collections::HashSet;
 
@@ -379,6 +381,9 @@ pub fn configure_cameras(
     }
 }
 
+/// How many meshes one task tests against the occlusion buffer.
+const TESTS_PER_TASK: usize = 512;
+
 /// Takes LOD-culled and occluded meshes out of the world camera's visible
 /// list. Shadow views keep their own lists, so hidden casters still cast.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -421,7 +426,7 @@ pub fn cull_views(
     else {
         return;
     };
-    let mut removed: HashSet<Entity> = groups
+    let mut removed: EntityHashSet = groups
         .iter()
         .filter(|(_, group)| !group.levels.is_empty() && group.current().is_none())
         .map(|(entity, _)| entity)
@@ -463,7 +468,16 @@ pub fn cull_views(
         let mut chosen: Vec<(f32, Aabb, Affine3A)> = occluders
             .iter()
             .filter(|(_, _, visible, ..)| visible.get())
-            .filter(|(_, _, _, s, i, b)| {
+            .filter_map(|(occluder, transform, _, s, i, b)| {
+                let affine = transform.affine();
+                let center = affine.transform_point3a(occluder.0.center);
+                let radius = (affine.matrix3 * occluder.0.half_extents).length();
+                let distance = center.distance(eye.translation_vec3a());
+                let screen = screen_size(projection, distance, radius);
+                (screen >= policy.min_occluder_screen)
+                    .then_some((screen, occluder.0, affine, s, i, b))
+            })
+            .filter(|(.., s, i, b)| {
                 s.and_then(|m| standard.get(&m.0))
                     .map(|m| opaque(m.alpha_mode))
                     .or_else(|| {
@@ -476,14 +490,7 @@ pub fn cull_views(
                     })
                     .unwrap_or(false)
             })
-            .filter_map(|(occluder, transform, ..)| {
-                let affine = transform.affine();
-                let center = affine.transform_point3a(occluder.0.center);
-                let radius = (affine.matrix3 * occluder.0.half_extents).length();
-                let distance = center.distance(eye.translation_vec3a());
-                let screen = screen_size(projection, distance, radius);
-                (screen >= policy.min_occluder_screen).then_some((screen, occluder.0, affine))
-            })
+            .map(|(screen, aabb, affine, ..)| (screen, aabb, affine))
             .collect();
         chosen.sort_by(|a, b| b.0.total_cmp(&a.0));
         chosen.truncate(policy.max_occluders);
@@ -495,18 +502,38 @@ pub fn cull_views(
                 hiz.draw_box(aabb, affine);
             }
             hiz.finish();
-            for entity in visible.get(TypeId::of::<Mesh3d>()) {
-                if removed.contains(entity) {
-                    continue;
+            let hiz = &*hiz;
+            let test = |entities: &[Entity]| {
+                let (mut tested, mut occluded) = (0, Vec::new());
+                for entity in entities {
+                    if removed.contains(entity) {
+                        continue;
+                    }
+                    let Ok((aabb, transform)) = bounds.get(*entity) else {
+                        continue;
+                    };
+                    tested += 1;
+                    if hiz.occludes(aabb, &transform.affine()) {
+                        occluded.push(*entity);
+                    }
                 }
-                let Ok((aabb, transform)) = bounds.get(*entity) else {
-                    continue;
-                };
-                culling.stats.tested += 1;
-                if hiz.occludes(aabb, &transform.affine()) {
-                    culling.stats.occluded += 1;
-                    removed.insert(*entity);
-                }
+                (tested, occluded)
+            };
+            let entities = visible.get(TypeId::of::<Mesh3d>());
+            // Handing work out costs more than a short list takes.
+            let results = if entities.len() <= TESTS_PER_TASK {
+                vec![test(entities)]
+            } else {
+                ComputeTaskPool::get_or_init(Default::default).scope(|scope| {
+                    for part in entities.chunks(TESTS_PER_TASK) {
+                        scope.spawn(async { test(part) });
+                    }
+                })
+            };
+            for (tested, occluded) in results {
+                culling.stats.tested += tested;
+                culling.stats.occluded += occluded.len();
+                removed.extend(occluded);
             }
         }
     }
@@ -602,21 +629,28 @@ impl Default for Lens {
     }
 }
 
-/// A software depth pyramid. Level 0 holds the nearest occluder depth per
-/// texel (view distance, infinity where nothing is), each level above the
+/// A software depth pyramid of reciprocal view distances, zero where nothing
+/// is. Level 0 holds the nearest occluder per texel, each level above the
 /// farthest of four below, so one lookup bounds a whole screen rectangle.
 #[derive(Default)]
 struct HiZ {
     lens: Lens,
     levels: Vec<(usize, usize, Vec<f32>)>,
     raw: Vec<f32>,
+    /// `raw` with each texel the farthest of its row neighbours.
+    across: Vec<f32>,
+    /// Pixel centres along a row.
+    columns: Vec<f32>,
 }
 
 impl HiZ {
     fn begin(&mut self, width: usize, height: usize, lens: Lens) {
         self.lens = lens;
         self.raw.clear();
-        self.raw.resize(width * height, f32::INFINITY);
+        self.raw.resize(width * height, 0.0);
+        if self.columns.len() != width {
+            self.columns = (0..width).map(|x| x as f32 + 0.5).collect();
+        }
         self.levels.truncate(1);
         if self.levels.is_empty() {
             self.levels.push((0, 0, Vec::new()));
@@ -638,6 +672,14 @@ impl HiZ {
             (0.5 - p.y / (d * self.lens.tan_y) * 0.5) * h as f32,
             d,
         )
+    }
+
+    /// A view-space direction's dot with the ray through a pixel, as its
+    /// slope along x, its slope along y and its value at the origin.
+    fn over_screen(&self, normal: Vec3) -> Vec3 {
+        let (w, h) = self.size();
+        let (x, y) = (normal.x * self.lens.tan_x, normal.y * self.lens.tan_y);
+        Vec3::new(2.0 * x / w as f32, -2.0 * y / h as f32, y - x - normal.z)
     }
 
     /// Draws the faces of a solid box that face the camera. From inside it
@@ -665,63 +707,64 @@ impl HiZ {
                     p[c] += v * half[c];
                     to_view.transform_point3(p)
                 });
-                self.draw_polygon(&corners);
+                self.draw_face(&corners, face_view, normal);
             }
         }
     }
 
-    fn draw_polygon(&mut self, points: &[Vec3]) {
-        // Clip against the near plane, then fan into triangles.
-        let near = self.lens.near;
-        let inside = |p: &Vec3| -p.z >= near;
-        let mut clipped: Vec<Vec3> = Vec::with_capacity(8);
-        for (i, a) in points.iter().enumerate() {
-            let b = &points[(i + 1) % points.len()];
-            if inside(a) {
-                clipped.push(*a);
-            }
-            if inside(a) != inside(b) {
-                let t = (-near - a.z) / (b.z - a.z);
-                clipped.push(a.lerp(*b, t));
-            }
-        }
-        if clipped.len() < 3 {
-            return;
-        }
-        let projected: Vec<Vec3> = clipped.iter().map(|p| self.project(*p)).collect();
-        for i in 1..projected.len() - 1 {
-            self.draw_triangle(projected[0], projected[i], projected[i + 1]);
-        }
-    }
-
-    fn draw_triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
+    /// Fills the texels whose ray passes inside every edge. An edge and the
+    /// eye span a plane, so a face reaching behind the camera needs no clip.
+    fn draw_face(&mut self, corners: &[Vec3; 4], center: Vec3, normal: Vec3) {
         let (w, h) = self.size();
-        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-        if area.abs() < 1e-8 {
+        let near = self.lens.near;
+        let (mut top, mut bottom) = (0.0, h as f32);
+        if corners.iter().all(|p| -p.z >= near) {
+            let rows = corners.map(|p| self.project(p).y);
+            top = rows.iter().copied().fold(f32::MAX, f32::min);
+            bottom = rows.iter().copied().fold(f32::MIN, f32::max);
+        } else if corners.iter().all(|p| -p.z < near) {
             return;
         }
-        let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
-        let y0 = a.y.min(b.y).min(c.y).floor().max(0.0) as usize;
-        let x1 = (a.x.max(b.x).max(c.x).ceil() as isize).min(w as isize - 1);
-        let y1 = (a.y.max(b.y).max(c.y).ceil() as isize).min(h as isize - 1);
-        if x1 < 0 || y1 < 0 {
+        let mut edges = [Vec3::ZERO; 4];
+        for (i, edge) in edges.iter_mut().enumerate() {
+            let side = corners[i].cross(corners[(i + 1) % 4]);
+            *edge = self.over_screen(if side.dot(center) < 0.0 { -side } else { side });
+        }
+        // Reciprocal distance is linear across the screen.
+        let depth = self.over_screen(normal / normal.dot(center));
+        if !depth.is_finite() {
             return;
         }
-        // Depth is linear in screen space as its reciprocal.
-        let inv = Vec3::new(1.0 / a.z, 1.0 / b.z, 1.0 / c.z);
-        for y in y0..=y1 as usize {
-            for x in x0..=x1 as usize {
-                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area;
-                let w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
-                let w2 = 1.0 - w0 - w1;
-                // A shared diagonal must not drop the centres on it.
-                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                    continue;
+        let nearest = 1.0 / near;
+        // A shared edge must not drop the centres on it.
+        const SLACK: f32 = 1e-3;
+        let first = top.floor().max(0.0) as usize;
+        let last = (bottom.ceil().max(0.0) as usize).min(h);
+        for y in first..last {
+            let row = y as f32 + 0.5;
+            let (mut from, mut to) = (0.0f32, w as f32);
+            for edge in &edges {
+                let at = edge.y * row + edge.z;
+                if edge.x > 0.0 {
+                    from = from.max(-at / edge.x - SLACK);
+                } else if edge.x < 0.0 {
+                    to = to.min(-at / edge.x + SLACK);
+                } else if at < 0.0 {
+                    to = 0.0;
                 }
-                let depth = 1.0 / Vec3::new(w0, w1, w2).dot(inv);
-                let texel = &mut self.raw[y * w + x];
-                *texel = texel.min(depth);
+            }
+            let start = (from - 0.5).ceil().max(0.0) as usize;
+            let end = ((to + 0.5).floor().max(0.0) as usize).min(w);
+            if start >= end {
+                continue;
+            }
+            let at = depth.y * row + depth.z;
+            let texels = &mut self.raw[y * w + start..y * w + end];
+            for (texel, x) in texels.iter_mut().zip(&self.columns[start..end]) {
+                let depth = depth.x * x + at;
+                // Nearer than the near plane is never drawn.
+                let depth = if depth <= nearest { depth } else { 0.0 };
+                *texel = if depth > *texel { depth } else { *texel };
             }
         }
     }
@@ -730,18 +773,31 @@ impl HiZ {
     /// about its edges, then builds the pyramid.
     fn finish(&mut self) {
         let (w, h) = self.size();
+        let least = |a: f32, b: f32| if a < b { a } else { b };
+        self.across.resize(w * h, 0.0);
+        for (out, row) in self
+            .across
+            .chunks_exact_mut(w)
+            .zip(self.raw.chunks_exact(w))
+        {
+            out.copy_from_slice(row);
+            for (out, right) in out.iter_mut().zip(&row[1..]) {
+                *out = least(*out, *right);
+            }
+            for (out, left) in out[1..].iter_mut().zip(row) {
+                *out = least(*out, *left);
+            }
+        }
         let mut base = std::mem::take(&mut self.levels[0].2);
         base.clear();
-        base.resize(w * h, 0.0);
+        base.extend_from_slice(&self.across);
         for y in 0..h {
-            for x in 0..w {
-                let mut far = 0.0f32;
-                for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
-                    for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
-                        far = far.max(self.raw[ny * w + nx]);
-                    }
+            let out = &mut base[y * w..(y + 1) * w];
+            for other in [y.checked_sub(1), (y + 1 < h).then_some(y + 1)] {
+                let Some(other) = other else { continue };
+                for (out, near) in out.iter_mut().zip(&self.across[other * w..]) {
+                    *out = least(*out, *near);
                 }
-                base[y * w + x] = far;
             }
         }
         self.levels[0].2 = base;
@@ -756,14 +812,11 @@ impl HiZ {
             next.clear();
             next.resize(nw * nh, 0.0);
             let below = &self.levels[level].2;
-            for y in 0..nh {
-                for x in 0..nw {
-                    let (x0, y0) = (x * 2, y * 2);
-                    let (x1, y1) = ((x0 + 1).min(lw - 1), (y0 + 1).min(lh - 1));
-                    next[y * nw + x] = below[y0 * lw + x0]
-                        .max(below[y0 * lw + x1])
-                        .max(below[y1 * lw + x0])
-                        .max(below[y1 * lw + x1]);
+            for (y, out) in next.chunks_exact_mut(nw).enumerate() {
+                let upper = &below[y * 2 * lw..][..lw];
+                let lower = &below[(y * 2 + 1).min(lh - 1) * lw..][..lw];
+                for ((out, a), b) in out.iter_mut().zip(upper.chunks(2)).zip(lower.chunks(2)) {
+                    *out = least(least(a[0], a[a.len() - 1]), least(b[0], b[b.len() - 1]));
                 }
             }
             if self.levels.len() == level + 1 {
@@ -784,15 +837,13 @@ impl HiZ {
         let to_view = self.lens.view * *world;
         let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
         let mut nearest = f32::MAX;
+        let center = to_view.transform_point3a(aabb.center);
+        let x = to_view.matrix3.x_axis * aabb.half_extents.x;
+        let y = to_view.matrix3.y_axis * aabb.half_extents.y;
+        let z = to_view.matrix3.z_axis * aabb.half_extents.z;
         for i in 0..8 {
-            let corner = Vec3::from(aabb.center)
-                + Vec3::from(aabb.half_extents)
-                    * Vec3::new(
-                        if i & 1 == 0 { -1.0 } else { 1.0 },
-                        if i & 2 == 0 { -1.0 } else { 1.0 },
-                        if i & 4 == 0 { -1.0 } else { 1.0 },
-                    );
-            let view = to_view.transform_point3(corner);
+            let along = |bit: i32, axis: Vec3A| if i & bit == 0 { -axis } else { axis };
+            let view = Vec3::from(center + along(1, x) + along(2, y) + along(4, z));
             if -view.z < self.lens.near {
                 return false;
             }
@@ -815,13 +866,13 @@ impl HiZ {
             level += 1;
         }
         let (lw, _, texels) = &self.levels[level];
-        let mut far = 0.0f32;
+        let mut far = f32::MAX;
         for y in (y0 >> level)..=(y1 >> level) {
             for x in (x0 >> level)..=(x1 >> level) {
-                far = far.max(texels[y * lw + x]);
+                far = far.min(texels[y * lw + x]);
             }
         }
-        nearest > far
+        nearest * far > 1.0
     }
 }
 
@@ -1138,6 +1189,81 @@ mod tests {
         // Peeking past the edge by a little still shows.
         let (aabb, edge) = cube_at(Vec3::new(8.2, 0.0, -20.0));
         assert!(!hiz.occludes(&aabb, &edge));
+    }
+
+    /// Every texel against the ray through it, traced into the same boxes.
+    #[test]
+    fn the_depth_buffer_matches_traced_rays() {
+        let mut seed = 7u32;
+        let mut random = |from: f32, to: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            from + (to - from) * (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (w, h) = (96usize, 54usize);
+        for _ in 0..40 {
+            let lens = Lens {
+                view: Affine3A::from_rotation_y(random(-3.0, 3.0)),
+                tan_x: 1.0,
+                tan_y: h as f32 / w as f32,
+                near: 0.1,
+            };
+            let mut hiz = HiZ::default();
+            hiz.begin(w, h, lens);
+            let mut boxes = Vec::new();
+            for _ in 0..6 {
+                let half = Vec3::new(random(0.2, 9.0), random(0.2, 3.0), random(0.2, 9.0));
+                let at = Vec3::new(random(-14., 14.), random(-6., 6.), random(-14., 14.));
+                let world =
+                    Affine3A::from_rotation_translation(Quat::from_rotation_y(random(0., 3.)), at);
+                let aabb = Aabb::from_min_max(-half, half);
+                hiz.draw_box(&aabb, &world);
+                boxes.push((half, (lens.view * world).inverse()));
+            }
+            let trace = |x: usize, y: usize| {
+                let ray = Vec3::new(
+                    ((x as f32 + 0.5) / w as f32 * 2.0 - 1.0) * lens.tan_x,
+                    (1.0 - (y as f32 + 0.5) / h as f32 * 2.0) * lens.tan_y,
+                    -1.0,
+                );
+                boxes
+                    .iter()
+                    .filter_map(|(half, inverse)| {
+                        let from = inverse.transform_point3(Vec3::ZERO);
+                        let along = inverse.transform_vector3(ray);
+                        let (a, b) = ((-*half - from) / along, (*half - from) / along);
+                        let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+                        (enter <= leave && enter >= lens.near).then_some(1.0 / enter)
+                    })
+                    .fold(0.0, f32::max)
+            };
+            let wrong = (0..w * h)
+                .filter(|i| {
+                    let (want, got) = (trace(i % w, i / w), hiz.raw[*i]);
+                    (want - got).abs() > want.max(got) * 0.01
+                })
+                .count();
+            // Only a centre right on an edge may fall either way.
+            assert!(wrong <= w * h / 500, "{wrong} texels are off");
+            hiz.finish();
+            for y in 0..h {
+                for x in 0..w {
+                    let mut far = f32::MAX;
+                    for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                        for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                            far = far.min(hiz.raw[ny * w + nx]);
+                        }
+                    }
+                    assert_eq!(hiz.levels[0].2[y * w + x], far);
+                }
+            }
+            for level in 1..hiz.levels.len() {
+                let (bw, _, below) = &hiz.levels[level - 1];
+                let (lw, _, above) = &hiz.levels[level];
+                for (i, texel) in below.iter().enumerate() {
+                    assert!(above[i / bw / 2 * lw + i % bw / 2] <= *texel);
+                }
+            }
+        }
     }
 
     #[test]
