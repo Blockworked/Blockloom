@@ -610,7 +610,8 @@ fn survivors_keep_live_locals_lists_and_dicts_across_scenes() {
         value: Evaluated::Number(1.0),
     });
     let passer_id = passer.id.clone();
-    project.scenes[0].actors.push(passer);
+    // Ahead of the carrier, so what the switch drops shifts nobody.
+    project.scenes[0].actors.insert(0, passer);
 
     let vm_vars = Variables::default();
     let vm_lists = Lists::default();

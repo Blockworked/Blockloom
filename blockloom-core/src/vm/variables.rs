@@ -218,9 +218,12 @@ impl Variables {
         state.settled = false;
         // Drop every scope except survivors; survivors keep live locals.
         state.scope_ids.retain(|id, _| keep.contains(id));
-        state
-            .scopes
-            .retain(|slot| slot.as_ref().is_some_and(|(id, _)| keep.contains(id)));
+        // Emptied in place: a survivor's scope id is its position here.
+        for slot in &mut state.scopes {
+            if slot.as_ref().is_some_and(|(id, _)| !keep.contains(id)) {
+                *slot = None;
+            }
+        }
         for actor in &project.actors {
             if keep.contains(&actor.id) {
                 continue;
