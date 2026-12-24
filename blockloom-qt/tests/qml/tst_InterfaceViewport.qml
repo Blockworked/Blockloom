@@ -52,7 +52,7 @@ TestCase {
                 if (args.edit.kind === "Resize") w.element.size = args.edit.size;
                 if (args.edit.kind === "SetProperty") {
                     const property = args.edit.property;
-                    if (property.path === "layout") w.layout = property.value;
+                    if (property.path === "layout" || property.path === "touch") w[property.path] = property.value;
                     else w.element[property.path.split(".")[1]] = property.value;
                 }
                 if (args.edit.kind === "Reorder") {
@@ -1100,6 +1100,21 @@ TestCase {
         verify(panel.resetOverride("front: element.content"));
         const edit = calls.filter(c => c.command === "update_interface_edit").pop().args.edit;
         compare(edit, {kind: "ResetField", instance: "back", widget: "front", path: "element.content"});
+    }
+    function test_a_touch_control_is_set_a_field_at_a_time() {
+        panel.selectedId = "front";
+        const last = () => calls.filter(c => c.command === "update_interface_edit").pop().args.edit;
+        findChild(panel, "interfaceTouchControl").chosen("Hold");
+        compare(last(), {kind: "SetProperty", id: "front", property: {path: "touch", value: {control: "Hold"}}});
+        const action = findChild(panel, "interfaceTouchaction");
+        compare(action.options.map(o => o.value)[0], "");
+        action.chosen("Jump");
+        compare(last().property.value, {control: "Hold", action: "Jump"});
+        verify(!findChild(panel, "interfaceTouchleft"));
+        const only = findChild(panel, "interfaceTouchOnly");
+        only.checked = true;
+        only.toggled();
+        compare(last().property.value, {control: "Hold", action: "Jump", touch_only: true});
     }
     function test_the_world_behind_the_interface_is_a_preview_only_switch() {
         const last = () => calls.filter(c => c.command === "preview_interface" && c.args.design).pop().args.design;

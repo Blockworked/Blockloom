@@ -1,6 +1,8 @@
 //! Keep text controls alive across repaints and unrelated backend patches.
 use super::{Designer, UiAnchor, UiEdit, UiKind, UiTheme, UiWidget, title};
-use blockloom_core::ui::{UiAccess, UiAction, UiDo, UiEventKind, UiPropertyEdit, UiRole, UiScale};
+use blockloom_core::ui::{
+    UiAccess, UiAction, UiDo, UiEventKind, UiPropertyEdit, UiRole, UiScale, UiTouch, UiTouchControl,
+};
 use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
@@ -30,6 +32,13 @@ pub(super) enum Property {
     Maximum,
     OnClick,
     OnChange,
+    TouchAction,
+    TouchLeft,
+    TouchRight,
+    TouchUp,
+    TouchDown,
+    PressedFill,
+    PressedImage,
 }
 use Property::*;
 
@@ -73,9 +82,16 @@ impl Property {
             Radius => "Radius",
             Tooltip => "Tooltip",
             SpokenName => "Spoken name",
+            TouchAction => "Action",
+            TouchLeft => "Left",
+            TouchRight => "Right",
+            TouchUp => "Up",
+            TouchDown => "Down",
+            PressedFill => "Pressed fill",
+            PressedImage => "Pressed image",
         }
     }
-    fn text(self, w: &UiWidget) -> String {
+    pub fn text(self, w: &UiWidget) -> String {
         let e = &w.element;
         let paint = &w.style.normal;
         match self {
@@ -96,6 +112,13 @@ impl Property {
                 .unwrap_or_default(),
             Tooltip => w.tooltip.clone(),
             SpokenName => w.access.label.clone(),
+            TouchAction => w.touch.action.clone(),
+            TouchLeft => w.touch.left.clone(),
+            TouchRight => w.touch.right.clone(),
+            TouchUp => w.touch.up.clone(),
+            TouchDown => w.touch.down.clone(),
+            PressedFill => w.style.pressed.background.clone().unwrap_or_default(),
+            PressedImage => w.style.pressed.image.clone().unwrap_or_default(),
             X => e.offset[0].to_string(),
             Y => e.offset[1].to_string(),
             Width => e.size[0].to_string(),
@@ -172,6 +195,23 @@ impl Property {
                 access.validate()?;
                 UiPropertyEdit::Access(access)
             }
+            TouchAction | TouchLeft | TouchRight | TouchUp | TouchDown => {
+                let mut touch = w.touch.clone();
+                let slot = match self {
+                    TouchLeft => &mut touch.left,
+                    TouchRight => &mut touch.right,
+                    TouchUp => &mut touch.up,
+                    TouchDown => &mut touch.down,
+                    _ => &mut touch.action,
+                };
+                *slot = trimmed.into();
+                UiPropertyEdit::Touch(touch)
+            }
+            PressedImage => {
+                let mut style = w.style.clone();
+                style.pressed.image = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                UiPropertyEdit::Style(Box::new(style))
+            }
             X | Y => {
                 let mut offset = w.element.offset;
                 offset[usize::from(self == Y)] = number()?;
@@ -199,7 +239,7 @@ impl Property {
                 }
                 UiPropertyEdit::Fx(fx)
             }
-            Background | TextColor | TextSize | Radius => {
+            Background | TextColor | TextSize | Radius | PressedFill => {
                 let mut style = w.style.clone();
                 match self {
                     TextSize | Radius => {
@@ -224,10 +264,10 @@ impl Property {
                         } else {
                             return Err("Enter a color as #RRGGBB or #RRGGBBAA.".into());
                         };
-                        if self == Background {
-                            style.normal.background = color;
-                        } else {
-                            style.normal.text_color = color;
+                        match self {
+                            Background => style.normal.background = color,
+                            PressedFill => style.pressed.background = color,
+                            _ => style.normal.text_color = color,
                         }
                     }
                 }
@@ -278,6 +318,11 @@ impl Designer {
                             Background | TextColor | TextSize | Radius => "Theme".into(),
                             Items => "Comma separated".into(),
                             OnClick | OnChange => "Message".into(),
+                            TouchAction | TouchLeft | TouchRight | TouchUp | TouchDown => {
+                                "Input action".into()
+                            }
+                            PressedFill => "Same".into(),
+                            PressedImage => "assets/...".into(),
                             _ => String::new(),
                         },
                         ..Default::default()
@@ -523,6 +568,26 @@ impl Designer {
                     .child("Position controlled by the parent or actor."),
             );
         }
+        panel = panel
+            .child(title("Touch").mt_2())
+            .child(self.touch_kinds(cx));
+        let control = self.selected().map(|w| w.touch.control).unwrap_or_default();
+        let mut touch = Vec::new();
+        if control != UiTouchControl::None {
+            touch.push(TouchAction);
+        }
+        if control == UiTouchControl::Stick {
+            touch.extend([TouchLeft, TouchRight, TouchUp, TouchDown]);
+        }
+        if control != UiTouchControl::None {
+            touch.push(PressedFill);
+            if kind == UiKind::Image {
+                touch.push(PressedImage);
+            }
+        }
+        for prop in touch {
+            panel = panel.child(self.field(prop, window, cx));
+        }
         panel = panel.child(title("Style").mt_2());
         for prop in [Background, TextColor, TextSize, Radius] {
             panel = panel.child(self.field(prop, window, cx));
@@ -549,6 +614,51 @@ impl Designer {
 }
 
 impl Designer {
+    /// What fingers on the selected widget do, and whether it waits for a
+    /// player who uses touch.
+    fn touch_kinds(&self, cx: &mut Context<Self>) -> Div {
+        let Some(touch) = self.selected().map(|w| w.touch.clone()) else {
+            return div();
+        };
+        let set = |control| UiTouch {
+            control,
+            ..touch.clone()
+        };
+        let only = UiTouch {
+            touch_only: !touch.touch_only,
+            ..touch.clone()
+        };
+        let choices = [
+            ("Not a control", set(UiTouchControl::None)),
+            ("Holds an action", set(UiTouchControl::Hold)),
+            ("Stick", set(UiTouchControl::Stick)),
+        ];
+        let mut row = div().flex().flex_none().flex_wrap().gap_1();
+        for (name, next) in choices {
+            let picked = next == touch;
+            row = row.child(self.touch_choice(name, picked, next, cx));
+        }
+        row.child(self.touch_choice("Only while using touch", touch.touch_only, only, cx))
+    }
+
+    fn touch_choice(
+        &self,
+        name: &'static str,
+        picked: bool,
+        next: UiTouch,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.action(name)
+            .when(picked, |s| s.bg(self.kit.c("selection")))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let Some(id) = this.selected().map(|w| w.element.id.clone()) else {
+                    return;
+                };
+                let property = UiPropertyEdit::Touch(next.clone());
+                this.submit(UiEdit::SetProperty { id, property }, cx);
+            }))
+    }
+
     /// What a screen reader calls the selected widget: worked out from its
     /// kind, or one of the roles an author can pick.
     fn roles(&self, cx: &mut Context<Self>) -> Div {
