@@ -109,6 +109,7 @@ pub mod sync;
 pub mod systems;
 pub mod terrain;
 pub mod tilemap;
+pub mod touch_controls;
 pub mod trash;
 pub mod ui;
 pub mod ui_layers;

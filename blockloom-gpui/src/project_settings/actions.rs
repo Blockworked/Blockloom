@@ -3,7 +3,7 @@ use super::{Input, control, field};
 use crate::{backend::Command, frame};
 use blockloom_core::input::{InputBinding, InputConfig, parse_binding};
 use blockstitch_gpui::controls::{ControlEvent, Kit};
-use blockstitch_view::controls::{Combo, Control};
+use blockstitch_view::controls::{Combo, Control, Switch};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -56,6 +56,14 @@ impl Draft {
         self.changes
             .push(("create_input_action", json!({"name": name})));
         Ok(())
+    }
+
+    fn show_touch_controls(&mut self, on: bool) {
+        self.input.touch_controls = on;
+        self.changes.push((
+            "set_property",
+            json!({"target":"settings","path":"input.touch_controls","value":on}),
+        ));
     }
 
     // Loading a project deduplicates names using Unicode lowercase.
@@ -178,6 +186,7 @@ pub(super) struct InputPage {
     selector: Input,
     name: Input,
     binding: Input,
+    touch: Input,
     edit: Option<Edit>,
     error: String,
     narrow: bool,
@@ -213,6 +222,22 @@ impl InputPage {
             "New binding",
             if narrow { width } else { width - 116. },
         );
+        let touch = make(
+            Control::Switch(Switch {
+                checked: input.touch_controls,
+                enabled: true,
+                ..Default::default()
+            }),
+            "On-screen touch controls",
+            46.,
+        );
+        cx.subscribe(&touch, |this, _, event: &ControlEvent, cx| {
+            if let ControlEvent::Toggled(on) = event {
+                this.draft.show_touch_controls(*on);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&selector, |this, _, event: &ControlEvent, cx| {
             if let ControlEvent::Selected(index) = event
                 && *index < this.draft.input.actions.len()
@@ -254,6 +279,7 @@ impl InputPage {
             selector,
             name,
             binding,
+            touch,
             edit: empty.then_some(Edit::New),
             error: String::new(),
             narrow,
@@ -377,6 +403,23 @@ impl Render for InputPage {
         };
         let action = self.draft.input.actions.get(self.selected);
         let mut body = div().flex().flex_col().gap_3().flex_none().w_full();
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child("On-screen touch controls")
+                        .child(self.touch.clone()),
+                )
+                .child(div().text_color(dim).text_size(px(12.)).child(
+                    "On a phone or tablet the game shows a stick and buttons for the keys and actions it reads. Turn this off if your game draws its own.",
+                )),
+        );
         if action.is_some() {
             body = body.child(self.selector.clone());
         }
@@ -678,7 +721,9 @@ mod tests {
         assert_eq!(bindings[0].text(), "mouse:middle");
         let mut draft = Draft::new(input);
         draft.delete(index);
+        draft.show_touch_controls(false);
         apply(draft);
+        assert!(!read(&current()).unwrap().touch_controls);
         backend.shutdown();
     }
 }

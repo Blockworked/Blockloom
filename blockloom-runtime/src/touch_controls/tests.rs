@@ -1,0 +1,450 @@
+use super::*;
+use crate::engine::{Dimension, InsertEngine};
+use blockloom_core::blocks::{Instruction, InstructionKind, Strand};
+use blockloom_core::input::{InputBinding, InputConfig};
+use blockloom_core::project::Project;
+use blockloom_core::scene::Mode;
+use blockloom_core::sense::Sensors;
+use blockloom_core::touch_controls::{Button, Side};
+use blockloom_core::ui::UiElement;
+use blockloom_core::vm::Event;
+
+const WIDE: Vec2 = Vec2::new(800.0, 360.0);
+
+/// A running game whose scene listens for `keys` and `actions`.
+fn game(keys: &[&str], actions: &[&str]) -> App {
+    let (_sender, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::TwoD);
+    engine.running = true;
+    engine.window_focused = true;
+    engine.project = project(keys, actions);
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+        .insert_resource(Dimension(Mode::TwoD))
+        .insert_resource(TouchControls {
+            wanted: true,
+            ..default()
+        })
+        .init_resource::<UiManager>()
+        .init_resource::<crate::sound::SoundState>()
+        .add_message::<WindowFocused>()
+        .add_message::<crate::module::WorldRebuilt>()
+        .insert_engine(engine)
+        .add_systems(
+            Update,
+            (
+                follow,
+                draw,
+                crate::ui_systems::touch,
+                crate::world::publish_sensors,
+            )
+                .chain(),
+        );
+    app.world_mut().spawn((
+        Window {
+            resolution: (WIDE.x as u32, WIDE.y as u32).into(),
+            ..default()
+        },
+        PrimaryWindow,
+    ));
+    app.world_mut().write_message(crate::module::WorldRebuilt);
+    app.update();
+    app
+}
+
+fn project(keys: &[&str], actions: &[&str]) -> Project {
+    let mut project = Project::starter("Touch", Mode::TwoD);
+    project.actors.truncate(1);
+    project.actors[0].components = Default::default();
+    project.actors[0].graph = Default::default();
+    let keys = keys
+        .iter()
+        .map(|key| InstructionKind::WhenKeyPressed { key: (*key).into() });
+    let actions = actions
+        .iter()
+        .map(|action| InstructionKind::WhenActionPressed {
+            action: (*action).into(),
+        });
+    for kind in keys.chain(actions) {
+        let mut strand = Strand::new(0, 0);
+        strand.instructions.push(Instruction::new(kind));
+        project.actors[0].graph.strands.push(strand.into());
+    }
+    project
+}
+
+fn touch(app: &mut App, id: u64, phase: TouchPhase, position: Vec2) {
+    app.world_mut().write_message(TouchInput {
+        phase,
+        position,
+        window: Entity::PLACEHOLDER,
+        force: None,
+        id,
+    });
+}
+
+/// One touch message and the frame it lands in.
+fn finger(app: &mut App, id: u64, phase: TouchPhase, position: Vec2) {
+    touch(app, id, phase, position);
+    app.update();
+}
+
+fn thumbs(app: &App) -> &TouchControls {
+    app.world().resource::<TouchControls>()
+}
+
+fn button(app: &App, label: &str) -> Vec2 {
+    let thumbs = thumbs(app);
+    let i = thumbs.shown.buttons.iter().position(|b| b.label == label);
+    thumbs.places.buttons[i.expect("a button")]
+        .expect("a place")
+        .center()
+}
+
+/// Where a finger pushes the first stick this far.
+fn stick(app: &App, x: f32, y: f32) -> Vec2 {
+    let place = thumbs(app).places.sticks[0];
+    place.center() + Vec2::new(x, -y) * place.width() * 0.4
+}
+
+fn keys() -> Vec<String> {
+    let mut keys: Vec<String> = blockloom_core::sense::read(|s| s.keys.iter().cloned().collect());
+    keys.sort();
+    keys
+}
+
+fn sensed<T>(read: impl FnOnce(&Sensors) -> T) -> T {
+    blockloom_core::sense::read(read)
+}
+
+const ARROWS: [&str; 5] = [
+    "left arrow",
+    "right arrow",
+    "up arrow",
+    "down arrow",
+    "space",
+];
+
+#[test]
+fn a_stick_and_a_button_hold_their_keys_at_once() {
+    let mut app = game(&ARROWS, &[]);
+    let (right, space) = (stick(&app, 1.0, 0.0), button(&app, "Space"));
+    finger(&mut app, 1, TouchPhase::Started, right);
+    assert_eq!(keys(), ["right arrow"]);
+    finger(&mut app, 2, TouchPhase::Started, space);
+    assert_eq!(keys(), ["right arrow", "space"]);
+    // A key goes down once, however long the finger stays.
+    let keyboard = |app: &App| {
+        app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .just_pressed(KeyCode::Space)
+    };
+    assert!(keyboard(&app));
+    app.update();
+    assert!(!keyboard(&app));
+    assert_eq!(keys(), ["right arrow", "space"]);
+
+    let diagonal = stick(&app, -0.8, 0.8);
+    finger(&mut app, 1, TouchPhase::Moved, diagonal);
+    assert_eq!(keys(), ["left arrow", "space", "up arrow"]);
+    finger(&mut app, 1, TouchPhase::Ended, diagonal);
+    assert_eq!(keys(), ["space"]);
+    finger(&mut app, 2, TouchPhase::Canceled, space);
+    assert!(keys().is_empty());
+}
+
+#[test]
+fn a_tap_inside_one_frame_still_presses_for_one() {
+    let mut app = game(&["space"], &[]);
+    let space = button(&app, "Space");
+    touch(&mut app, 1, TouchPhase::Started, space);
+    finger(&mut app, 1, TouchPhase::Ended, space);
+    assert_eq!(keys(), ["space"]);
+    app.update();
+    assert!(keys().is_empty());
+    assert!(!thumbs(&app).claims(1));
+}
+
+/// Puts a piece of the game's interface on screen.
+fn widget(app: &mut App, id: &str, kind: UiKind, centre: Vec2, size: Vec2) {
+    let entity = app
+        .world_mut()
+        .spawn((
+            ComputedNode { size, ..default() },
+            UiGlobalTransform::from_translation(centre),
+        ))
+        .id();
+    let mut manager = app.world_mut().resource_mut::<UiManager>();
+    manager.show(UiElement {
+        id: id.into(),
+        kind,
+        ..default()
+    });
+    manager.take_pending();
+    manager.attach(id, entity);
+}
+
+/// What the game was told since last asked.
+fn events(app: &mut App) -> Vec<Event> {
+    std::mem::take(&mut app.world_mut().non_send_mut::<Engine>().forwarded)
+}
+
+#[test]
+fn a_control_keeps_its_touch_from_the_game() {
+    let mut app = game(&["space"], &[]);
+    app.world_mut().non_send_mut::<Engine>().authority = false;
+    // A backdrop behind everything, which answers nothing itself.
+    widget(&mut app, "hud", UiKind::Panel, WIDE / 2.0, WIDE);
+    let space = button(&app, "Space");
+    finger(&mut app, 1, TouchPhase::Started, space);
+    assert!(thumbs(&app).claims(1));
+    // Only the key and the action it is bound to: no touch, no click.
+    let pressed = [Event::Key("space".into()), Event::Action("jump".into())];
+    assert_eq!(events(&mut app), pressed);
+    finger(&mut app, 1, TouchPhase::Ended, space);
+    app.update();
+    assert!(!thumbs(&app).claims(1));
+    assert!(events(&mut app).is_empty());
+    // Anywhere else stays the game's own touch.
+    finger(&mut app, 2, TouchPhase::Started, Vec2::new(400.0, 60.0));
+    assert!(!thumbs(&app).claims(2));
+    assert!(events(&mut app).contains(&Event::Touched));
+}
+
+#[test]
+fn the_games_own_buttons_come_first() {
+    let mut app = game(&["space"], &[]);
+    app.world_mut().non_send_mut::<Engine>().authority = false;
+    let space = button(&app, "Space");
+    widget(&mut app, "buy", UiKind::Button, space, Vec2::splat(60.0));
+    finger(&mut app, 1, TouchPhase::Started, space);
+    finger(&mut app, 1, TouchPhase::Ended, space);
+    assert!(keys().is_empty());
+    let clicked = |e: &Event| matches!(e, Event::UiClicked { .. });
+    assert_eq!(events(&mut app).iter().filter(|e| clicked(e)).count(), 1);
+}
+
+#[test]
+fn losing_focus_lets_go_until_a_finger_lands_again() {
+    let mut app = game(&ARROWS, &[]);
+    let (right, space) = (stick(&app, 1.0, 0.0), button(&app, "Space"));
+    finger(&mut app, 1, TouchPhase::Started, right);
+    finger(&mut app, 2, TouchPhase::Started, space);
+    let focus = |app: &mut App, focused| {
+        app.world_mut().write_message(WindowFocused {
+            window: Entity::PLACEHOLDER,
+            focused,
+        });
+        app.update();
+    };
+    focus(&mut app, false);
+    assert!(keys().is_empty());
+    assert!(thumbs(&app).shown.is_empty());
+    focus(&mut app, true);
+    finger(&mut app, 1, TouchPhase::Moved, right);
+    assert!(keys().is_empty());
+    finger(&mut app, 3, TouchPhase::Started, space);
+    assert_eq!(keys(), ["space"]);
+}
+
+#[test]
+fn pausing_lets_go_and_leaves_only_escape() {
+    let mut app = game(&["space", "escape"], &[]);
+    let space = button(&app, "Space");
+    finger(&mut app, 1, TouchPhase::Started, space);
+    assert_eq!(keys(), ["space"]);
+    let pause = |app: &mut App, on| {
+        app.world_mut().non_send_mut::<Engine>().paused = on;
+        app.update();
+    };
+    pause(&mut app, true);
+    assert!(keys().is_empty());
+    assert_eq!(thumbs(&app).shown.buttons.len(), 1);
+    let escape = button(&app, "Esc");
+    finger(&mut app, 2, TouchPhase::Started, escape);
+    assert_eq!(keys(), ["escape"]);
+    pause(&mut app, false);
+    // Escape is still under its finger; the old press needs a new touch.
+    assert_eq!(keys(), ["escape"]);
+}
+
+#[test]
+fn a_new_scene_drops_what_it_has_no_control_for() {
+    let mut app = game(&["left arrow", "right arrow", "space", "e"], &[]);
+    let (right, e) = (stick(&app, 1.0, 0.0), button(&app, "E"));
+    finger(&mut app, 1, TouchPhase::Started, right);
+    finger(&mut app, 2, TouchPhase::Started, e);
+    assert_eq!(keys(), ["e", "right arrow"]);
+    let enter = |app: &mut App, keys: &[&str]| {
+        app.world_mut().non_send_mut::<Engine>().project = project(keys, &[]);
+        app.world_mut().write_message(crate::module::WorldRebuilt);
+        app.update();
+    };
+    // Walking through a door keeps walking.
+    enter(&mut app, &["left arrow", "right arrow", "q"]);
+    assert_eq!(keys(), ["right arrow"]);
+    enter(&mut app, &["q"]);
+    assert!(keys().is_empty());
+    // The finger that lost its button isn't the game's touch either.
+    assert!(thumbs(&app).claims(2));
+    app.world_mut().non_send_mut::<Engine>().running = false;
+    app.update();
+    assert!(thumbs(&app).shown.is_empty());
+}
+
+#[test]
+fn actions_read_the_stick_whatever_they_are_bound_to() {
+    let mut app = game(&[], &["Move", "Jump"]);
+    {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        let input = &mut engine.project.settings.input;
+        *input = InputConfig::default();
+        input.add_player_actions();
+        // A rebind changes the key, and not the button.
+        for action in &mut input.actions {
+            if action.name == "Jump" {
+                action.bindings = vec![InputBinding::Key { key: "k".into() }];
+            }
+        }
+    }
+    app.world_mut().write_message(crate::module::WorldRebuilt);
+    app.update();
+    let (half, jump) = (stick(&app, 0.0, 0.6), button(&app, "Jump"));
+    finger(&mut app, 1, TouchPhase::Started, half);
+    finger(&mut app, 2, TouchPhase::Started, jump);
+    let (vector, held) = sensed(|s| (s.actions["Move"].vector, s.actions["Move"].held));
+    assert!(
+        held && vector[0].abs() < 0.01 && vector[1] > 0.4 && vector[1] < 0.75,
+        "{vector:?}"
+    );
+    assert!(sensed(|s| s.actions["Jump"].pressed));
+    app.update();
+    assert!(sensed(
+        |s| s.actions["Jump"].held && !s.actions["Jump"].pressed
+    ));
+    finger(&mut app, 2, TouchPhase::Ended, jump);
+    assert!(sensed(|s| s.actions["Jump"].released));
+    finger(&mut app, 1, TouchPhase::Ended, half);
+    assert_eq!(sensed(|s| s.actions["Move"].vector), [0.0; 2]);
+}
+
+#[test]
+fn a_keyboard_puts_them_away_and_a_touch_brings_them_back() {
+    let mut app = game(&["space"], &[]);
+    let space = button(&app, "Space");
+    finger(&mut app, 1, TouchPhase::Started, space);
+    let window = Entity::PLACEHOLDER;
+    let key = |app: &mut App, state| {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Space,
+            logical_key: bevy::input::keyboard::Key::Space,
+            state,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+    };
+    key(&mut app, ButtonState::Pressed);
+    // The keyboard took the key over, so the finger can't release it.
+    assert_eq!(keys(), ["space"]);
+    assert!(thumbs(&app).shown.is_empty());
+    key(&mut app, ButtonState::Released);
+    assert!(keys().is_empty());
+    finger(&mut app, 2, TouchPhase::Started, Vec2::new(300.0, 80.0));
+    app.update();
+    assert_eq!(thumbs(&app).shown.buttons.len(), 1);
+}
+
+#[test]
+fn a_drag_outside_the_controls_turns_the_view() {
+    let mut app = game(&["space"], &["Look"]);
+    {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        engine.project.settings.input.add_player_actions();
+    }
+    app.world_mut().write_message(crate::module::WorldRebuilt);
+    app.update();
+    let space = button(&app, "Space");
+    finger(&mut app, 1, TouchPhase::Started, Vec2::new(400.0, 100.0));
+    finger(&mut app, 1, TouchPhase::Moved, Vec2::new(410.0, 95.0));
+    assert_eq!(sensed(|s| s.mouse_delta), [20.0, -10.0]);
+    finger(&mut app, 2, TouchPhase::Started, space);
+    finger(&mut app, 2, TouchPhase::Moved, space + Vec2::new(30.0, 0.0));
+    assert_eq!(sensed(|s| s.mouse_delta), [0.0, 0.0]);
+    assert_eq!(keys(), ["space"]);
+}
+
+#[test]
+fn every_key_a_button_can_hold_has_a_physical_one() {
+    let punctuation = "-=/.,;'`[]\\".chars().map(String::from);
+    let named = blockloom_core::sense::KEY_NAMES
+        .iter()
+        .map(|k| k.to_string());
+    for key in punctuation.chain(named) {
+        let asked = Reads {
+            keys: vec![key],
+            ..default()
+        };
+        let reads = Reads::default().with(&asked);
+        let made = core::controls(&reads, &InputConfig::default());
+        let sides = made.sticks.iter().flat_map(|s| &s.sides);
+        let drives = sides.chain(made.buttons.iter().map(|b| &b.drive));
+        for key in drives.flat_map(|d| &d.keys) {
+            assert!(key_code(key).is_some(), "{key} has no key");
+        }
+    }
+}
+
+fn many(sticks: usize, buttons: usize) -> Controls {
+    let labels = ["Jump", "Fire", "Interact", "Crouch", "Sprint", "E", "Q"];
+    let mut all: Vec<Button> = (0..buttons)
+        .map(|i| Button {
+            label: labels[i % labels.len()].into(),
+            ..default()
+        })
+        .collect();
+    all.push(Button {
+        label: "Esc".into(),
+        menu: true,
+        ..default()
+    });
+    let mut stick = Stick::default();
+    stick.answers = [true; 4];
+    stick.sides[Side::Left as usize].keys = vec!["left arrow".into()];
+    Controls {
+        sticks: vec![stick; sticks],
+        buttons: all,
+        look: false,
+    }
+}
+
+#[test]
+fn controls_fit_small_screens_both_ways_up() {
+    let phones = [
+        (Vec2::new(568.0, 320.0), [44.0, 0.0, 44.0, 21.0]),
+        (Vec2::new(320.0, 568.0), [0.0, 44.0, 0.0, 34.0]),
+        (Vec2::new(360.0, 740.0), [0.0; 4]),
+        (Vec2::new(800.0, 360.0), [0.0; 4]),
+        (Vec2::new(1280.0, 800.0), [0.0; 4]),
+    ];
+    for (size, insets) in phones {
+        for sticks in 0..=2 {
+            let controls = many(sticks, 6);
+            let places = Places::of(&controls, Room { size, insets });
+            let mut all = places.sticks.clone();
+            for place in &places.buttons {
+                all.push(place.unwrap_or_else(|| panic!("no room at {size} with {sticks}")));
+            }
+            let safe = Rect::new(insets[0], insets[1], size.x - insets[2], size.y - insets[3]);
+            for (i, a) in all.iter().enumerate() {
+                let what = format!("{a:?} at {size} with {sticks} sticks");
+                assert!(a.width() >= MIN_SIZE && a.height() >= MIN_SIZE, "{what}");
+                assert!(safe.contains(a.min) && safe.contains(a.max), "{what}");
+                for b in &all[i + 1..] {
+                    assert!(a.intersect(*b).is_empty(), "{what} covers {b:?}");
+                }
+            }
+        }
+    }
+}

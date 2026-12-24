@@ -604,6 +604,7 @@ pub fn drain_preview_inputs(
     windows: Query<&Window, With<PrimaryWindow>>,
     target: Option<Res<PreviewTarget>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    thumbs: Option<Res<crate::touch_controls::TouchControls>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -682,7 +683,8 @@ pub fn drain_preview_inputs(
     }
     // Release whatever the preview no longer holds, press what it does.
     for held in key_buttons.get_pressed().copied().collect::<Vec<_>>() {
-        if !wanted.contains(&held) {
+        // An on-screen button holds its own keys down.
+        if !wanted.contains(&held) && !thumbs.as_ref().is_some_and(|t| t.holds(held)) {
             key_buttons.release(held);
         }
     }

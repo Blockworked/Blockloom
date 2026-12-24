@@ -131,6 +131,7 @@ static OPERATORS: &[ExtOperator] = &[
         default_args: || vec![text("space")],
         eval: |args| {
             let key = sense::normalize_key(&args[0].as_text());
+            crate::touch_controls::note_key(&key);
             Ok(Evaluated::Bool(sense::read(|s| s.keys.contains(&key))))
         },
     },
@@ -203,6 +204,7 @@ static OPERATORS: &[ExtOperator] = &[
         // bindings say it: keys, mouse buttons, pad buttons or sticks.
         eval: |args| {
             let name = args[0].as_text();
+            crate::touch_controls::note_action(&name);
             Ok(Evaluated::Bool(sense::read(|s| {
                 s.actions
                     .iter()
@@ -219,6 +221,7 @@ static OPERATORS: &[ExtOperator] = &[
         // True only on the frame the action went down.
         eval: |args| {
             let name = args[0].as_text();
+            crate::touch_controls::note_action(&name);
             Ok(Evaluated::Bool(sense::read(|s| {
                 s.actions
                     .iter()
@@ -235,6 +238,7 @@ static OPERATORS: &[ExtOperator] = &[
         // True only on the frame the action went up.
         eval: |args| {
             let name = args[0].as_text();
+            crate::touch_controls::note_action(&name);
             Ok(Evaluated::Bool(sense::read(|s| {
                 s.actions
                     .iter()
@@ -252,6 +256,7 @@ static OPERATORS: &[ExtOperator] = &[
         // a whole stick axis, 0..1 for a directed half.
         eval: |args| {
             let name = args[0].as_text();
+            crate::touch_controls::note_action(&name);
             Ok(Evaluated::Number(sense::read(|s| {
                 s.actions
                     .iter()
@@ -342,6 +347,9 @@ static OPERATORS: &[ExtOperator] = &[
         eval: |args| {
             let player = args[0].as_number().unwrap_or(0.0);
             let key = sense::normalize_key(&args[1].as_text());
+            if player == 1.0 {
+                crate::touch_controls::note_key(&key);
+            }
             Ok(Evaluated::Bool(sense::read(|s| {
                 s.player_key_down(player, &key)
             })))

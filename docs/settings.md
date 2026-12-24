@@ -11,6 +11,10 @@ Dimension, physics, camera, quality, sky, fog, weather, post-process, display,
 sound and input settings belong to each scene. Double-click a scene asset to
 open its scene and show its components.
 
+On a phone or tablet a built game shows a stick and buttons for the keys and
+input actions it reads. A game that draws its own controls can turn them off
+with On-screen touch controls, on the Input actions page.
+
 Create a Lighting asset from the asset tray's New asset menu, or use Create
 Lighting asset on the scene's Lighting card to keep its current lighting.
 Select the asset in the tray to edit sun and ambient light, shadows and ray

@@ -489,11 +489,12 @@ pub fn publish_sensors(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     actors: Sensed,
-    (sound, cine, input_run, mut workbench): (
+    (sound, cine, input_run, mut workbench, thumbs): (
         Res<crate::sound::SoundState>,
         Option<Res<crate::cinematic::CinePlayer>>,
         Option<Res<InputRun>>,
         Option<ResMut<crate::workbench::WorkbenchHost>>,
+        Option<Res<crate::touch_controls::TouchControls>>,
     ),
     (atmosphere, water, particles, scaling, lights): (
         Option<Res<crate::atmosphere::Atmosphere>>,
@@ -613,8 +614,14 @@ pub fn publish_sensors(
             }
         }
     }
+    // A finger on an on-screen control is never the game's touch.
+    let claimed = |id: u64| thumbs.as_ref().is_some_and(|t| t.claims(id));
     let raw_touches: HashSet<u64> = if focused {
-        touches.iter().map(|t| t.id()).collect()
+        touches
+            .iter()
+            .map(|t| t.id())
+            .filter(|id| !claimed(*id))
+            .collect()
     } else {
         HashSet::new()
     };
@@ -768,11 +775,15 @@ pub fn publish_sensors(
             .unwrap_or(false);
         // A LAN guest's seat is fed in on the fixed step (`lan::apply_seat_input`).
         let (live_held, raw_value, raw_vector) = if on {
-            (
+            let read = (
                 source.action_held(&scoped),
                 source.action_value(&scoped),
                 source.action_vector(&scoped),
-            )
+            );
+            match thumbs.as_ref().and_then(|t| t.action(&scoped)) {
+                Some(thumb) if action.player == 0 => thumb.over(read),
+                _ => read,
+            }
         } else {
             (false, 0.0, [0.0; 2])
         };
@@ -852,9 +863,10 @@ pub fn publish_sensors(
     });
     if focused && !fenced {
         for touch in touches.iter() {
-            if workbench
-                .as_deref()
-                .is_some_and(|wb| wb.is_touch_fenced(touch.id()))
+            if claimed(touch.id())
+                || workbench
+                    .as_deref()
+                    .is_some_and(|wb| wb.is_touch_fenced(touch.id()))
             {
                 continue;
             }
@@ -866,9 +878,10 @@ pub fn publish_sensors(
             }
         }
         touch_started = touches.iter_just_pressed().any(|t| {
-            !workbench
-                .as_deref()
-                .is_some_and(|wb| wb.is_touch_fenced(t.id()))
+            !claimed(t.id())
+                && !workbench
+                    .as_deref()
+                    .is_some_and(|wb| wb.is_touch_fenced(t.id()))
         });
     }
 

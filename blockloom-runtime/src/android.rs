@@ -236,6 +236,7 @@ impl Default for SmokeLog {
 pub fn register(app: &mut App) {
     app.init_resource::<AutoPaused>()
         .init_resource::<SmokeLog>()
+        .add_systems(Startup, crate::touch_controls::no_touch_screen)
         .add_systems(
             Update,
             (
