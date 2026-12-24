@@ -1191,7 +1191,7 @@ impl Preview {
                     mask: props.collision_mask,
                     visible: a.visible(),
                     grounded: state.grounded,
-                    touching: state.touching.clone(),
+                    touching: state.touching.clone().into(),
                     tweening: state.glide.is_some() || state.tweens.active(),
                     anim_clip: state
                         .player
