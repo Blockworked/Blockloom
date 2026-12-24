@@ -66,6 +66,28 @@ impl Draft {
         ));
     }
 
+    /// The picture or the words an action's on-screen button wears.
+    fn dress(&mut self, index: usize, field: &str, text: &str) {
+        let Some(action) = self.input.actions.get_mut(index) else {
+            return;
+        };
+        let text = text.trim();
+        if field == "touch_image" {
+            action.touch_image = text.into();
+        } else {
+            action.touch_label = text.into();
+        }
+        let path = format!("input.actions.{index}.{field}");
+        // Typing stages one change, not one per key.
+        if self.changes.last().is_some_and(|(_, c)| c["path"] == *path) {
+            self.changes.pop();
+        }
+        self.changes.push((
+            "set_property",
+            json!({"target":"settings","path":path,"value":text}),
+        ));
+    }
+
     // Loading a project deduplicates names using Unicode lowercase.
     fn unique(&self, name: &str, skip: Option<usize>) -> Result<(), String> {
         let key = name.trim().to_lowercase();
@@ -187,6 +209,8 @@ pub(super) struct InputPage {
     name: Input,
     binding: Input,
     touch: Input,
+    touch_image: Input,
+    touch_label: Input,
     edit: Option<Edit>,
     error: String,
     narrow: bool,
@@ -231,6 +255,32 @@ impl InputPage {
             "On-screen touch controls",
             46.,
         );
+        let first = input.actions.first();
+        let wide = if narrow { width } else { width - 116. };
+        let touch_image = make(
+            field(
+                first.map_or("", |a| a.touch_image.as_str()),
+                "assets/jump.png",
+            ),
+            "Touch picture",
+            wide,
+        );
+        let touch_label = make(
+            field(
+                first.map_or("", |a| a.touch_label.as_str()),
+                "The action's name",
+            ),
+            "Touch label",
+            wide,
+        );
+        for (input, field) in [(&touch_image, "touch_image"), (&touch_label, "touch_label")] {
+            cx.subscribe(input, move |this, _, event: &ControlEvent, _| {
+                if let ControlEvent::Edited(text) = event {
+                    this.draft.dress(this.selected, field, text);
+                }
+            })
+            .detach();
+        }
         cx.subscribe(&touch, |this, _, event: &ControlEvent, cx| {
             if let ControlEvent::Toggled(on) = event {
                 this.draft.show_touch_controls(*on);
@@ -280,6 +330,8 @@ impl InputPage {
             name,
             binding,
             touch,
+            touch_image,
+            touch_label,
             edit: empty.then_some(Edit::New),
             error: String::new(),
             narrow,
@@ -329,6 +381,14 @@ impl InputPage {
         self.error.clear();
         self.edit = self.draft.input.actions.is_empty().then_some(Edit::New);
         self.name.update(cx, |field, cx| field.set_text("", cx));
+        let action = self.draft.input.actions.get(index);
+        let (image, label) = action
+            .map(|a| (a.touch_image.clone(), a.touch_label.clone()))
+            .unwrap_or_default();
+        self.touch_image
+            .update(cx, |field, cx| field.set_text(&image, cx));
+        self.touch_label
+            .update(cx, |field, cx| field.set_text(&label, cx));
         self.sync_selector(cx);
         cx.notify();
     }
@@ -417,7 +477,7 @@ impl Render for InputPage {
                         .child(self.touch.clone()),
                 )
                 .child(div().text_color(dim).text_size(px(12.)).child(
-                    "On a phone or tablet the game shows a stick and buttons for the keys and actions it reads. Turn this off if your game draws its own.",
+                    "On a phone or tablet the game shows a stick and buttons for the keys and actions it reads. A touch control you place in the interface replaces the one for its action. Turn this off to show none.",
                 )),
         );
         if action.is_some() {
@@ -578,6 +638,28 @@ impl Render for InputPage {
                         .on_click(cx.listener(|this, _, _, cx| this.add_binding(cx))),
                 ),
             );
+            body = body
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(kit.c("borderSoft"))
+                        .pt_3()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Touch button"),
+                )
+                .child(div().text_color(dim).text_size(px(12.)).child(
+                    "A picture says what the action does at a glance. The label is what the button shows without one, and what screen readers say.",
+                ))
+                .child(
+                    line()
+                        .child(div().w(px(108.)).child("Picture"))
+                        .child(self.touch_image.clone()),
+                )
+                .child(
+                    line()
+                        .child(div().w(px(108.)).child("Label"))
+                        .child(self.touch_label.clone()),
+                );
         }
         if !self.error.is_empty() {
             body = body.child(div().text_color(kit.c("danger")).child(self.error.clone()));
@@ -618,6 +700,29 @@ mod tests {
         assert!(draft.commands(&external).is_err());
         draft.delete(0);
         assert!(draft.commands(&project).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_touch_picture_and_label_stage_one_change_each() {
+        let mut settings = GameSettings {
+            input: InputConfig::starter(),
+            ..Default::default()
+        };
+        let original = json!({"settings": &settings});
+        let mut draft = Draft::new(settings.input.clone());
+        draft.dress(0, "touch_image", "assets/j");
+        draft.dress(0, "touch_image", " assets/jump.png ");
+        draft.dress(0, "touch_label", "Hop");
+        draft.dress(99, "touch_label", "Nobody");
+        let commands = draft.commands(&original).unwrap();
+        assert_eq!(commands.len(), 2);
+        for (_, args) in commands {
+            let path = args["path"].as_str().unwrap();
+            settings =
+                registry::set_settings_property(&settings, path, args["value"].clone()).unwrap();
+        }
+        assert_eq!(settings.input, draft.input);
+        assert_eq!(settings.input.actions[0].touch_image, "assets/jump.png");
     }
 
     #[test]
