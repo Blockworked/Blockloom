@@ -1411,6 +1411,8 @@ Item {
             }
             Section {
                 heading: "Input actions"; enabled: root.activeScene; available: !!root.world
+                InspectorRow { label: "On-screen touch controls"; labelWidth: 170; Layout.fillWidth: true
+                    SwitchField { value: !root.project || !root.project.settings || root.project.settings.input.touch_controls !== false; onToggled: on => root.invoke("set_property", { target: "settings", path: "input.touch_controls", value: on }) } }
                 Repeater {
                     model: root.project && root.project.settings ? root.project.settings.input.actions : []
                     delegate: ColumnLayout {

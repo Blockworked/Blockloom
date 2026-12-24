@@ -141,6 +141,7 @@ mod streaming;
 pub(crate) mod systems;
 mod terrain;
 mod tiles;
+mod touch_controls;
 #[cfg(feature = "ray_tracing")]
 mod traced;
 mod transition;
@@ -1051,6 +1052,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 .run_if(is_3d),
         );
     }
+    touch_controls::register(app);
     #[cfg(all(test, target_os = "linux", feature = "multiplayer"))]
     lan::remote::observe_editor(app);
     performance::run_in_order(app);

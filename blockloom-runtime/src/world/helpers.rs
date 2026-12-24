@@ -444,6 +444,76 @@ pub(crate) fn key_name(code: &KeyCode) -> Option<String> {
     Some(normalize_key(name))
 }
 
+/// The physical key a name stands for, the other way round from
+/// [`key_name`]. Names with several keys answer with the left or main one.
+pub(crate) fn key_code(name: &str) -> Option<KeyCode> {
+    use KeyCode as K;
+    const KEYS: &[KeyCode] = &[
+        K::Space,
+        K::ArrowUp,
+        K::ArrowDown,
+        K::ArrowLeft,
+        K::ArrowRight,
+        K::Enter,
+        K::Escape,
+        K::ShiftLeft,
+        K::ControlLeft,
+        K::AltLeft,
+        K::Tab,
+        K::Backspace,
+        K::KeyA,
+        K::KeyB,
+        K::KeyC,
+        K::KeyD,
+        K::KeyE,
+        K::KeyF,
+        K::KeyG,
+        K::KeyH,
+        K::KeyI,
+        K::KeyJ,
+        K::KeyK,
+        K::KeyL,
+        K::KeyM,
+        K::KeyN,
+        K::KeyO,
+        K::KeyP,
+        K::KeyQ,
+        K::KeyR,
+        K::KeyS,
+        K::KeyT,
+        K::KeyU,
+        K::KeyV,
+        K::KeyW,
+        K::KeyX,
+        K::KeyY,
+        K::KeyZ,
+        K::Digit0,
+        K::Digit1,
+        K::Digit2,
+        K::Digit3,
+        K::Digit4,
+        K::Digit5,
+        K::Digit6,
+        K::Digit7,
+        K::Digit8,
+        K::Digit9,
+        K::Minus,
+        K::Equal,
+        K::Slash,
+        K::Period,
+        K::Comma,
+        K::Semicolon,
+        K::Quote,
+        K::Backquote,
+        K::BracketLeft,
+        K::BracketRight,
+        K::Backslash,
+    ];
+    KEYS.iter()
+        .find(|code| key_name(code).as_deref() == Some(name))
+        .copied()
+}
+
 /// Whether the pressed keys are the Copilot key's chord: it holds Shift and
 /// Super down, then taps F23, so blocks can ask for `copilot` by that name.
 pub(crate) fn is_copilot_chord<'a>(pressed: impl Iterator<Item = &'a KeyCode>) -> bool {

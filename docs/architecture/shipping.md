@@ -1,6 +1,6 @@
 # Building and shipping
 
-Desktop builds, the web player and Android devices. Split out of `CLAUDE.md`; the index there lists every page.
+Desktop builds, the web player, on-screen touch controls and Android devices. Split out of `CLAUDE.md`; the index there lists every page.
 
 ## Building a game
 
@@ -287,6 +287,58 @@ three-scene game. It tests block and script transitions, failed and corrupt
 downloads, retries and return visits in worker and direct mode. Set
 `NODE_PATH` to the directory containing Playwright and `CHROMIUM` to the
 browser executable if needed.
+
+## On-screen touch controls
+
+A built game on a touch screen shows a stick and buttons for the input it
+reads, so a keyboard game is playable on a phone with no work from its author.
+`blockloom-core/src/touch_controls.rs` works out which, with no drawing and no
+platform in it; `blockloom-runtime/src/touch_controls.rs` lays them out, draws
+them and follows the fingers. Neither may choose by game, project or starter.
+
+- **What the game reads** (`Reads`): `scene_reads` walks every strand with an
+  event on top for key and action headers and reporters, plus what a player's
+  `CharacterMotor` and `PlayerCamera` use. Scripts, systems and names worked out
+  at run time only show up when asked for, so the sensing reads call `note_key`
+  and `note_action`, which cost one load until `watch` starts them. More than 12
+  new keys at run time is a rebinding screen and adds nothing.
+- **Which controls** (`controls`): a two-axis action, a stick axis, or actions
+  whose bindings all point one way steer the stick; arrow keys and a full WASD
+  set do too, and both sets read apart make two sticks. A right-stick binding
+  goes to the second stick. Everything else is a button named after its action or
+  key; actions and keys sharing a key share the button, and Escape sits in the top
+  corner. Mouse look (a `PlayerCamera`, a mouse delta) makes a drag outside the
+  controls turn the view. Mouse buttons alone get no button unless an action has
+  them, and actions of player 2 and up read only their gamepad.
+- **How they press**: `follow` runs in `Update` before the interface and the
+  sensors. Keys go down on `ButtonInput<KeyCode>`; actions are driven by name in
+  `publish_sensors`, so a rebind changes nothing and a half-pushed stick reads as
+  half. What is held is worked out from the live fingers every frame, never on
+  release alone, so a lost release, focus loss, pause or scene change can't leave a
+  key down. A finger keeps its control across a scene switch when the new scene
+  has the same one.
+- **Whose touch it is**: the interface's own buttons and inputs come first, then a
+  control, then the game. A claimed finger is left out of `touches`,
+  `when the screen is touched` and the interface until it lifts.
+- **When they show**: from the start on Android (unless the device says it has no
+  touch screen) and after the first touch elsewhere; a key press or gamepad input
+  puts them away and the next touch brings them back. A paused game or an open
+  dialog keeps only Escape; typing hides them all. `DeviceInsets` and a 16 px
+  margin keep them clear of notches, and no control is under 44 px.
+- **Where they never show**: web pages, since Loom draws its own over the same
+  runtime, and the editor's Play. `BLOCKLOOM_TOUCH_CONTROLS=1` turns them on
+  anywhere, to try them on a desktop.
+- **Turning them off**: `settings.input.touch_controls`, on by default and left
+  out of the document until it is off. The Input actions page has the switch. The
+  Loom export drops the field, as Loom's validator refuses input keys it doesn't
+  know. Older players ignore it, so `PACK_VERSION` stays.
+
+A script that only compares names inside its key event asks for nothing, so it
+gets no button: read an action instead. A tap on the world is a touch, not a mouse
+click, as before.
+
+Tests: `cargo test -p blockloom-core touch_controls`, `cargo test -p
+blockloom-runtime --lib touch_controls`.
 
 ## Android devices and the emulator
 
