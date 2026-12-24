@@ -483,6 +483,7 @@ pub fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> Option<
         abi::READ_TIMER => Some(sense::read(|sensors| sensors.time)),
         abi::READ_KEY_DOWN => {
             let key = sense::normalize_key(a);
+            blockloom_core::touch_controls::note_key(&key);
             bool_as(sense::read(|sensors| sensors.keys.contains(&key)))
         }
         abi::READ_MOUSE => {
@@ -505,35 +506,47 @@ pub fn number_for(actor: &str, what: u32, a: &str, b: &str, arg: f64) -> Option<
                 }
             }))
         }
-        abi::READ_ACTION_DOWN => bool_as(sense::read(|sensors| {
-            sensors
-                .actions
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
-                .is_some_and(|(_, action)| action.held)
-        })),
-        abi::READ_ACTION_PRESSED => bool_as(sense::read(|sensors| {
-            sensors
-                .actions
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
-                .is_some_and(|(_, action)| action.pressed)
-        })),
-        abi::READ_ACTION_RELEASED => bool_as(sense::read(|sensors| {
-            sensors
-                .actions
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
-                .is_some_and(|(_, action)| action.released)
-        })),
-        abi::READ_ACTION_VALUE => Some(sense::read(|sensors| {
-            sensors
-                .actions
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
-                .map(|(_, action)| action.value as f64)
-                .unwrap_or(0.0)
-        })),
+        abi::READ_ACTION_DOWN => {
+            blockloom_core::touch_controls::note_action(a);
+            bool_as(sense::read(|sensors| {
+                sensors
+                    .actions
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
+                    .is_some_and(|(_, action)| action.held)
+            }))
+        }
+        abi::READ_ACTION_PRESSED => {
+            blockloom_core::touch_controls::note_action(a);
+            bool_as(sense::read(|sensors| {
+                sensors
+                    .actions
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
+                    .is_some_and(|(_, action)| action.pressed)
+            }))
+        }
+        abi::READ_ACTION_RELEASED => {
+            blockloom_core::touch_controls::note_action(a);
+            bool_as(sense::read(|sensors| {
+                sensors
+                    .actions
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
+                    .is_some_and(|(_, action)| action.released)
+            }))
+        }
+        abi::READ_ACTION_VALUE => {
+            blockloom_core::touch_controls::note_action(a);
+            Some(sense::read(|sensors| {
+                sensors
+                    .actions
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(a.trim()))
+                    .map(|(_, action)| action.value as f64)
+                    .unwrap_or(0.0)
+            }))
+        }
         abi::READ_TOUCH_COUNT => Some(sense::read(|sensors| sensors.touches.len() as f64)),
         abi::READ_TOUCH => {
             // Even args are x, odd are y, of the 1-based index they halve to.

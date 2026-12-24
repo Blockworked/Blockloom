@@ -685,6 +685,7 @@ pub fn touch(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    thumbs: Option<Res<crate::touch_controls::TouchControls>>,
     mut capture: Local<std::collections::HashMap<u64, (String, Vec2, bool)>>,
 ) {
     use bevy::input::touch::TouchPhase;
@@ -695,6 +696,10 @@ pub fn touch(
     }
     for touch in touches.read() {
         if !engine.running {
+            continue;
+        }
+        // A finger on an on-screen control isn't the interface's.
+        if thumbs.as_ref().is_some_and(|t| t.claims(touch.id)) && !capture.contains_key(&touch.id) {
             continue;
         }
         let point = touch.position * windows.iter().next().map_or(1., Window::scale_factor);

@@ -105,7 +105,7 @@ scene, and names any other setting that differs from the native default.
 tick, and a block's move to the child becomes its new offset.
 Project settings keep custom input actions (known key, button and axis
 names only) and sound volumes, while quality and display reset to the
-browser's own. A physics material library and layer matrix export as they
+browser's own and the touch controls switch is left out. A physics material library and layer matrix export as they
 are, and a collider's library material must be one made for its world.
 A `PlayerCamera` exports with any values its own checks allow, given a
 `Camera` on the same actor. The browser player starts the view behind the

@@ -55,6 +55,15 @@ fn sheet(root: &Path) -> Project {
 }
 
 #[test]
+fn the_touch_controls_switch_stays_out_of_a_web_copy() {
+    let mut p = starter();
+    p.settings.input.touch_controls = false;
+    let copy = web_copy(&p, None).unwrap();
+    let input = copy["settings"]["input"].as_object().unwrap();
+    assert_eq!(input.keys().collect::<Vec<_>>(), ["actions"]);
+}
+
+#[test]
 fn starter_preserves_all_fields() {
     let p = starter();
     let native: Value = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();

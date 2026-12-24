@@ -3403,9 +3403,11 @@ mod tests {
         project.default_scene = project.scenes[0].id.clone();
         project.scenes[0].world.legacy_input = Some(InputConfig {
             actions: vec![action("Forward")],
+            ..Default::default()
         });
         project.scene_mut(&second).unwrap().world.legacy_input = Some(InputConfig {
             actions: vec![action("Forward"), action("Jump")],
+            ..Default::default()
         });
         project.adopt_scene_settings(false);
         let names: Vec<&str> = project

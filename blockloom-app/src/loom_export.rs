@@ -1070,6 +1070,10 @@ fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
     for key in ["quality", "display"] {
         settings[key] = defaults[key].clone();
     }
+    // Loom draws its own touch controls and refuses input keys it doesn't know.
+    if let Some(input) = settings["input"].as_object_mut() {
+        input.remove("touch_controls");
+    }
     let sound = &settings["sound"];
     if ["master_volume", "music_volume", "sfx_volume"]
         .iter()

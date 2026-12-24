@@ -402,6 +402,11 @@ impl InputAction {
         self.bindings.iter().chain(sides)
     }
 
+    /// `v` through this action's processors.
+    pub fn processed(&self, v: [f32; 2]) -> [f32; 2] {
+        self.processors.iter().fold(v, |v, p| p.apply(v))
+    }
+
     fn normalize(&mut self) {
         self.name = normalize_action(&self.name);
         self.map = self.map.trim().to_string();
@@ -431,12 +436,34 @@ impl InputAction {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(on: &bool) -> bool {
+    *on
+}
+
 /// Every action a project defines. Empty by default, so old documents load
 /// with no actions rather than failing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Schema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct InputConfig {
     #[serde(default)]
     pub actions: Vec<InputAction>,
+    /// Show a stick and buttons on touch screens for the keys and actions the
+    /// game reads. Turn it off for a game that draws its own.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    #[schema(label = "On-screen touch controls")]
+    pub touch_controls: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            actions: Vec::new(),
+            touch_controls: true,
+        }
+    }
 }
 
 impl InputConfig {
@@ -453,6 +480,7 @@ impl InputConfig {
             )
         };
         Self {
+            touch_controls: true,
             actions: vec![
                 action("Jump", &["space", "gamepad:south"]),
                 action("Fire", &["mouse:left", "gamepad:righttrigger"]),
@@ -821,17 +849,14 @@ impl LiveInput {
     /// A two-axis action's value after its processors. A button or axis
     /// action reads as (value, 0).
     pub fn action_vector(&self, action: &InputAction) -> [f32; 2] {
-        let mut v = match (&action.kind, &action.composite) {
+        let v = match (&action.kind, &action.composite) {
             (ActionType::Vector2, Some(c)) => [
                 self.strongest(&c.right) - self.strongest(&c.left),
                 self.strongest(&c.up) - self.strongest(&c.down),
             ],
             _ => [self.action_value(action), 0.0],
         };
-        for processor in &action.processors {
-            v = processor.apply(v);
-        }
-        v
+        action.processed(v)
     }
 }
 
