@@ -26,6 +26,14 @@ ScrollView {
         const a = (p.actors || []).find(x => x.id === actorId);
         return a ? names(a.variables) : [];
     }
+    // Every input action, keeping one the project no longer has.
+    function touchActions(current) {
+        const p = d.app.appState.project;
+        const input = p && p.settings ? p.settings.input : null;
+        const names = ((input || {}).actions || []).map(a => a.name);
+        if (current && !names.includes(current)) names.push(current);
+        return [{value: "", label: "None"}].concat(names.map(n => ({value: n, label: n})));
+    }
     readonly property var actorOptions: {
         const p = d.app.appState.project;
         return [{value: "", label: "Global"}].concat(p ? (p.actors || []).map(a => ({value: a.id, label: a.name})) : []);
@@ -242,6 +250,43 @@ ScrollView {
         }
 
         UiSection {
+            id: touchSection
+            readonly property var touch: root.w && root.w.touch ? root.w.touch : ({})
+            readonly property string control: touch.control || "None"
+            function put(field, value) { const next = root.d.copy(touch); next[field] = value; root.d.extra("touch", next); }
+            designer: root.d; title: "Touch"; visible: root.has
+            InspectorRow {
+                label: "Control"; Layout.fillWidth: true
+                ChoiceField {
+                    objectName: "interfaceTouchControl"
+                    options: [{value: "None", label: "Not a control"}, {value: "Hold", label: "Holds an action"}, {value: "Stick", label: "Stick"}]
+                    value: touchSection.control
+                    onChosen: v => touchSection.put("control", v)
+                }
+            }
+            Repeater {
+                model: touchSection.control === "None" ? [] : touchSection.control === "Hold" ? ["action"] : ["action", "left", "right", "up", "down"]
+                delegate: InspectorRow {
+                    id: touchRow
+                    required property string modelData
+                    label: modelData.charAt(0).toUpperCase() + modelData.slice(1); Layout.fillWidth: true
+                    ChoiceField {
+                        objectName: "interfaceTouch" + touchRow.modelData
+                        options: root.touchActions(touchSection.touch[touchRow.modelData] || "")
+                        value: touchSection.touch[touchRow.modelData] || ""
+                        onChosen: v => touchSection.put(touchRow.modelData, v)
+                    }
+                }
+            }
+            StitchCheckBox {
+                objectName: "interfaceTouchOnly"
+                text: "Only while the player uses touch"
+                checked: touchSection.touch.touch_only === true
+                onToggled: touchSection.put("touch_only", checked)
+            }
+        }
+
+        UiSection {
             designer: root.d; title: "Appearance"; visible: root.has
             InspectorRow {
                 label: "State"; Layout.fillWidth: true
@@ -302,6 +347,16 @@ ScrollView {
                         value: { const v = root.styleOf(sizeRow.modelData.key); return v === undefined ? null : v; }
                         onCommitted: n => root.d.paint(sizeRow.modelData.key, n === null ? null : Math.max(0, n))
                     }
+                }
+            }
+            InspectorRow {
+                visible: root.w && root.w.element.kind === "Image" && root.d.styleStateName !== "normal"
+                label: "Image"; Layout.fillWidth: true
+                AssetField {
+                    app: root.d.app; accept: ["image"]
+                    value: root.styleOf("image") || ""
+                    placeholderText: "Same image"
+                    onCommitted: p => root.d.paint("image", p || null)
                 }
             }
             InspectorRow {

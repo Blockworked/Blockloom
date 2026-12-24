@@ -128,6 +128,44 @@ fn editing_the_background_keeps_hover_and_other_styles() {
 }
 
 #[test]
+fn a_touch_control_takes_its_actions_and_pressed_look_a_field_at_a_time() {
+    use blockloom_core::ui::{UiPropertyEdit, UiTouch, UiTouchControl};
+    let mut doc = UiDocument::default();
+    doc.apply_edit(&create(&doc, None, UiKind::Image)).unwrap();
+    doc.widgets[0].style.normal.radius = Some(9.);
+    let id = doc.widgets[0].element.id.clone();
+    let touch = UiTouch {
+        control: UiTouchControl::Stick,
+        touch_only: true,
+        ..Default::default()
+    };
+    let property = UiPropertyEdit::Touch(touch.clone());
+    doc.apply_edit(&UiEdit::SetProperty { id, property })
+        .unwrap();
+    let fields = [
+        (TouchAction, "Move"),
+        (TouchLeft, " Left "),
+        (TouchRight, "Right"),
+        (TouchUp, "Up"),
+        (TouchDown, "Down"),
+        (PressedFill, "#334455"),
+        (PressedImage, "assets/down.png"),
+    ];
+    for (field, text) in fields {
+        doc.apply_edit(&field.edit(&doc.widgets[0], text).unwrap())
+            .unwrap();
+        assert_eq!(field.text(&doc.widgets[0]), text.trim());
+    }
+    let w = &doc.widgets[0];
+    assert_eq!(w.touch.sides(), ["Left", "Right", "Up", "Down"]);
+    assert!(w.touch.touch_only && w.touch.control == UiTouchControl::Stick);
+    assert_eq!(w.style.normal.radius, Some(9.));
+    doc.apply_edit(&PressedImage.edit(&doc.widgets[0], "").unwrap())
+        .unwrap();
+    assert_eq!(doc.widgets[0].style.pressed.image, None);
+}
+
+#[test]
 fn changing_one_broadcast_keeps_the_other_events_and_range() {
     let mut doc = UiDocument::default();
     doc.apply_edit(&create(&doc, None, UiKind::Slider)).unwrap();

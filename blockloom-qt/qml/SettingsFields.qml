@@ -1418,6 +1418,7 @@ Item {
                     delegate: ColumnLayout {
                         id: action
                         required property var modelData
+                        required property int index
                         Layout.fillWidth: true; spacing: 4
                         RowLayout {
                             Layout.fillWidth: true
@@ -1444,6 +1445,12 @@ Item {
                                 onAccepted: if (text.trim().length) { root.invoke("add_input_binding", { name: action.modelData.name, binding: text.trim() }); text = ""; } }
                             StitchButton { text: "Add binding"; implicitHeight: 30; onClicked: bindingField.accepted() }
                         }
+                        InspectorRow { label: "Touch picture"; labelWidth: 110; Layout.fillWidth: true
+                            AssetField { app: root.app; accept: ["image"]; placeholderText: "Shows its name"; value: action.modelData.touch_image || ""
+                                onCommitted: p => root.invoke("set_property", { target: "settings", path: "input.actions." + action.index + ".touch_image", value: p }) } }
+                        InspectorRow { label: "Touch label"; labelWidth: 110; Layout.fillWidth: true
+                            StitchTextField { Layout.fillWidth: true; implicitHeight: 30; font.pixelSize: 12; placeholderText: action.modelData.name; text: action.modelData.touch_label || ""
+                                onEditingFinished: if (text.trim() !== (action.modelData.touch_label || "")) root.invoke("set_property", { target: "settings", path: "input.actions." + action.index + ".touch_label", value: text.trim() }) } }
                     }
                 }
                 RowLayout {
