@@ -105,6 +105,7 @@ web-sys = { version = "0.3", features = [
     "ErrorEvent",
     "EventTarget",
     "HtmlElement",
+    "MediaQueryList",
     "MessageEvent",
     "Node",
     "Storage",

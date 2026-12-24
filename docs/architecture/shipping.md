@@ -292,9 +292,15 @@ browser executable if needed.
 
 A built game on a touch screen shows a stick and buttons for the input it
 reads, so a keyboard game is playable on a phone with no work from its author.
-`blockloom-core/src/touch_controls.rs` works out which, with no drawing and no
-platform in it; `blockloom-runtime/src/touch_controls.rs` lays them out, draws
-them and follows the fingers. Neither may choose by game, project or starter.
+None of it may choose by game, project or starter. The code is in three parts:
+
+- `blockloom-core/src/touch_controls.rs` works out which controls, with no drawing
+  and no platform in it.
+- `blockloom-ui/src/touch.rs` (`Thumbs`) lays them out, follows the fingers and
+  says what is held. A host answers its questions about widgets through `Widgets`.
+- A host draws them and feeds the game: `blockloom-runtime/src/touch_controls.rs`
+  in the native and Web players, `blockloom-ui/src/play/fingers.rs` with
+  `blockloom-gpui/web/src/touch.rs` in Loom's browser player.
 
 - **What the game reads** (`Reads`): `scene_reads` walks every strand with an
   event on top for key and action headers and reporters, plus what a player's
@@ -321,13 +327,14 @@ them and follows the fingers. Neither may choose by game, project or starter.
   control, then the game. A claimed finger is left out of `touches`,
   `when the screen is touched` and the interface until it lifts.
 - **When they show**: from the start on Android (unless the device says it has no
-  touch screen) and after the first touch elsewhere; a key press or gamepad input
+  touch screen) and on a web page whose main pointer is a finger, and after the first touch elsewhere; a key press or gamepad input
   puts them away and the next touch brings them back. A paused game or an open
   dialog keeps only Escape; typing hides them all. `DeviceInsets` and a 16 px
   margin keep them clear of notches, and no control is under 44 px.
-- **Where the automatic ones never show**: web pages, since Loom draws its own
-  over the same runtime, and the editor's Play. `BLOCKLOOM_TOUCH_CONTROLS=1`
-  turns them on anywhere and counts touch as in use, to try them on a desktop.
+- **Where the automatic ones never show**: the editor's Play and Loom's online
+  rooms, whose guests send five keys and see no interface.
+  `BLOCKLOOM_TOUCH_CONTROLS=1` turns them on in Play and counts touch as in use,
+  to try them on a desktop.
 - **Art**: an action's `touch_image` replaces the words on its button or on its
   stick's knob, and `touch_label` replaces its name. The label stays the spoken
   name. A picture that is missing or still loading leaves the words. A button for
@@ -348,23 +355,23 @@ them and follows the fingers. Neither may choose by game, project or starter.
 - **Turning them off**: `settings.input.touch_controls`, on by default and left
   out of the document until it is off, stops the automatic ones and the drag that
   turns the view. The Input actions page has the switch.
-- **Loom**: the export drops `touch_controls`, `touch_image` and `touch_label`, as
-  Loom's validator refuses input keys it doesn't know. For the same reason a
-  scene's own interface goes without `touch`, and without its touch-only widgets
-  (`interface::drop_touch`). The interface core's
-  `Player` hides touch-only widgets until a page calls `setUiTouch(true)`, and
-  doesn't drive actions from them yet. Older players ignore all of these fields,
-  so `PACK_VERSION` stays.
+- **Loom**: the export keeps every touch field. Loom refuses folder paths, so a
+  `touch_image` and each picture in an interface or a packed screen travels as a
+  Library id (`interface::pictures`). `ui_frame` sends the automatic controls as
+  paint items after the interface's own, and the page draws both. Older players
+  ignore these fields, so `PACK_VERSION` stays.
 
 `docs/interface.md` has the steps an author follows. `touch_controls::problem`
 says what a widget's `touch` is missing, for the Problems panel.
 
 A script that only compares names inside its key event asks for nothing, so it
 gets no button: read an action instead. A tap on the world is a touch, not a mouse
-click, as before.
+click, except in Loom's browser player, where it is both.
 
-Tests: `cargo test -p blockloom-core touch_controls`, `cargo test -p
-blockloom-runtime --lib touch_controls`.
+Tests: `cargo test -p blockloom-core touch_controls`, `cargo test -p blockloom-ui
+--test fingers`, `cargo test -p blockloom-runtime --lib touch_controls`, `cargo
+test -p blockloom-app --test loom_export`, and `test/touch-controls.test.js` in
+Loom.
 
 ## Android devices and the emulator
 

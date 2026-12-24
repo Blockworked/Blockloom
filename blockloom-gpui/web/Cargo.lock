@@ -995,6 +995,7 @@ version = "0.0.1"
 dependencies = [
  "accesskit",
  "blockloom-core",
+ "glam 0.33.10",
  "parley",
  "serde",
  "serde_json",

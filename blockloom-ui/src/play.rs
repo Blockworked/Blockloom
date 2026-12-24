@@ -13,6 +13,10 @@ use blockloom_core::ui_layers::Composed;
 use blockloom_core::value::Evaluated;
 use blockloom_core::vm::{Effect, Event};
 
+mod fingers;
+pub use fingers::Around;
+use fingers::Hands;
+
 /// Something the host has to do for the interface, in the order it came.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
@@ -61,6 +65,7 @@ pub struct Player {
     pub took_press: bool,
     /// The person uses touch, so touch-only widgets show.
     touch: bool,
+    hands: Hands,
     acts: Vec<Act>,
 }
 
@@ -83,6 +88,7 @@ impl Default for Player {
             motion: Motion::default(),
             took_press: false,
             touch: false,
+            hands: Hands::default(),
             acts: Vec::new(),
         }
     }
@@ -95,8 +101,14 @@ impl Player {
         let insets = self.insets;
         let text_scale = self.screen.text_scale();
         let touch = self.touch;
+        let held = self.held;
+        let mut hands = std::mem::take(&mut self.hands);
+        hands.pointer = None;
         *self = Self::default();
         self.touch = touch;
+        // Still down, and not a fresh press on the new screen.
+        self.held = held;
+        self.hands = hands;
         self.viewport = viewport;
         self.insets = insets;
         self.screen.set_text_scale(text_scale);
@@ -557,7 +569,8 @@ fn css([r, g, b, a]: crate::paint::Rgba) -> String {
 ///
 /// - `["r", t, size, fill, radius, border, border_color, shadow]`, shadow
 ///   `[color, dx, dy, blur]` or null
-/// - `["i", t, size, path, tint]`
+/// - `["i", t, size, path, tint, fit]`, fit null to stretch, or as
+///   `UiImageFit` is written
 /// - `["t", t, size, [[text, look, x, baseline, size], ...], [[color, bold, italic], ...]]`
 /// - `["c", [x, y, width, height], clip_x, clip_y]` until the matching `["u"]`
 pub fn paint_json(list: &DrawList) -> serde_json::Value {
@@ -587,8 +600,14 @@ pub fn paint_json(list: &DrawList) -> serde_json::Value {
                     .as_ref()
                     .map(|s| json!([css(s.color), s.offset[0], s.offset[1], s.blur])),
             ]),
-            Draw::Image { at, path, tint, .. } => {
-                json!(["i", at.transform, at.size, path, css(*tint)])
+            Draw::Image {
+                at,
+                path,
+                tint,
+                fit,
+                ..
+            } => {
+                json!(["i", at.transform, at.size, path, css(*tint), fit])
             }
             Draw::Text {
                 at,

@@ -52,6 +52,8 @@ mod tilemap;
 mod view;
 #[path = "navigate.rs"]
 mod navigate;
+#[path = "touch.rs"]
+mod touch;
 #[path = "tweens.rs"]
 mod tweens;
 #[path = "view2d.rs"]
@@ -188,6 +190,8 @@ pub struct Preview {
     parents: parents::Links,
     emitters: particles::Emitters,
     input: LiveInput,
+    /// The actions held last tick, lowercased.
+    held_actions: HashSet<String>,
     touches: Vec<TouchSense>,
     touch_started: bool,
     pointer: PointerLock,
@@ -233,6 +237,10 @@ pub struct Preview {
     ui: blockloom_ui::Player,
     /// The last interface paint the page hasn't taken, as JSON.
     ui_paint: Option<String>,
+    /// The automatic touch controls as last painted.
+    controls_paint: Vec<serde_json::Value>,
+    /// An online room brings its own pad, so none are drawn there.
+    online: bool,
     /// Raw key codes held last frame, for the interface's D-pad.
     ui_keys: HashSet<String>,
     sprite_fx: sprite_fx::SpriteFx,
@@ -322,6 +330,7 @@ impl Preview {
             emitters,
             rigs,
             input: LiveInput::default(),
+            held_actions: HashSet::new(),
             touches: Vec::new(),
             touch_started: false,
             connected: [false; 7],
@@ -344,6 +353,8 @@ impl Preview {
             screen: Default::default(),
             ui: Default::default(),
             ui_paint: None,
+            controls_paint: Vec::new(),
+            online: false,
             ui_keys: HashSet::new(),
             sprite_fx: Default::default(),
             trails: Default::default(),
@@ -387,13 +398,13 @@ impl Preview {
         );
     }
 
-    /// The primary pointer over the overlay in CSS pixels, before `click`
-    /// and `step`: off the page when `inside` is false. A press the
-    /// interface takes is kept from the world.
+    /// The mouse over the overlay in CSS pixels, before `click` and `step`:
+    /// off the page when `inside` is false. A press the interface takes is
+    /// kept from the world.
     #[wasm_bindgen(js_name = uiPointer)]
     pub fn ui_pointer(&mut self, x: f32, y: f32, down: bool, inside: bool) {
         let point = (inside && x.is_finite() && y.is_finite()).then_some([x, y]);
-        self.ui.pointer(point, down);
+        self.ui.mouse(point, down);
     }
 
     /// A wheel over the overlay at a point in CSS pixels, `dy` CSS pixels
@@ -412,7 +423,8 @@ impl Preview {
         self.ui.set_text_scale(scale);
     }
 
-    /// Whether the person plays by touch, which shows touch-only widgets.
+    /// Whether the person plays by touch, before a finger or a key says so:
+    /// it shows the touch controls and touch-only widgets.
     #[wasm_bindgen(js_name = setUiTouch)]
     pub fn set_ui_touch(&mut self, in_use: bool) {
         self.ui.set_touch(in_use);
@@ -494,16 +506,25 @@ impl Preview {
         {
             return Err(INVALID.into());
         }
+        // A finger on a touch control is never the game's.
         self.touches = points;
+        self.touches.retain(|p| !self.ui.thumbs().claims(p.id));
+        let landed = self.ui.landed().unwrap_or(true);
         // Loss of focus cancels pending presses as well as held contacts.
-        self.touch_started = started.is_some_and(|pressed| pressed || self.touch_started);
+        self.touch_started =
+            started.is_some_and(|pressed| (pressed && landed) || self.touch_started);
         Ok(())
     }
 
     // The canvas raycasts locally. Only IDs from this project can trigger a hat.
-    pub fn click(&mut self, actor: &str) {
+    /// `finger` is the one that clicked, or nothing for the mouse.
+    pub fn click(&mut self, actor: &str, finger: Option<u32>) {
         // A press the interface took never reaches the world, as on desktop.
-        if self.ui.took_press {
+        let taken = match finger {
+            Some(finger) => self.ui.took(finger.into()),
+            None => self.ui.took_press,
+        };
+        if taken {
             return;
         }
         if self.vm.pending_events().len() < 128 && self.motion.contains_key(actor) {
@@ -696,7 +717,7 @@ impl Preview {
         }
         let sample: Option<Sample> =
             serde_json::from_str(sample).map_err(|_| JsValue::from_str(INVALID))?;
-        self.pad = match sample {
+        let pad = match sample {
             None => None,
             Some(sample) => {
                 use blockloom_core::input::{GAMEPAD_AXES, GAMEPAD_BUTTONS};
@@ -714,6 +735,10 @@ impl Preview {
                 Some(Pad { axes, buttons })
             }
         };
+        if pad.as_ref().is_some_and(|pad| pad.used_since(&self.pad)) {
+            self.ui.set_touch(false);
+        }
+        self.pad = pad;
         Ok(())
     }
 
@@ -735,6 +760,7 @@ impl Preview {
         if guest_keys.len() > 128 {
             return Err(INVALID_KEYS.into());
         }
+        self.online = true;
         let codes =
             serde_json::from_str(guest_keys).map_err(|_| JsValue::from_str(INVALID_KEYS))?;
         let guest = parse_guest(codes).ok_or_else(|| JsValue::from_str(INVALID_KEYS))?;
@@ -751,6 +777,7 @@ impl Preview {
         if seats.len() > 1024 {
             return Err(INVALID_KEYS.into());
         }
+        self.online = true;
         let inputs: Vec<Option<Vec<String>>> =
             serde_json::from_str(seats).map_err(|_| JsValue::from_str(INVALID_KEYS))?;
         // Older two-player web projects saved the native default of eight guests.
@@ -877,8 +904,9 @@ impl Preview {
         }
         let codes: Vec<String> = serde_json::from_str(keys)
             .map_err(|_| JsValue::from_str("Invalid keys: restart the preview"))?;
-        let keys: HashSet<_> = codes.iter().take(64).map(|s| key_name(s)).collect();
+        let mut keys: HashSet<_> = codes.iter().take(64).map(|s| key_name(s)).collect();
         self.ui_input(&codes);
+        keys.extend(self.ui.thumbs().keys.iter().cloned());
         // Never simulate a hidden tab's entire backlog on the next frame.
         self.remainder = (self.remainder + seconds.max(0.)).min((4. * self.dt).max(4. / 60.));
         // A hitstop holds every world step for its frames, as desktop stops
@@ -887,7 +915,9 @@ impl Preview {
             self.hitstop -= 1;
             self.remainder = 0.;
         }
+        let mut ticked = false;
         while self.remainder >= self.dt {
+            ticked = true;
             self.remainder -= self.dt;
             let mut controllers = std::mem::take(&mut self.controllers);
             let result = controllers.scope(|| self.tick(&keys, guests));
@@ -896,6 +926,9 @@ impl Preview {
             if self.hitstop > 0 {
                 self.remainder = 0.;
             }
+        }
+        if ticked {
+            self.ui.ticked();
         }
         // Plugins see each drawn frame, paused or not, as on desktop.
         let paused = self.vm.is_paused();
@@ -1153,11 +1186,26 @@ impl Preview {
                 None => action,
             };
             let name = normalize_action(&action.name);
-            let held = input.action_held(action);
-            let was = self.input.action_held(action);
+            let read = (
+                input.action_held(action),
+                input.action_value(action),
+                input.action_vector(action),
+            );
+            // Later players only read their own gamepad.
+            let (held, value, vector) = match self.ui.thumbs().action(action) {
+                Some(thumb) if action.player == 0 => thumb.over(read),
+                _ => read,
+            };
+            let lower = name.to_lowercase();
+            let was = self.held_actions.contains(&lower);
             // Hats match the lowercased name, and a paused world hears none, as on desktop.
             if held && !was && !sensors.paused {
-                self.vm.fire(Event::Action(name.to_lowercase()));
+                self.vm.fire(Event::Action(lower.clone()));
+            }
+            if held {
+                self.held_actions.insert(lower);
+            } else {
+                self.held_actions.remove(&lower);
             }
             sensors.actions.insert(
                 name,
@@ -1165,8 +1213,8 @@ impl Preview {
                     held,
                     pressed: held && !was,
                     released: !held && was,
-                    value: input.action_value(action),
-                    vector: input.action_vector(action),
+                    value,
+                    vector,
                 },
             );
         }
@@ -1380,6 +1428,8 @@ impl Preview {
             &self.project.settings,
         );
         self.ui.load(composed);
+        let input = &self.project.settings.input;
+        self.ui.enter(&self.project.actors, input);
         self.ui_keys.clear();
         self.ui_acts();
     }
@@ -1388,6 +1438,10 @@ impl Preview {
     /// pointer and the keys made it fire.
     fn ui_input(&mut self, codes: &[String]) {
         let held: HashSet<String> = codes.iter().take(64).cloned().collect();
+        // Whichever device was used last decides whether the controls show.
+        if !held.is_subset(&self.ui_keys) && self.ui.typing().is_none() {
+            self.ui.set_touch(false);
+        }
         for code in held.difference(&self.ui_keys) {
             match code.as_str() {
                 "ArrowDown" | "Tab" => self.ui.navigate([0., 1.]),
@@ -1437,17 +1491,31 @@ impl Preview {
                 blockloom_core::ui::UiSource::Component { .. } => None,
             });
         self.ui_acts();
-        if self.ui.frame(drawn).is_some() {
+        let fresh = self.ui.frame(drawn).is_some();
+        self.ui.arrange(&blockloom_ui::Around {
+            input: &self.project.settings.input,
+            paused: self.vm.is_paused(),
+            automatic: !self.online,
+        });
+        let project = &self.project;
+        let controls = self
+            .ui
+            .controls_paint(|image| touch::has_picture(project, image));
+        if fresh || controls != self.controls_paint {
             let mut paint = self
                 .ui
                 .draws()
                 .map(blockloom_ui::play::paint_json)
                 .unwrap_or_default();
+            if let Some(items) = paint["items"].as_array_mut() {
+                items.extend(controls.iter().cloned());
+            }
             if let Some(access) = self.ui.access() {
                 paint["access"] = blockloom_ui::play::access_json(&access);
             }
             paint["typing"] = serde_json::json!(self.ui.typing());
             self.ui_paint = serde_json::to_string(&paint).ok();
+            self.controls_paint = controls;
         }
     }
 
@@ -1466,7 +1534,9 @@ impl Preview {
                     return true;
                 };
                 let Some(parsed) = parse_binding(binding) else {
-                    self.hosted.log.push(format!("\"{binding}\" isn't a binding"));
+                    self.hosted
+                        .log
+                        .push(format!("\"{binding}\" isn't a binding"));
                     return true;
                 };
                 let entry = self
@@ -1539,7 +1609,8 @@ impl Preview {
                 let gone = &self.gone;
                 let found = self.project.actors.iter_mut().find(|a| {
                     !gone.contains(&a.id)
-                        && if wanted.eq_ignore_ascii_case("myself") || wanted.eq_ignore_ascii_case("me")
+                        && if wanted.eq_ignore_ascii_case("myself")
+                            || wanted.eq_ignore_ascii_case("me")
                         {
                             &a.id == actor
                         } else {

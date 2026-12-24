@@ -5,9 +5,10 @@ use blockloom_core::input::{InputBinding, InputConfig};
 use blockloom_core::project::Project;
 use blockloom_core::scene::Mode;
 use blockloom_core::sense::Sensors;
-use blockloom_core::touch_controls::{Button, Side};
-use blockloom_core::ui::{UiElement, UiTouch, UiWidget};
+use blockloom_core::touch_controls::{self as core, Button, Reads, Side, Stick};
+use blockloom_core::ui::{UiElement, UiTouchControl, UiWidget};
 use blockloom_core::vm::Event;
+use blockloom_ui::touch::{MIN_SIZE, Places, covered};
 
 const WIDE: Vec2 = Vec2::new(800.0, 360.0);
 
@@ -437,13 +438,14 @@ fn controls_fit_small_screens_both_ways_up() {
             for place in &places.buttons {
                 all.push(place.unwrap_or_else(|| panic!("no room at {size} with {sticks}")));
             }
-            let safe = Rect::new(insets[0], insets[1], size.x - insets[2], size.y - insets[3]);
+            let safe =
+                touch::Rect::new(insets[0], insets[1], size.x - insets[2], size.y - insets[3]);
             for (i, a) in all.iter().enumerate() {
                 let what = format!("{a:?} at {size} with {sticks} sticks");
                 assert!(a.width() >= MIN_SIZE && a.height() >= MIN_SIZE, "{what}");
                 assert!(safe.contains(a.min) && safe.contains(a.max), "{what}");
                 for b in &all[i + 1..] {
-                    assert!(a.intersect(*b).is_empty(), "{what} covers {b:?}");
+                    assert!(!a.overlaps(b), "{what} covers {b:?}");
                 }
             }
         }
@@ -452,7 +454,7 @@ fn controls_fit_small_screens_both_ways_up() {
 
 #[test]
 fn automatic_controls_keep_clear_of_the_games_own() {
-    let own = |x, y, size| Rect::new(x, y, x + size, y + size);
+    let own = |x, y, size| touch::Rect::new(x, y, x + size, y + size);
     let layouts = [
         // Tall and wide, with a stick and two buttons in the corners.
         (
