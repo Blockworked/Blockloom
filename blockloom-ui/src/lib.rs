@@ -13,6 +13,7 @@ pub mod paint;
 pub mod play;
 pub mod style;
 pub mod text;
+pub mod touch;
 pub mod tree;
 pub mod widget;
 
@@ -23,7 +24,7 @@ pub use edit::TextEdit;
 pub use frame::{Draw, DrawList, Look, Shadow, Span};
 pub use input::{Boxes, Button, Fired, Pointer};
 pub use layout::{Frame, Interface, Local, Part, Parts, Placed, Viewport, aabb};
-pub use play::{Act, Player};
+pub use play::{Act, Around, Player};
 pub use text::{Block, Fonts, Run, Segment};
 pub use tree::{Node, Screen};
 pub use widget::Widget;

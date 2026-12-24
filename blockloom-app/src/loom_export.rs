@@ -64,7 +64,13 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
     }
-    if let Err(reason) = web_settings(&mut copy["settings"], &defaults["settings"]) {
+    let mut images = Images::default();
+    if let Err(reason) = web_settings(
+        &mut copy["settings"],
+        &defaults["settings"],
+        root,
+        &mut images,
+    ) {
         errors.push(reason);
     }
     // The preset's legacy material is baked into each shape, so the preset
@@ -81,7 +87,6 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
     for field in ["globals", "global_lists", "global_dicts"] {
         audit_blocks(&copy[field], field, &mut errors);
     }
-    let mut images = Images::default();
     // Game systems run in Loom's player like scripts, so each travels as its
     // web build.
     match scripts::systems(project, root, &mut images) {
@@ -125,7 +130,11 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             errors.push(format!("{name}: {reason}"));
         }
         interface::rename(&mut doc["world"]);
-        interface::drop_touch(&mut doc["world"]);
+        if let Some(drawn) = doc["world"].get_mut("interface")
+            && let Err(reason) = interface::pictures(drawn, root, &mut images)
+        {
+            errors.push(format!("{name}: {reason}"));
+        }
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
         for key in [
@@ -1059,19 +1068,24 @@ fn convert_actor(
 }
 
 /// Keeps the settings the browser player applies: input actions and sound buses.
-fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
+fn web_settings(
+    settings: &mut Value,
+    defaults: &Value,
+    root: Option<&Path>,
+    images: &mut Images,
+) -> Result<(), String> {
     // The browser picks its own render quality and output signal.
     for key in ["quality", "display"] {
         settings[key] = defaults[key].clone();
     }
-    // Loom draws its own touch controls and refuses input keys it doesn't know.
-    if let Some(input) = settings["input"].as_object_mut() {
-        input.remove("touch_controls");
-        for action in input["actions"].as_array_mut().into_iter().flatten() {
-            if let Some(action) = action.as_object_mut() {
-                action.remove("touch_image");
-                action.remove("touch_label");
-            }
+    // An action's touch button names its picture by Library id, as a sprite does.
+    for action in settings["input"]["actions"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(path) = action["touch_image"].as_str().map(str::to_owned) {
+            action["touch_image"] = json!(images.embed(&path, root)?.id);
         }
     }
     let sound = &settings["sound"];

@@ -43,23 +43,63 @@ pub(super) fn pack(
             ));
         }
         let bytes = read_asset(root, path, "interface file")?;
-        let text = String::from_utf8(bytes.clone())
-            .map_err(|_| format!("Invalid interface file {path}: save it again in Blockloom"))?;
-        let id = images
-            .borrow_mut()
-            .embed_file(&format!("ui:{file}"), Some(bytes), Some(root))?;
+        let invalid = || format!("Invalid interface file {path}: save it again in Blockloom");
+        let text = String::from_utf8(bytes.clone()).map_err(|_| invalid())?;
+        let mut images = images.borrow_mut();
+        // The packed copy names its pictures as the rest of the game does.
+        let mut copy: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+        let bytes = if pictures(&mut copy, Some(root), &mut images)? {
+            copy.to_string().into_bytes()
+        } else {
+            bytes
+        };
+        let id = images.embed_file(&format!("ui:{file}"), Some(bytes), Some(root))?;
         debug_assert_eq!(id, packed_id(path));
         Ok(text)
     };
     let composed = scene_interface_from(Some(&read), world, settings);
-    if composed.errors.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
+    if !composed.errors.is_empty() {
+        return Err(format!(
             "fix the interface for Loom: {}",
             composed.errors.join("; ")
-        ))
+        ));
     }
+    Ok(())
+}
+
+/// Packs every picture an interface names, wherever it names it, and puts its
+/// Library id in place of the path. Answers whether there were any.
+pub(super) fn pictures(
+    value: &mut Value,
+    root: Option<&Path>,
+    images: &mut Images,
+) -> Result<bool, String> {
+    let mut found = false;
+    match value {
+        Value::String(text) => {
+            let path = text.trim();
+            let kind = path.rsplit('.').next().unwrap_or_default();
+            let picture = ["png", "jpg", "jpeg", "webp"]
+                .iter()
+                .any(|known| kind.eq_ignore_ascii_case(known));
+            if picture && path.starts_with("assets/") {
+                *text = images.embed(path, root)?.id;
+                found = true;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                found |= pictures(item, root, images)?;
+            }
+        }
+        Value::Object(fields) => {
+            for (_, field) in fields {
+                found |= pictures(field, root, images)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(found)
 }
 
 /// Puts file names in place of the interface paths a world or the game's
@@ -85,37 +125,5 @@ pub(super) fn rename(doc: &mut Value) {
     }
     if let Some(style) = doc.get_mut("style") {
         rename(style);
-    }
-}
-
-/// Leaves the game's own touch controls out of a scene's interface: Loom
-/// refuses the field and draws its own, so touch-only widgets go altogether.
-pub(super) fn drop_touch(world: &mut Value) {
-    fn walk(nodes: &mut Value) {
-        let Some(nodes) = nodes.as_array_mut() else {
-            return;
-        };
-        nodes.retain(|node| node["touch"]["touch_only"] != Value::Bool(true));
-        for node in nodes {
-            if let Some(node) = node.as_object_mut() {
-                node.remove("touch");
-            }
-            if let Some(children) = node.get_mut("children") {
-                walk(children);
-            }
-            let slots = node.pointer_mut("/instance/slots");
-            for slot in slots.and_then(Value::as_object_mut).into_iter().flatten() {
-                walk(slot.1);
-            }
-        }
-    }
-    if let Some(nodes) = world.pointer_mut("/interface/nodes") {
-        walk(nodes);
-    }
-    let parts = world.pointer_mut("/interface/components");
-    for part in parts.and_then(Value::as_object_mut).into_iter().flatten() {
-        if let Some(nodes) = part.1.get_mut("nodes") {
-            walk(nodes);
-        }
     }
 }

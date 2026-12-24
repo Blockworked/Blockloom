@@ -55,36 +55,92 @@ fn sheet(root: &Path) -> Project {
 }
 
 #[test]
-fn the_touch_controls_switch_stays_out_of_a_web_copy() {
-    let mut p = starter();
+fn touch_buttons_travel_with_their_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = sheet(root);
     p.settings.input.touch_controls = false;
-    let plain = p.settings.input.actions.clone();
-    p.settings.input.actions[0].touch_image = "assets/jump.png".into();
+    p.settings.input.actions[0].touch_image = "assets/sheet.png".into();
     p.settings.input.actions[0].touch_label = "Hop".into();
-    let copy = web_copy(&p, None).unwrap();
-    let input = copy["settings"]["input"].as_object().unwrap();
-    assert_eq!(input.keys().collect::<Vec<_>>(), ["actions"]);
-    assert_eq!(input["actions"], serde_json::to_value(plain).unwrap());
+    let copy = web_copy(&p, Some(root)).unwrap();
+    let input = &copy["settings"]["input"];
+    assert_eq!(input["touch_controls"], false);
+    assert_eq!(input["actions"][0]["touch_label"], "Hop");
+    let id = input["actions"][0]["touch_image"].as_str().unwrap();
+    assert!(library(&copy).contains_key(id), "{id}");
+    p.settings.input.actions[0].touch_image = "assets/gone.png".into();
+    let refused = web_copy(&p, Some(root)).unwrap_err();
+    assert!(
+        refused.contains("Missing image assets/gone.png"),
+        "{refused}"
+    );
+}
+
+fn library(copy: &Value) -> &serde_json::Map<String, Value> {
+    let records = copy["plugin_resources"].as_array().unwrap();
+    let library = records.iter().find(|r| r["type_id"] == "Library");
+    library.unwrap()["payload"].as_object().unwrap()
 }
 
 #[test]
-fn a_games_own_touch_controls_stay_out_of_a_web_copy() {
-    let mut p = starter();
+fn a_games_own_touch_controls_travel_with_their_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = sheet(root);
+    fs::copy(
+        root.join("assets/sheet.png"),
+        root.join("assets/pressed.png"),
+    )
+    .unwrap();
     let nodes = serde_json::json!([
         {"name": "thumbs", "touch": {"touch_only": true},
          "children": [{"name": "pad", "touch": {"control": "Stick", "action": "Move"}}]},
-        {"name": "hud", "children": [
-            {"name": "hop", "touch": {"control": "Hold", "action": "Jump"}},
-            {"name": "score"}
-        ]}
+        {"name": "hop", "touch": {"control": "Hold", "action": "Jump"},
+         "widget": {"kind": "Image", "image": "assets/sheet.png"},
+         "style": {"pressed": {"image": "assets/pressed.png"}}}
     ]);
     p.world.interface.nodes = serde_json::from_value(nodes).unwrap();
-    let copy = web_copy(&p, None).unwrap();
-    let interface = &copy["world"]["interface"];
-    assert!(!interface.to_string().contains("touch"), "{interface}");
-    assert_eq!(interface["nodes"].as_array().unwrap().len(), 1);
-    let kept = interface["nodes"][0]["children"].as_array().unwrap();
-    assert_eq!(kept.len(), 2);
+    let copy = web_copy(&p, Some(root)).unwrap();
+    let kept = &copy["world"]["interface"]["nodes"];
+    assert_eq!(kept[0]["touch"]["touch_only"], true);
+    assert_eq!(kept[0]["children"][0]["touch"]["control"], "Stick");
+    assert_eq!(kept[1]["touch"]["action"], "Jump");
+    let shown = [
+        &kept[1]["widget"]["image"],
+        &kept[1]["style"]["pressed"]["image"],
+    ];
+    assert_ne!(shown[0], shown[1]);
+    for id in shown {
+        assert!(library(&copy).contains_key(id.as_str().unwrap()), "{id}");
+    }
+}
+
+#[test]
+fn a_packed_screens_pictures_travel_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = sheet(root);
+    let screen = serde_json::json!({"nodes": [
+        {"name": "logo", "widget": {"kind": "Image", "image": "assets/sheet.png"}}
+    ]});
+    fs::write(root.join("assets/hud.blockui"), screen.to_string()).unwrap();
+    let layer = serde_json::json!([{"screen": "assets/hud.blockui"}]);
+    p.settings.screens = serde_json::from_value(layer).unwrap();
+    let copy = web_copy(&p, Some(root)).unwrap();
+    let packed = library(&copy)
+        .values()
+        .find(|item| item["name"] == "hud.blockui")
+        .unwrap();
+    let hex: String = serde_json::from_value::<Vec<String>>(packed["data"].clone())
+        .unwrap()
+        .concat();
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let screen: Value = serde_json::from_str(&String::from_utf8(bytes).unwrap()).unwrap();
+    let id = screen["nodes"][0]["widget"]["image"].as_str().unwrap();
+    assert!(library(&copy).contains_key(id), "{id}");
 }
 
 #[test]

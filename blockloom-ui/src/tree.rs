@@ -8,7 +8,8 @@ use crate::paint::Palette;
 use crate::widget::{TEXT_SIZE, Widget};
 use blockloom_core::ui::{
     ShownText, TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx,
-    UiKind, UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiTouch, UiWidget,
+    UiKind, UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiTouch,
+    UiTouchControl, UiWidget,
 };
 use blockloom_core::ui_tree::UiScreen;
 use blockloom_core::value::Evaluated;
@@ -80,6 +81,10 @@ pub struct Node {
     pub touch: UiTouch,
     /// False while a touch-only widget waits for a player using touch.
     pub touch_ready: bool,
+    /// A finger is on this touch control.
+    pub touched: bool,
+    /// How far a finger pushes it, as a stick's knob, in canvas pixels.
+    pub push: [f32; 2],
 }
 
 impl Node {
@@ -119,6 +124,8 @@ impl Node {
             access: UiAccess::default(),
             touch: UiTouch::default(),
             touch_ready: true,
+            touched: false,
+            push: [0.; 2],
         }
     }
 
@@ -531,7 +538,7 @@ impl Screen {
     pub fn paint(&self, node: &Node) -> UiPaint {
         let state = if !node.enabled {
             &node.styles.disabled
-        } else if node.pressed {
+        } else if node.pressed || node.touched {
             &node.styles.pressed
         } else if self.navigation.as_deref() == Some(&node.spec.id)
             || self.focus() == Some(&node.spec.id)
@@ -561,6 +568,13 @@ impl Screen {
         for _ in 0..self.order.len() {
             let Some(node) = current else { break };
             opacity *= node.fx.opacity;
+            // A control with no pressed look of its own still answers.
+            if (node.pressed || node.touched)
+                && node.touch.control != UiTouchControl::None
+                && node.styles.pressed == UiPaint::default()
+            {
+                opacity *= 0.6;
+            }
             current = self.nodes.get(&node.parent);
         }
         opacity
@@ -910,7 +924,7 @@ impl Screen {
                     padding: node.style.padding,
                     border: paint.border_width.unwrap_or(0.).max(0.),
                     shown: node.on(),
-                    shift: node.fx.offset,
+                    shift: [0, 1].map(|axis| node.fx.offset[axis] + node.push[axis]),
                     rotation: node.fx.rotation,
                     text: node.display_text(id == focused),
                     text_size: paint.text_size.unwrap_or(TEXT_SIZE),
