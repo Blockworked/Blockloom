@@ -35,14 +35,18 @@ use std::{
 
 enum Action {
     ShowData,
-    Dock,
-    Undock,
+    FocusPanel(PanelKey),
+    DockAt(PanelKey, crate::workspace::DockEdge),
     Detach(PanelKey),
     Return(PanelKey),
-    Select,
-    Move(crate::workspace::Slot),
     Close,
     Request(&'static str, Value),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Mode {
+    Manager,
+    Panel(PanelKey),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -66,19 +70,16 @@ pub(crate) struct Plugins {
     picker: Entity<picker::Picker>,
     assets: Option<Entity<crate::assets::Assets>>,
     dialog_width: f64,
+    leaf_width: f64,
     panels: panels::Panels,
-    solo: Option<PanelKey>,
-    active_view: Option<Entity<Plugins>>,
-    embedded_width: Option<f64>,
-    floating: Vec<PanelKey>,
+    mode: Mode,
+    panel_locations: HashMap<PanelKey, crate::workspace::PanelLocation>,
     draft: create::Draft,
     source: Entity<StitchControl>,
     id: Entity<StitchControl>,
     search: Entity<StitchControl>,
     page: Page,
     dialog: Option<EntityId>,
-    pub(crate) detached: bool,
-    slot: crate::workspace::Slot,
     pending: HashMap<u64, Request>,
     listing: Value,
     catalog: model::Catalog,
@@ -165,13 +166,12 @@ impl Plugins {
             picker: cx.new(|_| picker::Picker::new(kit.clone(), &editor.state)),
             assets: None,
             dialog_width: width,
+            leaf_width: 0.,
             kit,
             records: records::Records::new(width, cx),
             panels: panels::Panels::default(),
-            solo: None,
-            floating: vec![],
-            active_view: None,
-            embedded_width: None,
+            mode: Mode::Manager,
+            panel_locations: HashMap::new(),
             folder: PathBuf::from(text(&editor.state["project_path"])),
             draft,
             source,
@@ -179,8 +179,6 @@ impl Plugins {
             search,
             page: Page::Browse,
             dialog: None,
-            detached: false,
-            slot: Default::default(),
             pending: HashMap::new(),
             listing: Value::Null,
             catalog: model::Catalog::default(),
@@ -199,6 +197,30 @@ impl Plugins {
             error: String::new(),
             message: String::new(),
         }
+    }
+
+    pub(super) fn is_panel_host(&self) -> bool {
+        matches!(self.mode, Mode::Panel(_))
+    }
+
+    pub(super) fn solo_key(&self) -> Option<&PanelKey> {
+        match &self.mode {
+            Mode::Panel(key) => Some(key),
+            Mode::Manager => None,
+        }
+    }
+
+    pub(crate) fn set_leaf_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        if (self.leaf_width - width).abs() >= 1. {
+            self.leaf_width = width;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn has_unsaved_or_pending(&self, cx: &App) -> bool {
+        !self.pending.is_empty()
+            || self.records.any_unsaved(cx)
+            || self.panels.boards.values().any(|b| b.draft.is_some())
     }
 
     pub(crate) fn applying(&self) -> bool {

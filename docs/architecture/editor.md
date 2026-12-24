@@ -119,26 +119,46 @@ Rapier, and sends every live particle's position, size, color and turn in
 the frame. Loom's `src/particles3d.js` builds one quad per particle on the
 CPU with the native soft dot.
 
-The desktop editor keeps the bottom tab strip visible even when its tray is
-closed. `src/workspace/docking.rs` moves Actors, Inspector, the plugin group
-and individual plugin panels between the editor and native GPUI windows.
-Each window borrows its view through a weak editor reference. Releasing
-the editor or switching projects closes its tool windows. Side docks
-reserve canvas space before calculating the Code and Game split. Narrow
-windows fold the plugin group into the tray.
+The desktop editor keeps the bottom tab strip visible even when the bottom
+dock is closed. `src/workspace/dock_tree.rs` stores a normalized binary split
+and tab tree for each peripheral edge (Left, Right and Bottom) around the
+protected Code, Game, Interface and Devices center workspace. `PanelId` treats
+all seven built-in panels (Actors, Inspector, Assets, Run log, Problems,
+Profiler and Git) and every declared plugin panel (`PanelKey`) uniformly so
+any panel can tab, split, resize, hide or detach independently. `normalize()`
+enforces single-mount ownership across all dock edges, detached windows and
+hidden homes, and `resolve()` folds cramped docks or splits per frame without
+mutating saved sizes or ratios while keeping original split paths intact across
+filtering and keeping the Right dock from starving the Left dock.
 
-`src/plugins/windows.rs` keys live panel hosts by plugin ID and declared
-panel name. The manager, dock and detached window share a panel host, so
-moving a panel keeps its forms, picker and in-flight requests. The editor
-routes each reply by request token. Removed panels lose their windows
-and stale window requests cannot reopen after a reset.
+`src/workspace/docking.rs` renders leaf tab bars with leaf-scoped IDs, edge
+and five-zone split drop targets, axis-aware region and split splitters, and
+pushed-state detached native GPUI windows. `Detached::render` never reads
+`Editor`, avoiding cross-window entity subscription leaks, drops its mounted
+view before deferring window close, and blocks keyboard input while a Git
+checkout reloads the project. `Inspector` is hoisted out of `Actors` on native
+builds so both panels dock, resize and detach independently while `web.rs` keeps
+its combined sidebar.
 
-`src/workspace/layout.rs` saves workspace choices and window bounds under
-`layouts/v1` in the local data directory, keyed by a hash of the project
-path. Writes are atomic and debounced. Leaving a project flushes a pending
-write. Layouts exclude form contents and commands. A missing or unreadable
-layout uses the defaults. Restoration skips unavailable tools and checks
-window bounds against the attached displays before opening them.
+`src/plugins/windows.rs`, `src/plugins/dock.rs`, `src/plugins/panels.rs` and
+`src/plugins/records.rs` key live panel hosts by plugin ID and declared panel
+name (`Mode::Panel(PanelKey)`). The persistent Plugins modal (`Mode::Manager`)
+renders panel status and dock action cards instead of mounting live hosts, so
+no plugin form is ever mounted twice. Replies route by request token across
+panel hosts and the manager, `panel_args` flushes all graph boards and checks
+siblings in deterministic key order, dirty record forms edited elsewhere keep
+their local draft behind an explicit Overwrite or Revert conflict prompt, and
+absent plugins with unsaved drafts stay dormant without losing edits.
+
+`src/workspace/layout.rs` saves workspace choices, peripheral dock trees,
+region sizes, split ratios and detached window bounds under `layouts/v2` in
+the local data directory, keyed by a hash of the project path, with read-only
+fallback migration from `layouts/v1`. Writes are atomic and debounced; closing
+the main window, quitting the app or switching projects flushes pending writes
+before closing detached windows. Layouts exclude form contents and commands.
+Restoration skips unavailable panels while keeping dormant plugin placement,
+and `fit()` tolerates slightly negative OS window-frame offsets when checking
+bounds against attached displays.
 
 The Inspector's Add component picker filters the component registry by
 dimension and combines it with the actor's available physics, behavior and
@@ -167,7 +187,11 @@ The Director and linked environment controls live under
 `src/project_settings/`. The material editor in `src/scene_tools/` keeps
 preview generation and shader checks separate from applying scene edits.
 
-Assets, Run log, Problems, Profiler and Git share a single bottom tray.
+Assets, Run log, Problems, Profiler and Git each open as independent dockable
+panels, defaulting to the bottom dock and movable to any dock edge, split or
+separate window. `src/backend.rs` tags diagnostic and version-control replies
+with `ProblemsSource::{Checks, Git}` so Problems auto-refresh and threaded Git
+commands coexist without dropping each other's responses.
 `src/assets.rs` requests listings on navigation and refresh. Search
 waits for 180 ms of idle time and uses the backend's project-wide
 file search. The list renders visible rows only. The plugin manager

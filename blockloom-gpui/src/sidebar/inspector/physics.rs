@@ -529,6 +529,15 @@ pub(super) struct Card {
     _subscription: Subscription,
 }
 
+impl Card {
+    pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
+        self.form.update(cx, |f, cx| {
+            f.width = width;
+            cx.notify();
+        });
+    }
+}
+
 impl Inspector {
     pub(super) fn sync_physics(&mut self, old: Option<&super::Selection>, cx: &mut Context<Self>) {
         let Some(actor) = &self.selected else {
@@ -557,11 +566,12 @@ impl Inspector {
                 self.cards.insert(key, card);
                 continue;
             }
+            let form_width = (self.width - 24.).max(176.);
             let form = cx.new(|_| {
                 let form = StitchPropertyForm::new(
                     self.kit.clone(),
                     component.form(self.three_d),
-                    Self::WIDTH - 24.,
+                    form_width,
                 );
                 if matches!(component, Part::Linked(link) if link.kind == LinkKind::Brain) {
                     brain::with_actions(form, self.kit.clone())

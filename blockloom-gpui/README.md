@@ -180,9 +180,10 @@ first. Apply the changes before starting the next play session.
 Use the command palette to export the project or Ctrl+O to import a
 `.blockloom` archive.
 
-The bottom tray keeps **Assets**, **Run log**, **Problems**, **Profiler** and **Git**
-in view. Click a tab to open it and click again to collapse it. Ctrl+Shift+A
-also toggles Assets.
+The bottom tab strip keeps **Assets**, **Run log**, **Problems**, **Profiler**, **Git**,
+and one toggle for each declared plugin panel in view. Click a tab to open or
+focus that panel, and click again to hide it. Multiple bottom, side and plugin
+panels can stay open together as tabs or splits. Ctrl+Shift+A also toggles Assets.
 Double-click a folder or scene to open it. Search looks through the
 whole project. Select a row to copy its path, show it in the file
 manager, rename it or check references before deleting. Drag onto a
@@ -229,41 +230,43 @@ field. Blue marks a valid drop and red marks an incompatible file.
 Press Escape to cancel. Save the form to keep the reference. The file
 stays in its original folder. Wider panel docks have the same Assets button.
 
-**Panels** shows the text, resource fields and commands a plugin contributes.
-Save any resource edits before running a panel command. Review its arguments
-and click Run to execute it. Choose **Dock** to keep the panel below the
-editor while you work. The puzzle icon takes you back to Plugins.
-Drag a plugin tab onto a sidebar or the bottom tab strip to move the group.
-The arrows in the panel header also move the group. On narrow windows it
-returns to the bottom tray. The external link icon opens just the selected
-panel in a separate window. You can also choose **Detach** next to a panel
-in **Plugins** under **Panels**. Each panel has its own controls and command
-results. Moving a panel keeps its current edits. Detaching the last panel
-closes the empty group. Use **Dock** in its window or the **Window** menu
-to bring one back. Choose **Detach Plugin panels** in **Window** to move
-the whole group together.
+**Panels** in the **Plugins** dialog lists every declared plugin panel with its
+current dock location and controls to **Open** or **Focus**, dock on the **Left**,
+**Right** or **Bottom**, or **Detach** and **Dock** it in a separate window.
+Each plugin panel has its own independent controls, forms and command results,
+and can be docked, tabbed, split or detached separately from other panels from
+the same plugin. Drag any panel tab or heading onto the Left, Right or Bottom
+edge to move it, or onto a panel's center, left, right, top or bottom zone to
+tab or split beside it. Use the ellipsis menu in any panel header to move,
+split, detach or close that panel. Moving a panel keeps its current edits;
+if a shared plugin resource changes elsewhere while you have unsaved edits, the
+panel holds your draft and lets you **Overwrite** or **Revert to latest**.
+Use **Dock** in a detached window or the **Window** menu to bring a panel back
+to its previous side and split ratio.
 In a 3D scene, **Plugin tools** in Game lists installed scene tools and
 overlays. Select a tool to edit its options before using it in the scene.
 
-Drag the right edge of the actor tree or block palette to resize it.
-Double-click the edge to restore the default width. Hover over a clipped
-block to see it immediately over the canvas. Its + and × buttons work
-across the edge. The rest of the preview leaves the canvas clickable.
+Drag any dock edge splitter, internal panel split divider, or the block palette
+edge to resize it. Double-click a splitter to restore its default size or 50/50
+split ratio. Hover over a clipped block to see it immediately over the canvas.
+Its + and × buttons work across the edge. The rest of the preview leaves the
+canvas clickable.
 
 Scroll to pan the Code or Interface canvas. Hold Shift to pan horizontally
 or Ctrl to zoom around the pointer. A mouse wheel step moves the canvas
 by the same distance as a list. A touchpad can pan in both directions
 at once, including while dragging a block.
 
-Use **Window** to show, hide or detach Actors, Inspector or Plugin panels.
-Drag the Actors or Inspector heading onto the opposite sidebar to swap them,
-or choose **Swap sidebars**. Select **Dock** in a detached window to bring it
-back. Blockloom remembers the active view, split, open tray, sidebar sizes
-and visibility, plugin placement and detached windows for each project
-folder on this computer. Window positioning depends on your desktop.
-Save your edits before closing the project. The layout only stores panel
-placement and visibility. **Window** > **Reset layout** returns to Code,
-closes the tray and separate windows, and restores the default sidebars.
+Use **Window** to show, hide, detach or re-dock any built-in or plugin panel,
+or choose **Swap sidebars** to flip the Left and Right docks. Select **Dock**
+in a detached window to bring it back. Blockloom remembers the active view,
+Code/Game split, peripheral dock trees, split ratios, panel sizes, visibility
+and detached windows for each project folder on this computer (automatically
+migrating older `layouts/v1` layouts to `layouts/v2`). Window positioning
+depends on your desktop. Save your edits before closing the project. The layout
+only stores panel placement and visibility. **Window** > **Reset layout**
+returns to Code, closes the bottom dock and separate windows, and restores the
+default sidebars.
 
 Search by name or component to find
 actors inside collapsed branches. Drag onto the middle of a row to nest an

@@ -18,6 +18,18 @@ pub enum PanelReply {
     Plugins(u64, Result<Value, String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProblemsSource {
+    Checks,
+    Git,
+}
+
+pub struct ProblemsReply {
+    pub source: ProblemsSource,
+    pub token: u64,
+    pub result: Result<Value, String>,
+}
+
 pub struct Reply {
     pub panel: Option<PanelReply>,
     pub activate: bool,
@@ -26,7 +38,7 @@ pub struct Reply {
     pub error: Option<String>,
     pub device: Option<crate::devices::Reply>,
     pub build: Option<crate::build_game::Reply>,
-    pub problems: Option<(u64, Result<Value, String>)>,
+    pub problems: Option<ProblemsReply>,
 }
 
 // Keep fragments on the command worker so a cut finishes before the next actor selection.
@@ -341,7 +353,11 @@ pub fn start(
                         let worker = backend.clone();
                         let sent = transferred.clone();
                         std::thread::spawn(move || {
-                            let _ = sent.send((token, worker.dispatch("project_git", args)));
+                            let _ = sent.send(ProblemsReply {
+                                source: ProblemsSource::Git,
+                                token,
+                                result: worker.dispatch("project_git", args),
+                            });
                         });
                         continue;
                     }
@@ -352,13 +368,18 @@ pub fn start(
                     } else {
                         backend.dispatch(cmd, args)
                     };
-                    problems = Some((token, result));
+                    problems = Some(ProblemsReply {
+                        source: ProblemsSource::Git,
+                        token,
+                        result,
+                    });
                 }
                 Ok(("read_problems", token)) => {
-                    problems = Some((
-                        token.as_u64().unwrap_or_default(),
-                        backend.dispatch("problems", json!({})),
-                    ));
+                    problems = Some(ProblemsReply {
+                        source: ProblemsSource::Checks,
+                        token: token.as_u64().unwrap_or_default(),
+                        result: backend.dispatch("problems", json!({})),
+                    });
                 }
                 Ok(("watch_render_metrics", on)) => metrics.store(on == true, Ordering::Relaxed),
                 Ok((name, mut args)) if args.get("_build").is_some() => {

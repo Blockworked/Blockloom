@@ -193,10 +193,12 @@ impl Panels {
 
 impl Plugins {
     pub(super) fn load_panels(&mut self, state: &Value, cx: &mut Context<Self>) {
+        let solo_key = self.solo_key().cloned();
+        let is_host = self.is_panel_host();
         let panels = &mut self.panels;
         panels.playing = state["running"] == true || state["paused"] == true;
         let definitions = rows(&state["plugins"]["panels"]);
-        let definitions = if let Some(key) = &self.solo {
+        let definitions = if let Some(key) = &solo_key {
             definitions
                 .iter()
                 .find(|p| key.matches(p))
@@ -205,14 +207,9 @@ impl Plugins {
         } else {
             definitions
         };
-        // The group owns tab order. Only a panel host builds editable forms.
-        if self.solo.is_none() {
-            panels.selected = panels
-                .definitions
-                .get(panels.selected)
-                .map(super::PanelKey::of)
-                .and_then(|key| definitions.iter().position(|p| key.matches(p)))
-                .unwrap_or(0);
+        // Only independent panel hosts build editable forms. The manager renders status cards.
+        if !is_host {
+            panels.selected = 0;
             panels.definitions = definitions.to_vec();
             cx.notify();
             return;
@@ -335,7 +332,7 @@ impl Plugins {
         for (i, panel) in panels.definitions.iter().enumerate() {
             let owner = text(&panel["plugin"]);
             let selected = panels.selected == i;
-            if self.dialog.is_none() && !selected {
+            if self.is_panel_host() && !selected {
                 continue;
             }
             let title = text(&panel["panel"]["title"]);
@@ -351,52 +348,83 @@ impl Plugins {
                 .when(column.is_some(), |group| {
                     group.w_full().flex_row().flex_wrap().gap_1().py_1()
                 });
-            if self.dialog.is_some() {
+            if !self.is_panel_host() {
+                use crate::workspace::{DockEdge, PanelLocation};
                 let key = super::PanelKey::of(panel);
-                let out = self.floating.contains(&key);
-                group = group.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
+                let loc = self
+                    .panel_locations
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or(PanelLocation::Unplaced);
+                let status = match &loc {
+                    PanelLocation::Docked {
+                        edge, open: true, ..
+                    } => format!("Docked in {}", edge.label()),
+                    PanelLocation::Docked {
+                        edge, open: false, ..
+                    } => format!("Collapsed in {}", edge.label()),
+                    PanelLocation::Floating => "In separate window".into(),
+                    PanelLocation::Hidden(edge) => format!("Hidden (home: {})", edge.label()),
+                    PanelLocation::Unplaced => "Closed".into(),
+                };
+                let floating = matches!(loc, PanelLocation::Floating);
+                let description = text(&panel["panel"]["description"]);
+                let mut actions = div().flex().flex_wrap().items_center().gap_1();
+                let focus_key = key.clone();
+                actions = actions.child(
+                    frame::button(
+                        kit,
+                        if matches!(
+                            loc,
+                            PanelLocation::Docked { open: true, .. } | PanelLocation::Floating
+                        ) {
+                            "Focus"
+                        } else {
+                            "Open"
+                        },
+                        true,
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(super::Action::FocusPanel(focus_key.clone()))
+                    })),
+                );
+                for edge in DockEdge::ALL {
+                    let dock_key = key.clone();
+                    let here = matches!(loc, PanelLocation::Docked { edge: e, .. } if e == edge);
+                    actions = actions.child(
+                        frame::button(kit, edge.label(), false)
+                            .when(here, |b| b.border_color(kit.c("accent")))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(super::Action::DockAt(dock_key.clone(), edge))
+                            })),
+                    );
+                }
+                let win_key = key.clone();
+                actions = actions.child(
+                    frame::button(kit, if floating { "Dock" } else { "Detach" }, false).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(if floating {
+                                super::Action::Return(win_key.clone())
+                            } else {
+                                super::Action::Detach(win_key.clone())
+                            });
+                        }),
+                    ),
+                );
+                group = group
+                    .child(
+                        div().flex().items_center().justify_between().gap_2().child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .child(heading(title.to_owned()))
-                                .child(self.note(owner.to_owned(), false)),
-                        )
-                        .when(!selected && !out, |row| {
-                            row.child(frame::button(kit, "Open", false).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.panels.selected = i;
-                                    cx.emit(super::Action::Select);
-                                    this.message.clear();
-                                    this.error.clear();
-                                    cx.notify();
-                                },
-                            )))
-                        })
-                        .child(
-                            frame::button(kit, if out { "Dock" } else { "Detach" }, false)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(if out {
-                                        super::Action::Return(key.clone())
-                                    } else {
-                                        super::Action::Detach(key.clone())
-                                    });
-                                })),
+                                .child(self.note(format!("{owner}  -  {status}"), false)),
                         ),
-                );
-                if selected && !out {
-                    group = group.child(
-                        div()
-                            .h(px(300.))
-                            .flex()
-                            .flex_col()
-                            .children(self.active_view.clone()),
-                    );
-                }
+                    )
+                    .when(!description.is_empty(), |g| {
+                        g.child(self.note(description.to_owned(), false))
+                    })
+                    .child(actions);
                 body = body.child(group);
                 continue;
             }
@@ -428,16 +456,40 @@ impl Plugins {
                             if !resources.insert(name.clone()) {
                                 continue;
                             }
-                            if let Some((index, view)) = self.records.resource(&name) {
-                                row.child(heading(text(&item["resource"]).to_owned()))
-                                    .child(view)
-                                    .child(div().flex().child(
+                            if let Some((index, view, conflict)) = self.records.resource(&name) {
+                                let mut controls = div().flex().flex_wrap().gap_2();
+                                if conflict {
+                                    controls = controls
+                                        .child(frame::button(kit, "Overwrite", true).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.write_data(index, false, true, window, cx)
+                                            }),
+                                        ))
+                                        .child(
+                                            frame::button(kit, "Revert to latest", false).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.revert_data(index, cx)
+                                                }),
+                                            ),
+                                        );
+                                } else {
+                                    controls = controls.child(
                                         frame::button(kit, "Save resource", true).on_click(
                                             cx.listener(move |this, _, window, cx| {
-                                                this.write_data(index, false, window, cx)
+                                                this.write_data(index, false, false, window, cx)
                                             }),
                                         ),
-                                    ))
+                                    );
+                                }
+                                row.child(heading(text(&item["resource"]).to_owned()))
+                                    .when(conflict, |row| {
+                                        row.child(self.note(
+                                            "Changed elsewhere while you had unsaved edits. Overwrite or revert to latest.",
+                                            true,
+                                        ))
+                                    })
+                                    .child(view)
+                                    .child(controls)
                             } else {
                                 row.child(self.note(
                                     format!("Cannot edit {name}. Check Project data for details."),

@@ -217,6 +217,8 @@ struct Card {
     name: String,
     target: Target,
     saved: Value,
+    latest: Value,
+    conflict: bool,
     view: Entity<StitchPropertyForm>,
     _edits: Subscription,
 }
@@ -235,6 +237,12 @@ impl Records {
         self.cards.iter().map(|card| &card.view)
     }
 
+    pub(super) fn any_unsaved(&self, cx: &App) -> bool {
+        self.cards
+            .iter()
+            .any(|card| card.view.read(cx).form.value != card.saved)
+    }
+
     pub(super) fn unsaved_record(&self, owner: &str, cx: &App) -> Option<&str> {
         self.cards
             .iter()
@@ -248,12 +256,12 @@ impl Records {
             .map(|card| card.target.name.as_str())
     }
 
-    pub(super) fn resource(&self, name: &str) -> Option<(usize, Entity<StitchPropertyForm>)> {
+    pub(super) fn resource(&self, name: &str) -> Option<(usize, Entity<StitchPropertyForm>, bool)> {
         self.cards
             .iter()
             .enumerate()
             .find(|(_, card)| card.target.actor.is_none() && card.target.name == name)
-            .map(|(index, card)| (index, card.view.clone()))
+            .map(|(index, card)| (index, card.view.clone(), card.conflict))
     }
 
     pub(super) fn new(width: f64, cx: &App) -> Self {
@@ -275,6 +283,7 @@ impl Plugins {
         if !matches!(self.page, Page::Data | Page::Panels) {
             return;
         }
+        let solo_key = self.solo_key().cloned();
         let data = &mut self.records;
         // Keep other forms' unsaved edits through a save and across tabs.
         // Rebind only if the original record, actor or schema changed.
@@ -289,7 +298,7 @@ impl Plugins {
         }
         let mut previous = std::mem::take(&mut data.cards);
         for ty in rows(&state["plugins"]["types"]) {
-            if let Some(key) = &self.solo
+            if let Some(key) = &solo_key
                 && (ty["kind"] != "resource" || !key.uses_resource(state, text(&ty["name"])))
             {
                 continue;
@@ -305,7 +314,9 @@ impl Plugins {
                 }
             };
             let mut form = property_form(state, ty, &target);
-            let saved = form.value.clone();
+            let latest = form.value.clone();
+            let mut saved = latest.clone();
+            let mut conflict = false;
             if let Some(index) = previous.iter().position(|card| card.target == target) {
                 let existing = previous.swap_remove(index);
                 let draft = &existing.view.read(cx).form;
@@ -314,6 +325,20 @@ impl Plugins {
                     continue;
                 }
                 form.value = draft.value.clone();
+                saved = existing.saved;
+                conflict = existing.conflict;
+            } else if let Some(index) = previous.iter().position(|card| {
+                card.target.actor == target.actor
+                    && card.target.name == target.name
+                    && card.target.schema == target.schema
+            }) {
+                let existing = previous.swap_remove(index);
+                let draft = &existing.view.read(cx).form;
+                if draft.value != existing.saved && draft.value != latest {
+                    form.value = draft.value.clone();
+                    saved = existing.saved;
+                    conflict = true;
+                }
             }
             let view = cx.new(|_| {
                 super::picker::form(&self.picker, self.kit.clone(), form, data.width - 28.)
@@ -338,6 +363,8 @@ impl Plugins {
                 ),
                 target,
                 saved,
+                latest,
+                conflict,
                 view,
                 _edits: edits,
             });
@@ -352,10 +379,25 @@ impl Plugins {
         cx.notify();
     }
 
+    pub(super) fn revert_data(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(card) = self.records.cards.get_mut(index) else {
+            return;
+        };
+        let latest = card.latest.clone();
+        card.saved = latest.clone();
+        card.conflict = false;
+        card.view.update(cx, |view, cx| {
+            view.form.value = latest;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub(super) fn write_data(
         &mut self,
         index: usize,
         remove: bool,
+        overwrite: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -363,6 +405,9 @@ impl Plugins {
         let Some(card) = self.records.cards.get(index) else {
             return;
         };
+        if card.conflict && !overwrite && !remove {
+            return;
+        }
         let page = self.page;
         let form = card.view.clone();
         self.records.focus.focus(window, cx);
@@ -378,6 +423,9 @@ impl Plugins {
                 else {
                     return;
                 };
+                if card.conflict && !overwrite && !remove {
+                    return;
+                }
                 let payload = (!remove).then(|| form.read(cx).form.value.clone());
                 let change = Change {
                     target: card.target.clone(),
@@ -467,23 +515,44 @@ impl Plugins {
                 if expanded {
                     line = line
                         .child(self.note(card.target.name.clone(), false))
+                        .when(card.conflict, |line| {
+                            line.child(self.note(
+                                "Changed elsewhere while you had unsaved edits. Overwrite with your version or revert to latest.",
+                                true,
+                            ))
+                        })
                         .child(card.view.clone());
-                    let mut controls = div().flex().items_center().gap_2().child(
-                        frame::button(
-                            kit,
-                            if present {
-                                "Save"
-                            } else if component {
-                                "Add component"
-                            } else {
-                                "Save resource"
-                            },
-                            true,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.write_data(index, false, window, cx),
-                        )),
-                    );
+                    let mut controls = div().flex().flex_wrap().items_center().gap_2();
+                    if card.conflict {
+                        controls = controls
+                            .child(frame::button(kit, "Overwrite", true).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.write_data(index, false, true, window, cx)
+                                },
+                            )))
+                            .child(frame::button(kit, "Revert to latest", false).on_click(
+                                cx.listener(move |this, _, _, cx| this.revert_data(index, cx)),
+                            ));
+                    } else {
+                        controls = controls.child(
+                            frame::button(
+                                kit,
+                                if present {
+                                    "Save"
+                                } else if component {
+                                    "Add component"
+                                } else {
+                                    "Save resource"
+                                },
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.write_data(index, false, false, window, cx)
+                                },
+                            )),
+                        );
+                    }
                     if present {
                         controls = controls.child(
                             frame::button(
@@ -496,7 +565,9 @@ impl Plugins {
                                 false,
                             )
                             .on_click(cx.listener(
-                                move |this, _, window, cx| this.write_data(index, true, window, cx),
+                                move |this, _, window, cx| {
+                                    this.write_data(index, true, true, window, cx)
+                                },
                             )),
                         );
                     }

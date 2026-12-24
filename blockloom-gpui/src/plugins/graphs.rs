@@ -78,7 +78,7 @@ impl Plugins {
                 }
                 let resource = format!("{owner}/{}", text(&item["resource"]));
                 let field = text(&item["field"]).to_owned();
-                let Some((_, form)) = self.records.resource(&resource) else {
+                let Some((_, form, _)) = self.records.resource(&resource) else {
                     continue;
                 };
                 let value = form.read(cx).form.value[&field].clone();
@@ -199,7 +199,7 @@ impl Plugins {
             writes.push((graph.resource.clone(), graph.field.clone(), value));
         }
         for (resource, field, value) in writes {
-            if let Some((_, form)) = self.records.resource(&resource) {
+            if let Some((_, form, _)) = self.records.resource(&resource) {
                 form.update(cx, |form, cx| {
                     form.form.value[&field] = value;
                     cx.notify();
@@ -296,7 +296,10 @@ impl Plugins {
         };
         let view = graph.view.clone();
         let catalog = view.read(cx).doc.catalog();
-        let index = self.records.resource(&graph.resource).map(|(i, _)| i);
+        let resource_state = self
+            .records
+            .resource(&graph.resource)
+            .map(|(i, _, c)| (i, c));
         let add = {
             let view = view.clone();
             cx.listener(move |this, _, _, cx| {
@@ -317,10 +320,26 @@ impl Plugins {
             .items_center()
             .gap_2()
             .child(crate::frame::button(kit, "Add node", false).on_click(add));
-        if let Some(index) = index {
-            controls = controls.child(crate::frame::button(kit, "Save graph", true).on_click(
-                cx.listener(move |this, _, window, cx| this.write_data(index, false, window, cx)),
-            ));
+        if let Some((index, conflict)) = resource_state {
+            if conflict {
+                controls = controls
+                    .child(crate::frame::button(kit, "Overwrite graph", true).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.write_data(index, false, true, window, cx)
+                        }),
+                    ))
+                    .child(
+                        crate::frame::button(kit, "Revert to latest", false).on_click(
+                            cx.listener(move |this, _, _, cx| this.revert_data(index, cx)),
+                        ),
+                    );
+            } else {
+                controls = controls.child(crate::frame::button(kit, "Save graph", true).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.write_data(index, false, false, window, cx)
+                    }),
+                ));
+            }
         }
         let hover = kit.c("hover");
         let list =

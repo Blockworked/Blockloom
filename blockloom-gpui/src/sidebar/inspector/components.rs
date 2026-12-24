@@ -23,6 +23,23 @@ pub(super) struct Panel {
     picker: Entity<picker::Picker>,
 }
 
+impl Panel {
+    pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
+        if let Some(search) = &self.search {
+            search.update(cx, |field, cx| {
+                field.size = Some((width, 28.));
+                cx.notify();
+            });
+        }
+        if let Some(detail) = &self.active {
+            detail.form.update(cx, |f, cx| {
+                f.width = width;
+                cx.notify();
+            });
+        }
+    }
+}
+
 struct Detail {
     tag: &'static str,
     schema: Spec,
@@ -163,8 +180,8 @@ impl Inspector {
         let current = &panel.parts[tag];
         let schema = Spec::new(tag, self.three_d);
         let fields = schema.form(current);
-        let form =
-            cx.new(|_| picker::form(&panel.picker, self.kit.clone(), fields, Self::WIDTH - 24.));
+        let form_width = (self.width - 24.).max(176.);
+        let form = cx.new(|_| picker::form(&panel.picker, self.kit.clone(), fields, form_width));
         let edited = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
             let Some(p) = &mut this.components else {
                 return;
@@ -261,7 +278,7 @@ impl Inspector {
                                 window,
                                 cx,
                             );
-                            field.size = Some((Self::WIDTH - 24., 28.));
+                            field.size = Some(((this.width - 24.).max(176.), 28.));
                             field.set_accessible_name(Some("Find a component".into()), cx);
                             field
                         });

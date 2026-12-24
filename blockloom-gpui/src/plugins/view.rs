@@ -744,8 +744,8 @@ impl Plugins {
 
 impl Render for Plugins {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dialog.is_none() {
-            return self.dock_view(window, cx);
+        if self.is_panel_host() {
+            return self.panel_view(window, cx);
         }
         if self.page != Page::Data {
             self.assets = None;
@@ -868,12 +868,6 @@ impl Render for Plugins {
                 Page::Data => self.data_view(body, cx),
                 Page::Developer => self.developer(body, cx),
             };
-            if self.page == Page::Panels && self.active_view.is_some() {
-                footer = footer.child(
-                    frame::button(kit, "Dock", true)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Dock))),
-                );
-            }
             if self.page == Page::Developer {
                 footer = footer
                     .child(

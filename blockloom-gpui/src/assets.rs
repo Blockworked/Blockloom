@@ -5,7 +5,7 @@ mod imports;
 pub(crate) mod references;
 pub(crate) mod thumbnails;
 pub(crate) mod use_asset;
-use crate::{Editor, backend::Command, frame, run_log, workspace::tool};
+use crate::{Editor, backend::Command, frame, workspace::tool};
 use blockloom_core::assets::{AssetEntry, AssetKind, is_valid_name, parent_of};
 use blockloom_core::pipeline::PipelineReport;
 use blockstitch_gpui::controls::{ControlEvent, EditAction, Kit, StitchControl};
@@ -119,55 +119,60 @@ fn scene_command(state: &Value, path: &str) -> Option<Command> {
 }
 
 impl Editor {
-    pub(super) fn toggle_assets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.assets.take().is_some() {
-            self.focus.focus(window, cx);
-        } else {
-            self.close_problems();
-            self.run_log = None;
-            self.profiler = None;
-            let root = self.state["project_path"]
-                .as_str()
-                .unwrap_or_default()
-                .into();
-            let panel = cx.new(|cx| Assets::new(self.kit.clone(), root, window, cx));
-            cx.subscribe_in(
-                &panel,
-                window,
-                |this, source, action: &Action, window, cx| {
-                    if this.assets.as_ref() != Some(source) {
-                        return;
+    pub(crate) fn ensure_assets(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Assets> {
+        if let Some(panel) = &self.assets {
+            return panel.clone();
+        }
+        let root = self.state["project_path"]
+            .as_str()
+            .unwrap_or_default()
+            .into();
+        let panel = cx.new(|cx| Assets::new(self.kit.clone(), root, window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, source, action: &Action, window, cx| {
+                if this.assets.as_ref() != Some(source) {
+                    return;
+                }
+                match action {
+                    Action::Close => {
+                        this.hide_panel(&crate::workspace::PanelId::Assets, window, cx)
                     }
-                    match action {
-                        Action::Close => this.toggle_assets(window, cx),
-                        Action::Request((name, args)) => this.request(name, args.clone(), cx),
-                        Action::Assign(path) => {
-                            let request = use_asset::command(&this.state, path);
-                            source.update(cx, |panel, cx| match request {
-                                Ok(cmd) => panel.send(Op::Assign, cmd, cx),
-                                Err(error) => {
-                                    panel.error = Some(error);
-                                    cx.notify();
-                                }
-                            });
-                        }
-                        Action::Scene(path) => {
-                            if let Some((name, args)) = scene_command(&this.state, path) {
-                                this.request(name, args, cx);
-                            } else if this.state["running"] == true || this.state["paused"] == true
-                            {
-                                this.error = Some("Stop playback before switching scenes.".into());
+                    Action::Request((name, args)) => this.request(name, args.clone(), cx),
+                    Action::Assign(path) => {
+                        let request = use_asset::command(&this.state, path);
+                        source.update(cx, |panel, cx| match request {
+                            Ok(cmd) => panel.send(Op::Assign, cmd, cx),
+                            Err(error) => {
+                                panel.error = Some(error);
                                 cx.notify();
                             }
+                        });
+                    }
+                    Action::Scene(path) => {
+                        if let Some((name, args)) = scene_command(&this.state, path) {
+                            this.request(name, args, cx);
+                        } else if this.state["running"] == true || this.state["paused"] == true {
+                            this.error = Some("Stop playback before switching scenes.".into());
+                            cx.notify();
                         }
                     }
-                },
-            )
-            .detach();
-            self.assets = Some(panel.clone());
-            panel.update(cx, |p, cx| p.refresh(cx));
-        }
-        cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.assets = Some(panel.clone());
+        panel.update(cx, |p, cx| p.refresh(cx));
+        panel
+    }
+
+    pub(super) fn toggle_assets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock_panel(crate::workspace::PanelId::Assets, window, cx);
     }
 }
 
@@ -192,6 +197,7 @@ pub(super) struct Assets {
     pending: Option<(u64, Op)>,
     debounce: Option<Task<()>>,
     picking: bool,
+    leaf_width: f64,
 }
 impl EventEmitter<Action> for Assets {}
 
@@ -278,7 +284,79 @@ impl Assets {
             pending: None,
             debounce: None,
             picking: false,
+            leaf_width: 0.,
         }
+    }
+
+    pub(crate) fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        if (self.leaf_width - width).abs() >= 1. {
+            self.leaf_width = width;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn view_width(&self, window: &Window) -> f64 {
+        if self.leaf_width > 0. {
+            self.leaf_width
+        } else {
+            f64::from(window.viewport_size().width)
+        }
+    }
+
+    pub(crate) fn stop_audio(&mut self) {
+        self.playback = None;
+    }
+
+    pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+            || self.name.focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).text().unwrap_or_default();
+        let name_text = self.name.read(cx).text().unwrap_or_default();
+        self.kit = kit.clone();
+        self.search = cx.new(|cx| {
+            let mut control = field(kit.clone(), "Search all assets", 180., window, cx);
+            control.set_text(&query, cx);
+            control
+        });
+        self.name = cx.new(|cx| {
+            let mut control = field(kit, "Name", 222., window, cx);
+            control.set_text(&name_text, cx);
+            control
+        });
+        cx.subscribe(&self.search, |this, _, event: &ControlEvent, cx| {
+            if let ControlEvent::Edited(query) = event {
+                if this.query == *query {
+                    return;
+                }
+                this.query = query.clone();
+                if this.references.is_some() {
+                    this.filter_references(cx);
+                    return;
+                }
+                this.pending = None;
+                this.clear_listing(cx);
+                this.selected.clear();
+                this.error = None;
+                this.debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(180))
+                        .await;
+                    let _ = this.update(cx, |p, cx| p.refresh(cx));
+                }));
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&self.name, |this, _, event: &ControlEvent, cx| {
+            if matches!(event, ControlEvent::Accepted) {
+                this.submit(cx);
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn clear_listing(&mut self, cx: &mut Context<Self>) {
@@ -819,7 +897,7 @@ impl Assets {
 
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let kit = &self.kit;
-        let wide = f32::from(window.viewport_size().width) > 1050.;
+        let wide = self.view_width(window) > 900.;
         let mut bar = div()
             .h(px(38.))
             .flex_none()
@@ -962,10 +1040,6 @@ impl Assets {
             tool(kit, "Refresh assets", "refresh-cw", false, false)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
         )
-        .child(
-            tool(kit, "Close assets", "x", false, false)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
-        )
     }
 }
 
@@ -1013,13 +1087,9 @@ impl Render for Assets {
         }
         div()
             .id("assets-panel")
-            .h(px(run_log::height(window) as f32))
-            .w_full()
-            .flex_none()
+            .size_full()
             .flex()
             .flex_col()
-            .border_t_1()
-            .border_color(kit.c("border"))
             .bg(kit.c("panel"))
             .text_size(px(12.))
             .overflow_hidden()

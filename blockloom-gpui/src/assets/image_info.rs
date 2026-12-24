@@ -81,7 +81,7 @@ impl Assets {
     ) -> Div {
         let entry = &self.entries[index];
         let kit = &self.kit;
-        let width = f32::from(window.viewport_size().width);
+        let width = self.view_width(window) as f32;
         let pane = div()
             .w(px((width * 0.4).min(515.)))
             .flex_none()

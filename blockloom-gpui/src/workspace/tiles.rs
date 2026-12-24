@@ -291,9 +291,8 @@ impl Editor {
     fn refresh_variants(&mut self, cx: &mut Context<Self>) {
         let tiles = &self.workspace.scene.tiles;
         if let Some(&first) = tiles.brush.tiles.first()
-            && let Some(actors) = &self.actors
+            && let Some(inspector) = &self.inspector
         {
-            let inspector = actors.read(cx).inspector.clone();
             inspector.update(cx, |view, _| view.suggest_tile(first));
         }
         if let Some(field) = tiles.fields.first() {

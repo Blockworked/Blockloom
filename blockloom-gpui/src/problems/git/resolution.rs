@@ -264,7 +264,7 @@ impl Panel {
         if !hunk.after.is_empty() {
             sources = sources.child(self.muted(hunk.after.clone()));
         }
-        let width = (f64::from(window.viewport_size().width) / 2. - 44.).max(160.);
+        let width = (self.view_width(window) / 2. - 44.).max(160.);
         let value = self.result.read(cx).text().unwrap_or_default();
         let lines = value
             .split('\n')

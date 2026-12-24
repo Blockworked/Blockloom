@@ -1,5 +1,5 @@
 //! Live render diagnostics from the runtime's status stream.
-use crate::{Editor, run_log, sidebar};
+use crate::{Editor, sidebar};
 use blockstitch_gpui::controls::{ControlEvent, Kit, StitchControl};
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
@@ -151,7 +151,6 @@ impl Metrics {
 
 enum Action {
     Pause,
-    Close,
 }
 
 pub(super) struct Profiler {
@@ -164,40 +163,33 @@ pub(super) struct Profiler {
 impl EventEmitter<Action> for Profiler {}
 
 impl Editor {
-    pub(super) fn toggle_profiler(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profiler.take().is_some() {
-            if self.workspace.game_shown()
-                && let Some(game) = &self.game
-            {
-                game.read(cx).focus.clone().focus(window, cx);
-            } else {
-                self.focus.focus(window, cx);
-            }
-        } else {
-            self.close_problems();
-            self.assets = None;
-            self.run_log = None;
-            let panel = cx.new(|cx| Profiler::new(self.kit.clone(), &self.state, window, cx));
-            cx.subscribe_in(
-                &panel,
-                window,
-                |this, source, event: &Action, window, cx| {
-                    if this.profiler.as_ref() != Some(source) {
-                        return;
-                    }
-                    match event {
-                        Action::Pause => source.update(cx, |panel, cx| {
-                            panel.metrics.toggle_pause(&this.state["status"]);
-                            cx.notify();
-                        }),
-                        Action::Close => this.toggle_profiler(window, cx),
-                    }
-                },
-            )
-            .detach();
-            self.profiler = Some(panel);
+    pub(crate) fn ensure_profiler(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Profiler> {
+        if let Some(panel) = &self.profiler {
+            return panel.clone();
         }
-        cx.notify();
+        let panel = cx.new(|cx| Profiler::new(self.kit.clone(), &self.state, window, cx));
+        cx.subscribe_in(&panel, window, |this, source, event: &Action, _, cx| {
+            if this.profiler.as_ref() != Some(source) {
+                return;
+            }
+            match event {
+                Action::Pause => source.update(cx, |panel, cx| {
+                    panel.metrics.toggle_pause(&this.state["status"]);
+                    cx.notify();
+                }),
+            }
+        })
+        .detach();
+        self.profiler = Some(panel.clone());
+        panel
+    }
+
+    pub(super) fn toggle_profiler(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock_panel(crate::workspace::PanelId::Profiler, window, cx);
     }
 }
 
@@ -240,6 +232,40 @@ impl Profiler {
         if self.metrics.record(&state["status"]) {
             cx.notify();
         }
+    }
+
+    pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).text().unwrap_or_default();
+        self.kit = kit.clone();
+        self.search = cx.new(|cx| {
+            let mut field = StitchControl::new(
+                Control::Field(Field {
+                    text,
+                    enabled: true,
+                    placeholder_text: "Filter metrics".into(),
+                    ..Default::default()
+                }),
+                kit,
+                window,
+                cx,
+            );
+            field.size = Some((200., 27.));
+            field.set_accessible_name(Some("Filter metrics".into()), cx);
+            field
+        });
+        cx.subscribe(&self.search, |this, _, event: &ControlEvent, cx| {
+            if let ControlEvent::Edited(query) = event {
+                this.metrics.filter(query);
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn row(&self, index: usize) -> Stateful<Div> {
@@ -321,11 +347,6 @@ impl Render for Profiler {
                     .child(sidebar::icon(kit, icon))
                     .child(action)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Pause))),
-            )
-            .child(
-                button("Close profiler")
-                    .child(sidebar::icon(kit, "x"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
             );
         let body = div().flex_1().min_h_0().overflow_hidden();
         let body = if self.metrics.rows.is_empty() {
@@ -358,11 +379,7 @@ impl Render for Profiler {
             )
         };
         div()
-            .h(px(run_log::height(window) as f32))
-            .w_full()
-            .flex_none()
-            .border_t_1()
-            .border_color(kit.c("border"))
+            .size_full()
             .bg(kit.c("panel"))
             .text_size(px(12.))
             .flex()

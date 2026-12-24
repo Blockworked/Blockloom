@@ -59,6 +59,7 @@ impl Global for CursorPlatform {}
 
 struct Editor {
     moving: Rc<std::cell::Cell<bool>>,
+    main_window: WindowHandle<Editor>,
     focus: FocusHandle,
     appearance: app_settings::Appearance,
     reports: app_settings::Reports,
@@ -66,10 +67,10 @@ struct Editor {
     kit: Rc<Kit>,
     editor: Option<(String, Entity<StitchEditor>)>,
     actors: Option<Entity<sidebar::Actors>>,
+    inspector: Option<Entity<sidebar::Inspector>>,
     workspace: Workspace,
     interface: interface::Interface,
     devices: devices::Devices,
-    actor_width: SidebarWidth,
     palette_width: SidebarWidth,
     modal: Option<dialogs::Modal>,
     loom_account: publish::Account,
@@ -77,15 +78,17 @@ struct Editor {
     route: ring::Route,
     game: Option<Entity<game::Game>>,
     assets: Option<Entity<assets::Assets>>,
-    plugin_dock: Option<Entity<plugins::Plugins>>,
-    parked_plugins: Option<Entity<plugins::Plugins>>,
+    plugin_manager: Option<Entity<plugins::Plugins>>,
     plugin_views: std::collections::HashMap<plugins::PanelKey, Entity<plugins::Plugins>>,
     run_log: Option<Entity<run_log::RunLog>>,
     profiler: Option<Entity<profiler::Profiler>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
+    git: Option<Entity<problems::Problems>>,
     problems_refresh: Option<Task<()>>,
+    next_query: u64,
     problems_query: u64,
+    git_query: u64,
     checkout_pending: Option<u64>,
     /// Share for editing was asked for: show the invite when it arrives.
     pending_invite: bool,
@@ -107,13 +110,16 @@ fn dark(window: &Window) -> bool {
 
 impl Editor {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let main_window = window.window_handle().downcast::<Editor>().unwrap();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let route = ring::Route::default();
         let (commands, replies, worker) = backend::start(route.clone());
         let stop = commands.clone();
         let mut handle = Some(worker);
-        App::on_app_quit(cx, move |_| {
+        let quit_editor = cx.entity().downgrade();
+        App::on_app_quit(cx, move |cx| {
+            let _ = quit_editor.update(cx, |this, cx| this.close_all_detached_windows(cx));
             let _ = stop.send(("quit", Value::Null));
             let worker = handle.take();
             async move {
@@ -121,6 +127,10 @@ impl Editor {
                     let _ = worker.join();
                 }
             }
+        })
+        .detach();
+        cx.on_release(|this: &mut Editor, cx: &mut App| {
+            this.close_all_detached_windows_app(cx);
         })
         .detach();
         let startup = startup::parse(std::env::args_os().skip(1));
@@ -136,7 +146,8 @@ impl Editor {
                         let project_path = this.state["project_path"].clone();
                         let mut refresh =
                             reply.error.is_some() || this.can_paste != reply.can_paste;
-                        let check_project = this.problems.as_ref().is_some_and(|p| !p.read(cx).git)
+                        let check_project = this
+                            .panel_visible_anywhere(&workspace::PanelId::Problems)
                             && reply.messages.iter().any(|m| {
                                 matches!(m, updates::Message::Full(_) | updates::Message::Patch(_))
                             });
@@ -176,11 +187,13 @@ impl Editor {
                             this.new_project(window, cx);
                         }
                         if std::mem::take(&mut this.dirty.log)
+                            && this.panel_visible_anywhere(&workspace::PanelId::RunLog)
                             && let Some(log) = &this.run_log
                         {
                             log.update(cx, |log, cx| log.sync(&this.state, cx));
                         }
                         if std::mem::take(&mut this.dirty.status)
+                            && this.panel_visible_anywhere(&workspace::PanelId::Profiler)
                             && let Some(panel) = &this.profiler
                         {
                             panel.update(cx, |panel, cx| panel.sync(&this.state, cx));
@@ -210,8 +223,8 @@ impl Editor {
                                 }
                             }
                             Some(backend::PanelReply::Player(token, result)) => {
-                                if let Some(actors) = &this.actors {
-                                    actors.read(cx).inspector.clone().update(cx, |view, cx| {
+                                if let Some(inspector) = &this.inspector {
+                                    inspector.update(cx, |view, cx| {
                                         view.player_reply(token, result, cx)
                                     });
                                 }
@@ -221,10 +234,17 @@ impl Editor {
                                     .plugin_views
                                     .values()
                                     .find(|p| p.read(cx).awaiting(token))
-                                    .or(this.plugin_dock.as_ref())
-                                    .or(this.parked_plugins.as_ref())
+                                    .cloned()
                                 {
                                     panel.update(cx, |panel, cx| panel.receive(token, result, cx));
+                                } else if let Some(manager) = this
+                                    .plugin_manager
+                                    .as_ref()
+                                    .filter(|m| m.read(cx).awaiting(token))
+                                    .cloned()
+                                {
+                                    manager
+                                        .update(cx, |panel, cx| panel.receive(token, result, cx));
                                 } else if let Some(modal) = &this.modal {
                                     modal.plugin_reply(token, result, cx);
                                 }
@@ -245,20 +265,33 @@ impl Editor {
                             this.device_reply(result, cx);
                             refresh = true;
                         }
-                        if let Some((token, _)) = &reply.problems
-                            && Some(*token) == this.checkout_pending
-                        {
-                            this.checkout_pending = None;
-                            refresh = true;
-                        }
-                        let checkout = reply.problems.as_ref().is_some_and(|(_, result)| {
-                            result.as_ref().is_ok_and(|v| v["git"]["reloaded"] == true)
-                        });
-                        if let Some((token, result)) = reply.problems
-                            && token == this.problems_query
-                            && let Some(panel) = &this.problems
-                        {
-                            panel.update(cx, |p, cx| p.receive(result, cx));
+                        let mut checkout = false;
+                        if let Some(reply) = reply.problems {
+                            match reply.source {
+                                backend::ProblemsSource::Checks => {
+                                    if reply.token == this.problems_query
+                                        && let Some(panel) = &this.problems
+                                    {
+                                        panel
+                                            .update(cx, |p, cx| p.receive_checks(reply.result, cx));
+                                    }
+                                }
+                                backend::ProblemsSource::Git => {
+                                    if Some(reply.token) == this.checkout_pending {
+                                        this.checkout_pending = None;
+                                        refresh = true;
+                                    }
+                                    checkout = reply
+                                        .result
+                                        .as_ref()
+                                        .is_ok_and(|v| v["git"]["reloaded"] == true);
+                                    if reply.token == this.git_query
+                                        && let Some(panel) = &this.git
+                                    {
+                                        panel.update(cx, |p, cx| p.receive_git(reply.result, cx));
+                                    }
+                                }
+                            }
                         }
                         if !refresh && !checkout {
                             return;
@@ -266,24 +299,26 @@ impl Editor {
                         let changed_project = on_dashboard != this.state["project"].is_null()
                             || (!on_dashboard && project_path != this.state["project_path"]);
                         if changed_project || checkout {
+                            this.close_all_detached_windows(cx);
                             this.library = Default::default();
                             this.interface = Default::default();
                             this.devices = Default::default();
-                            this.reset_dock(cx);
                             this.workspace = Workspace::default();
                             this.modal = None;
                             this.close_game(window, cx);
                             this.editor = None;
                             this.actors = None;
+                            this.inspector = None;
                             this.dirty = updates::Dirty::all();
                             this.assets = None;
-                            this.plugin_dock = None;
-                            this.parked_plugins = None;
+                            this.plugin_manager = None;
                             this.plugin_views.clear();
                             this.run_log = None;
                             this.profiler = None;
+                            this.problems_refresh = None;
+                            this.problems = None;
                             if changed_project {
-                                this.close_problems();
+                                this.git = None;
                             }
                             this.focus.focus(window, cx);
                         }
@@ -321,6 +356,7 @@ impl Editor {
         let appearance = app_settings::Appearance::load();
         let mut editor = Self {
             moving: Default::default(),
+            main_window,
             focus,
             shortcuts: shortcuts::bindings(&blockloom_app::keymap::overrides()),
             kit: frame::kit(cx, appearance.is_dark(dark(window))),
@@ -328,10 +364,10 @@ impl Editor {
             reports: Default::default(),
             editor: None,
             actors: None,
+            inspector: None,
             workspace: Default::default(),
             devices: Default::default(),
             interface: Default::default(),
-            actor_width: Default::default(),
             palette_width: Default::default(),
             modal: None,
             loom_account: Default::default(),
@@ -339,15 +375,17 @@ impl Editor {
             route,
             game: None,
             assets: None,
-            plugin_dock: None,
-            parked_plugins: None,
+            plugin_manager: None,
             plugin_views: Default::default(),
             run_log: None,
             profiler: None,
             watching_metrics: false,
             problems: None,
+            git: None,
             problems_refresh: None,
+            next_query: 0,
             problems_query: 0,
+            git_query: 0,
             checkout_pending: None,
             pending_invite: false,
             dirty: Default::default(),
@@ -549,98 +587,187 @@ impl Editor {
         cx.notify();
     }
 
-    fn close_problems(&mut self) {
-        self.problems_refresh = None;
-        self.problems = None;
+    fn handle_sidebar_command(
+        &mut self,
+        (cmd, args): &backend::Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
+        let name = || args["name"].as_str().unwrap_or_default().to_string();
+        match *cmd {
+            "_gpui_open" => {
+                if let Some(action) = commands::ACTIONS.iter().find(|a| args == a.id) {
+                    self.run_action(action.id, window, cx);
+                }
+            }
+            "remove_actor" => {
+                self.open_dialog(dialogs::Action::DeleteActor(actor(), name()), window, cx)
+            }
+            "rename_actor" => {
+                self.open_dialog(dialogs::Action::RenameActor(actor(), name()), window, cx)
+            }
+            _ => self.request(cmd, args.clone(), cx),
+        }
     }
 
-    fn refresh_problems(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_problems(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<problems::Problems> {
+        use problems::{Action, Problems};
         if let Some(panel) = &self.problems {
-            self.problems_query += 1;
-            if panel.read(cx).git {
-                self.request(
-                    "project_git",
-                    json!({"token":self.problems_query,"path":self.state["project_path"]}),
-                    cx,
-                );
-            } else {
-                self.request("read_problems", self.problems_query.into(), cx);
+            return panel.clone();
+        }
+        let panel = cx.new(|cx| Problems::new(self.kit.clone(), false, window, cx));
+        cx.subscribe_in(&panel, window, |this, source, event: &Action, _, cx| {
+            if this.problems.as_ref() != Some(source) {
+                return;
             }
+            match event {
+                Action::Refresh => {
+                    this.problems_refresh = None;
+                    this.refresh_problems(cx);
+                }
+                Action::Reveal(path) => {
+                    this.request("open_asset_location", json!({"path":path}), cx)
+                }
+                Action::Git(_) | Action::Initialize(_) => {}
+            }
+        })
+        .detach();
+        self.problems = Some(panel.clone());
+        self.refresh_problems(cx);
+        panel
+    }
+
+    pub(crate) fn ensure_git(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<problems::Problems> {
+        use problems::{Action, Problems};
+        if let Some(panel) = &self.git {
+            return panel.clone();
+        }
+        let panel = cx.new(|cx| Problems::new(self.kit.clone(), true, window, cx));
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, source, event: &Action, window, cx| {
+                if this.git.as_ref() != Some(source) {
+                    return;
+                }
+                match event {
+                    Action::Git(args) => {
+                        this.next_query += 1;
+                        this.git_query = this.next_query;
+                        if matches!(args["action"].as_str(), Some("switch" | "merge" | "track")) {
+                            this.checkout_pending = Some(this.git_query);
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        }
+                        let mut args = args.clone();
+                        args["token"] = this.git_query.into();
+                        args["path"] = this.state["project_path"].clone();
+                        this.request("project_git", args, cx);
+                    }
+                    Action::Initialize(object_format) => {
+                        this.next_query += 1;
+                        this.git_query = this.next_query;
+                        this.request(
+                            "init_project_git",
+                            json!({
+                                "objectFormat": object_format,
+                                "token": this.git_query,
+                                "path": this.state["project_path"]
+                            }),
+                            cx,
+                        );
+                    }
+                    Action::Refresh => {
+                        this.refresh_git(cx);
+                    }
+                    Action::Reveal(path) => {
+                        this.request("open_asset_location", json!({"path":path}), cx)
+                    }
+                }
+            },
+        )
+        .detach();
+        self.git = Some(panel.clone());
+        self.refresh_git(cx);
+        panel
+    }
+
+    pub(crate) fn refresh_problems(&mut self, cx: &mut Context<Self>) {
+        if self.problems.is_some() {
+            self.next_query += 1;
+            self.problems_query = self.next_query;
+            self.request("read_problems", self.problems_query.into(), cx);
+        }
+    }
+
+    pub(crate) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        if self.git.is_some() {
+            self.next_query += 1;
+            self.git_query = self.next_query;
+            self.request(
+                "project_git",
+                json!({"token":self.git_query,"path":self.state["project_path"]}),
+                cx,
+            );
         }
     }
 
     fn toggle_problems(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_problems(false, window, cx);
+        self.toggle_dock_panel(workspace::PanelId::Problems, window, cx);
     }
 
     fn open_problems(&mut self, git: bool, window: &mut Window, cx: &mut Context<Self>) {
-        use problems::{Action, Problems};
-        self.problems_refresh = None;
-        if self
-            .problems
-            .as_ref()
-            .is_some_and(|p| p.read(cx).git == git)
-        {
-            self.close_problems();
-            self.focus.focus(window, cx);
+        let panel = if git {
+            workspace::PanelId::Git
         } else {
-            self.assets = None;
-            self.run_log = None;
-            self.profiler = None;
-            let panel = cx.new(|cx| Problems::new(self.kit.clone(), git, window, cx));
-            cx.subscribe_in(
-                &panel,
-                window,
-                |this, source, event: &Action, window, cx| {
-                    if this.problems.as_ref() != Some(source) {
-                        return;
-                    }
-                    match event {
-                        Action::Close => {
-                            this.close_problems();
-                            this.focus.focus(window, cx);
-                            cx.notify();
-                        }
-                        Action::Git(args) => {
-                            this.problems_query += 1;
-                            if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
-                            {
-                                this.checkout_pending = Some(this.problems_query);
-                                this.focus.focus(window, cx);
-                                cx.notify();
-                            }
-                            let mut args = args.clone();
-                            args["token"] = this.problems_query.into();
-                            args["path"] = this.state["project_path"].clone();
-                            this.request("project_git", args, cx);
-                        }
-                        Action::Initialize(object_format) => {
-                            this.problems_query += 1;
-                            this.request(
-                                "init_project_git",
-                                json!({
-                                    "objectFormat": object_format,
-                                    "token": this.problems_query,
-                                    "path": this.state["project_path"]
-                                }),
-                                cx,
-                            );
-                        }
-                        Action::Refresh => {
-                            this.problems_refresh = None;
-                            this.refresh_problems(cx);
-                        }
-                        Action::Reveal(path) => {
-                            this.request("open_asset_location", json!({"path":path}), cx)
-                        }
-                    }
-                },
-            )
-            .detach();
-            self.problems = Some(panel);
-            self.refresh_problems(cx);
+            workspace::PanelId::Problems
+        };
+        self.toggle_dock_panel(panel, window, cx);
+    }
+
+    pub(crate) fn handle_detached_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.state["project"].is_null()
+            || self.modal.is_some()
+            || self.checkout_pending.is_some()
+            || self.workspace.popup_open()
+            || cx.has_active_drag()
+        {
+            return false;
         }
-        cx.notify();
+        let Some(cmd) = shortcuts::action(&self.shortcuts, &event.keystroke) else {
+            return false;
+        };
+        if !event.is_held || matches!(cmd, "undo" | "redo" | "step_project") {
+            self.run_action(cmd, window, cx);
+            if self.modal.is_some()
+                || matches!(
+                    cmd,
+                    "editor.showCode"
+                        | "editor.showGame"
+                        | "editor.showInterface"
+                        | "editor.showDevices"
+                        | "editor.split"
+                        | "run_project"
+                )
+            {
+                window.activate_window();
+            }
+        }
+        true
     }
 
     fn shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -648,19 +775,12 @@ impl Editor {
             self.dashboard_key(event, window, cx);
             return;
         }
-        // Let the platform deliver text input to the active scene field.
+        // Let the platform deliver text input to the active panel or scene field.
         // Stopping key propagation on the popup also suppresses text commits.
         if self.modal.is_some()
-            || self
-                .plugin_dock
-                .as_ref()
-                .is_some_and(|panel| panel.read(cx).editing(window, cx))
+            || self.any_panel_editing(window, cx)
             || self.editing_plugin_options(window, cx)
             || self.checkout_pending.is_some()
-            || self
-                .problems
-                .as_ref()
-                .is_some_and(|p| p.read(cx).editing(window, cx))
             || self.editing_scene_field(window, cx)
             || self.workspace.popup_open()
             || cx.has_active_drag()
@@ -756,28 +876,28 @@ impl Render for Editor {
             self.refresh_library_theme(window, cx);
             self.editor = None;
             self.actors = None;
+            self.inspector = None;
             self.interface = Default::default();
             self.dirty = updates::Dirty::all();
-            if self.assets.take().is_some() {
-                self.toggle_assets(window, cx);
-            } else if self.run_log.take().is_some() {
-                self.toggle_log(window, cx);
-            } else if self.profiler.take().is_some() {
-                self.toggle_profiler(window, cx);
-            } else if let Some(panel) = self.problems.take() {
-                self.open_problems(panel.read(cx).git, window, cx);
+            if let Some(assets) = &self.assets {
+                assets.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
+            }
+            if let Some(run_log) = &self.run_log {
+                run_log.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
+            }
+            if let Some(profiler) = &self.profiler {
+                profiler.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
+            }
+            if let Some(problems) = &self.problems {
+                problems.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
+            }
+            if let Some(git) = &self.git {
+                git.update(cx, |p, cx| p.set_kit(self.kit.clone(), window, cx));
             }
         }
         let open = !self.state["project"].is_null();
         if open {
             self.restore_layout(window, cx);
-        }
-        let watch = self.profiler.is_some() || self.inspecting_blend();
-        if self.watching_metrics != watch {
-            self.watching_metrics = watch;
-            let _ = self
-                .commands
-                .send(("watch_render_metrics", self.watching_metrics.into()));
         }
         self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
         let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;
@@ -785,6 +905,7 @@ impl Render for Editor {
             self.dirty.selection = false;
             if self.state["project"].is_null() {
                 self.actors = None;
+                self.inspector = None;
             } else {
                 let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
                 if self
@@ -797,33 +918,30 @@ impl Render for Editor {
                     cx.subscribe_in(
                         &panel,
                         window,
-                        |this, _, (cmd, args): &backend::Command, window, cx| {
-                            let actor = || args["actorId"].as_str().unwrap_or_default().to_string();
-                            let name = || args["name"].as_str().unwrap_or_default().to_string();
-                            match *cmd {
-                                "_gpui_open" => {
-                                    if let Some(action) =
-                                        commands::ACTIONS.iter().find(|a| args == a.id)
-                                    {
-                                        this.run_action(action.id, window, cx);
-                                    }
-                                }
-                                "remove_actor" => this.open_dialog(
-                                    dialogs::Action::DeleteActor(actor(), name()),
-                                    window,
-                                    cx,
-                                ),
-                                "rename_actor" => this.open_dialog(
-                                    dialogs::Action::RenameActor(actor(), name()),
-                                    window,
-                                    cx,
-                                ),
-                                _ => this.request(cmd, args.clone(), cx),
-                            }
+                        |this, _, cmd: &backend::Command, window, cx| {
+                            this.handle_sidebar_command(cmd, window, cx);
                         },
                     )
                     .detach();
                     self.actors = Some(panel);
+                    self.dirty.actors = true;
+                }
+                if self
+                    .inspector
+                    .as_ref()
+                    .is_none_or(|i| i.read(cx).is_3d() != three_d)
+                {
+                    let panel =
+                        cx.new(|cx| sidebar::Inspector::new(&self.kit, three_d, window, cx));
+                    cx.subscribe_in(
+                        &panel,
+                        window,
+                        |this, _, cmd: &backend::Command, window, cx| {
+                            this.handle_sidebar_command(cmd, window, cx);
+                        },
+                    )
+                    .detach();
+                    self.inspector = Some(panel);
                     self.dirty.actors = true;
                 }
                 if let Some(panel) = &self.actors {
@@ -831,12 +949,16 @@ impl Render for Editor {
                         panel.sync(&self.state, self.dirty.actors, cx)
                     });
                 }
+                if let Some(panel) = &self.inspector {
+                    panel.update(cx, |panel, cx| panel.sync(&self.state, cx));
+                }
             }
             self.dirty.actors = false;
         }
         if open {
             self.restore_windows(window, cx);
-            self.sync_plugin_tray(window, cx);
+            self.sync_panel_hosts(window, cx);
+            self.sync_detached_windows(cx);
             self.save_layout(cx);
         }
         if sync_canvas {
@@ -861,44 +983,38 @@ impl Render for Editor {
         }
         let size = window.viewport_size();
         let gutter = 2. * frame::inset(window);
+        let error_height = if self.error.is_some() {
+            ERROR_HEIGHT
+        } else {
+            0.
+        };
+        let usable_h = (f64::from(size.height)
+            - error_height
+            - gutter
+            - workspace::HEADER
+            - workspace::TABS
+            - workspace::TRAY)
+            .max(1.);
         let layout = Panels::new(
             f64::from(size.width) - gutter,
+            usable_h,
             &self.workspace,
-            &self.actor_width,
             &self.palette_width,
+            &|panel| self.panel_available(panel),
         );
-        if layout.actors > 0.
-            && let Some(actors) = &self.actors
-        {
-            actors.update(cx, |actors, cx| actors.set_width(layout.actors, cx));
+        self.sync_resolved_dock(&layout.dock, window, cx);
+        let watch =
+            self.panel_visible_anywhere(&workspace::PanelId::Profiler) || self.inspecting_blend();
+        if self.watching_metrics != watch {
+            self.watching_metrics = watch;
+            let _ = self
+                .commands
+                .send(("watch_render_metrics", self.watching_metrics.into()));
         }
         if self.workspace.code_shown()
             && let Some((_, editor)) = &self.editor
         {
-            let log_height = if let Some(panel) = &self.problems {
-                panel.read(cx).height(window)
-            } else if self.docked_plugins().is_some()
-                || self.assets.is_some()
-                || self.run_log.is_some()
-                || self.profiler.is_some()
-            {
-                run_log::height(window)
-            } else {
-                0.
-            };
-            let error_height = if self.error.is_some() {
-                ERROR_HEIGHT
-            } else {
-                0.
-            };
-            let height = (f64::from(size.height)
-                - error_height
-                - gutter
-                - workspace::HEADER
-                - workspace::TABS
-                - workspace::TRAY
-                - log_height)
-                .max(1.);
+            let height = layout.dock.center_h.max(1.);
             let panel_width = layout.palette;
             let editor = editor.read(cx);
             let palette = editor.palette.clone();
@@ -951,12 +1067,8 @@ impl Render for Editor {
                     .w_full()
                     .child(self.project(&layout, window, cx)),
             )
+            .children(self.bottom_dock(&layout, cx))
             .child(self.tray_tabs(cx))
-            .children(self.docked_plugins())
-            .children(self.assets.clone())
-            .children(self.run_log.clone())
-            .children(self.profiler.clone())
-            .children(self.problems.clone())
             .when(self.checkout_pending.is_some(), |page| {
                 page.child(
                     div()

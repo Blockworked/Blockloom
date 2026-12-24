@@ -126,6 +126,13 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
+        self.form.update(cx, |f, cx| {
+            f.width = width;
+            cx.notify();
+        });
+    }
+
     fn source(&self) -> &Value {
         &self.parts[self.active.unwrap_or(Tab::Look).name()]
     }
@@ -217,11 +224,12 @@ impl Inspector {
             panel.refresh(self.three_d, cx);
             return;
         }
+        let form_width = (self.width - 24.).max(176.);
         let form = cx.new(|_| {
             StitchPropertyForm::new(
                 self.kit.clone(),
                 form::build(Tab::Look, &Value::Null, 0, self.three_d),
-                Self::WIDTH - 24.,
+                form_width,
             )
         });
         let edited = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {

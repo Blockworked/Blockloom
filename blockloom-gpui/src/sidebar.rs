@@ -321,6 +321,7 @@ pub struct Actors {
     add: Entity<StitchControl>,
     scroll: UniformListScrollHandle,
     pub three_d: bool,
+    #[cfg(target_arch = "wasm32")]
     pub inspector: Entity<Inspector>,
     menu: Option<Entity<StitchMenu>>,
     running: bool,
@@ -333,8 +334,12 @@ impl Actors {
         self.menu.is_some()
     }
 
+    pub fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+    }
+
     pub fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
-        let size = Some((width - 16., 28.));
+        let size = Some(((width - 16.).max(120.), 28.));
         if self.search.read(cx).size != size {
             self.search.update(cx, |field, cx| {
                 field.size = size;
@@ -401,12 +406,17 @@ impl Actors {
             }
         })
         .detach();
-        let inspector = cx.new(|cx| Inspector::new(&kit, three_d, window, cx));
-        cx.subscribe(&inspector, |_, _, command: &Command, cx| {
-            cx.emit(command.clone())
-        })
-        .detach();
+        #[cfg(target_arch = "wasm32")]
+        let inspector = {
+            let inspector = cx.new(|cx| Inspector::new(&kit, three_d, window, cx));
+            cx.subscribe(&inspector, |_, _, command: &Command, cx| {
+                cx.emit(command.clone())
+            })
+            .detach();
+            inspector
+        };
         Self {
+            #[cfg(target_arch = "wasm32")]
             inspector,
             kit,
             actors: vec![],
@@ -465,6 +475,7 @@ impl Actors {
         } else {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
         self.inspector
             .update(cx, |inspector, cx| inspector.sync(state, cx));
         if selection_changed && let Some(i) = self.selected_row {
@@ -695,7 +706,8 @@ impl Render for Actors {
             .font_weight(FontWeight::SEMIBOLD)
             .child("Actors");
         #[cfg(not(target_arch = "wasm32"))]
-        let title = crate::workspace::handle(title, crate::workspace::Pane::Actors, kit);
+        let title =
+            crate::workspace::handle(title, crate::workspace::PanelId::Actors, "Actors", kit);
         let mut panel = div()
             .flex()
             .flex_col()

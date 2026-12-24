@@ -1,16 +1,11 @@
 //! Docked output for both the code editor and the native game surface.
-use crate::{Editor, sidebar};
+use crate::Editor;
 use blockstitch_gpui::controls::{ControlEvent, Kit, StitchControl};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Control, Field};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::rc::Rc;
-
-pub fn height(window: &Window) -> f64 {
-    ((f64::from(window.viewport_size().height) - 2. * crate::frame::inset(window)) * 0.26)
-        .clamp(128., 280.)
-}
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Filter {
@@ -98,7 +93,6 @@ impl Lines {
 
 pub enum Action {
     Clear,
-    Close,
     Tests,
 }
 pub struct RunLog {
@@ -107,52 +101,47 @@ pub struct RunLog {
     scroll: UniformListScrollHandle,
     lines: Lines,
     detail: Option<Value>,
+    leaf_width: f64,
 }
 impl EventEmitter<Action> for RunLog {}
 
 impl Editor {
-    pub(super) fn toggle_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_log.take().is_some() {
-            if self.workspace.game_shown()
-                && let Some(game) = &self.game
-            {
-                game.read(cx).focus.clone().focus(window, cx);
-            } else {
-                self.focus.focus(window, cx);
-            }
-        } else {
-            self.close_problems();
-            self.assets = None;
-            self.profiler = None;
-            let view = cx.new(|cx| RunLog::new(self.kit.clone(), &self.state, window, cx));
-            cx.subscribe_in(
-                &view,
-                window,
-                |this, _, action: &Action, window, cx| match action {
-                    Action::Close => this.toggle_log(window, cx),
-                    Action::Clear => this.request("clear_log", serde_json::json!({}), cx),
-                    Action::Tests => this.run_tests(window, cx),
-                },
-            )
-            .detach();
-            self.run_log = Some(view);
+    pub(crate) fn ensure_log(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RunLog> {
+        if let Some(view) = &self.run_log {
+            return view.clone();
         }
-        cx.notify();
+        let view = cx.new(|cx| RunLog::new(self.kit.clone(), &self.state, window, cx));
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, _, action: &Action, window, cx| match action {
+                Action::Clear => this.request("clear_log", serde_json::json!({}), cx),
+                Action::Tests => this.run_tests(window, cx),
+            },
+        )
+        .detach();
+        self.run_log = Some(view.clone());
+        view
+    }
+
+    pub(super) fn toggle_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock_panel(crate::workspace::PanelId::RunLog, window, cx);
     }
 
     pub(super) fn show_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.run_log.is_none() {
-            self.toggle_log(window, cx);
-        }
-        if let Some(log) = &self.run_log {
-            log.update(cx, |log, cx| {
-                log.search.update(cx, |s, cx| s.set_text("", cx));
-                log.lines.query.clear();
-                log.lines.filter = Filter::All;
-                log.lines.pause(false);
-                log.refilter(cx);
-            });
-        }
+        self.reveal_dock_panel(crate::workspace::PanelId::RunLog, window, cx);
+        let log = self.ensure_log(window, cx);
+        log.update(cx, |log, cx| {
+            log.search.update(cx, |s, cx| s.set_text("", cx));
+            log.lines.query.clear();
+            log.lines.filter = Filter::All;
+            log.lines.pause(false);
+            log.refilter(cx);
+        });
     }
 
     pub(super) fn run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -191,9 +180,50 @@ impl RunLog {
             scroll: UniformListScrollHandle::new(),
             lines: Lines::default(),
             detail: None,
+            leaf_width: 0.,
         };
         log.sync(state, cx);
         log
+    }
+
+    pub(crate) fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        if (self.leaf_width - width).abs() >= 1. {
+            self.leaf_width = width;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).text().unwrap_or_default();
+        self.kit = kit.clone();
+        self.search = cx.new(|cx| {
+            let mut field = StitchControl::new(
+                Control::Field(Field {
+                    text,
+                    enabled: true,
+                    placeholder_text: "Find in the log".into(),
+                    ..Default::default()
+                }),
+                kit,
+                window,
+                cx,
+            );
+            field.size = Some((145., 27.));
+            field.set_accessible_name(Some("Find in the log".into()), cx);
+            field
+        });
+        cx.subscribe(&self.search, |this, _, event: &ControlEvent, cx| {
+            if let ControlEvent::Edited(text) = event {
+                this.lines.query = text.trim().to_lowercase();
+                this.refilter(cx);
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn sync(&mut self, state: &Value, cx: &mut Context<Self>) {
@@ -287,12 +317,13 @@ impl RunLog {
 impl Render for RunLog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
+        let width = if self.leaf_width > 0. {
+            self.leaf_width
+        } else {
+            f64::from(window.viewport_size().width)
+        };
         let panel = div()
-            .h(px(height(window) as f32))
-            .w_full()
-            .flex_none()
-            .border_t_1()
-            .border_color(kit.c("border"))
+            .size_full()
             .bg(kit.c("panel"))
             .text_size(px(12.))
             .flex()
@@ -370,7 +401,7 @@ impl Render for RunLog {
         bar =
             bar.child(self.search.clone())
                 .child(div().flex_1())
-                .when(window.viewport_size().width >= px(730.), |s| {
+                .when(width >= 560., |s| {
                     s.child(
                         self.button("Run tests")
                             .child("Run tests")
@@ -390,11 +421,6 @@ impl Render for RunLog {
                     self.button("Clear")
                         .child("Clear")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Clear))),
-                )
-                .child(
-                    self.button("Close log")
-                        .child(sidebar::icon(kit, "x"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
                 );
         let body = div().flex_1().min_h_0().overflow_hidden();
         let body = if self.lines.visible.is_empty() {

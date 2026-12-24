@@ -126,6 +126,15 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
+        for control in [&self.picker, &self.conversion, &self.name] {
+            control.update(cx, |view, cx| {
+                view.size = Some((width, 30.));
+                cx.notify();
+            });
+        }
+    }
+
     fn new(
         inspector: &Inspector,
         actor: String,
@@ -133,11 +142,12 @@ impl Setup {
         cx: &mut Context<Inspector>,
     ) -> Self {
         let choices = choices(inspector.three_d, &Value::Null);
+        let control_width = (inspector.width - 24.).max(176.);
         let mut make = |spec, name: &str| {
             cx.new(|cx| {
                 let mut view = StitchControl::new(spec, inspector.kit.clone(), window, cx);
                 view.set_accessible_name(Some(name.into()), cx);
-                view.size = Some((Inspector::WIDTH - 24., 30.));
+                view.size = Some((control_width, 30.));
                 view
             })
         };

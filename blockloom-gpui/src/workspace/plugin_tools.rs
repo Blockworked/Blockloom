@@ -1,6 +1,6 @@
 //! Editor preferences for a plugin's scene tools and overlays. The runtime
 //! performs the casts and sends hits back through the normal editor commands.
-use super::{Editor, Panels, Tool};
+use super::{Editor, Tool};
 use crate::plugins::picker;
 use blockloom_protocol::{PluginOverlayView, PluginToolView};
 use blockstitch_gpui::list_scroll::ListScroll;
@@ -162,7 +162,7 @@ impl Editor {
             .is_some_and(|editor| editor.focus.contains_focused(window, cx))
     }
 
-    pub(super) fn sync_plugin_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_plugin_tools(&mut self, game_width: f64, cx: &mut Context<Self>) {
         if self.workspace.scene.plugins.sync(&self.state) {
             if self.workspace.scene.tool == Tool::Plugin && !self.has_scene_plugins() {
                 self.workspace.scene.tool = Tool::Move;
@@ -176,14 +176,7 @@ impl Editor {
         {
             return;
         }
-        let width = Panels::new(
-            f64::from(window.viewport_size().width) - 2. * crate::frame::inset(window),
-            &self.workspace,
-            &self.actor_width,
-            &self.palette_width,
-        )
-        .game;
-        let width = (width - 28.).clamp(180., 640.);
+        let width = (game_width - 28.).clamp(180., 640.);
         let tools = &mut self.workspace.scene.plugins;
         let Some(i) = tools.selected else { return };
         let entry = &tools.tools[i];

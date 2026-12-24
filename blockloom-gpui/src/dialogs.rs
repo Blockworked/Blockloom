@@ -529,14 +529,6 @@ impl Modal {
         }
     }
 
-    pub(super) fn plugin_manager(&self) -> Option<&Entity<crate::plugins::Plugins>> {
-        if let Content::Plugins(form) = &self.content {
-            Some(form)
-        } else {
-            None
-        }
-    }
-
     pub(super) fn plugin_reply(&self, token: u64, result: Result<Value, String>, cx: &mut App) {
         if let Content::Plugins(form) = &self.content {
             form.update(cx, |form, cx| form.receive(token, result, cx));

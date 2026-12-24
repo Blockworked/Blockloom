@@ -1,14 +1,19 @@
 //! Shared editor chrome. Switching tabs keeps the same document and game session.
 mod brush;
+mod dock_tree;
 mod docking;
 mod layout;
-pub(crate) use docking::{DockItem, PLUGIN_WIDTH, Pane, Slot, handle};
+pub(crate) use dock_tree::{
+    DockEdge, DockNode, DockState, FloatingWindow, Home, PanelId, PanelLocation, ResolvedDock,
+    SplitAxis,
+};
+pub(crate) use docking::handle;
 mod diagnostics;
 mod plugin_tools;
 mod scenes;
 mod tiles;
 
-use crate::{Editor, frame, sidebar};
+use crate::{Editor, frame, plugins::PanelKey};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     controls::{Kit, StitchControl},
@@ -45,19 +50,16 @@ pub struct Workspace {
     pub tab: Tab,
     split: bool,
     split_width: SidebarWidth,
-    actors: Option<bool>,
-    inspector: Option<bool>,
     palette: Option<bool>,
     dock: docking::Dock,
     layout: layout::Session,
-    pub(crate) plugin_slot: Slot,
     scene: Scene,
     scene_popup: Option<scenes::Popup>,
 }
 
 impl Workspace {
-    pub(crate) fn sync_slot(&mut self, slot: Slot) {
-        self.dock.plugin_slot = slot;
+    pub(crate) fn dock_state(&self) -> &DockState {
+        &self.dock.state
     }
 
     pub fn popup_open(&self) -> bool {
@@ -77,12 +79,10 @@ impl Workspace {
 }
 
 pub struct Panels {
-    pub actors: f64,
-    actor_limits: (f64, f64),
+    pub dock: ResolvedDock,
     pub palette: f64,
     palette_limits: (f64, f64),
     pub canvas: f64,
-    inspector: bool,
     center: f64,
     code: f64,
     code_limits: (f64, f64),
@@ -91,47 +91,20 @@ pub struct Panels {
 }
 
 impl Panels {
-    pub fn new(width: f64, ws: &Workspace, actors: &SidebarWidth, palette: &SidebarWidth) -> Self {
+    pub fn new(
+        width: f64,
+        usable_h: f64,
+        ws: &Workspace,
+        palette: &SidebarWidth,
+        available: &dyn Fn(&PanelId) -> bool,
+    ) -> Self {
         let full = width;
-        let width = if ws.dock.plugin_slot == Slot::Tray {
-            full
-        } else {
-            full - PLUGIN_WIDTH
-        };
         let both = ws.game_shown() && ws.code_shown();
-        let right = sidebar::Inspector::WIDTH;
-        let min_center = if both { 470. } else { 370. };
-        let inspector = !ws.dock.out(Pane::Inspector)
-            && ws.editor_shown()
-            && ws
-                .inspector
-                .unwrap_or(width >= if both { 1320. } else { 980. })
-            && width >= min_center + right;
-        let available = width - if inspector { right } else { 0. };
-        let actor_limits = (208., (available - min_center).clamp(208., 480.));
-        let actors = if !ws.dock.out(Pane::Actors)
-            && ws.editor_shown()
-            && ws.actors.unwrap_or(!both || width >= 920.)
-            && available >= min_center + 208.
-        {
-            // The right sidebar grows as the splitter moves left.
-            if ws.dock.flipped {
-                -ws.dock.right_width.width(
-                    ws.layout.widths.right.unwrap_or(-f64::from(sidebar::WIDTH)),
-                    -actor_limits.1,
-                    -actor_limits.0,
-                )
-            } else {
-                actors.width(
-                    ws.layout.widths.left.unwrap_or(f64::from(sidebar::WIDTH)),
-                    actor_limits.0,
-                    actor_limits.1,
-                )
-            }
-        } else {
-            0.
-        };
-        let center = available - actors;
+        let dock = ws
+            .dock
+            .state
+            .resolve(width, usable_h, ws.editor_shown(), both, available);
+        let center = dock.center_w;
         let code_limits = (220., (center - DIVIDER - 220.).max(220.));
         let code = if both {
             ws.split_width.width(
@@ -168,12 +141,10 @@ impl Panels {
             0.
         };
         Self {
-            actors,
-            actor_limits,
+            dock,
             palette,
             palette_limits,
             canvas: (code - palette).max(1.),
-            inspector,
             code,
             code_limits,
             game,
@@ -206,10 +177,21 @@ pub(super) fn tool(
     selected: bool,
     text: bool,
 ) -> Stateful<Div> {
+    tool_with_id(kit, label, label, glyph, selected, text)
+}
+
+pub(super) fn tool_with_id(
+    kit: &Rc<Kit>,
+    id: impl Into<ElementId>,
+    label: &'static str,
+    glyph: &str,
+    selected: bool,
+    text: bool,
+) -> Stateful<Div> {
     let hover = kit.c("hover");
     let theme = kit.clone();
     div()
-        .id(label)
+        .id(id)
         .role(Role::Button)
         .aria_label(label)
         .flex_none()
@@ -737,30 +719,21 @@ impl Editor {
             .bg(kit.c("panel"))
             .border_t_1()
             .border_color(kit.c("borderSoft"));
-        for (id, title, glyph, active) in [
-            ("editor.assets", "Assets", "folder", self.assets.is_some()),
-            ("editor.runLog", "Run log", "scroll", self.run_log.is_some()),
+        for (id, panel, title, glyph) in [
+            ("editor.assets", PanelId::Assets, "Assets", "folder"),
+            ("editor.runLog", PanelId::RunLog, "Run log", "scroll"),
             (
                 "editor.problems",
+                PanelId::Problems,
                 "Problems",
                 "triangle-alert",
-                self.problems.as_ref().is_some_and(|p| !p.read(cx).git),
             ),
-            (
-                "editor.profiler",
-                "Profiler",
-                "gauge",
-                self.profiler.is_some(),
-            ),
-            (
-                "editor.versionControl",
-                "Git",
-                "git-branch",
-                self.problems.as_ref().is_some_and(|p| p.read(cx).git),
-            ),
+            ("editor.profiler", PanelId::Profiler, "Profiler", "gauge"),
+            ("editor.versionControl", PanelId::Git, "Git", "git-branch"),
         ] {
+            let active = self.panel_visible_anywhere(&panel);
             let tone = if active { "text" } else { "textDim" };
-            row = row.child(
+            let btn = handle(
                 tab(kit, id, active)
                     .aria_label(title)
                     .child(frame::icon(kit, glyph, 14., tone))
@@ -768,21 +741,77 @@ impl Editor {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.run_action(id, window, cx)),
                     ),
+                panel,
+                title,
+                kit,
             );
+            row = row.child(btn);
         }
-        if self.has_plugin_panels() {
-            row = row.child(div().flex_1()).child(
-                tool(
+        let declared = PanelKey::declared(&self.state);
+        if !declared.is_empty() {
+            let mut plugins = div()
+                .id("tray-plugin-panels")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .overflow_x_scroll();
+            for (i, key) in declared.into_iter().enumerate() {
+                let Some(title) = key.title(&self.state).map(str::to_owned) else {
+                    continue;
+                };
+                let panel = PanelId::plugin(key);
+                let active = self.panel_visible_anywhere(&panel);
+                let tone = if active { "text" } else { "textDim" };
+                let toggle = panel.clone();
+                let btn = handle(
+                    tab(kit, SharedString::from(format!("tray-plugin-{i}")), active)
+                        .aria_label(title.clone())
+                        .child(frame::icon(kit, "puzzle", 14., tone))
+                        .child(div().truncate().max_w(px(150.)).child(title.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_dock_panel(toggle.clone(), window, cx);
+                        })),
+                    panel,
+                    title,
                     kit,
-                    "Plugin panels",
-                    "puzzle",
-                    self.plugin_dock.is_some(),
-                    true,
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_plugin_dock(window, cx))),
-            );
+                );
+                plugins = plugins.child(btn);
+            }
+            row = row.child(plugins);
         }
-        self.drop_zone(row, Slot::Tray, cx)
+        self.edge_drop_target(row, DockEdge::Bottom, cx)
+    }
+
+    pub(super) fn bottom_dock(&self, layout: &Panels, cx: &Context<Self>) -> Option<Div> {
+        let bottom = layout.dock.bottom.as_ref()?;
+        if layout.dock.bottom_h <= 0. {
+            return None;
+        }
+        let region = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .h(px(layout.dock.bottom_h as f32))
+            .overflow_hidden()
+            .child(self.region_splitter(
+                DockEdge::Bottom,
+                layout.dock.bottom_h,
+                layout.dock.bottom_limits,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(self.render_dock_node(DockEdge::Bottom, bottom, cx)),
+            );
+        Some(self.edge_drop_target(region, DockEdge::Bottom, cx))
     }
 
     fn view_options(&self, text: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -1008,7 +1037,7 @@ impl Editor {
         }
         self.sync_brush(window, cx);
         self.sync_tiles(window, cx);
-        self.sync_plugin_tools(window, cx);
+        self.sync_plugin_tools(layout.game, cx);
         self.sync_diagnostics(window, cx);
         if !self.workspace.game_shown() || self.game.is_none() || self.modal.is_some() {
             self.workspace.scene.diagnostics.menu = None;
@@ -1017,6 +1046,7 @@ impl Editor {
             && self.modal.is_none()
             && self.workspace.scene_popup.is_none()
             && self.workspace.dock.menu.is_none()
+            && !cx.has_active_drag()
             && !(self.workspace.scene.diagnostics.menu.is_some()
                 && self
                     .game
@@ -1065,9 +1095,33 @@ impl Editor {
                 panes.into_any_element()
             }
         };
-        let mut row = div().flex().flex_1().min_h_0().w_full();
-        let flipped = self.workspace.dock.flipped;
-        let mut center = Some(
+        let mut row = div().relative().flex().flex_1().min_h_0().w_full();
+        if let Some(left) = &layout.dock.left
+            && layout.dock.left_w > 0.
+        {
+            let region = div()
+                .flex()
+                .flex_none()
+                .h_full()
+                .w(px(layout.dock.left_w as f32))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.render_dock_node(DockEdge::Left, left, cx)),
+                )
+                .child(self.region_splitter(
+                    DockEdge::Left,
+                    layout.dock.left_w,
+                    layout.dock.left_limits,
+                    cx,
+                ));
+            row = row.child(self.edge_drop_target(region, DockEdge::Left, cx));
+        }
+        row = row.child(
             div()
                 .w(px(layout.center as f32))
                 .flex_none()
@@ -1075,78 +1129,78 @@ impl Editor {
                 .overflow_hidden()
                 .child(body),
         );
-        for side in [Slot::Left, Slot::Right] {
-            if side == Slot::Right {
-                row = row.children(center.take());
-            }
-            let mut zone = div().flex().h_full().flex_none();
-            if self.workspace.dock.plugin_slot == side
-                && let Some(plugin) = &self.plugin_dock
-            {
-                zone = zone.child(
+        if let Some(right) = &layout.dock.right
+            && layout.dock.right_w > 0.
+        {
+            let region = div()
+                .flex()
+                .flex_none()
+                .h_full()
+                .w(px(layout.dock.right_w as f32))
+                .overflow_hidden()
+                .child(self.region_splitter(
+                    DockEdge::Right,
+                    layout.dock.right_w,
+                    layout.dock.right_limits,
+                    cx,
+                ))
+                .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .h_full()
-                        .w(px(PLUGIN_WIDTH as f32))
                         .overflow_hidden()
-                        .child(plugin.clone()),
+                        .child(self.render_dock_node(DockEdge::Right, right, cx)),
+                );
+            row = row.child(self.edge_drop_target(region, DockEdge::Right, cx));
+        }
+        if cx.has_active_drag() {
+            let hint = self.kit.c("accent").opacity(0.08);
+            if layout.dock.left.is_none() {
+                row = row.child(
+                    self.edge_drop_target(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(px(28.))
+                            .bg(hint),
+                        DockEdge::Left,
+                        cx,
+                    ),
                 );
             }
-            if let Some(panel) = &self.actors {
-                if (side == Slot::Left) != flipped {
-                    if layout.actors > 0. {
-                        zone = zone.child(
-                            div()
-                                .relative()
-                                .h_full()
-                                .w(px(layout.actors as f32))
-                                .flex_none()
-                                .child(panel.clone().cached(StyleRefinement::default().size_full()))
-                                .child(if flipped {
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(6.))
-                                        .child(
-                                            self.workspace
-                                                .dock
-                                                .right_width
-                                                .handle(
-                                                    -layout.actors,
-                                                    (
-                                                        -layout.actor_limits.1,
-                                                        -layout.actor_limits.0,
-                                                    ),
-                                                    self.kit.c("textDim"),
-                                                    |editor| &mut editor.workspace.dock.right_width,
-                                                    cx,
-                                                )
-                                                .capture_any_mouse_down(layout::reset_width(
-                                                    cx,
-                                                    |w| &mut w.right,
-                                                )),
-                                        )
-                                } else {
-                                    self.actor_width
-                                        .handle(
-                                            layout.actors,
-                                            layout.actor_limits,
-                                            self.kit.c("textDim"),
-                                            |editor| &mut editor.actor_width,
-                                            cx,
-                                        )
-                                        .capture_any_mouse_down(layout::reset_width(cx, |w| {
-                                            &mut w.left
-                                        }))
-                                }),
-                        );
-                    }
-                } else if layout.inspector {
-                    zone = zone.child(panel.read(cx).inspector.clone());
-                }
+            if layout.dock.right.is_none() {
+                row = row.child(
+                    self.edge_drop_target(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(28.))
+                            .bg(hint),
+                        DockEdge::Right,
+                        cx,
+                    ),
+                );
             }
-            row = row.child(self.drop_zone(zone, side, cx));
+            if layout.dock.bottom.is_none() {
+                row = row.child(
+                    self.edge_drop_target(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .h(px(28.))
+                            .bg(hint),
+                        DockEdge::Bottom,
+                        cx,
+                    ),
+                );
+            }
         }
         let mut page = div()
             .relative()
@@ -1182,7 +1236,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{DIVIDER, Panels, Scene, Tab, Tool, Workspace};
+    use super::{DIVIDER, DockEdge, PanelId, Panels, Scene, Tab, Tool, Workspace};
     #[test]
     fn split_keeps_both_panes_usable_and_never_consumes_the_other_tabs() {
         let mut ws = Workspace {
@@ -1192,7 +1246,7 @@ mod tests {
         for tab in [Tab::Code, Tab::Game, Tab::Interface, Tab::Devices] {
             ws.tab = tab;
             for width in [620., 765., 900., 1120., 1440., 2000.] {
-                let p = Panels::new(width, &ws, &Default::default(), &Default::default());
+                let p = Panels::new(width, 600., &ws, &Default::default(), &|_| true);
                 if matches!(tab, Tab::Interface | Tab::Devices) {
                     assert_eq!(p.center, width);
                     assert!(!ws.game_shown() && !ws.code_shown());
@@ -1205,22 +1259,19 @@ mod tests {
         }
     }
     #[test]
-    fn side_dock_folds_before_it_crowds_the_canvas() {
-        use super::{PLUGIN_WIDTH, Slot};
+    fn side_docks_fold_before_crowding_the_canvas_and_keep_widths_exact() {
         let mut ws = Workspace {
             split: true,
             ..Default::default()
         };
+        ws.dock.state.dock_panel(PanelId::Assets, DockEdge::Bottom);
+        ws.dock.state.set_region_size(DockEdge::Left, Some(340.));
+        ws.dock.state.set_region_size(DockEdge::Right, Some(320.));
         for w in [620., 855., 860., 1120., 1440., 1800.] {
-            let slot = Slot::Left.fits(w);
-            ws.sync_slot(slot);
-            let p = Panels::new(w, &ws, &Default::default(), &Default::default());
+            let p = Panels::new(w, 600., &ws, &Default::default(), &|_| true);
             assert!(p.canvas >= 180. && p.game >= 220.);
-            let side = if slot == Slot::Tray { 0. } else { PLUGIN_WIDTH };
-            assert_eq!(
-                p.center + p.actors + if p.inspector { 240. } else { 0. } + side,
-                w
-            );
+            assert_eq!(p.center + p.dock.left_w + p.dock.right_w, w);
+            assert_eq!(p.dock.center_h + p.dock.bottom_h, 600.);
         }
     }
 

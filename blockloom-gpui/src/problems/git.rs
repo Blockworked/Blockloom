@@ -15,7 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) enum Request {
     Command(Value),
     Checks,
-    Close,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +109,7 @@ pub(super) struct Panel {
     notice: String,
     error: Option<String>,
     busy: bool,
+    leaf_width: f64,
 }
 impl EventEmitter<Request> for Panel {}
 
@@ -194,7 +194,91 @@ impl Panel {
             notice: String::new(),
             error: None,
             busy: false,
+            leaf_width: 0.,
         }
+    }
+
+    pub(super) fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        if (self.leaf_width - width).abs() >= 1. {
+            self.leaf_width = width;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn view_width(&self, window: &Window) -> f64 {
+        if self.leaf_width > 0. {
+            self.leaf_width
+        } else {
+            f64::from(window.viewport_size().width)
+        }
+    }
+
+    pub(super) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rebuild = |old: &Entity<StitchControl>, prompt: &str, width: f64| {
+            let text = old.read(cx).text().unwrap_or_default();
+            let kit = kit.clone();
+            cx.new(|cx| {
+                let mut control = StitchControl::new(
+                    Control::Field(Field {
+                        text,
+                        enabled: true,
+                        placeholder_text: prompt.into(),
+                        ..Default::default()
+                    }),
+                    kit,
+                    window,
+                    cx,
+                );
+                control.size = Some((width, 26.));
+                control.set_accessible_name(Some(prompt.into()), cx);
+                control
+            })
+        };
+        self.message = rebuild(&self.message, "Commit message", 216.);
+        self.name = rebuild(&self.name, "New branch name", 190.);
+        self.remote_name = rebuild(&self.remote_name, "Remote name", 110.);
+        self.url = rebuild(&self.url, "Repository URL or path", 232.);
+        let search = rebuild(&self.log.search, "Text, author or hash", 174.);
+        cx.subscribe(
+            &search,
+            |this, _, event: &blockstitch_gpui::controls::ControlEvent, cx| {
+                if let blockstitch_gpui::controls::ControlEvent::Edited(query) = event {
+                    this.log.filter(query);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.log.search = search;
+        let result_text = self.result.read(cx).text().unwrap_or_default();
+        let result_kit = kit.clone();
+        self.result = cx.new(|cx| {
+            let mut field = StitchControl::new(
+                Control::Field(Field {
+                    text: result_text,
+                    enabled: true,
+                    multiline: true,
+                    mono: true,
+                    ..Default::default()
+                }),
+                result_kit,
+                window,
+                cx,
+            );
+            field.set_accessible_name(Some("Resolved hunk".into()), cx);
+            field
+        });
+        cx.subscribe(
+            &self.result,
+            |_, _, event: &blockstitch_gpui::controls::ControlEvent, cx| {
+                if matches!(event, blockstitch_gpui::controls::ControlEvent::Edited(_)) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        self.kit = kit;
+        cx.notify();
     }
 
     pub(super) fn can_refresh(&self) -> bool {
@@ -541,7 +625,7 @@ impl Panel {
         for (i, file) in preview.conflicts.iter().enumerate() {
             list = list.child(self.conflict_row(i, file, preview, cx));
         }
-        if f64::from(window.viewport_size().width) < 800. {
+        if self.view_width(window) < 800. {
             list = list.child(
                 div()
                     .mt_2()
@@ -561,7 +645,7 @@ impl Render for Panel {
         if let Some(draft) = &self.draft {
             return self.edit_hunk(draft, window, cx);
         }
-        let width = f32::from(window.viewport_size().width);
+        let width = self.view_width(window) as f32;
         let narrow = width < 800.;
         let mut tabs = self
             .bar()
@@ -603,7 +687,7 @@ impl Render for Panel {
                             this.error = None;
                             this.notice.clear();
                             if tab == Tab::Changes
-                                && window.viewport_size().width >= px(800.)
+                                && this.view_width(window) >= 800.
                                 && let Some(change) =
                                     this.review.changes.iter().find(|f| f.selectable)
                             {
@@ -677,13 +761,7 @@ impl Render for Panel {
                             this.request(json!({"action":"status"}), cx)
                         })),
                 )
-            })
-            .child(
-                self.button("close-git", "", false)
-                    .aria_label("Close Git")
-                    .child(frame::icon(&self.kit, "x", 15., "text"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Request::Close))),
-            );
+            });
         let content = if self.preview.is_none() && self.tab == Tab::Log {
             self.log_view(width, window, cx)
         } else {

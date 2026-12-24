@@ -1,6 +1,6 @@
 //! Project diagnostics in backend order, with project-relative file actions.
 mod git;
-use crate::{frame, run_log};
+use crate::frame;
 use blockstitch_gpui::controls::Kit;
 use blockstitch_gpui::list_scroll::ListScroll;
 use gpui::{prelude::*, *};
@@ -8,7 +8,6 @@ use serde_json::Value;
 use std::rc::Rc;
 
 pub(super) enum Action {
-    Close,
     Refresh,
     Initialize(Option<&'static str>),
     Git(Value),
@@ -97,7 +96,6 @@ impl Problems {
                 &panel,
                 |this, _, request: &git::Request, cx| match request {
                     git::Request::Command(args) => cx.emit(Action::Git(args.clone())),
-                    git::Request::Close => cx.emit(Action::Close),
                     git::Request::Checks => {
                         this.checks = true;
                         cx.notify();
@@ -128,15 +126,42 @@ impl Problems {
             .is_some_and(|view| view.read(cx).editing(window, cx))
     }
 
-    pub(super) fn height(&self, window: &Window) -> f64 {
-        if self.git {
-            (f64::from(window.viewport_size().height) * 0.35).clamp(210., 380.)
-        } else {
-            run_log::height(window)
+    pub(crate) fn set_width(&mut self, width: f64, cx: &mut Context<Self>) {
+        if let Some(controls) = &self.controls {
+            controls.update(cx, |panel, cx| panel.set_width(width, cx));
         }
     }
 
-    pub(super) fn receive(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_kit(&mut self, kit: Rc<Kit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.kit = kit.clone();
+        if let Some(controls) = &self.controls {
+            controls.update(cx, |panel, cx| panel.set_kit(kit, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn receive_checks(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
+        match result.and_then(|value| {
+            serde_json::from_value::<Vec<Problem>>(value).map_err(|e| e.to_string())
+        }) {
+            Ok(rows) if !self.summary.is_empty() && self.rows == rows => return,
+            Ok(rows) => {
+                self.error = None;
+                self.summary = counts(&rows);
+                if self.rows != rows {
+                    self.scroll.reset(rows.len());
+                    self.rows = rows;
+                }
+            }
+            Err(error) => {
+                self.summary.clear();
+                self.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn receive_git(&mut self, result: Result<Value, String>, cx: &mut Context<Self>) {
         if let Some(controls) = &self.controls
             && self.repository == "project"
             && let Err(error) = &result
@@ -166,10 +191,8 @@ impl Problems {
                 controls.update(cx, |panel, cx| panel.receive(data, issues, cx));
             }
             let repo = value["repository"].as_str().unwrap_or_default().to_string();
-            if self.git {
-                value = value["issues"].take();
-            }
-            serde_json::from_value::<Vec<Problem>>(value)
+            let issues = value["issues"].take();
+            serde_json::from_value::<Vec<Problem>>(issues)
                 .map(|rows| (repo, rows))
                 .map_err(|e| e.to_string())
         }) {
@@ -181,15 +204,12 @@ impl Problems {
             Ok((repo, rows)) => {
                 self.repository = repo;
                 self.error = None;
-                self.summary = counts(&rows);
-                if self.git {
-                    let status = match self.repository.as_str() {
-                        "project" => "Git in project folder",
-                        "parent" => "Git in parent folder",
-                        _ => "No Git repository",
-                    };
-                    self.summary = format!("{status}   -   {}", self.summary);
-                }
+                let status = match self.repository.as_str() {
+                    "project" => "Git in project folder",
+                    "parent" => "Git in parent folder",
+                    _ => "No Git repository",
+                };
+                self.summary = format!("{status}   -   {}", counts(&rows));
                 if self.rows != rows {
                     self.scroll.reset(rows.len());
                     self.rows = rows;
@@ -365,11 +385,6 @@ impl Render for Problems {
                                 })),
                         )
                     },
-                )
-                .child(
-                    self.button("Close problems")
-                        .child(frame::icon(kit, "x", 15., "text"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Close))),
                 );
         let body = div().flex_1().min_h_0().overflow_hidden();
         let body = if self.confirming {
@@ -432,11 +447,7 @@ impl Render for Problems {
             .into_any_element()
         };
         div()
-            .h(px(self.height(window) as f32))
-            .w_full()
-            .flex_none()
-            .border_t_1()
-            .border_color(kit.c("border"))
+            .size_full()
             .bg(kit.c("panel"))
             .text_size(px(12.))
             .flex()

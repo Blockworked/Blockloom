@@ -185,6 +185,7 @@ struct InputRow {
 pub struct Inspector {
     kit: Rc<Kit>,
     expanded: bool,
+    width: f64,
     focus: FocusHandle,
     selected: Option<Selection>,
     rows: Vec<InputRow>,
@@ -210,7 +211,7 @@ const AXIS: f64 = 14.;
 const GAP: f64 = 4.;
 
 impl Inspector {
-    pub(super) fn new(
+    pub(crate) fn new(
         kit: &Rc<Kit>,
         three_d: bool,
         window: &mut Window,
@@ -291,6 +292,7 @@ impl Inspector {
         let inspector = Self {
             kit: kit.clone(),
             expanded: true,
+            width: Self::WIDTH,
             #[cfg(not(target_arch = "wasm32"))]
             three_d,
             #[cfg(not(target_arch = "wasm32"))]
@@ -314,13 +316,32 @@ impl Inspector {
         inspector
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_3d(&self) -> bool {
+        self.three_d
+    }
+
+    pub(crate) fn set_width(&mut self, width: f64, cx: &mut Context<Inspector>) {
+        let clamped = width.max(200.);
+        if (self.width - clamped).abs() >= 1. {
+            self.width = clamped;
+            self.resize(clamped - 24., cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) && !self.focus.is_focused(window)
+    }
+
     pub(super) fn resize(&self, width: f64, cx: &mut Context<Inspector>) {
+        let width = width.max(176.);
         for row in &self.rows {
             let n = row.fields.len() as f64;
             let w = if n == 1. {
-                width - CAPTION
+                (width - CAPTION).max(60.)
             } else {
-                ((width - GAP * (n - 1.)) / n - AXIS).floor()
+                (((width - GAP * (n - 1.)) / n) - AXIS).floor().max(36.)
             };
             for (_, input) in &row.fields {
                 input.update(cx, |field, cx| {
@@ -329,9 +350,27 @@ impl Inspector {
                 });
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(panel) = &self.appearance {
+                panel.set_width(width, cx);
+            }
+            if let Some(panel) = &self.components {
+                panel.set_width(width, cx);
+            }
+            for card in self.cards.values() {
+                card.set_width(width, cx);
+            }
+            if let Some(setup) = &self.setup {
+                setup.set_width(width, cx);
+            }
+            if let Some(panel) = &self.tiles {
+                panel.set_width(width, cx);
+            }
+        }
     }
 
-    pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
+    pub(crate) fn sync(&mut self, state: &Value, cx: &mut Context<Inspector>) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.sync_prefab(state, cx);
@@ -378,8 +417,10 @@ impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kit = &self.kit;
         let panel = div()
-            .w(px(Self::WIDTH as f32))
-            .flex_none()
+            .when(cfg!(target_arch = "wasm32"), |d| {
+                d.w(px(Self::WIDTH as f32)).flex_none()
+            })
+            .when(!cfg!(target_arch = "wasm32"), |d| d.w_full())
             .h_full()
             .flex()
             .flex_col()
@@ -429,7 +470,12 @@ impl Render for Inspector {
             }));
         #[cfg(not(target_arch = "wasm32"))]
         let header = self.component_header(
-            crate::workspace::handle(header, crate::workspace::Pane::Inspector, kit),
+            crate::workspace::handle(
+                header,
+                crate::workspace::PanelId::Inspector,
+                "Inspector",
+                kit,
+            ),
             cx,
         );
         let panel = panel.child(header);

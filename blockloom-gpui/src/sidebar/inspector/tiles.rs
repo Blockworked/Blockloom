@@ -232,6 +232,15 @@ pub(super) struct Panel {
     _edited: Subscription,
 }
 
+impl Panel {
+    pub(super) fn set_width(&self, width: f64, cx: &mut Context<Inspector>) {
+        self.form.update(cx, |f, cx| {
+            f.width = width;
+            cx.notify();
+        });
+    }
+}
+
 fn properties(map: &Value) -> Value {
     let passable = map["passable"]
         .as_array()
@@ -316,9 +325,9 @@ impl Inspector {
             }
             return;
         }
-        let form = cx.new(|_| {
-            StitchPropertyForm::new(self.kit.clone(), fields(values.clone()), Self::WIDTH - 24.)
-        });
+        let form_width = (self.width - 24.).max(176.);
+        let form = cx
+            .new(|_| StitchPropertyForm::new(self.kit.clone(), fields(values.clone()), form_width));
         let edited = cx.subscribe(&form, |this, form, event: &PropertyEvent, cx| {
             let Some(panel) = this.tiles.as_ref().filter(|p| p.form == form) else {
                 return;
