@@ -109,7 +109,8 @@ build-qt` before distributing the Qt binary. See README.md's QML Hot Reload sect
 `blockstitch` is a sibling repo. The desktop apps use `blockstitch-core`
 for document and editor operations, `blockstitch-view` and `blockstitch-gpui`
 for native controls, and `blockstitch-qml` for Qt. Keep their Git revisions
-and the accessibility patch together in the root manifest. The release
+and the accessibility patch together in the root manifest, and the web
+Studio's own manifest at the same revision. The release
 engine kit vendors each dependency by name and version.
 
 The local override covers the core and QML packages. To change all pins,
@@ -256,8 +257,9 @@ and installs only the bridge beside the editor.
   instead),
   `script/` (compiling a project's Rust scripts, and the ABI they talk over),
   `sense.rs` (the world state reporter blocks read), `ui.rs` (the screen-space
-  interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), and `wire.rs`
-  (the one shape difference between documents and the frontend).
+  interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), `wire.rs`
+  (the one shape difference between documents and the frontend), and
+  `branches.rs` (canvas edits inside a reporter's branch).
 - **`blockloom-plugin-api`**, **`blockloom-plugin-host`**, **`blockloom-plugin-sdk`**, **`blockloom-plugin-gpu`** - the plugin platform:
   manifests, schemas, records and the C ABI (api, wasm-safe), resolver, cache,
   install transactions and the native loader (host). See Plugins in `docs/architecture/plugins.md`.

@@ -155,6 +155,10 @@ impl Draft {
             .actor_mut(&self.selected_actor)
             .ok_or("Actor missing: reload the page")?
             .graph;
+        if blockloom_core::branches::targeted(name, &args) {
+            blockloom_core::branches::edit(graph, name, &args)?;
+            return Ok(());
+        }
         let text = |key: &str| {
             args[key]
                 .as_str()

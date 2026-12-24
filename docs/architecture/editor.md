@@ -295,8 +295,9 @@ take its draft as is, icon, identifier and description included, refuse more
 than `MAX_BRANCHES` branches, and turn every call into a `BranchCallBlock` or a
 plain `CallBlock` to match the new pieces before blockstitch reconciles the
 bodies. Canvas edits inside a reporter's branch name a `@reporter-branch:`
-strand and go through blockstitch's `edit_reporter_branch`
-(`commands::reporter_branch_edit`).
+strand. The desktop backend and the web Studio both run them through
+`blockloom_core::branches`, blockstitch's `edit_reporter_branch` with
+Blockloom's saved shape.
 
 The editor page (`EditorPage.qml`) is a shell of three `PanelDock`s
 (blockstitch `DockRegion`s): actors on the left, the inspector on the right,

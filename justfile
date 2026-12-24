@@ -419,6 +419,8 @@ blockstitch-published commit="": prepare-patched-deps
     {{rm-cargo-cfg}}
     {{ if os() == "windows" { 'if not "' + commit + '"=="" (node scripts/set-blockstitch-rev.js ' + commit + ')' } else { 'if [ -n "' + commit + '" ]; then node scripts/set-blockstitch-rev.js ' + commit + '; fi' } }}
     cargo fetch
+    {{if os() == "windows" { "python" } else { "python3" }}} scripts/run-bash.py blockloom-gpui/web/prepare-renderer.sh
+    cargo fetch --manifest-path blockloom-gpui/web/Cargo.toml
 
 # Work on lucide-qt locally: point cargo's lucide-qt at the same checkout,
 # without touching the committed lockfiles. Merges with (never replaces) any

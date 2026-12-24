@@ -185,8 +185,8 @@ to compare callbacks and buffer writes at the same viewport and device scale.
 
 1. Move the pure parts of the desktop dispatch handlers into a shared
    engine module. Test the same recorded commands through both hosts.
-   Cover invalid numeric buffers, coalesced undo, clipboard, collection
-   contents and reporter branches. The web host handles ordinary stacks,
+   Cover invalid numeric buffers, coalesced undo, clipboard and collection
+   contents. The web host handles ordinary stacks, reporter branches,
    values, notes, actor selection, data creation and custom definitions.
 2. Share the project library and shortcuts. Extend the inspector to physics.
    Replace filesystem, thread, native menu and process dependencies with

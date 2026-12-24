@@ -110,7 +110,7 @@ impl Backend {
         // folder's saves before running whatever was actually asked.
         commands::note_activity(state);
         commands::poll_live_reload(self);
-        if commands::targets_reporter_branch(cmd, &args) {
+        if blockloom_core::branches::targeted(cmd, &args) {
             return commands::reporter_branch_edit(state, app, cmd, &args);
         }
         match cmd {

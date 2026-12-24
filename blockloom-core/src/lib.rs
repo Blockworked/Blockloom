@@ -44,6 +44,7 @@ pub mod assets;
 pub mod audibility;
 pub mod blocks;
 pub mod bounce;
+pub mod branches;
 pub mod build;
 pub mod build_control;
 pub mod camera2d;

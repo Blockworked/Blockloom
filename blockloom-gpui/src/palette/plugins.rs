@@ -1,13 +1,14 @@
 //! Active packages contribute schemas, never executable UI.
 use super::{Config, Kind, Operator, Registry, SectionSpec, result_name};
 use blockloom_core::value::PLUGIN_READ;
+use blockstitch_core::editor::{CANVAS_ARG_KEYS, REPORTER_BRANCH_PREFIX};
 use blockstitch_gpui::canvas::{CanvasEvent, Document};
 use blockstitch_view::{
-    layout::Context,
-    measure::Table,
+    drag::Branch,
+    lookup::Lookup,
     palette::Category,
     rows::{Piece, PieceIndex, Resolver, Row, Shape},
-    value_drag::{Location, value_at},
+    value_drag::Location,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc};
@@ -328,39 +329,32 @@ impl Plugins {
     }
 
     // An edit can cross several nested reporters, including both ends of a drag.
-    fn wire_path(&self, at: &mut Value, doc: &Document) -> Option<()> {
-        if at["path"].as_array().is_none_or(Vec::is_empty) {
+    fn wire_path(&self, at: &mut Value, saved: &Lookup) -> Option<()> {
+        let Ok(location) = serde_json::from_value::<Location>(at.clone()) else {
             return Some(());
+        };
+        for depth in 0..location.path().len() {
+            let mut outer = location.clone();
+            let (Location::Field { path, .. } | Location::Floating { path, .. }) = &mut outer;
+            path.truncate(depth);
+            let op = &saved.value(&outer)?["op"];
+            if let Some(reporter) = op.as_str().and_then(|key| self.reporters.get(key)) {
+                at["path"][depth] = (reporter.order.get(location.path()[depth])? + 2).into();
+            }
         }
-        let mut location = serde_json::from_value::<Location>(at.clone()).ok()?;
-        let path = match &mut location {
-            Location::Field { path, .. } | Location::Floating { path, .. } => std::mem::take(path),
-        };
-        let mut value = match &location {
-            Location::Floating { floating_id, .. } => {
-                &doc.floating.iter().find(|f| f.id == *floating_id)?.value
-            }
-            Location::Field { .. } => value_at(
-                &Context {
-                    registry: &self.registry,
-                    measure: &Table::default(),
-                    variables: &doc.variables,
-                    lists: &doc.lists,
-                    dicts: &[],
-                    definitions: &doc.definitions,
-                    origin: Default::default(),
-                    look: None,
-                    trail: Default::default(),
-                },
-                &doc.strands,
-                &location,
-            )?,
-        };
-        for (depth, i) in path.into_iter().enumerate() {
-            if let Some(reporter) = value["op"].as_str().and_then(|key| self.reporters.get(key)) {
-                at["path"][depth] = (reporter.order.get(i)? + 2).into();
-            }
-            value = value.get("args")?.get(i)?;
+        match at.get_mut("strand_id") {
+            Some(strand) => self.wire_strand(strand, saved),
+            None => Some(()),
+        }
+    }
+
+    // A branch's strand id holds the location of its reporter.
+    fn wire_strand(&self, id: &mut Value, saved: &Lookup) -> Option<()> {
+        if let Some(Branch { location, slot }) = id.as_str().and_then(Branch::parse) {
+            let mut location = serde_json::to_value(location).ok()?;
+            self.wire_path(&mut location, saved)?;
+            let branch = json!({"location":location,"slot":slot});
+            *id = format!("{REPORTER_BRANCH_PREFIX}{branch}").into();
         }
         Some(())
     }
@@ -375,9 +369,15 @@ impl Plugins {
             }
         }
         if !self.reporters.is_empty() {
-            for key in ["location", "from", "to"] {
-                if let Some(at) = args.get_mut(key) {
-                    self.wire_path(at, doc)?;
+            let saved = Lookup::new(&self.registry, &doc.strands, &doc.floating);
+            for key in CANVAS_ARG_KEYS.locations {
+                if let Some(at) = args.get_mut(key).filter(|at| !at.is_null()) {
+                    self.wire_path(at, &saved)?;
+                }
+            }
+            for key in CANVAS_ARG_KEYS.ids {
+                if let Some(id) = args.get_mut(key) {
+                    self.wire_strand(id, &saved)?;
                 }
             }
             for key in ["instruction", "value"] {
@@ -573,5 +573,65 @@ mod tests {
         assert_eq!(cmd, "move_value");
         assert_eq!(args["from"]["path"], json!([3, 2]));
         assert_eq!(args["to"]["path"], json!([2]));
+    }
+
+    // A plugin reporter's arguments shift on the way to the runtime, in the
+    // branch ids an edit names as well as in its own location.
+    #[test]
+    fn edits_inside_a_reporter_branch_reach_plugin_reporters() {
+        let plugins = Plugins::new(&tally());
+        let count = |arg: Value| {
+            json!({"kind":"Op","op":"PluginRead","args":[
+                {"kind":"Text","value":"com.example.tally"},{"kind":"Text","value":"count"},arg
+            ]})
+        };
+        let inner = json!({"id":"add","type":"PluginBlock","plugin":"com.example.tally","block":"add",
+            "args":[count(json!({"kind":"Text","value":"score"})),{"kind":"Text","value":"score"}]});
+        let call = json!({"kind":"Call","block_id":"custom","args":[],"branches":[[inner]]});
+        let mut doc = Document::default();
+        doc.floating.push(Floating {
+            id: "f".into(),
+            x: 1.,
+            y: 1.,
+            value: count(call),
+            origin_block_id: None,
+        });
+        plugins.prepare(&mut doc);
+        let branch = |path: Value| {
+            let location = json!({"kind":"Floating","floating_id":"f","path":path});
+            format!(
+                "{REPORTER_BRANCH_PREFIX}{}",
+                json!({"location":location,"slot":0})
+            )
+        };
+        let step = Step {
+            index: 0,
+            slot: None,
+        };
+        let from = Location::Field {
+            strand_id: branch(json!([0])),
+            index: vec![step.clone()],
+            field_id: "PluginArg:0".into(),
+            path: vec![0],
+        };
+        let event = CanvasEvent::Value(ValueEdit::ValueMoveRequested {
+            from,
+            to: None,
+            x: 0.,
+            y: 0.,
+            origin: String::new(),
+        });
+        let (cmd, args) = plugins.command(&event, &doc).unwrap();
+        assert_eq!(cmd, "move_value");
+        assert_eq!(args["from"]["path"], json!([2]));
+        assert_eq!(args["from"]["strand_id"], branch(json!([2])));
+
+        let event = CanvasEvent::InstructionEdited(InstructionAt {
+            strand: branch(json!([0])),
+            path: vec![step],
+            instruction: json!({"id":"wait","type":"Wait"}),
+        });
+        let (_, args) = plugins.command(&event, &doc).unwrap();
+        assert_eq!(args["strandId"], branch(json!([2])));
     }
 }
