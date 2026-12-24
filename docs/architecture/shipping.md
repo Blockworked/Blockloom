@@ -325,13 +325,39 @@ them and follows the fingers. Neither may choose by game, project or starter.
   puts them away and the next touch brings them back. A paused game or an open
   dialog keeps only Escape; typing hides them all. `DeviceInsets` and a 16 px
   margin keep them clear of notches, and no control is under 44 px.
-- **Where they never show**: web pages, since Loom draws its own over the same
-  runtime, and the editor's Play. `BLOCKLOOM_TOUCH_CONTROLS=1` turns them on
-  anywhere, to try them on a desktop.
+- **Where the automatic ones never show**: web pages, since Loom draws its own
+  over the same runtime, and the editor's Play. `BLOCKLOOM_TOUCH_CONTROLS=1`
+  turns them on anywhere and counts touch as in use, to try them on a desktop.
+- **Art**: an action's `touch_image` replaces the words on its button or on its
+  stick's knob, and `touch_label` replaces its name. The label stays the spoken
+  name. A picture that is missing or still loading leaves the words. A button for
+  a bare key wears the art of an action bound to the same key; with no such
+  action, the fix is to make one. No icon is ever guessed from a name.
+- **The game's own controls**: any widget with a `touch` (`UiTouch`) is one.
+  Hold keeps `action` down under a finger; Stick pushes a two-axis `action`, or
+  one action each way, and moves the first widget inside it as the knob.
+  `own_controls` collects the ones a press can reach every frame, so one that is
+  hidden, disabled, closed or behind a dialog lets go by itself, as does a pause.
+  They go through the same fingers, keys and actions as the automatic ones, work
+  in every player and in Play, and answer the mouse too. One smaller than 44 px
+  answers in 44 px. Without a pressed look, a held one fades to 60%.
+- **Both together**: `Controls::without` takes away the automatic control of every
+  action a control on screen drives, and the rest stay. It comes back when that
+  one is hidden. Automatic ones are laid out around the game's own. A `touch_only` widget shows by the same rule as the automatic
+  controls, even with those switched off.
 - **Turning them off**: `settings.input.touch_controls`, on by default and left
-  out of the document until it is off. The Input actions page has the switch. The
-  Loom export drops the field, as Loom's validator refuses input keys it doesn't
-  know. Older players ignore it, so `PACK_VERSION` stays.
+  out of the document until it is off, stops the automatic ones and the drag that
+  turns the view. The Input actions page has the switch.
+- **Loom**: the export drops `touch_controls`, `touch_image` and `touch_label`, as
+  Loom's validator refuses input keys it doesn't know. For the same reason a
+  scene's own interface goes without `touch`, and without its touch-only widgets
+  (`interface::drop_touch`). The interface core's
+  `Player` hides touch-only widgets until a page calls `setUiTouch(true)`, and
+  doesn't drive actions from them yet. Older players ignore all of these fields,
+  so `PACK_VERSION` stays.
+
+`docs/interface.md` has the steps an author follows. `touch_controls::problem`
+says what a widget's `touch` is missing, for the Problems panel.
 
 A script that only compares names inside its key event asks for nothing, so it
 gets no button: read an action instead. A tap on the world is a touch, not a mouse

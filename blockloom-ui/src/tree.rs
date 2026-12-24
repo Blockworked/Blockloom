@@ -8,7 +8,7 @@ use crate::paint::Palette;
 use crate::widget::{TEXT_SIZE, Widget};
 use blockloom_core::ui::{
     ShownText, TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx,
-    UiKind, UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiWidget,
+    UiKind, UiLayout, UiLength, UiPaint, UiProp, UiScale, UiStyles, UiTheme, UiTouch, UiWidget,
 };
 use blockloom_core::ui_tree::UiScreen;
 use blockloom_core::value::Evaluated;
@@ -76,6 +76,10 @@ pub struct Node {
     pub fx: UiFx,
     /// What a screen reader hears of it, as authored.
     pub access: UiAccess,
+    /// What fingers on it drive.
+    pub touch: UiTouch,
+    /// False while a touch-only widget waits for a player using touch.
+    pub touch_ready: bool,
 }
 
 impl Node {
@@ -113,7 +117,14 @@ impl Node {
             variant: None,
             fx: UiFx::default(),
             access: UiAccess::default(),
+            touch: UiTouch::default(),
+            touch_ready: true,
         }
+    }
+
+    /// Whether nothing of its own keeps it off the screen.
+    pub fn on(&self) -> bool {
+        self.visible && self.projected && self.tab_active && self.touch_ready
     }
 
     pub fn step(&self) -> f32 {
@@ -332,6 +343,7 @@ impl Screen {
             n.transition = widget.transition.max(0.);
             n.fx = widget.fx;
             n.access = widget.access;
+            n.touch = widget.touch;
         }
     }
 
@@ -459,10 +471,21 @@ impl Screen {
         result
     }
 
+    /// Shows the touch-only widgets while touch is `in_use`, or hides them.
+    /// Answers whether any changed.
+    pub fn show_touch_only(&mut self, in_use: bool) -> bool {
+        let mut moved = false;
+        for node in self.nodes.values_mut() {
+            let ready = in_use || !node.touch.touch_only;
+            moved |= node.touch_ready != ready;
+            node.touch_ready = ready;
+        }
+        moved
+    }
+
     /// Whether a widget and every ancestor of it is visible.
     pub fn shown(&self, node: &Node) -> bool {
-        let own = |n: &Node| n.visible && n.projected && n.tab_active;
-        if !own(node) {
+        if !node.on() {
             return false;
         }
         let mut parent = node.parent.as_str();
@@ -473,7 +496,7 @@ impl Screen {
             let Some(above) = self.nodes.get(parent) else {
                 return true;
             };
-            if !own(above) {
+            if !above.on() {
                 return false;
             }
             parent = &above.parent;
@@ -886,7 +909,7 @@ impl Screen {
                     height: node.style.height,
                     padding: node.style.padding,
                     border: paint.border_width.unwrap_or(0.).max(0.),
-                    shown: node.visible && node.projected && node.tab_active,
+                    shown: node.on(),
                     shift: node.fx.offset,
                     rotation: node.fx.rotation,
                     text: node.display_text(id == focused),

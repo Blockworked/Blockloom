@@ -295,6 +295,15 @@ its kind says: a spoken name of one line up to 200 characters, and a role
 (heading, button, link, image, text, group, status, alert, or decoration,
 which hides it and what it holds).
 
+A widget's `touch` (`UiTouch`) makes it an on-screen touch control that holds or
+pushes an input action, and `touch_only` shows it only while the player uses
+touch. `on()` is the one test of whether a widget itself is showing. A stick's
+knob moves through `shift()`, beside the author's own offset effect. A control is
+a button or a slider to a screen reader, named after its actions when it only
+shows a picture. `UiPaint.image` gives an Image widget another picture in one
+state, such as pressed. Both designers edit these in their Touch section. How
+they press is in On-screen touch controls in `docs/architecture/shipping.md`.
+
 The Bevy player hands each widget entity an `AccessibilityNode` from
 `describe` (`ui_access::describe_widgets`, `PostUpdate` after
 `AccessibilityUiSystems`, only once a screen reader has asked), with bounds

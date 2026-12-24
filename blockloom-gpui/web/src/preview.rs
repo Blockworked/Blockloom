@@ -412,6 +412,12 @@ impl Preview {
         self.ui.set_text_scale(scale);
     }
 
+    /// Whether the person plays by touch, which shows touch-only widgets.
+    #[wasm_bindgen(js_name = setUiTouch)]
+    pub fn set_ui_touch(&mut self, in_use: bool) {
+        self.ui.set_touch(in_use);
+    }
+
     /// Keys and an input method's text for the focused input, as
     /// `blockloom_ui::play::edit_json` reads them.
     #[wasm_bindgen(js_name = uiEdit)]

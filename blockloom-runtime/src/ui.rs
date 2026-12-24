@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use blockloom_core::sense::UiSense;
 use blockloom_core::ui::{
     TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind,
-    UiLayout, UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiWidget,
+    UiLayout, UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiTouch, UiTouchControl, UiWidget,
 };
 use blockloom_core::value::Evaluated;
 use std::collections::HashMap;
@@ -131,9 +131,35 @@ pub struct UiNode {
     pub fx_dirty: bool,
     /// The spoken name and role its author gave it for screen readers.
     pub access: UiAccess,
+    /// What fingers on it drive.
+    pub touch: UiTouch,
+    /// False while a touch-only widget waits for the player to use touch.
+    pub touch_ready: bool,
+    /// How far a stick pushes its knob from where it was laid out.
+    pub push: [f32; 2],
 }
 
 impl UiNode {
+    /// Whether nothing of its own keeps it off the screen.
+    pub fn on(&self) -> bool {
+        self.visible && self.projected && self.tab_active && self.touch_ready
+    }
+
+    /// Whether fingers on it hold an action.
+    pub fn is_touch_control(&self) -> bool {
+        self.touch.control != UiTouchControl::None
+    }
+
+    /// The offset it is drawn at: its own effect and a stick's push.
+    pub fn shift(&self) -> [f32; 2] {
+        [0, 1].map(|axis| self.fx.offset[axis] + self.push[axis])
+    }
+
+    /// The picture an Image widget shows with this look.
+    pub fn picture<'a>(&'a self, paint: &'a UiPaint) -> &'a str {
+        paint.image.as_deref().unwrap_or(&self.spec.content).trim()
+    }
+
     /// What a slider's number is rounded to. Zero - which is what an element
     /// nobody wrote a `step` to has - slides continuously.
     pub fn step(&self) -> f32 {
@@ -392,6 +418,7 @@ impl UiManager {
             n.fx = widget.fx;
             n.fx_dirty = true;
             n.access = widget.access;
+            n.touch = widget.touch;
         }
     }
     pub fn bubble(&self, id: &str) -> Vec<String> {
@@ -608,6 +635,9 @@ impl UiManager {
                         fx: UiFx::default(),
                         fx_dirty: true,
                         access: UiAccess::default(),
+                        touch: UiTouch::default(),
+                        touch_ready: true,
+                        push: [0.; 2],
                     },
                 );
                 if let Some(style) = self.deferred_styles.remove(&id)
@@ -723,7 +753,7 @@ impl UiManager {
 
     /// Whether an element and every ancestor of it is visible.
     pub fn shown(&self, node: &UiNode) -> bool {
-        if !node.visible || !node.projected || !node.tab_active {
+        if !node.on() {
             return false;
         }
         let mut parent = node.parent.clone();
@@ -732,13 +762,40 @@ impl UiManager {
             let Some(above) = self.nodes.get(&parent) else {
                 return true;
             };
-            if !above.visible || !above.projected || !above.tab_active {
+            if !above.on() {
                 return false;
             }
             parent = above.parent.clone();
             guard += 1;
         }
         true
+    }
+
+    /// Shows the touch-only widgets while touch is `in_use`, or hides them.
+    pub fn show_touch_only(&mut self, in_use: bool) {
+        for node in self.nodes.values_mut() {
+            let ready = in_use || !node.touch.touch_only;
+            if node.touch_ready != ready {
+                node.touch_ready = ready;
+                node.dirty = true;
+            }
+        }
+    }
+
+    /// Whether a press can reach a widget: shown, enabled with everything
+    /// above it, and not behind a modal.
+    pub fn answers(&self, id: &str) -> bool {
+        let modal = self.order.iter().rev().find(|id| {
+            self.nodes
+                .get(*id)
+                .is_some_and(|n| n.modal && self.shown(n))
+        });
+        let above = self.bubble(id);
+        self.nodes.get(id).is_some_and(|node| self.shown(node))
+            && above
+                .iter()
+                .all(|id| self.nodes.get(id).is_none_or(|n| n.enabled))
+            && modal.is_none_or(|modal| above.contains(modal))
     }
 
     /// Which element a click at `point` lands on: the topmost visible one
@@ -945,6 +1002,11 @@ impl UiManager {
         for _ in 0..self.order.len() {
             let Some(node) = current else { break };
             opacity *= node.fx.opacity;
+            // A control with no pressed look of its own still answers.
+            if node.pressed && node.is_touch_control() && node.styles.pressed == UiPaint::default()
+            {
+                opacity *= 0.6;
+            }
             current = self.nodes.get(&node.parent);
         }
         opacity
@@ -1520,7 +1582,7 @@ pub fn layout_node(element: &UiNode, canvas: bool) -> Node {
     }
     // The visual shift rides on the same insets layout already sets, so
     // the anchor's own transform is left alone.
-    let [dx, dy] = element.fx.offset;
+    let [dx, dy] = element.shift();
     if dx != 0. || dy != 0. {
         if node.position_type == PositionType::Absolute {
             if let (Val::Px(x), Val::Px(y)) = (node.left, node.top) {
@@ -1535,7 +1597,7 @@ pub fn layout_node(element: &UiNode, canvas: bool) -> Node {
             node.top = Val::Px(dy);
         }
     }
-    if !element.visible || !element.projected || !element.tab_active {
+    if !element.on() {
         node.display = Display::None;
     }
     node

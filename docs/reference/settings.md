@@ -86,7 +86,9 @@ Named input actions and their bindings.
 | `input.actions[].processors[] (Invert).y` | switch |  |  |
 | `input.actions[].map` | text |  | The action map it belongs to; empty is always on. |
 | `input.actions[].player` | whole number from 0 | `0` | The local player whose devices drive it: 0 reads the keyboard, the mouse and every pad; n reads only the nth pad. |
-| `input.touch_controls` | switch | `true` | **On-screen touch controls** Show a stick and buttons on touch screens for the keys and actions the game reads. Turn it off for a game that draws its own. |
+| `input.actions[].touch_image` | text |  | **Touch picture** The picture on its on-screen touch control, in place of the name. |
+| `input.actions[].touch_label` | text |  | **Touch label** What its touch control says, and is called aloud, when not its name. |
+| `input.touch_controls` | switch | `true` | **On-screen touch controls** Show a stick and buttons on touch screens for the keys and actions the game reads. A control the game places itself replaces the one for its action. |
 
 ## sound
 

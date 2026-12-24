@@ -156,7 +156,7 @@ impl Painter<'_> {
         let Some(node) = self.screen.get(id) else {
             return;
         };
-        if !(node.visible && node.projected && node.tab_active) {
+        if !node.on() {
             return;
         }
         let start = self.out.len();
@@ -236,12 +236,13 @@ impl Painter<'_> {
                 shadow,
             });
         }
+        let picture = paint.image.as_deref().unwrap_or(&node.spec.content).trim();
         match node.kind {
-            UiKind::Image if sized && !node.spec.content.trim().is_empty() => {
+            UiKind::Image if sized && !picture.is_empty() => {
                 self.out.push(Draw::Image {
                     id: id.into(),
                     at,
-                    path: node.spec.content.trim().into(),
+                    path: picture.into(),
                     fit: paint.image_fit,
                     tint: faded([1.; 4], fade),
                 });

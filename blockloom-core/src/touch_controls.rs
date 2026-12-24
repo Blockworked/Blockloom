@@ -10,6 +10,7 @@ use crate::input::{ActionType, InputAction, InputBinding, InputConfig};
 use crate::physics::motor::MotorOwner;
 use crate::project::Actor;
 use crate::sense::normalize_key;
+use crate::ui::{UiTouch, UiTouchControl};
 use crate::value::Value;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -292,6 +293,10 @@ pub struct Stick {
     pub axes: Vec<(String, usize)>,
     /// The sides that do something.
     pub answers: [bool; 4],
+    /// What it is called aloud.
+    pub label: String,
+    /// The picture on its knob; empty for none.
+    pub image: String,
 }
 
 impl Stick {
@@ -302,6 +307,15 @@ impl Stick {
     fn side(&mut self, side: Side) -> &mut Drive {
         self.answers[side as usize] = true;
         &mut self.sides[side as usize]
+    }
+
+    /// Stops following one axis.
+    fn drop_axis(&mut self, axis: usize) {
+        self.axes.retain(|(_, a)| *a != axis);
+        for side in [axis * 2, axis * 2 + 1] {
+            self.sides[side] = Drive::default();
+            self.answers[side] = false;
+        }
     }
 
     fn join(&mut self, other: Stick) {
@@ -317,10 +331,34 @@ impl Stick {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Button {
+    /// What it says, and what it is called aloud when `image` says it.
     pub label: String,
+    /// The picture it shows in place of the label; empty for none.
+    pub image: String,
     pub drive: Drive,
     /// Belongs in a corner, away from the thumbs: pausing.
     pub menu: bool,
+}
+
+impl Button {
+    fn dress(&mut self, input: &InputConfig) {
+        let mut actions = self.drive.actions.clone();
+        if actions.is_empty() {
+            // A bare key wears what an action bound to it was given.
+            let keys = &self.drive.keys;
+            let bound = |action: &&InputAction| {
+                let given = !action.touch_image.is_empty() || !action.touch_label.is_empty();
+                let mut bindings = action.bindings.iter();
+                given
+                    && action.player == 0
+                    && bindings
+                        .any(|b| matches!(b, InputBinding::Key { key } if keys.contains(key)))
+            };
+            let found = input.actions.iter().find(bound);
+            actions.extend(found.map(|action| action.name.clone()));
+        }
+        dress(&mut self.label, &mut self.image, &actions, input);
+    }
 }
 
 /// Everything the overlay shows. The first stick sits under the left thumb.
@@ -336,6 +374,148 @@ impl Controls {
     pub fn is_empty(&self) -> bool {
         self.sticks.is_empty() && self.buttons.is_empty() && !self.look
     }
+
+    /// What is left once the game's own controls drive `taken` actions.
+    pub fn without(mut self, taken: &[String], input: &InputConfig) -> Controls {
+        if taken.is_empty() {
+            return self;
+        }
+        let gone = |name: &String| taken.iter().any(|t| t.eq_ignore_ascii_case(name));
+        self.buttons
+            .retain(|button| !button.drive.actions.iter().any(gone));
+        self.sticks.retain(|stick| !stick.vectors.iter().any(gone));
+        for stick in &mut self.sticks {
+            for axis in [0, 1] {
+                if stick.axes.iter().any(|(name, a)| *a == axis && gone(name)) {
+                    stick.drop_axis(axis);
+                }
+            }
+            for side in 0..4 {
+                if stick.sides[side].actions.iter().any(gone) {
+                    stick.sides[side] = Drive::default();
+                    stick.answers[side] = false;
+                }
+            }
+        }
+        self.buttons.extend(lone_sides(&mut self.sticks, input));
+        self
+    }
+
+    /// What holding `action` holds: all that the control for it here does,
+    /// so a control the game draws loses nothing by replacing it.
+    fn drive_of(&self, action: &str) -> Drive {
+        let named = |drive: &&Drive| drive.actions.iter().any(|a| a.eq_ignore_ascii_case(action));
+        let sides = self.sticks.iter().flat_map(|stick| &stick.sides);
+        sides
+            .chain(self.buttons.iter().map(|button| &button.drive))
+            .find(named)
+            .cloned()
+            .unwrap_or_else(|| Drive {
+                keys: Vec::new(),
+                actions: vec![action.to_string()],
+            })
+    }
+
+    /// What a Hold widget holds.
+    pub fn hold(&self, touch: &UiTouch) -> Drive {
+        match touch.action.trim() {
+            "" => Drive::default(),
+            action => self.drive_of(action),
+        }
+    }
+
+    /// What a Stick widget pushes: its own action and one per direction.
+    pub fn stick(&self, touch: &UiTouch, input: &InputConfig) -> Stick {
+        let mut made = Stick::default();
+        let action = touch.action.trim();
+        let same = |name: &String| name.eq_ignore_ascii_case(action);
+        if let Some(whole) = self.sticks.iter().find(|s| s.vectors.iter().any(same)) {
+            made = whole.clone();
+        } else if let Some(found) = input.find(action) {
+            let along = |stick: &Stick| {
+                let axis = stick.axes.iter().find(|(name, _)| same(name));
+                axis.map(|(_, axis)| *axis)
+            };
+            if found.kind == ActionType::Vector2 {
+                made.vectors.push(found.name.clone());
+                made.answers = [true; 4];
+            } else {
+                let axis = self.sticks.iter().find_map(along).unwrap_or(0);
+                made.axes.push((found.name.clone(), axis));
+                made.answers[axis * 2] = true;
+                made.answers[axis * 2 + 1] = true;
+            }
+        }
+        for (side, name) in Side::ALL.into_iter().zip(touch.sides()) {
+            if !name.is_empty() {
+                *made.side(side) = self.drive_of(name);
+            }
+        }
+        made
+    }
+}
+
+/// The actions the touch widgets in `touches` drive.
+pub fn taken<'a>(touches: impl IntoIterator<Item = &'a UiTouch>) -> Vec<String> {
+    let actions = touches.into_iter().flat_map(UiTouch::actions);
+    let mut taken: Vec<String> = Vec::new();
+    for action in actions {
+        if !taken.iter().any(|t| t.eq_ignore_ascii_case(action)) {
+            taken.push(action.to_string());
+        }
+    }
+    taken
+}
+
+/// What is wrong with a touch widget, if anything: what, then what to do.
+pub fn problem(touch: &UiTouch, input: &InputConfig) -> Option<String> {
+    if touch.control == UiTouchControl::None {
+        return None;
+    }
+    if touch.actions().next().is_none() {
+        return Some("its touch control drives nothing: pick an input action for it".into());
+    }
+    if let Some(name) = touch.actions().find(|name| input.find(name).is_none()) {
+        return Some(format!(
+            "its touch control drives \"{name}\", which isn't an input action: add it in Project settings or pick another"
+        ));
+    }
+    let main = input.find(touch.action.trim())?;
+    match touch.control {
+        UiTouchControl::Stick if main.kind == ActionType::Button => Some(format!(
+            "its stick pushes \"{}\", which is only on or off: give the stick one action per direction or a two-axis action",
+            main.name
+        )),
+        UiTouchControl::Hold if main.kind == ActionType::Vector2 => Some(format!(
+            "it holds \"{}\", which takes two axes: make it a stick or pick a button action",
+            main.name
+        )),
+        _ => None,
+    }
+}
+
+/// Turns each stick left with one direction, or none, into a button.
+fn lone_sides(sticks: &mut Vec<Stick>, input: &InputConfig) -> Vec<Button> {
+    let mut buttons = Vec::new();
+    sticks.retain(|stick| {
+        if stick.answers.iter().filter(|a| **a).count() > 1 {
+            return true;
+        }
+        for drive in &stick.sides {
+            let Some(name) = drive.actions.first().or(drive.keys.first()) else {
+                continue;
+            };
+            let mut button = Button {
+                label: key_label(name),
+                drive: drive.clone(),
+                ..Button::default()
+            };
+            button.dress(input);
+            buttons.push(button);
+        }
+        false
+    });
+    buttons
 }
 
 /// What a button for a key says.
@@ -463,11 +643,9 @@ fn shape<'a>(action: &'a InputAction, all: &[&InputAction]) -> Shape<'a> {
     Shape::Button(first_key(action))
 }
 
-/// The sticks and buttons for what a game reads.
+/// The sticks and buttons for what a game reads, whether or not the project
+/// wants them drawn.
 pub fn controls(reads: &Reads, input: &InputConfig) -> Controls {
-    if !input.touch_controls {
-        return Controls::default();
-    }
     // Later players only read their own gamepad.
     let actions: Vec<&InputAction> = reads
         .actions
@@ -516,12 +694,12 @@ pub fn controls(reads: &Reads, input: &InputConfig) -> Controls {
                     None => buttons.push((
                         id,
                         Button {
-                            label: name.clone(),
                             drive: Drive {
                                 keys: Vec::new(),
                                 actions: vec![name],
                             },
                             menu,
+                            ..Button::default()
                         },
                     )),
                 }
@@ -570,33 +748,11 @@ pub fn controls(reads: &Reads, input: &InputConfig) -> Controls {
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect();
-    // One direction on its own is a button, not a stick.
-    sticks.retain(|stick| {
-        let answers = stick.answers.iter().filter(|a| **a).count();
-        if answers > 1 {
-            return true;
-        }
-        for drive in stick
-            .sides
-            .iter()
-            .filter(|d| !d.keys.is_empty() || !d.actions.is_empty())
-        {
-            let label = match (drive.actions.first(), drive.keys.first()) {
-                (Some(action), _) => action.clone(),
-                (None, Some(key)) => key_label(key),
-                _ => continue,
-            };
-            buttons.push((
-                label.clone(),
-                Button {
-                    label,
-                    drive: drive.clone(),
-                    menu: false,
-                },
-            ));
-        }
-        false
-    });
+    buttons.extend(
+        lone_sides(&mut sticks, input)
+            .into_iter()
+            .map(|button| (button.label.clone(), button)),
+    );
 
     let steers = |key: &str| {
         sticks
@@ -629,16 +785,42 @@ pub fn controls(reads: &Reads, input: &InputConfig) -> Controls {
                         actions: Vec::new(),
                     },
                     menu: key == "escape",
+                    ..Button::default()
                 },
             )),
         }
     }
     // The space bar is most games' main key, so it sits nearest the thumb.
     buttons.sort_by_key(|(id, b)| id != "space" && !b.drive.keys.iter().any(|k| k == "space"));
+    let mut buttons: Vec<Button> = buttons.into_iter().map(|(_, button)| button).collect();
+    buttons.iter_mut().for_each(|button| button.dress(input));
+    for (stick, name) in sticks.iter_mut().zip(["Move", "Aim"]) {
+        stick.label = name.into();
+        let whole = stick.axes.iter().map(|(name, _)| name);
+        let actions: Vec<String> = stick.vectors.iter().chain(whole).cloned().collect();
+        dress(&mut stick.label, &mut stick.image, &actions, input);
+    }
     Controls {
         sticks,
-        buttons: buttons.into_iter().map(|(_, button)| button).collect(),
+        buttons,
         look,
+    }
+}
+
+/// Puts the first of `actions`' words and the first picture any has on a
+/// control.
+fn dress(label: &mut String, image: &mut String, actions: &[String], input: &InputConfig) {
+    let mut found = actions
+        .iter()
+        .filter_map(|name| input.find(name))
+        .peekable();
+    if let Some(action) = found.peek() {
+        *label = action.touch_name().to_string();
+    }
+    if let Some(action) = found.find(|action| !action.touch_image.is_empty()) {
+        image.clone_from(&action.touch_image);
+        // Its words go with its picture.
+        *label = action.touch_name().to_string();
     }
 }
 
@@ -860,13 +1042,118 @@ mod tests {
     }
 
     #[test]
-    fn escape_goes_to_the_corner_and_the_setting_turns_everything_off() {
-        let mut project = project(vec![pressed("escape"), pressed("e")]);
+    fn escape_goes_to_the_corner() {
+        let project = project(vec![pressed("escape"), pressed("e")]);
         let made_ = made(&project);
         let menu: Vec<_> = made_.buttons.iter().filter(|b| b.menu).collect();
         assert_eq!((menu.len(), menu[0].label.as_str()), (1, "Esc"));
-        project.settings.input.touch_controls = false;
-        assert!(made(&project).is_empty());
+    }
+
+    /// Hold and stick widgets, as the designer saves them.
+    fn widget(control: UiTouchControl, action: &str) -> UiTouch {
+        UiTouch {
+            control,
+            action: action.into(),
+            ..UiTouch::default()
+        }
+    }
+
+    #[test]
+    fn an_action_puts_its_picture_and_words_on_its_control() {
+        let mut project = project(vec![pressed("space"), pressed("e")]);
+        let input = &mut project.settings.input;
+        input.add_player_actions();
+        let jump = input.find_mut("Jump").unwrap();
+        jump.touch_image = "assets/jump.png".into();
+        input.find_mut("Move").unwrap().touch_label = "Walk".into();
+        let made_ = |project: &Project| {
+            let mut reads = scene_reads(&project.actors);
+            reads.action("Move");
+            controls(&reads, &project.settings.input)
+        };
+        let controls = made_(&project);
+        let looks: Vec<_> = controls
+            .buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.image.as_str()))
+            .collect();
+        // The space key is Jump's, so it wears Jump's picture; E has no action.
+        assert_eq!(looks, [("Jump", "assets/jump.png"), ("E", "")]);
+        assert_eq!(controls.sticks[0].label, "Walk");
+        project.settings.input.find_mut("Jump").unwrap().touch_label = "Leap".into();
+        assert_eq!(made_(&project).buttons[0].label, "Leap");
+        // Left out of a document that sets neither.
+        let bare = serde_json::to_string(&InputAction::new("Dash", Vec::new())).unwrap();
+        assert!(!bare.contains("touch"), "{bare}");
+    }
+
+    #[test]
+    fn a_games_own_control_replaces_the_automatic_one() {
+        let action = |name| held(down("ActionDown", name));
+        let project = project(vec![
+            action("Jump"),
+            action("Fire"),
+            action("Left"),
+            action("Right"),
+            pressed("up arrow"),
+            pressed("down arrow"),
+            pressed("space"),
+        ]);
+        let input = &project.settings.input;
+        let all = made(&project);
+        let left = |touches: &[UiTouch]| shown(&all.clone().without(&taken(touches), input));
+        let jump = widget(UiTouchControl::Hold, "jump");
+        assert_eq!(shown(&all).1, "Jump Fire");
+        assert_eq!(left(std::slice::from_ref(&jump)).1, "Fire");
+        // The space bar the game also reads comes along with Jump.
+        let drive = all.hold(&jump);
+        assert_eq!((drive.keys.len(), drive.actions.len()), (1, 1));
+        // A widget that isn't a touch control takes nothing.
+        assert_eq!(left(&[widget(UiTouchControl::None, "Jump")]), shown(&all));
+
+        let mut pad = widget(UiTouchControl::Stick, "");
+        (pad.left, pad.right) = ("Left".into(), "Right".into());
+        let stick = all.stick(&pad, input);
+        assert_eq!(stick.answers, [true, true, false, false]);
+        assert_eq!(left(&[pad]).0, ["up arrow down arrow"]);
+        // Taking three of the four leaves a button.
+        let hold = |name: &str| widget(UiTouchControl::Hold, name);
+        assert_eq!(left(&[hold("Left"), hold("Right")]).0.len(), 1);
+    }
+
+    #[test]
+    fn a_touch_widget_says_what_it_needs() {
+        let mut input = InputConfig::starter();
+        input.add_player_actions();
+        let says = |touch: &UiTouch| problem(touch, &input).unwrap_or_default();
+        assert_eq!(says(&UiTouch::default()), "");
+        assert_eq!(says(&widget(UiTouchControl::Hold, "Jump")), "");
+        assert_eq!(says(&widget(UiTouchControl::Stick, "Move")), "");
+        assert!(says(&widget(UiTouchControl::Hold, "")).contains("drives nothing"));
+        assert!(says(&widget(UiTouchControl::Hold, "Dance")).contains("\"Dance\""));
+        assert!(says(&widget(UiTouchControl::Stick, "Jump")).contains("on or off"));
+        assert!(says(&widget(UiTouchControl::Hold, "Move")).contains("two axes"));
+    }
+
+    #[test]
+    fn renaming_an_action_follows_it_into_the_interface() {
+        let mut project = project(Vec::new());
+        project.scenes[0].world.interface.nodes = vec![crate::ui_tree::UiNode {
+            name: "jump".into(),
+            touch: widget(UiTouchControl::Hold, "Jump"),
+            place: crate::ui_tree::LayoutItem {
+                mode: crate::ui_tree::Placement::at(Default::default(), [0.0; 2]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        project.rename_input_action("Jump", "Leap").unwrap();
+        let screen = &project.scenes[0].world.interface;
+        assert_eq!(screen.nodes[0].touch.action, "Leap");
+        // It survives the flat form the designer edits.
+        let flat = screen.lower().unwrap();
+        assert_eq!(flat.widgets[0].touch.action, "Leap");
+        assert_eq!(&crate::ui_tree::UiScreen::from_edit(screen, &flat), screen);
     }
 
     #[test]
