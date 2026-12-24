@@ -58,9 +58,33 @@ fn sheet(root: &Path) -> Project {
 fn the_touch_controls_switch_stays_out_of_a_web_copy() {
     let mut p = starter();
     p.settings.input.touch_controls = false;
+    let plain = p.settings.input.actions.clone();
+    p.settings.input.actions[0].touch_image = "assets/jump.png".into();
+    p.settings.input.actions[0].touch_label = "Hop".into();
     let copy = web_copy(&p, None).unwrap();
     let input = copy["settings"]["input"].as_object().unwrap();
     assert_eq!(input.keys().collect::<Vec<_>>(), ["actions"]);
+    assert_eq!(input["actions"], serde_json::to_value(plain).unwrap());
+}
+
+#[test]
+fn a_games_own_touch_controls_stay_out_of_a_web_copy() {
+    let mut p = starter();
+    let nodes = serde_json::json!([
+        {"name": "thumbs", "touch": {"touch_only": true},
+         "children": [{"name": "pad", "touch": {"control": "Stick", "action": "Move"}}]},
+        {"name": "hud", "children": [
+            {"name": "hop", "touch": {"control": "Hold", "action": "Jump"}},
+            {"name": "score"}
+        ]}
+    ]);
+    p.world.interface.nodes = serde_json::from_value(nodes).unwrap();
+    let copy = web_copy(&p, None).unwrap();
+    let interface = &copy["world"]["interface"];
+    assert!(!interface.to_string().contains("touch"), "{interface}");
+    assert_eq!(interface["nodes"].as_array().unwrap().len(), 1);
+    let kept = interface["nodes"][0]["children"].as_array().unwrap();
+    assert_eq!(kept.len(), 2);
 }
 
 #[test]

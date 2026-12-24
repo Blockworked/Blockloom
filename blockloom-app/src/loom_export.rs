@@ -125,6 +125,7 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             errors.push(format!("{name}: {reason}"));
         }
         interface::rename(&mut doc["world"]);
+        interface::drop_touch(&mut doc["world"]);
         let mut expected = defaults["world"].clone();
         let three = doc["world"]["mode"] == "ThreeD";
         for key in [
@@ -1073,6 +1074,12 @@ fn web_settings(settings: &mut Value, defaults: &Value) -> Result<(), String> {
     // Loom draws its own touch controls and refuses input keys it doesn't know.
     if let Some(input) = settings["input"].as_object_mut() {
         input.remove("touch_controls");
+        for action in input["actions"].as_array_mut().into_iter().flatten() {
+            if let Some(action) = action.as_object_mut() {
+                action.remove("touch_image");
+                action.remove("touch_label");
+            }
+        }
     }
     let sound = &settings["sound"];
     if ["master_volume", "music_volume", "sfx_volume"]

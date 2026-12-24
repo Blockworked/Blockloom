@@ -43,6 +43,7 @@ fn spoken(manager: &UiManager, id: &str, modal: Option<&str>) -> Node {
         enabled: widget.enabled,
         modal: widget.modal && modal == Some(id),
         access: &widget.access,
+        touch: &widget.touch,
     })
 }
 

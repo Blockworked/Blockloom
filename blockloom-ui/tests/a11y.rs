@@ -171,3 +171,33 @@ fn a_spoken_name_is_one_short_line() {
     };
     assert!(lines.validate().is_err());
 }
+
+#[test]
+fn a_touch_control_is_named_after_its_action_when_it_only_shows_art() {
+    let screen: UiScreen = serde_json::from_value(json!({"nodes": [
+        {"name": "a", "widget": {"kind": "Image", "image": "assets/jump.png"},
+         "touch": {"control": "Hold", "action": "Jump"}},
+        {"name": "b", "widget": {"kind": "Panel"},
+         "touch": {"control": "Stick", "action": "Move"}},
+        {"name": "c", "widget": {"kind": "Image", "image": "assets/jump.png"},
+         "touch": {"control": "Hold", "action": "Jump"},
+         "access": {"label": "Leap over the wall"}}
+    ]}))
+    .unwrap();
+    let mut screen = Screen::new(&screen).unwrap();
+    let viewport = Viewport {
+        physical: [960, 720],
+        scale_factor: 1.,
+    };
+    let mut interface = screen.lay_out(viewport, [0.; 4]);
+    let boxes = Boxes::new(&mut interface, screen.frame([0.; 4]), viewport);
+    let update = screen.access(&boxes, 1.);
+    let said = |id: &str| {
+        let node = update.nodes.iter().find(|(n, _)| *n == node_id(id));
+        let node = &node.unwrap().1;
+        (node.role(), node.label().unwrap_or_default().to_owned())
+    };
+    assert_eq!(said("a"), (Role::Button, "Jump".into()));
+    assert_eq!(said("b"), (Role::Slider, "Move".into()));
+    assert_eq!(said("c"), (Role::Button, "Leap over the wall".into()));
+}

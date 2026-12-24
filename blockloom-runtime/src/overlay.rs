@@ -490,8 +490,8 @@ pub fn draw_ui(
                     duration: element.transition,
                     width: (old_size.0, node.width),
                     height: (old_size.1, node.height),
-                    hide: !element.visible || !element.projected || !element.tab_active,
-                    show: was_hidden && element.visible && element.projected && element.tab_active,
+                    hide: !element.on(),
+                    show: was_hidden && element.on(),
                 });
         } else {
             *background = BackgroundColor(target);
@@ -535,12 +535,10 @@ pub fn draw_ui(
             transform.rotation = Rot2::degrees(element.fx.rotation);
             commands.entity(element.entity).insert(transform);
         }
-        if element.kind == UiKind::Image && !element.spec.content.trim().is_empty() {
+        let picture = element.picture(&paint);
+        if element.kind == UiKind::Image && !picture.is_empty() {
             let mut image = image_node(
-                assets.load(world::asset_path(
-                    dir.as_deref(),
-                    element.spec.content.trim(),
-                )),
+                assets.load(world::asset_path(dir.as_deref(), picture)),
                 &paint,
             );
             image.color = faded(image.color, fade);
@@ -756,7 +754,7 @@ fn spawn_element(
         // An image is the one element whose content is a file rather than
         // words, so it carries the texture itself and no text node.
         UiKind::Image => {
-            let path = node.spec.content.trim();
+            let path = node.picture(&node.styles.normal);
             if !path.is_empty() {
                 entity.insert(image_node(
                     assets.load(world::asset_path(dir, path)),

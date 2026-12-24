@@ -59,6 +59,8 @@ pub struct Player {
     motion: Motion,
     /// The last press landed on the interface, so the world doesn't get it.
     pub took_press: bool,
+    /// The person uses touch, so touch-only widgets show.
+    touch: bool,
     acts: Vec<Act>,
 }
 
@@ -80,6 +82,7 @@ impl Default for Player {
             stale: true,
             motion: Motion::default(),
             took_press: false,
+            touch: false,
             acts: Vec::new(),
         }
     }
@@ -91,11 +94,14 @@ impl Player {
         let viewport = self.viewport;
         let insets = self.insets;
         let text_scale = self.screen.text_scale();
+        let touch = self.touch;
         *self = Self::default();
+        self.touch = touch;
         self.viewport = viewport;
         self.insets = insets;
         self.screen.set_text_scale(text_scale);
         self.screen.load(&composed.document);
+        self.screen.show_touch_only(touch);
         for id in &composed.closed {
             self.screen
                 .set(id, UiProp::Visible, &Evaluated::Bool(false));
@@ -125,6 +131,12 @@ impl Player {
     /// The person's text size, 1 (100%) to 2 (200%).
     pub fn set_text_scale(&mut self, scale: f32) {
         self.stale |= self.screen.set_text_scale(scale);
+    }
+
+    /// Whether the person plays by touch, which shows touch-only widgets.
+    pub fn set_touch(&mut self, in_use: bool) {
+        self.touch = in_use;
+        self.stale |= self.screen.show_touch_only(in_use);
     }
 
     /// What the host has to do since it last asked.

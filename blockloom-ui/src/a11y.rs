@@ -8,7 +8,7 @@ use crate::tree::Screen;
 use accesskit::{
     Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, Toggled, Tree, TreeId, TreeUpdate,
 };
-use blockloom_core::ui::{UiAccess, UiKind, UiRole};
+use blockloom_core::ui::{UiAccess, UiKind, UiRole, UiTouch, UiTouchControl};
 use blockloom_core::value::Evaluated;
 
 /// The window every screen hangs under.
@@ -44,6 +44,7 @@ pub struct Spoken<'a> {
     /// The topmost modal panel, which keeps a screen reader inside it.
     pub modal: bool,
     pub access: &'a UiAccess,
+    pub touch: &'a UiTouch,
 }
 
 /// What a widget is to a screen reader: its authored role, or its kind's.
@@ -63,6 +64,11 @@ pub fn role(spoken: &Spoken) -> Role {
     }
     if spoken.row {
         return Role::ListBoxOption;
+    }
+    match spoken.touch.control {
+        UiTouchControl::Hold => return Role::Button,
+        UiTouchControl::Stick => return Role::Slider,
+        UiTouchControl::None => {}
     }
     match spoken.kind {
         UiKind::Panel if spoken.modal => Role::Dialog,
@@ -141,7 +147,11 @@ pub fn describe(spoken: &Spoken) -> Node {
         }
         _ => {}
     }
-    if !words.is_empty() && spoken.kind != UiKind::Input {
+    let control = spoken.touch.control != UiTouchControl::None;
+    // An image's words are its file, which names no control.
+    if control && (words.is_empty() || spoken.kind == UiKind::Image) {
+        node.set_label(spoken.touch.name());
+    } else if !words.is_empty() && spoken.kind != UiKind::Input {
         node.set_label(words.to_string());
     }
     if !spoken.access.label.is_empty() {
@@ -213,6 +223,7 @@ impl Screen {
                 enabled: widget.enabled,
                 modal: widget.modal && modal.as_deref() == Some(id.as_str()),
                 access: &widget.access,
+                touch: &widget.touch,
             });
             if let Some([x, y, w, h]) = boxes.rect(id) {
                 let s = scale_factor as f64;

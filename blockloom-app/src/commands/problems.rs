@@ -120,6 +120,13 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             &scene.world,
             &project.settings,
         );
+        for widget in &composed.document.widgets {
+            let input = &project.settings.input;
+            if let Some(message) = blockloom_core::touch_controls::problem(&widget.touch, input) {
+                let message = format!("{}: {}: {message}", scene.name, widget.element.id);
+                out.push(Problem::new("screens", "warning", message));
+            }
+        }
         for message in composed.errors {
             let path = message.split(": ").next().unwrap_or_default().to_string();
             let problem = Problem::new("screens", "warning", format!("{}: {message}", scene.name));
@@ -128,6 +135,21 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             } else {
                 problem
             });
+        }
+    }
+    for action in &project.settings.input.actions {
+        let path = &action.touch_image;
+        let missing = !path.is_empty()
+            && !blockloom_core::assets::resolve(&open.dir, path).is_some_and(|p| p.is_file());
+        if missing {
+            out.push(Problem::new(
+                "assets",
+                "warning",
+                format!(
+                    "The touch picture of \"{}\", {path}, isn't there, so its button shows words: pick another in Project settings",
+                    action.name
+                ),
+            ));
         }
     }
     out.sort_by_key(|p| p.severity != "error");

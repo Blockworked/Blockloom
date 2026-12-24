@@ -232,3 +232,26 @@ fn a_page_names_nodes_by_string_and_its_requests_reach_them() {
     assert!(blockloom_ui::play::action_json(r#"{"action":"click","targetNode":5}"#).is_none());
     assert!(blockloom_ui::play::action_json("[]").is_none());
 }
+
+#[test]
+fn touch_only_widgets_wait_for_the_page_to_say_touch_is_in_use() {
+    let nodes = json!([
+        {"name": "thumbs", "widget": {"kind": "Panel"}, "touch": {"touch_only": true},
+         "children": [{"name": "hop", "widget": {"kind": "Label", "text": "Hop"}}]},
+        {"name": "score", "widget": {"kind": "Label", "text": "0"}}
+    ]);
+    let mut player = player(nodes.clone());
+    let shows = |player: &Player, id: &str| player.screen.shown_id(id);
+    assert!(!shows(&player, "hop") && shows(&player, "score"));
+    player.set_touch(true);
+    assert!(shows(&player, "hop"));
+    // The next scene remembers.
+    let screen: UiScreen = serde_json::from_value(json!({ "nodes": nodes })).unwrap();
+    player.load(Composed {
+        document: screen.lower().unwrap(),
+        ..Default::default()
+    });
+    assert!(shows(&player, "hop"));
+    player.set_touch(false);
+    assert!(!shows(&player, "hop"));
+}

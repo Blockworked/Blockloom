@@ -7,7 +7,8 @@
 
 use crate::ui::{
     UiAccess, UiAction, UiAlign, UiAnchor, UiAnimation, UiBinding, UiDocument, UiElement, UiExport,
-    UiFx, UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiVariant, UiWidget,
+    UiFx, UiKind, UiLayout, UiLength, UiScale, UiStyles, UiTheme, UiTokens, UiTouch, UiVariant,
+    UiWidget,
 };
 use crate::value::Evaluated;
 use serde::{Deserialize, Serialize};
@@ -124,6 +125,9 @@ pub struct UiNode {
     /// What a screen reader hears of it, over its kind and words.
     #[serde(skip_serializing_if = "UiAccess::is_default")]
     pub access: UiAccess,
+    /// What fingers on it drive, for a touch control of the game's own.
+    #[serde(skip_serializing_if = "UiTouch::is_default")]
+    pub touch: UiTouch,
     /// On an instance's root: the component it came from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub instance_of: String,
@@ -160,6 +164,7 @@ impl Default for UiNode {
             variants: Vec::new(),
             page: None,
             access: UiAccess::default(),
+            touch: UiTouch::default(),
             instance_of: String::new(),
             instance: None,
             legacy: None,
@@ -903,6 +908,25 @@ impl UiScreen {
         screen
     }
 
+    /// Follows an input action to its new name on every touch control.
+    pub fn rename_action(&mut self, old: &str, new: &str) {
+        fn rename(nodes: &mut [UiNode], old: &str, new: &str) {
+            for node in nodes {
+                node.touch.rename_action(old, new);
+                rename(&mut node.children, old, new);
+                if let Some(instance) = &mut node.instance {
+                    for nodes in instance.slots.values_mut() {
+                        rename(nodes, old, new);
+                    }
+                }
+            }
+        }
+        rename(&mut self.nodes, old, new);
+        for component in self.components.values_mut() {
+            rename(&mut component.nodes, old, new);
+        }
+    }
+
     /// Every node, depth first.
     pub fn walk(&self) -> impl Iterator<Item = &UiNode> {
         let mut stack: Vec<&UiNode> = self.nodes.iter().rev().collect();
@@ -1193,6 +1217,7 @@ fn node_of(widget: &UiWidget, free: bool) -> UiNode {
         variants: widget.variants.clone(),
         page: widget.tab_index,
         access: widget.access.clone(),
+        touch: widget.touch.clone(),
         instance_of: widget.instance_of.clone(),
         instance: None,
         legacy: (legacy != Legacy::default()).then_some(legacy),
@@ -1313,6 +1338,7 @@ fn widget_of(node: &UiNode, parent: Option<&UiNode>) -> Result<UiWidget, String>
         fx: node.fx,
         instance_of: node.instance_of.clone(),
         access: node.access.clone(),
+        touch: node.touch.clone(),
     })
 }
 
