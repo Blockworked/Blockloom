@@ -72,6 +72,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Room",
     "Persist",
     "SoundZone",
+    "EncounterZone",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Schema)]
@@ -458,6 +459,15 @@ pub enum ActorComponent {
     SoundZone {
         zone: crate::soundscape::SoundZoneSpec,
     },
+    /// A gameplay encounter region with instance-local typed action slots.
+    EncounterZone {
+        #[serde(default = "crate::encounter::default_encounter_bounds")]
+        bounds: crate::encounter::EncounterBounds,
+        zone: crate::encounter::EncounterZoneSpec,
+        #[serde(default)]
+        #[schema(skip)]
+        zone_id: String,
+    },
     /// Sprite flipbooks and the named states over them. The runtime's player
     /// swaps the displayed frame; `play clip` changes state and `when
     /// animation ends` fires the transition.
@@ -530,6 +540,7 @@ impl ActorComponent {
             ActorComponent::Conveyor { .. } => "Conveyor",
             ActorComponent::Hazard { .. } => "Hazard",
             ActorComponent::SoundZone { .. } => "SoundZone",
+            ActorComponent::EncounterZone { .. } => "EncounterZone",
             ActorComponent::Animation { .. } => "Animation",
             ActorComponent::Volume { .. } => "Volume",
             ActorComponent::Probe { .. } => "Probe",
@@ -1108,6 +1119,42 @@ impl Components {
             Some(ActorComponent::SoundZone { zone }) => Some(zone),
             _ => None,
         }
+    }
+
+    /// The encounter zone (bounds, spec and persistent id), if carried.
+    pub fn encounter_zone(
+        &self,
+    ) -> Option<(
+        &crate::encounter::EncounterBounds,
+        &crate::encounter::EncounterZoneSpec,
+        &str,
+    )> {
+        match first!(self, EncounterZone) {
+            Some(ActorComponent::EncounterZone {
+                bounds,
+                zone,
+                zone_id,
+            }) => Some((bounds, zone, zone_id.as_str())),
+            _ => None,
+        }
+    }
+
+    /// Mutable reference to the actor's encounter zone component.
+    pub fn encounter_zone_mut(
+        &mut self,
+    ) -> Option<(
+        &mut crate::encounter::EncounterBounds,
+        &mut crate::encounter::EncounterZoneSpec,
+        &mut String,
+    )> {
+        self.0.iter_mut().find_map(|c| match c {
+            ActorComponent::EncounterZone {
+                bounds,
+                zone,
+                zone_id,
+            } => Some((bounds, zone, zone_id)),
+            _ => None,
+        })
     }
 
     /// The hurt volume, if the actor is one.

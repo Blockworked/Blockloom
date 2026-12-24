@@ -343,47 +343,72 @@ pub(crate) fn console_error(message: &str) {
     web_sys::console::error_1(&JsValue::from_str(message));
 }
 
-/// Reads one named save slot from localStorage. The default slot is the
-/// legacy key above, so an old browser save loads unchanged.
-pub(crate) fn load_save_slot(project_id: &str, slot: &str) -> SaveData {
+/// Reads one named save slot from localStorage in `branch` (`None` = author).
+pub(crate) fn load_save_slot_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+) -> Result<SaveData, String> {
+    let key = save_key_slot_in(project_id, branch, slot)?;
     let text = storage()
-        .and_then(|store| store.get_item(&save_key_slot(project_id, slot)).ok())
+        .and_then(|store| store.get_item(&key).ok())
         .flatten();
-    match text {
+    Ok(match text {
         Some(text) => serde_json::from_str(&text).unwrap_or_default(),
         None => SaveData::default(),
-    }
+    })
 }
 
-/// Writes one named save slot to localStorage.
-pub(crate) fn store_save_slot(project_id: &str, slot: &str, data: &SaveData) -> Result<(), String> {
+/// Writes one named save slot to localStorage in `branch` (`None` = author).
+pub(crate) fn store_save_slot_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+    data: &SaveData,
+) -> Result<(), String> {
+    let key = save_key_slot_in(project_id, branch, slot)?;
     let store = storage().ok_or_else(|| "this browser won't keep saves".to_string())?;
     let text = serde_json::to_string(data).map_err(|e| e.to_string())?;
     store
-        .set_item(&save_key_slot(project_id, slot), &text)
+        .set_item(&key, &text)
         .map_err(|_| "this browser won't keep saves".to_string())
 }
 
-/// Deletes one named save slot from localStorage. Quiet when nothing by
-/// that name was saved: removing a missing key is not an error.
-pub(crate) fn delete_save_slot(project_id: &str, slot: &str) -> Result<(), String> {
+/// Deletes one named save slot from localStorage in `branch`.
+pub(crate) fn delete_save_slot_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+) -> Result<(), String> {
+    let key = save_key_slot_in(project_id, branch, slot)?;
     let store = storage().ok_or_else(|| "this browser won't keep saves".to_string())?;
     store
-        .remove_item(&save_key_slot(project_id, slot))
+        .remove_item(&key)
         .map_err(|_| "could not remove a save".to_string())
 }
 
-/// Every slot with an entry in localStorage, default first. A browser with
-/// no storage reads as none rather than failing the run.
-pub(crate) fn list_save_slots(project_id: &str) -> Vec<String> {
+/// Every slot with an entry in localStorage for `branch`, default first.
+pub(crate) fn list_save_slots_in(
+    project_id: &str,
+    branch: Option<&str>,
+) -> Result<Vec<String>, String> {
     use blockloom_core::save::DEFAULT_SLOT;
+    let plain = save_key_in(project_id, branch)?;
     let Some(store) = storage() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let plain = save_key(project_id);
-    let prefix = format!("{plain}__");
+    let branched = branch
+        .map(blockloom_core::save::normalize_branch)
+        .transpose()?
+        .flatten()
+        .is_some();
+    let prefix = if branched {
+        plain.clone()
+    } else {
+        format!("{plain}__")
+    };
     let Ok(len) = store.length() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut slots = Vec::new();
     for i in 0..len {
@@ -405,7 +430,7 @@ pub(crate) fn list_save_slots(project_id: &str) -> Vec<String> {
         let default = slots.remove(at);
         slots.insert(0, default);
     }
-    slots
+    Ok(slots)
 }
 
 /// localStorage as the plain table plugin saves are kept in.
@@ -444,23 +469,45 @@ impl blockloom_plugin_host::storage::KvBackend for LocalKv {
     }
 }
 
-/// A project's plugin saves, kept beside its variable saves.
-pub(crate) fn plugin_save_prefix(project_id: &str) -> String {
-    format!("blockloom-plugin-save:{project_id}/")
+/// A project's plugin saves in `branch`, always ending in `/` so prefixes
+/// never match sibling branches.
+pub(crate) fn plugin_save_prefix_in(
+    project_id: &str,
+    branch: Option<&str>,
+) -> Result<String, String> {
+    match branch
+        .map(blockloom_core::save::normalize_branch)
+        .transpose()?
+        .flatten()
+    {
+        Some(b) => Ok(format!("blockloom-plugin-save-branch:{project_id}:{b}/")),
+        None => Ok(format!("blockloom-plugin-save:{project_id}/")),
+    }
 }
 
-fn save_key(project_id: &str) -> String {
-    format!("blockloom-save:{project_id}")
+fn save_key_in(project_id: &str, branch: Option<&str>) -> Result<String, String> {
+    match branch
+        .map(blockloom_core::save::normalize_branch)
+        .transpose()?
+        .flatten()
+    {
+        Some(b) => Ok(format!("blockloom-save-branch:{project_id}:{b}/")),
+        None => Ok(format!("blockloom-save:{project_id}")),
+    }
 }
 
-/// The localStorage key for one named save slot. The default slot is the
-/// legacy key above, so an old browser save loads unchanged.
-fn save_key_slot(project_id: &str, slot: &str) -> String {
+/// The localStorage key for one named save slot inside `branch`.
+/// Branched keys separate branch and slot with `/` so branch `a` + slot `b`
+/// can never collide with branch `a__b`.
+fn save_key_slot_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<String, String> {
+    let base = save_key_in(project_id, branch)?;
     let slot = blockloom_core::save::normalize_slot(slot);
     if slot == blockloom_core::save::DEFAULT_SLOT {
-        save_key(project_id)
+        Ok(base)
+    } else if base.ends_with('/') {
+        Ok(format!("{base}{slot}"))
     } else {
-        format!("blockloom-save:{project_id}__{slot}")
+        Ok(format!("{base}__{slot}"))
     }
 }
 

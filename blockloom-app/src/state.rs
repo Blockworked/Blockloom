@@ -118,6 +118,8 @@ pub(crate) struct AppState {
     /// The last status the runtime reported.
     pub(crate) status: Option<blockloom_protocol::Status>,
     pub(crate) lan_session: Option<blockloom_protocol::LanSessionStatus>,
+    pub(crate) workbench_status: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
+    pub(crate) workbench_rehearsal: Option<Vec<blockloom_protocol::EncounterTraceEntry>>,
     pub(crate) interface_edit: Option<InterfaceEditTransaction>,
     pub(crate) interface_design: Option<blockloom_protocol::InterfaceDesign>,
     pub(crate) interface_layout: Option<blockloom_protocol::InterfaceLayout>,
@@ -383,6 +385,10 @@ pub(crate) struct StateDto {
     pub(crate) paused: bool,
     pub(crate) status: Option<blockloom_protocol::Status>,
     pub(crate) lan_session: Option<blockloom_protocol::LanSessionStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workbench_status: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) workbench_rehearsal: Option<Vec<blockloom_protocol::EncounterTraceEntry>>,
     /// Editing this project with others, when shared or joined.
     pub(crate) coedit: Option<blockloom_collab::lan::CoEditStatus>,
     pub(crate) log: Vec<LogLine>,
@@ -548,6 +554,8 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         pointer_locked: s.pointer_locked && s.running && s.runtime.is_some(),
         ray_tracing: s.runtime.as_ref().and(s.ray_tracing.clone()),
         lan_session: s.runtime.as_ref().and(s.lan_session.clone()),
+        workbench_status: s.runtime.as_ref().and(s.workbench_status.clone()),
+        workbench_rehearsal: s.workbench_rehearsal.clone(),
         coedit: s
             .open
             .as_ref()

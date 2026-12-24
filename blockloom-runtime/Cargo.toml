@@ -131,7 +131,11 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Graph
 blockloom-net = { path = "../blockloom-net", optional = true }
 
 [features]
-default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components"]
+default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench"]
+# Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
+# and Encounter Zone rehearsal). Leaving this feature out produces a sealed
+# player binary that refuses Workbench-enabled packs.
+workbench = []
 # Native desktop LAN spectator hosting and replication.
 multiplayer = ["dep:blockloom-net"]
 # Solari's ray-traced lighting and reference path tracer. Experimental

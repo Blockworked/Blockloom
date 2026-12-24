@@ -929,6 +929,36 @@ impl WorldPlugins {
         self.call(plugin, op, input, false)
     }
 
+    /// Invokes a module op that both acts (emitting host effects) and returns a
+    /// structured JSON answer, such as Workbench `paint_commit` / `paint_undo`.
+    pub fn act_with_answer(
+        &mut self,
+        plugin: &str,
+        op: &str,
+        input: &Value,
+    ) -> Result<(Value, Vec<Outcome>), String> {
+        if !self.modules.contains_key(plugin) {
+            return Err(format!("{plugin} is not hosted here"));
+        }
+        let (outcomes, answer, missing) = self.call_answer(plugin, op, input, false, true);
+        if missing {
+            return Err(format!("{plugin}: the module has no op {op}"));
+        }
+        match answer {
+            Some(value) => Ok((value, outcomes)),
+            None => {
+                let err = outcomes
+                    .into_iter()
+                    .find_map(|o| match o {
+                        Outcome::Error { message, .. } => Some(message),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| format!("{plugin}/{op} failed"));
+                Err(err)
+            }
+        }
+    }
+
     /// Drops every remembered read. The world calls this at the start of
     /// each frame, since what a module reports may move with it.
     pub fn forget_reads(&mut self) {

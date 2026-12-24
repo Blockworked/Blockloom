@@ -252,6 +252,19 @@ pub struct Grid {
     /// reached (bit `(z * 2 + y) * 2 + x`). A section dirty for any other
     /// reason has all eight bits set.
     dirty_tiles: BTreeMap<[i32; 3], u8>,
+    /// Non-destructive cosmetic tint overrides (quantized sRGB) per solid cube
+    /// cell, separate from block ids, shapes, densities and colliders.
+    paint_tints: BTreeMap<[i32; 3], [u8; 3]>,
+    /// Monotonic per-cell paint version for ABA detection across undo/repaint.
+    /// Populated lazily only for painted cells or previewed cells later mutated.
+    paint_versions: BTreeMap<[i32; 3], u64>,
+    /// Transient cells observed by `paint_preview` (never persisted) so a block
+    /// swap between preview and commit invalidates the preview without bloating
+    /// unpainted worlds.
+    paint_watched: BTreeSet<[i32; 3]>,
+    /// Sections and 16-cube tiles needing visual-only paint remesh (never
+    /// touches `dirty`, `collision_ready`, `ticks` or `walk_edits`).
+    paint_dirty_tiles: BTreeMap<[i32; 3], u8>,
     /// Sections whose own cells changed since multiplayer sync last asked.
     edited: BTreeSet<SectionAddress>,
     /// Walk clusters written to since mobs last asked; `None` until they
@@ -308,6 +321,10 @@ impl Grid {
             densities: BTreeMap::new(),
             dirty: BTreeSet::new(),
             dirty_tiles: BTreeMap::new(),
+            paint_tints: BTreeMap::new(),
+            paint_versions: BTreeMap::new(),
+            paint_watched: BTreeSet::new(),
+            paint_dirty_tiles: BTreeMap::new(),
             edited: BTreeSet::new(),
             walk_edits: None,
             lod: crate::lod::Cache::default(),
@@ -980,6 +997,7 @@ impl Grid {
             self.densities.insert(cell, density);
         }
         if old != density {
+            self.invalidate_paint_cell(cell);
             self.dirty_sample(cell);
         }
         changed || old != density
@@ -1085,9 +1103,111 @@ impl Grid {
         if let Some(cells) = self.sections.get_mut(&chunk) {
             cells.set(local(cell), material);
         }
+        self.invalidate_paint_cell(cell);
         self.write_shape(cell, (shape != Shape::Cube).then_some(shape));
         self.dirty_sample(cell);
         true
+    }
+
+    /// Registers `cell` as observed by `paint_preview` so any subsequent block
+    /// replacement invalidates the previewed version without allocating version
+    /// entries for untouched terrain.
+    pub fn watch_paint_cell(&mut self, cell: [i32; 3]) {
+        const MAX_WATCHED: usize = 65_536;
+        if self.paint_watched.len() >= MAX_WATCHED && !self.paint_watched.contains(&cell) {
+            self.paint_watched.clear();
+        }
+        self.paint_watched.insert(cell);
+    }
+
+    /// Clears any cosmetic paint on `cell` and bumps its monotonic paint version
+    /// only when the cell was painted or watched by a preview.
+    fn invalidate_paint_cell(&mut self, cell: [i32; 3]) {
+        let had_tint = self.paint_tints.remove(&cell).is_some();
+        if had_tint || self.paint_versions.contains_key(&cell) || self.paint_watched.contains(&cell)
+        {
+            let entry = self.paint_versions.entry(cell).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn paint_versions_len(&self) -> usize {
+        self.paint_versions.len()
+    }
+
+    /// Reads a cell's cosmetic tint (quantized sRGB), if painted.
+    pub fn paint_tint_rgb8(&self, cell: [i32; 3]) -> Option<[u8; 3]> {
+        self.paint_tints.get(&cell).copied()
+    }
+
+    /// Monotonic per-cell paint version (0 if never painted).
+    pub fn paint_version(&self, cell: [i32; 3]) -> u64 {
+        self.paint_versions.get(&cell).copied().unwrap_or(0)
+    }
+
+    pub fn paint_tints_map(&self) -> &BTreeMap<[i32; 3], [u8; 3]> {
+        &self.paint_tints
+    }
+
+    pub fn has_paint_tints(&self) -> bool {
+        !self.paint_tints.is_empty()
+    }
+
+    /// Drains tiles needing visual-only cosmetic paint remesh.
+    pub fn take_paint_dirty_tiles(&mut self) -> Vec<([i32; 3], u8)> {
+        std::mem::take(&mut self.paint_dirty_tiles)
+            .into_iter()
+            .collect()
+    }
+
+    /// Applies or clears a non-destructive cosmetic tint on an existing solid
+    /// cube cell without touching geometry, colliders, ticks or navmesh.
+    pub fn set_paint_tint(
+        &mut self,
+        cell: [i32; 3],
+        color: Option<[u8; 3]>,
+        expected_version: Option<u64>,
+    ) -> Result<u64, String> {
+        if !self.contains(cell) {
+            return Err("Cell is outside the world bounds: paint inside the terrain".into());
+        }
+        if self.get(cell) == 0 {
+            return Err("Cannot paint empty air: target an occupied solid voxel".into());
+        }
+        if self.contents.contains_key(&cell) {
+            return Err("Cannot cosmetically paint a carved cell: target plain solid cubes".into());
+        }
+        if self.shape_at(cell) != Shape::Cube {
+            return Err("Cannot cosmetically paint a shaped cell: target plain solid cubes".into());
+        }
+        let current_ver = self.paint_version(cell);
+        if let Some(expected) = expected_version
+            && current_ver != expected
+        {
+            return Err(format!(
+                "Stale paint version at {cell:?} (expected {expected}, got {current_ver}): re-preview before applying"
+            ));
+        }
+        let next_ver = current_ver + 1;
+        match color {
+            Some(rgb) => {
+                self.paint_tints.insert(cell, rgb);
+            }
+            None => {
+                self.paint_tints.remove(&cell);
+            }
+        }
+        self.paint_versions.insert(cell, next_ver);
+        let chunk = cell.map(|c| c.div_euclid(SECTION));
+        let tile = cell.map(|c| c.rem_euclid(SECTION) / TILE);
+        let bit = 1u8 << ((tile[2] * 2 + tile[1]) * 2 + tile[0]);
+        *self.paint_dirty_tiles.entry(chunk).or_default() |= bit;
+        // Mark LAN sync section and LOD cache without touching collision/nav/ticks.
+        self.edited.insert(chunk);
+        let at = [0, 1, 2].map(|a| cell[a] - self.min[a]);
+        self.lod.invalidate(at);
+        Ok(next_ver)
     }
 
     /// A carved cell's host subcells and parts.
@@ -1191,6 +1311,7 @@ impl Grid {
     }
 
     fn store_contents_at(&mut self, cell: [i32; 3], mut contents: Contents, bump: bool) {
+        self.invalidate_paint_cell(cell);
         self.dirty_sample(cell);
         if contents.parts.is_empty()
             && contents.water.is_none()
@@ -1830,6 +1951,16 @@ impl Grid {
                 .map(|(&cell, contents)| SavedContents::of(cell, contents))
                 .collect(),
             next_part: self.next_part,
+            paint_tints: self
+                .paint_tints
+                .iter()
+                .map(|(&cell, &rgb)| (cell, rgb))
+                .collect(),
+            paint_versions: self
+                .paint_versions
+                .iter()
+                .map(|(&cell, &ver)| (cell, ver))
+                .collect(),
         }
     }
 
@@ -1941,6 +2072,20 @@ impl Grid {
             grid.store_contents(saved.cell, contents);
         }
         grid.next_part = snapshot.next_part.max(1);
+        for (cell, rgb) in snapshot.paint_tints {
+            if !grid.contains(cell) || grid.get(cell) == 0 {
+                return Err("invalid checkpoint paint tint".into());
+            }
+            grid.paint_tints.insert(cell, rgb);
+            grid.paint_versions.entry(cell).or_insert(1);
+        }
+        for (cell, ver) in snapshot.paint_versions {
+            if !grid.contains(cell) {
+                return Err("invalid checkpoint paint version".into());
+            }
+            let entry = grid.paint_versions.entry(cell).or_insert(0);
+            *entry = (*entry).max(ver);
+        }
         if grid.generator.is_none() {
             grid.mark_all_dirty();
         }
@@ -2083,6 +2228,10 @@ impl Grid {
         self.densities.clear();
         self.dirty.clear();
         self.dirty_tiles.clear();
+        self.paint_tints.clear();
+        self.paint_versions.clear();
+        self.paint_watched.clear();
+        self.paint_dirty_tiles.clear();
         self.edited.clear();
         self.walk_edits = None;
     }
@@ -2137,9 +2286,15 @@ impl Grid {
                 .collect(),
             carved: self
                 .contents
-                .range(span)
+                .range(span.clone())
                 .filter(|(c, _)| inside(c))
                 .map(|(&c, contents)| SavedContents::of(c, contents))
+                .collect(),
+            paint_tints: self
+                .paint_tints
+                .range(span)
+                .filter(|(c, _)| inside(c))
+                .map(|(&c, &rgb)| (c, rgb))
                 .collect(),
         }
     }
@@ -2226,6 +2381,26 @@ impl Grid {
                 self.next_part = self.next_part.max(last + 1);
             }
             self.store_contents(saved.cell, contents);
+        }
+        // Apply synced cosmetic paint tints for this section.
+        let stale_tints: Vec<_> = self
+            .paint_tints
+            .range(lo..[lo[0] + SECTION, 0, 0])
+            .map(|(&c, _)| c)
+            .filter(|c| c.map(|v| v.div_euclid(SECTION)) == chunk)
+            .collect();
+        for cell in stale_tints {
+            self.paint_tints.remove(&cell);
+        }
+        for &(cell, rgb) in &record.paint_tints {
+            if cell.map(|v| v.div_euclid(SECTION)) != chunk || !self.contains(cell) {
+                return Err("a synced paint tint is outside its section".into());
+            }
+            if self.get(cell) != 0 {
+                self.paint_tints.insert(cell, rgb);
+                let v = self.paint_versions.entry(cell).or_insert(0);
+                *v = v.saturating_add(1);
+            }
         }
         Ok(())
     }
@@ -2373,6 +2548,12 @@ pub struct Snapshot {
     /// The next part id, so ids stay unique across a reload.
     #[serde(default = "first_part")]
     pub next_part: PartId,
+    /// Non-destructive cosmetic tint overrides per cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_tints: Vec<([i32; 3], [u8; 3])>,
+    /// Monotonic per-cell paint versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_versions: Vec<([i32; 3], u64)>,
 }
 
 fn first_part() -> PartId {
@@ -2420,6 +2601,8 @@ pub struct SectionRecord {
     pub densities: Vec<([i32; 3], i16)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carved: Vec<SavedContents>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paint_tints: Vec<([i32; 3], [u8; 3])>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

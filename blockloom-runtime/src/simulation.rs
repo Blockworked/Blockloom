@@ -80,6 +80,8 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         .init_resource::<crate::plugin_joints::PluginJoints>()
         .init_resource::<crate::pilot::PluginPilots>();
     crate::module::register(app);
+    crate::workbench::register_simulation(app);
+    crate::encounters::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);
     app.init_resource::<crate::environment::Environment>();

@@ -429,6 +429,30 @@ pub struct BuildOptions {
     pub plugins: Vec<PluginPayload>,
     /// Files a plugin's build hooks made, to add to the game folder.
     pub extras: Vec<ExtraFile>,
+    /// Seal this export as play-only: strip Workbench settings to `Off` so no
+    /// creation UI, shortcuts or write routes ship in the pack.
+    pub seal_workbench: bool,
+}
+
+/// Builds the `GamePack` for an export target, applying the shared sealed
+/// export policy and refusing Workbench on unsupported non-desktop targets.
+fn pack_for_export(
+    project: &Project,
+    target: &Target,
+    plugins: Vec<pack::PackedPlugin>,
+    sdr_only: bool,
+    seal_workbench: bool,
+) -> Result<GamePack, String> {
+    let exported = pack::prepare_for_export(project, seal_workbench);
+    if exported.workbench.is_enabled() && (target.is_web() || target.is_android()) {
+        return Err(format!(
+            "In-game Workbench is not supported on {} yet: set Workbench mode to Off in Project Settings, or pass sealWorkbench: true when building",
+            target.label
+        ));
+    }
+    let mut game_pack = GamePack::new(exported).with_plugins(plugins);
+    game_pack.hdr = !sdr_only && !target.is_web() && !target.is_android();
+    Ok(game_pack)
 }
 
 /// A file a build hook produced: where it is now and where in the game
@@ -655,9 +679,13 @@ pub fn build(
 
     let game = layout.game.clone();
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
-    let mut game_pack = GamePack::new(project.clone())
-        .with_plugins(options.plugins.iter().map(|p| p.entry.clone()).collect());
-    game_pack.hdr = !options.sdr_only;
+    let game_pack = pack_for_export(
+        project,
+        target,
+        options.plugins.iter().map(|p| p.entry.clone()).collect(),
+        options.sdr_only,
+        options.seal_workbench,
+    )?;
     game_pack.write(&pack::pack_path(&game))?;
 
     crate::build_control::step("Copying game assets")?;
@@ -803,9 +831,13 @@ fn build_web(
 
     let game = dir.join(".game");
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
-    let mut game_pack = GamePack::new(project.clone())
-        .with_plugins(plugins.iter().map(|p| p.entry.clone()).collect());
-    game_pack.hdr = false;
+    let game_pack = pack_for_export(
+        project,
+        target,
+        plugins.iter().map(|p| p.entry.clone()).collect(),
+        true,
+        options.seal_workbench,
+    )?;
     game_pack.write(&pack::pack_path(&game))?;
     crate::build_control::step("Copying game assets")?;
     let assets = copy_assets(project_dir, &game)?;
@@ -977,9 +1009,13 @@ fn build_android_with_config(
     // Bevy's Android asset reader rather than the disk.
     let game = dir.join("assets");
     std::fs::create_dir_all(&game).map_err(|e| format!("{}: {e}", game.display()))?;
-    let mut game_pack = GamePack::new(project.clone())
-        .with_plugins(options.plugins.iter().map(|p| p.entry.clone()).collect());
-    game_pack.hdr = false;
+    let game_pack = pack_for_export(
+        project,
+        target,
+        options.plugins.iter().map(|p| p.entry.clone()).collect(),
+        true,
+        options.seal_workbench,
+    )?;
     game_pack.write(&pack::pack_path(&game))?;
 
     crate::build_control::step("Copying game assets")?;

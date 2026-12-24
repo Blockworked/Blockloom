@@ -43,6 +43,8 @@ pub struct Level {
     pub maps: HashMap<String, Arc<Tilemap>>,
     /// Maps whose mesh and collider need redoing.
     dirty: HashSet<String>,
+    /// Maps whose visual mesh only needs redoing (cosmetic Workbench paint).
+    visual_dirty: HashSet<String>,
     /// Bumped on every change to a map, so cached query shapes know.
     revisions: HashMap<String, u64>,
     /// Each parallax layer's live spec, by actor id.
@@ -153,6 +155,28 @@ impl Level {
     fn touch(&mut self, id: String) {
         *self.revisions.entry(id.clone()).or_default() += 1;
         self.dirty.insert(id);
+    }
+
+    /// Marks a map's visuals dirty without bumping physics query revisions or
+    /// rebuilding colliders (cosmetic Workbench paint).
+    #[cfg_attr(not(feature = "workbench"), allow(dead_code))]
+    pub fn touch_visual(&mut self, id: &str) {
+        self.visual_dirty.insert(id.to_string());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_visual_dirty(&self, id: &str) -> bool {
+        self.visual_dirty.contains(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_collider_dirty(&self, id: &str) -> bool {
+        self.dirty.contains(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_revision(&self, id: &str) -> u64 {
+        self.revisions.get(id).copied().unwrap_or(0)
     }
 
     /// The maps a streaming room builds, which the rebuild spawns bare.
@@ -427,11 +451,12 @@ pub fn redraw_maps(
     mut materials: ResMut<Assets<ColorMaterial>>,
     assets: Res<AssetServer>,
 ) {
-    if level.dirty.is_empty() {
+    if level.dirty.is_empty() && level.visual_dirty.is_empty() {
         return;
     }
     let dirty: Vec<String> = level.dirty.drain().collect();
     for id in dirty {
+        level.visual_dirty.remove(&id);
         let (Some(entity), Some(map)) = (engine.entities.get(&id).copied(), level.maps.get(&id))
         else {
             continue;
@@ -456,39 +481,86 @@ pub fn redraw_maps(
         if !level.drawn(&id) {
             continue;
         }
-        let built = map.build_mesh();
-        let child = markers.get(entity).ok().map(|marker| marker.0);
-        match (child, built.is_empty()) {
-            (Some(child), true) => {
-                commands.entity(child).despawn();
-                commands.entity(entity).remove::<TilemapMesh>();
-            }
-            (Some(child), false) => {
-                let Ok(handle) = handles.get(child) else {
-                    continue;
-                };
-                if let Some(mut mesh) = meshes.get_mut(&handle.0) {
-                    *mesh = crate::materials::tilemesh_to_bevy(&built);
-                }
-                match AnimatedTiles::of(&map, &handle.0) {
-                    Some(animated) => commands.entity(child).insert(animated),
-                    None => commands.entity(child).remove::<AnimatedTiles>(),
-                };
-            }
-            (None, false) => {
-                crate::materials::spawn_tilemap_mesh_2d(
-                    &mut commands,
-                    entity,
-                    &map,
-                    &built,
-                    engine.project_dir.as_deref(),
-                    &assets,
-                    &mut meshes,
-                    &mut materials,
-                );
-            }
-            (None, true) => {}
+        redraw_map_mesh_2d(
+            &mut commands,
+            &engine,
+            entity,
+            &map,
+            &markers,
+            &handles,
+            &mut meshes,
+            &mut materials,
+            &assets,
+        );
+    }
+    let visual_only: Vec<String> = level.visual_dirty.drain().collect();
+    for id in visual_only {
+        if !level.drawn(&id) {
+            continue;
         }
+        let (Some(entity), Some(map)) = (engine.entities.get(&id).copied(), level.maps.get(&id))
+        else {
+            continue;
+        };
+        let map = Arc::clone(map);
+        redraw_map_mesh_2d(
+            &mut commands,
+            &engine,
+            entity,
+            &map,
+            &markers,
+            &handles,
+            &mut meshes,
+            &mut materials,
+            &assets,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn redraw_map_mesh_2d(
+    commands: &mut Commands,
+    engine: &Engine,
+    entity: Entity,
+    map: &Tilemap,
+    markers: &Query<&TilemapMesh>,
+    handles: &Query<&Mesh2d>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
+    assets: &AssetServer,
+) {
+    let built = map.build_mesh();
+    let child = markers.get(entity).ok().map(|marker| marker.0);
+    match (child, built.is_empty()) {
+        (Some(child), true) => {
+            commands.entity(child).despawn();
+            commands.entity(entity).remove::<TilemapMesh>();
+        }
+        (Some(child), false) => {
+            let Ok(handle) = handles.get(child) else {
+                return;
+            };
+            if let Some(mut mesh) = meshes.get_mut(&handle.0) {
+                *mesh = crate::materials::tilemesh_to_bevy(&built);
+            }
+            match AnimatedTiles::of(map, &handle.0) {
+                Some(animated) => commands.entity(child).insert(animated),
+                None => commands.entity(child).remove::<AnimatedTiles>(),
+            };
+        }
+        (None, false) => {
+            crate::materials::spawn_tilemap_mesh_2d(
+                commands,
+                entity,
+                map,
+                &built,
+                engine.project_dir.as_deref(),
+                assets,
+                meshes,
+                materials,
+            );
+        }
+        (None, true) => {}
     }
 }
 
@@ -504,11 +576,12 @@ pub fn redraw_maps_3d(
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
 ) {
-    if level.dirty.is_empty() {
+    if level.dirty.is_empty() && level.visual_dirty.is_empty() {
         return;
     }
     let dirty: Vec<String> = level.dirty.drain().collect();
     for id in dirty {
+        level.visual_dirty.remove(&id);
         let (Some(entity), Some(map)) = (engine.entities.get(&id).copied(), level.maps.get(&id))
         else {
             continue;
@@ -531,6 +604,30 @@ pub fn redraw_maps_3d(
         }
         let built = map.build_mesh();
         let has_surface = surfaces.get(entity).is_ok();
+        draw_map_3d(
+            &mut target,
+            &engine,
+            &map,
+            &built,
+            has_surface,
+            &mut meshes,
+            &mut materials,
+            &assets,
+        );
+    }
+    let visual_only: Vec<String> = level.visual_dirty.drain().collect();
+    for id in visual_only {
+        if !level.drawn(&id) {
+            continue;
+        }
+        let (Some(entity), Some(map)) = (engine.entities.get(&id).copied(), level.maps.get(&id))
+        else {
+            continue;
+        };
+        let map = Arc::clone(map);
+        let built = map.build_mesh();
+        let has_surface = surfaces.get(entity).is_ok();
+        let mut target = commands.entity(entity);
         draw_map_3d(
             &mut target,
             &engine,

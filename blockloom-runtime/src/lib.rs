@@ -56,6 +56,7 @@ mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod embed;
+mod encounters;
 mod engine;
 mod environment;
 mod fog;
@@ -166,6 +167,7 @@ mod web_server;
 /// For a project runtime's own wasm exports.
 #[cfg(target_arch = "wasm32")]
 pub use wasm_bindgen;
+mod workbench;
 mod world;
 
 use bevy::asset::{AssetPlugin, UnapprovedPathMode};
@@ -526,6 +528,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     water::register(app, mode);
     moisture::register(app);
     edit::configure(app);
+    workbench::register_presentation(app);
     api::build_engine_modules(app);
     // Both of these only exist to talk to an editor, and a built game has
     // none: no corner status, no handshake.
@@ -725,7 +728,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                     .after(bevy::ui::AccessibilityUiSystems)
                     .before(bevy::a11y::AccessibilitySystems::Update),
             )
-            .add_systems(Update, ui_access::act_on_requests);
+            .add_systems(Update, ui_access::act_on_requests.after(ui_systems::canvas));
         // Bigger text for people who need it, until players have a settings
         // screen of their own: 1 to 2, from the environment.
         if let Some(scale) = std::env::var("BLOCKLOOM_TEXT_SCALE")

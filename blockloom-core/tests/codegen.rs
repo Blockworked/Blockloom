@@ -1474,6 +1474,9 @@ fn line_of(effect: &Effect) -> Option<String> {
         Effect::SetLightIntensity { actor, intensity } => {
             format!("{actor}|SetLightIntensity {intensity:?}")
         }
+        Effect::SetLightColor { actor, color } => {
+            format!("{actor}|SetLightColor {color:?}")
+        }
         Effect::SetEmissiveStrength { actor, strength } => {
             format!("{actor}|SetEmissiveStrength {strength:?}")
         }
@@ -1894,6 +1897,7 @@ fn project_with_headers(
         multiplayer: Default::default(),
         localization: Default::default(),
         systems: Vec::new(),
+        workbench: Default::default(),
         settings: Default::default(),
     }
 }

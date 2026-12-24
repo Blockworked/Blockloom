@@ -60,6 +60,7 @@ pub const COMPONENTS: &[&str] = &[
     "Sprite",
     "Volume",
     "SoundZone",
+    "EncounterZone",
     "Probe",
     "Terrain",
     "Fracture",
@@ -80,6 +81,7 @@ fn label(name: &str) -> &str {
         "Conveyor" => "Conveyor belt",
         "Hazard" => "Hurt volume",
         "SoundZone" => "Sound zone",
+        "EncounterZone" => "Encounter zone",
         other => other,
     }
 }
@@ -125,6 +127,7 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Parallax" => "parallax",
         "Room" => "room",
         "SoundZone" => "zone",
+        "EncounterZone" => "zone",
         "Prefab" => "prefab",
         _ => return None,
     })
@@ -180,6 +183,11 @@ pub fn default_component(name: &str, mode: Mode) -> Option<ActorComponent> {
             "splash": {"min_speed": 60}, "ripples": {"speed": 120, "extent": 1600}
         }})),
         "Persist" => tag(json!({})),
+        "EncounterZone" => tag(json!({
+            "bounds": serde_json::to_value(crate::encounter::EncounterBounds::for_mode(three)).ok()?,
+            "zone": {},
+            "zone_id": ""
+        })),
         "Custom" => tag(json!({"name": "Component", "fields": [
             {"name": "value", "value": {"kind": "Number", "value": 0}}
         ]})),

@@ -359,6 +359,8 @@ impl Backend {
             }
             RuntimeMessage::Stopped => {
                 s.lan_session = None;
+                s.workbench_status = None;
+                s.workbench_rehearsal = None;
                 s.running = false;
                 s.paused = false;
                 s.pointer_locked = false;
@@ -470,6 +472,31 @@ impl Backend {
                 }
                 return;
             }
+            RuntimeMessage::Workbench(event) => match event {
+                blockloom_protocol::WorkbenchEvent::Status(status) => {
+                    s.workbench_status = Some(status);
+                }
+                blockloom_protocol::WorkbenchEvent::RehearsalTrace { actor, rows } => {
+                    let who = name_of(&actor);
+                    let summary = if rows.is_empty() {
+                        "No encounter actions fired".to_string()
+                    } else {
+                        rows.iter()
+                            .map(|r| format!("{} ({})", r.reason, r.status))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    s.workbench_rehearsal = Some(rows);
+                    s.push_log(LogLine::say(who, format!("Encounter rehearsal: {summary}")));
+                }
+                blockloom_protocol::WorkbenchEvent::Notice { message, error } => {
+                    s.push_log(if error {
+                        LogLine::error("Workbench".to_string(), message)
+                    } else {
+                        LogLine::say("Workbench".to_string(), message)
+                    });
+                }
+            },
             RuntimeMessage::Fatal { message } => {
                 s.running = false;
                 s.push_log(LogLine::error("Blockloom".to_string(), message));

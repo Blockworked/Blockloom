@@ -489,10 +489,11 @@ pub fn publish_sensors(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     actors: Sensed,
-    (sound, cine, input_run): (
+    (sound, cine, input_run, mut workbench): (
         Res<crate::sound::SoundState>,
         Option<Res<crate::cinematic::CinePlayer>>,
         Option<Res<InputRun>>,
+        Option<ResMut<crate::workbench::WorkbenchHost>>,
     ),
     (atmosphere, water, particles, scaling, lights): (
         Option<Res<crate::atmosphere::Atmosphere>>,
@@ -549,7 +550,8 @@ pub fn publish_sensors(
     // those would turn under a cursor it can't see, so only a focused window
     // feeds its game. The drain above still runs, so nothing stale bursts
     // out the moment focus lands.
-    if !focused {
+    let fenced = workbench.as_ref().is_some_and(|w| w.is_fenced());
+    if !focused || fenced {
         mouse_delta = [0.0; 2];
     }
 
@@ -577,51 +579,121 @@ pub fn publish_sensors(
     // reading the window back can't see that drop either.
     let mouse_locked = engine.wants_cursor_locked && focused;
 
-    // A focused text input owns the keyboard: while one does, game strands
-    // see no keys at all, so typing a name never also fires the gun.
-    let typing = manager.focus().is_some();
-    let keys_live = if typing { HashSet::new() } else { held };
+    // Capture raw device holds before fencing so controls held across Create
+    // transitions stay fenced on exit until neutral is observed.
+    let mut raw_mouse: HashSet<String> = HashSet::new();
+    if focused && buttons.pressed(MouseButton::Left) {
+        raw_mouse.insert("left".to_string());
+    }
+    if focused && buttons.pressed(MouseButton::Right) {
+        raw_mouse.insert("right".to_string());
+    }
+    if focused && buttons.pressed(MouseButton::Middle) {
+        raw_mouse.insert("middle".to_string());
+    }
+    // Track raw buttons/axes across all pads because `player == 0` actions
+    // merge every pad during Play; fencing against the full pool ensures a
+    // button held by Player 2 while Player 1 exits Create never fires a false
+    // press on Player 1's merged actions, while Player 2's own pad stays live.
+    let mut raw_all_pad_buttons: HashSet<String> = HashSet::new();
+    let mut raw_all_pad_axes: HashMap<String, f32> = HashMap::new();
+    for pad in pads.iter() {
+        for button in GamepadButton::all() {
+            if pad.pressed(button) {
+                raw_all_pad_buttons.insert(pad_button_name(button));
+            }
+        }
+        for axis in GamepadAxis::all() {
+            if let Some(value) = pad.get(axis) {
+                let name = pad_axis_name(axis);
+                let kept = raw_all_pad_axes.get(&name).copied().unwrap_or(0.0);
+                if value.abs() > kept.abs() {
+                    raw_all_pad_axes.insert(name, value);
+                }
+            }
+        }
+    }
+    let raw_touches: HashSet<u64> = if focused {
+        touches.iter().map(|t| t.id()).collect()
+    } else {
+        HashSet::new()
+    };
+    if let Some(wb) = workbench.as_deref_mut() {
+        wb.record_raw_inputs(&held, &raw_mouse, &raw_all_pad_buttons, &raw_touches);
+    }
 
-    // Gamepads: every connected pad feeds one shared state, strongest wins.
+    // A focused text input owns the keyboard; Create mode fences Seat 0 keys
+    // and keeps controls released/held across the boundary suppressed until neutral.
+    let typing = manager.focus().is_some();
+    let keys_live: HashSet<String> = if typing || fenced {
+        HashSet::new()
+    } else if let Some(wb) = workbench.as_deref() {
+        held.iter()
+            .filter(|k| !wb.is_key_fenced(k))
+            .cloned()
+            .collect()
+    } else {
+        held.clone()
+    };
+
+    // Gamepads: keep legacy all-pads merge while unfenced; isolate Seat 0
+    // from Player 2+ pads only while Seat 0 is fenced in Create mode.
+    let action_defs = engine.project.settings.input.actions.clone();
+    let isolate_seat0_pads = fenced && action_defs.iter().any(|a| a.player >= 2);
     let mut pad_buttons: HashSet<String> = HashSet::new();
     let mut pad_axes: HashMap<String, f32> = HashMap::new();
     let mut pad_count = 0;
     // Each pad on its own too, for actions that belong to one local player.
     let mut each_pad: Vec<(HashSet<String>, HashMap<String, f32>)> = Vec::new();
-    for pad in &pads {
+    let mut raw_each_pad: Vec<(HashSet<String>, HashMap<String, f32>)> = Vec::new();
+    for (pad_index, pad) in pads.iter().enumerate() {
         pad_count += 1;
+        let seat0_owns_pad = !isolate_seat0_pads || pad_index == 0;
         let mut own_buttons: HashSet<String> = HashSet::new();
+        let mut raw_own_buttons: HashSet<String> = HashSet::new();
         let mut own_axes: HashMap<String, f32> = HashMap::new();
         for button in GamepadButton::all() {
             if pad.pressed(button) {
-                pad_buttons.insert(pad_button_name(button));
-                own_buttons.insert(pad_button_name(button));
+                let name = pad_button_name(button);
+                raw_own_buttons.insert(name.clone());
+                let seat0_fenced = workbench
+                    .as_deref()
+                    .is_some_and(|wb| wb.is_pad0_fenced(&name));
+                if seat0_owns_pad && !fenced && !seat0_fenced {
+                    pad_buttons.insert(name.clone());
+                }
+                // Only filter pad 0's per-player map; Player 2+ pads stay unfiltered.
+                if pad_index != 0 || !seat0_fenced {
+                    own_buttons.insert(name);
+                }
             }
         }
         for axis in GamepadAxis::all() {
             if let Some(value) = pad.get(axis) {
                 let name = pad_axis_name(axis);
                 own_axes.insert(name.clone(), value);
-                let kept = pad_axes.get(&name).copied().unwrap_or(0.0);
-                if value.abs() > kept.abs() {
-                    pad_axes.insert(name, value);
+                if seat0_owns_pad && !fenced {
+                    let kept = pad_axes.get(&name).copied().unwrap_or(0.0);
+                    if value.abs() > kept.abs() {
+                        pad_axes.insert(name, value);
+                    }
                 }
             }
         }
-        each_pad.push((own_buttons, own_axes));
+        each_pad.push((own_buttons, own_axes.clone()));
+        raw_each_pad.push((raw_own_buttons, own_axes));
     }
     // Pad buttons and sticks keep working while typing: only the keyboard
     // belongs to the text input, so a gamepad pause button still pauses.
-    let mut mouse_buttons: HashSet<String> = HashSet::new();
-    if focused && buttons.pressed(MouseButton::Left) {
-        mouse_buttons.insert("left".to_string());
-    }
-    if focused && buttons.pressed(MouseButton::Right) {
-        mouse_buttons.insert("right".to_string());
-    }
-    if focused && buttons.pressed(MouseButton::Middle) {
-        mouse_buttons.insert("middle".to_string());
-    }
+    let mouse_buttons: HashSet<String> = if focused && !fenced {
+        raw_mouse
+            .iter()
+            .filter(|b| !workbench.as_deref().is_some_and(|wb| wb.is_mouse_fenced(b)))
+            .cloned()
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let live = LiveInput {
         keys: keys_live.clone(),
         mouse: mouse_buttons.clone(),
@@ -630,12 +702,22 @@ pub fn publish_sensors(
         // Up is positive, as a stick's is.
         mouse_delta: [mouse_delta[0], -mouse_delta[1]],
     };
+    // Raw unfenced input for Seat 0 so controls held across Create transitions
+    // (including buttons on another pad that merge into `player == 0` in Play)
+    // are detected and stay fenced on exit until neutral.
+    let raw_seat0_live = LiveInput {
+        keys: if typing { HashSet::new() } else { held.clone() },
+        mouse: raw_mouse.clone(),
+        pad_buttons: raw_all_pad_buttons,
+        axes: raw_all_pad_axes,
+        mouse_delta: [0.0; 2],
+    };
 
     // Named actions, with run-scoped remaps winning over the document.
     // Pressed/released are edges against last frame's held.
     let mut actions: HashMap<String, ActionSense> = HashMap::new();
-    let mut fired_actions: Vec<String> = Vec::new();
-    let action_defs = engine.project.settings.input.actions.clone();
+    let mut fired_actions_seat0: Vec<String> = Vec::new();
+    let mut fired_actions_other: Vec<String> = Vec::new();
     for action in &action_defs {
         let bindings = input_run
             .as_ref()
@@ -646,10 +728,26 @@ pub fn publish_sensors(
             bindings,
             ..action.clone()
         };
+        let is_seat0 = action.player <= 1;
         // A later player reads only their own pad; an action in a map that
         // is off reads as released.
         let own = (action.player > 0).then(|| {
-            let (buttons, axes) = each_pad
+            let (buttons, axes) = if is_seat0 && fenced {
+                Default::default()
+            } else {
+                each_pad
+                    .get(usize::from(action.player) - 1)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            LiveInput {
+                pad_buttons: buttons,
+                axes,
+                ..Default::default()
+            }
+        });
+        let raw_own = (action.player > 0).then(|| {
+            let (buttons, axes) = raw_each_pad
                 .get(usize::from(action.player) - 1)
                 .cloned()
                 .unwrap_or_default();
@@ -660,9 +758,16 @@ pub fn publish_sensors(
             }
         });
         let source = own.as_ref().unwrap_or(&live);
+        let raw_source = raw_own.as_ref().unwrap_or(&raw_seat0_live);
         let on = blockloom_core::input::map_enabled(&action.map);
+        let lower = action.name.to_lowercase();
+        let was = engine
+            .prev_action_held
+            .get(&lower)
+            .copied()
+            .unwrap_or(false);
         // A LAN guest's seat is fed in on the fixed step (`lan::apply_seat_input`).
-        let (held_now, value, vector) = if on {
+        let (live_held, raw_value, raw_vector) = if on {
             (
                 source.action_held(&scoped),
                 source.action_value(&scoped),
@@ -671,16 +776,33 @@ pub fn publish_sensors(
         } else {
             (false, 0.0, [0.0; 2])
         };
-        let was = engine
-            .prev_action_held
-            .get(&action.name.to_lowercase())
-            .copied()
-            .unwrap_or(false);
-        let pressed = held_now && !was;
-        let released = !held_now && was;
-        engine
-            .prev_action_held
-            .insert(action.name.to_lowercase(), held_now);
+        let raw_held = if on {
+            raw_source.action_held(&scoped)
+        } else {
+            false
+        };
+        let (held_now, pressed, released, value, vector) = if is_seat0 && fenced {
+            // Suppress charged-release edge on entry into Create; fence any
+            // control held during Create so exit never synthesizes a press.
+            if was || raw_held {
+                if let Some(wb) = workbench.as_deref_mut() {
+                    wb.fence_action(&lower);
+                }
+            }
+            (false, false, false, 0.0, [0.0; 2])
+        } else if is_seat0
+            && workbench
+                .as_deref_mut()
+                .is_some_and(|wb| wb.check_action_fenced(&lower, raw_held))
+        {
+            // Still waiting for neutral after returning from Create.
+            (false, false, false, 0.0, [0.0; 2])
+        } else {
+            let pressed = live_held && !was;
+            let released = !live_held && was;
+            (live_held, pressed, released, raw_value, raw_vector)
+        };
+        engine.prev_action_held.insert(lower.clone(), held_now);
         actions.insert(
             action.name.clone(),
             ActionSense {
@@ -692,7 +814,11 @@ pub fn publish_sensors(
             },
         );
         if pressed {
-            fired_actions.push(action.name.to_lowercase());
+            if is_seat0 {
+                fired_actions_seat0.push(lower);
+            } else {
+                fired_actions_other.push(lower);
+            }
         }
     }
     // Remapped-away actions leave no stale edge behind.
@@ -724,8 +850,14 @@ pub fn publish_sensors(
             forward: ahead,
         }
     });
-    if focused {
+    if focused && !fenced {
         for touch in touches.iter() {
+            if workbench
+                .as_deref()
+                .is_some_and(|wb| wb.is_touch_fenced(touch.id()))
+            {
+                continue;
+            }
             if let Some(point) = screen_to_world(dimension.0, touch.position(), &cameras) {
                 touch_points.push(TouchSense {
                     id: touch.id(),
@@ -733,9 +865,14 @@ pub fn publish_sensors(
                 });
             }
         }
-        touch_started = touches.iter_just_pressed().next().is_some();
+        touch_started = touches.iter_just_pressed().any(|t| {
+            !workbench
+                .as_deref()
+                .is_some_and(|wb| wb.is_touch_fenced(t.id()))
+        });
     }
 
+    let mouse_down = mouse_buttons.contains("left");
     blockloom_core::sense::publish(Sensors {
         time: if engine.running {
             blockloom_core::sense::read(|s| s.time)
@@ -750,7 +887,7 @@ pub fn publish_sensors(
         mouse,
         mouse_delta,
         mouse_locked,
-        mouse_down: focused && buttons.pressed(MouseButton::Left),
+        mouse_down,
         mouse_buttons,
         actions,
         touches: touch_points,
@@ -799,11 +936,25 @@ pub fn publish_sensors(
         names: Default::default(),
     });
 
-    // No world event queues while paused, so resuming never bursts.
-    // Escape is the exception: a pause menu toggles on it, and the schedulers
-    // run that strand as an interface one while the world stands still.
-    if engine.running && !typing {
-        let mut just_pressed: Vec<String> = keys.get_just_pressed().filter_map(key_name).collect();
+    // Player 2+ actions always fire when running & unpaused, even while
+    // Seat 0 is fenced in Create mode or typing in a UI field.
+    if engine.running && !engine.paused {
+        for action in fired_actions_other {
+            engine.fire(Event::Action(action));
+        }
+    }
+
+    // No Seat 0 world event queues while typing or while Seat 0 is fenced in Create mode.
+    if engine.running && !typing && !fenced {
+        let mut just_pressed: Vec<String> = keys
+            .get_just_pressed()
+            .filter_map(key_name)
+            .filter(|k| {
+                !workbench
+                    .as_deref()
+                    .is_some_and(|wb| wb.is_key_fenced(k) || (wb.is_exposed() && k == "f6"))
+            })
+            .collect();
         if just_pressed.iter().any(|key| key == "f23") && is_copilot_chord(keys.get_pressed()) {
             just_pressed.push("copilot".to_string());
         }
@@ -814,7 +965,7 @@ pub fn publish_sensors(
             engine.fire(Event::Key(key));
         }
         if !engine.paused {
-            for action in fired_actions {
+            for action in fired_actions_seat0 {
                 engine.fire(Event::Action(action));
             }
             if touch_started {

@@ -1210,6 +1210,21 @@ pub fn submit_input(
     });
 }
 
+/// Neutralizes a player-owned motor at a mode boundary (e.g. Play -> Create)
+/// without synthesizing a jump-release cut or leaving a latched jump press.
+pub fn reset_input_boundary(actor: &str) {
+    REGISTRY.with(|registry| {
+        if let Some(t) = registry.borrow_mut().motors.get_mut(actor) {
+            t.intent.direction = [0.0; 3];
+            t.intent.jump_pressed = false;
+            t.intent.jump_held = false;
+            t.intent.sprint = false;
+            t.intent.crouch = false;
+            t.state.jumping = false;
+        }
+    });
+}
+
 /// What a drive did, for the runtime to apply to the actor.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Driven {

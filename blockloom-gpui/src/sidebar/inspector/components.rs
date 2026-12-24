@@ -16,6 +16,8 @@ pub(super) struct Panel {
     query: String,
     scope: Value,
     parts: Value,
+    encounter_trace: Value,
+    workbench_rehearsal: Value,
     active: Option<Detail>,
     pending: Option<&'static str>,
     picker: Entity<picker::Picker>,
@@ -84,6 +86,8 @@ impl Inspector {
             self.components = Some(Panel {
                 scope,
                 parts: json!({}),
+                encounter_trace: Value::Null,
+                workbench_rehearsal: Value::Null,
                 open: false,
                 search: None,
                 query: String::new(),
@@ -96,6 +100,16 @@ impl Inspector {
         let panel = self.components.as_mut().unwrap();
         let mut count = 0;
         let mut changed = false;
+        let next_trace = state["status"]["encounter_trace"].clone();
+        if panel.encounter_trace != next_trace {
+            panel.encounter_trace = next_trace;
+            changed = true;
+        }
+        let next_rehearsal = state["workbench_rehearsal"].clone();
+        if panel.workbench_rehearsal != next_rehearsal {
+            panel.workbench_rehearsal = next_rehearsal;
+            changed = true;
+        }
         for part in parts {
             let Some(name) = part["component"]
                 .as_str()
@@ -330,6 +344,105 @@ impl Panel {
                 .child(detail.form.clone());
             if tag == "Persist" {
                 content = content.child("Keep this actor and its state across scenes.");
+            }
+            if tag == "EncounterZone" {
+                let actor_id = self.scope["actorId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let zone_id = self.parts[tag]["zone_id"].as_str().unwrap_or_default();
+                let hover = kit.c("hover");
+                let dim = kit.c("textDim");
+                let rehearse_args = json!({"actorId": actor_id});
+                let mut trace_box = div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(kit.c("borderSoft"))
+                    .text_size(px(11.))
+                    .text_color(dim)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_color(kit.c("text"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Encounter trace"),
+                            )
+                            .child(
+                                div()
+                                    .id("encounter-rehearse")
+                                    .role(Role::Button)
+                                    .aria_label("Rehearse encounter zone")
+                                    .tab_index(0)
+                                    .px_2()
+                                    .py(px(3.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(kit.c("border"))
+                                    .bg(kit.c("panelRaised"))
+                                    .hover(move |s| s.bg(hover))
+                                    .cursor_pointer()
+                                    .text_color(kit.c("text"))
+                                    .child("Rehearse")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(("rehearse_encounter", rehearse_args.clone()));
+                                    })),
+                            ),
+                    );
+                let mut shown_rows = 0usize;
+                for (prefix, source) in [
+                    ("Rehearsal", &self.workbench_rehearsal),
+                    ("Live", &self.encounter_trace),
+                ] {
+                    if let Some(rows) = source.as_array() {
+                        for row in rows.iter().rev() {
+                            let row_actor = row["zone_actor"].as_str().unwrap_or_default();
+                            let row_zone = row["zone_id"].as_str().unwrap_or_default();
+                            if !actor_id.is_empty()
+                                && row_actor != actor_id
+                                && (zone_id.is_empty() || row_zone != zone_id)
+                            {
+                                continue;
+                            }
+                            let reason = row["reason"].as_str().unwrap_or("unknown");
+                            let status = row["status"].as_str().unwrap_or("info");
+                            let tick = row["tick"].as_u64().unwrap_or(0);
+                            trace_box = trace_box.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(kit.c("text"))
+                                            .child(format!("{prefix} t{tick}: {reason}")),
+                                    )
+                                    .child(
+                                        div().text_color(kit.c("accent")).child(status.to_string()),
+                                    ),
+                            );
+                            shown_rows += 1;
+                            if shown_rows >= 8 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if shown_rows == 0 {
+                    trace_box = trace_box.child(
+                        "No trace yet. Press Play or Rehearse to inspect why a rule fired or declined.",
+                    );
+                }
+                content = content.child(trace_box);
             }
             return panel.child(bar).child(
                 div()

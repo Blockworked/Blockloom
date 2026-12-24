@@ -213,6 +213,7 @@ fn default_components(player: &str) -> (Vec<serde_json::Value>, Vec<String>) {
         ("Parallax", "parallax", empty()),
         ("Room", "room", empty()),
         ("SoundZone", "zone", empty()),
+        ("EncounterZone", "zone", empty()),
     ];
     let mut tags: Vec<serde_json::Value> = specs
         .into_iter()

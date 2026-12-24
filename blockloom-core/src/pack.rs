@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 3;
+pub const PACK_VERSION: u32 = 4;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -34,6 +34,9 @@ const PACK_PLUGINS: u32 = 2;
 
 /// A pack whose project runs game systems, which older players would skip.
 const PACK_SYSTEMS: u32 = 3;
+
+/// A pack whose project opts into Workbench or Encounter Zones.
+const PACK_WORKBENCH: u32 = 4;
 
 /// The folder a build keeps everything but its binary in.
 pub const GAME_DIR: &str = "game";
@@ -81,13 +84,36 @@ fn yes() -> bool {
     true
 }
 
+/// True if any scene in `project` carries an `EncounterZone` component.
+pub fn project_has_encounter_zones(project: &Project) -> bool {
+    project.scenes.iter().any(|scene| {
+        scene
+            .actors
+            .iter()
+            .any(|actor| actor.components.contains("EncounterZone"))
+    })
+}
+
+/// Prepares a project for packaging. When `seal_workbench` is true (sealed
+/// play-only export), Workbench settings are forced to `Off` so no creation
+/// policy or authoring surface ships in the pack.
+pub fn prepare_for_export(project: &Project, seal_workbench: bool) -> Project {
+    let mut exported = project.clone();
+    if seal_workbench {
+        exported.workbench = crate::workbench::WorkbenchSettings::sealed();
+    }
+    exported
+}
+
 impl GamePack {
     pub fn new(project: Project) -> Self {
-        let pack = if project.systems.iter().any(|s| s.enabled) {
-            PACK_SYSTEMS
-        } else {
-            PACK_BASE
-        };
+        let mut pack = PACK_BASE;
+        if project.systems.iter().any(|s| s.enabled) {
+            pack = pack.max(PACK_SYSTEMS);
+        }
+        if project.workbench.is_enabled() || project_has_encounter_zones(&project) {
+            pack = pack.max(PACK_WORKBENCH);
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -95,6 +121,17 @@ impl GamePack {
             hdr: true,
             plugins: Vec::new(),
         }
+    }
+
+    /// True when this pack opts into the in-game Workbench surface. Players
+    /// built without the `workbench` feature must refuse it explicitly.
+    pub fn requires_workbench(&self) -> bool {
+        self.project.workbench.is_enabled()
+    }
+
+    /// True when any scene carries an `EncounterZone` component.
+    pub fn has_encounter_zones(&self) -> bool {
+        project_has_encounter_zones(&self.project)
     }
 
     /// Records the plugins this game ships with. A pack that carries any is
@@ -124,17 +161,23 @@ impl GamePack {
         Self::from_json(&text, &path.display().to_string())
     }
 
-    /// Parses a pack from JSON text. The web player feeds it the pack inlined
-    /// in its page rather than a file on disk.
+    /// Parses a pack from JSON text. Checks the pack version before full
+    /// deserialization so a newer pack reports its version mismatch cleanly.
     pub fn from_json(text: &str, origin: &str) -> Result<Self, String> {
-        let mut pack: GamePack =
+        #[derive(Deserialize)]
+        struct PackHeader {
+            pack: u32,
+        }
+        let header: PackHeader =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        if !(PACK_BASE..=PACK_VERSION).contains(&pack.pack) {
+        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
             return Err(format!(
                 "{origin} is a version {} game pack, this player reads version {PACK_VERSION}",
-                pack.pack
+                header.pack
             ));
         }
+        let mut pack: GamePack =
+            serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
         pack.project.normalize();
         Ok(pack)
     }
@@ -270,5 +313,26 @@ mod tests {
         // A disabled system runs nowhere, so the pack stays readable by old players.
         project.systems[0].enabled = false;
         assert_eq!(GamePack::new(project).pack, PACK_BASE);
+    }
+
+    #[test]
+    fn workbench_and_encounter_zones_gate_pack_v4_and_seal_cleanly() {
+        let mut project = Project::starter("Yard", Mode::ThreeD);
+        project.workbench.mode = crate::workbench::WorkbenchMode::FixedBrush;
+        let pack = GamePack::new(project.clone());
+        assert_eq!(pack.pack, PACK_WORKBENCH);
+        assert!(pack.requires_workbench());
+
+        // Sealed export forces Workbench off and returns to base pack version.
+        let sealed = GamePack::new(prepare_for_export(&project, true));
+        assert_eq!(sealed.pack, PACK_BASE);
+        assert!(!sealed.requires_workbench());
+        let json = serde_json::to_string(&sealed).unwrap();
+        assert!(!json.contains("workbench"));
+
+        // Future version with unknown fields still reports pack version error first.
+        let future = r#"{"pack":99,"project":{"unknown_future_shape":true}}"#;
+        let err = GamePack::from_json(future, "future.pack").unwrap_err();
+        assert!(err.contains("version 99 game pack"), "{err}");
     }
 }

@@ -31,6 +31,7 @@ pub(crate) fn effect_actor(effect: &Effect) -> Option<&String> {
         | Effect::PointTowards { actor, .. }
         | Effect::SetScale { actor, .. }
         | Effect::SetLightIntensity { actor, .. }
+        | Effect::SetLightColor { actor, .. }
         | Effect::SetEmissiveStrength { actor, .. }
         | Effect::SetBody { actor, .. }
         | Effect::ApplyImpulse { actor, .. }
@@ -341,6 +342,12 @@ pub(crate) fn target_position(
     }
     let id = resolve_actor(engine, target, target)?;
     positions.get(engine.entities.get(&id)?).copied()
+}
+
+/// Public sibling of [`key_name`] for the Workbench input fence.
+#[cfg_attr(not(feature = "workbench"), allow(dead_code))]
+pub(crate) fn key_name_pub(code: &KeyCode) -> Option<String> {
+    key_name(code)
 }
 
 /// Our name for a key, matching what the blocks are written with.

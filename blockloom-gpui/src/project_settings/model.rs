@@ -1,7 +1,13 @@
 use crate::backend::Command;
 use blockloom_core::{
-    android, assets, multiplayer::MultiplayerSettings, registry, scene::World,
-    script::lang::Language, settings::GameSettings, systems::GameSystem,
+    android, assets,
+    multiplayer::MultiplayerSettings,
+    registry,
+    scene::World,
+    script::lang::Language,
+    settings::GameSettings,
+    systems::GameSystem,
+    workbench::{MAX_WORKBENCH_NODES, MAX_WORKBENCH_VISITS, WorkbenchSettings},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -305,6 +311,28 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
         &project["active_scene"]
     };
     let lan = section("multiplayer", json!(MultiplayerSettings::default()));
+    let workbench = section("workbench", json!(WorkbenchSettings::default()));
+    let wb_materials = workbench["approved_materials"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let wb_tiles = workbench["approved_tiles"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_i64)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
     let android = section("android", json!(android::AndroidSettings::default()));
     let settings = &project["settings"];
     let defaults = json!(GameSettings::default());
@@ -348,6 +376,80 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                 ),
                 Setting::new("port", "Port", Integer(0, 65535), &lan["port"]),
                 Setting::new("announce", "Announce on LAN", Toggle, &lan["announce"]),
+            ],
+        ),
+        Page::new(
+            "workbench",
+            "Workbench",
+            "Opt-in in-game Create mode for cosmetic brushes and Encounter zones. Leave mode set to Off for sealed builds. Leave approved lists blank to allow all entries. Changes apply the next time you play.",
+            vec![
+                Setting::new(
+                    "mode",
+                    "Mode",
+                    Choice({
+                        let mut modes = vec![
+                            ("Off".into(), "Off (sealed)".into()),
+                            ("FixedBrush".into(), "Cosmetic brush".into()),
+                        ];
+                        if workbench["mode"] == "GraphAndBrush" {
+                            modes.push(("GraphAndBrush".into(), "Brush and graph".into()));
+                        }
+                        modes
+                    }),
+                    &workbench["mode"],
+                ),
+                Setting::new(
+                    "policy",
+                    "Variation policy",
+                    Choice(vec![
+                        ("Off".into(), "Off".into()),
+                        ("DraftOnly".into(), "Draft only".into()),
+                        ("OwnerFork".into(), "Owner fork".into()),
+                    ]),
+                    &workbench["policy"],
+                ),
+                Setting::new(
+                    "encounter_zones",
+                    "Encounter zones",
+                    Toggle,
+                    &workbench["encounter_zones"],
+                ),
+                Setting::new(
+                    "strict_input_fence",
+                    "Strict input fence",
+                    Toggle,
+                    &workbench["strict_input_fence"],
+                ),
+                Setting::new(
+                    "max_writes_per_stroke",
+                    "Max writes per stroke",
+                    Integer(1, MAX_WORKBENCH_VISITS as i64),
+                    &workbench["max_writes_per_stroke"],
+                ),
+                Setting::new(
+                    "max_visits_per_stroke",
+                    "Max visits per stroke",
+                    Integer(1, MAX_WORKBENCH_VISITS as i64),
+                    &workbench["max_visits_per_stroke"],
+                ),
+                Setting::new(
+                    "max_graph_nodes",
+                    "Max graph nodes",
+                    Integer(1, MAX_WORKBENCH_NODES as i64),
+                    &workbench["max_graph_nodes"],
+                ),
+                Setting::new(
+                    "approved_materials",
+                    "Approved materials (blank allows all)",
+                    Text,
+                    &json!(wb_materials),
+                ),
+                Setting::new(
+                    "approved_tiles",
+                    "Approved tiles (blank allows all)",
+                    Text,
+                    &json!(wb_tiles),
+                ),
             ],
         ),
         Page::new(
@@ -686,6 +788,48 @@ pub(super) fn commands(
                 serde_json::from_value::<MultiplayerSettings>(project["multiplayer"].clone())
                     .unwrap_or_default();
             ("set_multiplayer", json!({"settings":merge(json!(base))}))
+        }
+        "workbench" => {
+            let base = serde_json::from_value::<WorkbenchSettings>(project["workbench"].clone())
+                .unwrap_or_default();
+            let mut next = json!(base);
+            for (k, v) in &changes {
+                match k.as_str() {
+                    "approved_materials" => {
+                        let list: Vec<String> = v
+                            .as_str()
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        next["approved_materials"] = json!(list);
+                    }
+                    "approved_tiles" => {
+                        let mut tiles = Vec::new();
+                        for part in v
+                            .as_str()
+                            .unwrap_or_default()
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let tile = part.parse::<i32>().map_err(|_| {
+                                "Approved tiles: enter whole tile indices separated by commas."
+                                    .to_string()
+                            })?;
+                            tiles.push(tile);
+                        }
+                        next["approved_tiles"] = json!(tiles);
+                    }
+                    _ => next[k] = v.clone(),
+                }
+            }
+            let parsed: WorkbenchSettings =
+                serde_json::from_value(next.clone()).map_err(|e| e.to_string())?;
+            parsed.validate()?;
+            ("set_workbench", json!({"settings": parsed}))
         }
         "quality" | "display" | "sound" => {
             let base = &project["settings"][page.group];

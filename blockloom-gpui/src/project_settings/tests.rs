@@ -54,6 +54,10 @@ fn invalid_numbers_paths_and_app_ids_are_rejected_before_dispatch() {
         ("world", "fixed_rate", "NaN"),
         ("multiplayer", "max_guests", "0"),
         ("multiplayer", "port", "65536"),
+        ("workbench", "max_writes_per_stroke", "0"),
+        ("workbench", "max_writes_per_stroke", "4097"),
+        ("workbench", "max_graph_nodes", "65"),
+        ("workbench", "approved_tiles", "1, nope"),
         ("quality", "sharpness", "-1"),
         ("quality", "target_ms", "inf"),
         ("display", "paper_white_nits", "1100"),
@@ -107,6 +111,12 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     for (group, key, input) in [
         ("multiplayer", "enabled", "true"),
         ("multiplayer", "max_guests", "5"),
+        ("workbench", "mode", "FixedBrush"),
+        ("workbench", "policy", "OwnerFork"),
+        ("workbench", "encounter_zones", "true"),
+        ("workbench", "max_writes_per_stroke", "2048"),
+        ("workbench", "approved_materials", "stone, brick"),
+        ("workbench", "approved_tiles", "2, 4"),
         ("quality", "preset", "Low"),
         ("sound", "music_volume", "50"),
         ("android", "applicationId", "com.example.draft"),
@@ -152,6 +162,15 @@ fn settings_apply_undo_and_persist_in_a_disposable_project() {
     assert_eq!(saved["icon"], "assets/logo 2.png");
     assert_eq!(saved["multiplayer"]["enabled"], true);
     assert_eq!(saved["multiplayer"]["max_guests"], 5);
+    assert_eq!(saved["workbench"]["mode"], "FixedBrush");
+    assert_eq!(saved["workbench"]["policy"], "OwnerFork");
+    assert_eq!(saved["workbench"]["encounter_zones"], true);
+    assert_eq!(saved["workbench"]["max_writes_per_stroke"], 2048);
+    assert_eq!(
+        saved["workbench"]["approved_materials"],
+        json!(["stone", "brick"])
+    );
+    assert_eq!(saved["workbench"]["approved_tiles"], json!([2, 4]));
     assert_eq!(saved["settings"]["quality"]["preset"], "Low");
     assert_eq!(saved["settings"]["sound"]["music_volume"], 0.5);
     assert_eq!(saved["settings"]["display"]["space"], "Hdr10");

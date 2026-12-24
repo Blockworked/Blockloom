@@ -552,6 +552,7 @@ pub fn drive_camera(
     mut rigs: Query<(&mut CameraRig, &Transform, Option<&ActorId>), Without<WorldCamera>>,
     bodies: Query<&Transform, Without<WorldCamera>>,
     following: Option<Res<crate::server::Following>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
     // Scroll is read every frame so none queues up behind a held-off camera.
     let scroll: f32 = wheel
@@ -561,6 +562,9 @@ pub fn drive_camera(
             MouseScrollUnit::Pixel => w.y / 40.0,
         })
         .sum();
+    if workbench.is_some_and(|w| w.is_fenced()) {
+        return;
+    }
     // The scene view flies the camera itself.
     if editor.is_some_and(|editor| crate::edit::editing(&engine, &editor)) {
         return;

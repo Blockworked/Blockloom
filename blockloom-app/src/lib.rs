@@ -142,6 +142,8 @@ impl Backend {
             pointer_locked: false,
             ray_tracing: None,
             lan_session: None,
+            workbench_status: None,
+            workbench_rehearsal: None,
             plugin_diagnostics: serde_json::Value::Null,
             plugin_choices: Default::default(),
             embedded,

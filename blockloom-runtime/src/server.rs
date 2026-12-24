@@ -25,6 +25,10 @@ pub struct ClientInput {
     #[serde(default)]
     pub switches: Vec<(String, String)>,
     pub view: SeatView,
+    /// True on Play <-> Create or blur boundaries so the server resets Seat 0's
+    /// motor without synthesizing a jump-cut release.
+    #[serde(default)]
+    pub reset_seat0_motor: bool,
 }
 
 /// Where a player's camera looks, in radians about +Y. A motor that moves
@@ -98,6 +102,12 @@ pub struct ServerTick {
     /// The input and motor state the drawing world can predict from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seat: Option<SeatAck>,
+    /// Authoritative Encounter Zone trace mirrored when changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter_trace: Option<Vec<blockloom_protocol::EncounterTraceEntry>>,
+    /// Authoritative Workbench runtime status mirrored to the drawing world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
 }
 
 /// The newest of this world's input ticks a host applied, and the motor
@@ -320,6 +330,7 @@ struct Link {
     effects: Vec<Effect>,
     last_scene: String,
     last_switch_serial: u64,
+    last_sent_trace_rev: u64,
 }
 
 /// A server stepped one fixed tick at a time by its owner: the thread
@@ -355,6 +366,7 @@ impl SteppedServer {
             effects: Vec::new(),
             last_scene,
             last_switch_serial,
+            last_sent_trace_rev: 0,
         });
         app.init_resource::<Outgoing>();
         register(&mut app);
@@ -482,7 +494,8 @@ fn register(app: &mut App) {
         FixedPostUpdate,
         send_tick
             .after(crate::dim2::record_poses)
-            .after(crate::dim3::record_poses),
+            .after(crate::dim3::record_poses)
+            .after(crate::encounters::sample_encounters),
     );
 }
 
@@ -505,6 +518,9 @@ fn receive(
                 }
                 link.frame = frame;
                 link.jump_held = input.sensors.actions.get("Jump").is_some_and(|a| a.held);
+                if input.reset_seat0_motor {
+                    crate::workbench::reset_seat0_motors();
+                }
                 for event in input.events.iter().cloned() {
                     engine.fire(event);
                 }
@@ -585,6 +601,8 @@ fn send_tick(
     mut link: ResMut<Link>,
     mut outgoing: ResMut<Outgoing>,
     engine: NonSendMut<Engine>,
+    encounters: Option<Res<crate::encounters::EncounterRuntime>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     // Whether the last tick was sent by a running world.
@@ -615,6 +633,14 @@ fn send_tick(
     } else {
         actors.iter().map(pose_of).collect()
     };
+    let encounter_trace = encounters.and_then(|e| {
+        if e.trace_revision != link.last_sent_trace_rev {
+            link.last_sent_trace_rev = e.trace_revision;
+            Some(e.trace.clone())
+        } else {
+            None
+        }
+    });
     let tick = ServerTick {
         #[cfg(test)]
         authority_times: Some((link.received, Instant::now())),
@@ -628,6 +654,8 @@ fn send_tick(
         roster: None,
         scene,
         transition,
+        encounter_trace,
+        workbench: workbench.and_then(|w| w.status(engine.save_branch.as_deref())),
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -876,11 +904,15 @@ fn sample_tick(
     engine: NonSend<Engine>,
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
+    mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
 ) {
     if !engine.running {
         return;
     }
-    let view = seat_view(&cameras, &facing);
+    let live_view = seat_view(&cameras, &facing);
+    let view = workbench
+        .as_deref_mut()
+        .map_or(live_view.clone(), |wb| wb.frozen_or_live_view(live_view));
     let following = &mut *following;
     let mut link = following.server.lock().expect("server link");
     blockloom_core::sense::read(|sensors| {
@@ -898,8 +930,12 @@ fn preview_frame(
     mut following: ResMut<Following>,
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
+    mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
 ) {
-    let view = seat_view(&cameras, &facing);
+    let live_view = seat_view(&cameras, &facing);
+    let view = workbench
+        .as_deref_mut()
+        .map_or(live_view.clone(), |wb| wb.frozen_or_live_view(live_view));
     let following = &mut *following;
     let link = following.server.lock().expect("server link");
     if let Some((frame, input)) = blockloom_core::sense::read(|s| link.local_input(s, &view)) {
@@ -994,6 +1030,13 @@ fn serve_again(world: &mut World) {
     server.editor(EditorMessage::Plugins {
         loadout: engine.plugins.loadout.clone(),
     });
+    if engine.save_branch.is_some() {
+        server.editor(EditorMessage::Workbench(
+            blockloom_protocol::WorkbenchCommand::SetSaveBranch {
+                branch: engine.save_branch.clone(),
+            },
+        ));
+    }
     world.insert_resource(Following::new(Box::new(server)));
 }
 
@@ -1041,6 +1084,7 @@ fn take_ticks(
     mut effects: ResMut<PendingEffects>,
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
+    mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
     transforms: Query<&Transform, With<ActorId>>,
     time: Res<Time>,
 ) {
@@ -1096,6 +1140,12 @@ fn take_ticks(
         }
         if let Some(seat) = tick.seat {
             following.prediction.acknowledge(seat);
+        }
+        if let Some(mirror) = mirror.as_deref_mut() {
+            if let Some(trace) = tick.encounter_trace {
+                mirror.encounter_trace = trace;
+            }
+            mirror.workbench = tick.workbench;
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild
@@ -1285,6 +1335,7 @@ fn send_input(
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
     mut request: ResMut<LinkRequest>,
+    mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
 ) {
     {
         let link = following.server.lock().expect("server link");
@@ -1307,11 +1358,56 @@ fn send_input(
     if std::mem::take(&mut engine.start_server) {
         following.editor(EditorMessage::Start);
     }
-    let events = std::mem::take(&mut engine.forwarded);
+    let mut events = std::mem::take(&mut engine.forwarded);
+    let neutral_sync = workbench
+        .as_deref_mut()
+        .is_some_and(|wb| wb.take_neutral_server_sync());
+    let reset_seat0_motor = workbench
+        .as_deref_mut()
+        .is_some_and(|wb| wb.take_motor_reset_sync());
+    if neutral_sync || reset_seat0_motor {
+        // Also reset client-side prediction copy of Player 0's motor.
+        crate::workbench::reset_seat0_motors();
+    }
+    let fenced = workbench.as_deref().is_some_and(|wb| wb.is_fenced());
+    let live_view = seat_view(&cameras, &facing);
+    let view = workbench
+        .as_deref_mut()
+        .map_or(live_view.clone(), |wb| wb.frozen_or_live_view(live_view));
     // Set aside, not copied: there can be thousands, and none are sent.
     let actors = blockloom_core::sense::take_actors();
-    let sensors = blockloom_core::sense::read(seat_sensors);
+    let mut sensors = blockloom_core::sense::read(seat_sensors);
     blockloom_core::sense::return_actors(actors);
+    if neutral_sync || fenced {
+        // fence ONLY Seat 0's raw devices, actions (`player <= 1`) and
+        // events; Player 2+ actions and events continue reaching the server.
+        let seat0_actions: std::collections::HashSet<String> = engine
+            .project
+            .settings
+            .input
+            .actions
+            .iter()
+            .filter(|a| a.player <= 1)
+            .map(|a| a.name.to_lowercase())
+            .collect();
+        events.retain(|ev| match ev {
+            Event::Key(_) | Event::Touched | Event::Click { .. } => false,
+            Event::Action(name) => !seat0_actions.contains(&name.to_lowercase()),
+            _ => true,
+        });
+        sensors.keys.clear();
+        sensors.mouse_buttons.clear();
+        sensors.mouse_down = false;
+        sensors.mouse_delta = [0.0; 2];
+        sensors.touches.clear();
+        sensors.gamepad_buttons.clear();
+        sensors.gamepad_axes.clear();
+        for (name, action) in sensors.actions.iter_mut() {
+            if seat0_actions.contains(&name.to_lowercase()) {
+                *action = Default::default();
+            }
+        }
+    }
     following
         .server
         .lock()
@@ -1320,7 +1416,8 @@ fn send_input(
             sensors,
             events,
             switches: std::mem::take(&mut engine.client_scene_switches),
-            view: seat_view(&cameras, &facing),
+            view,
+            reset_seat0_motor,
         });
 }
 
@@ -1379,6 +1476,7 @@ mod tests {
                 events: Vec::new(),
                 switches: Vec::new(),
                 view: SeatView::default(),
+                reset_seat0_motor: false,
             });
             got.extend(server.ticks());
             assert!(Instant::now() < end, "the server stopped ticking");
@@ -1440,6 +1538,7 @@ mod tests {
                     yaw: Some(0.5),
                     facing: Some((Some("Player".into()), 1.0)),
                 },
+                reset_seat0_motor: false,
             };
             let mut got: Vec<ServerTick> = Vec::new();
             for _ in 0..ticks {
@@ -1850,6 +1949,192 @@ mod tests {
             assert!(!engine.entities.contains_key(&title_actor_id));
             drop(client);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[cfg(feature = "workbench")]
+    mod workbench_seat_tests {
+        use super::*;
+        use blockloom_core::input::{InputAction, InputBinding, MouseButton as Mb};
+        use blockloom_core::workbench::{WorkbenchMode, WorkbenchSettings};
+
+        #[derive(Clone, Default)]
+        struct Tap(std::sync::Arc<std::sync::Mutex<Vec<ClientInput>>>);
+
+        impl ServerLink for Tap {
+            fn ticks(&mut self) -> Vec<ServerTick> {
+                Vec::new()
+            }
+            fn send(&mut self, input: ClientInput) {
+                self.0.lock().unwrap().push(input);
+            }
+            fn editor(&mut self, _: EditorMessage) {}
+            fn is_running(&self) -> bool {
+                true
+            }
+        }
+
+        fn two_seat_app() -> (App, Tap, Entity, Entity) {
+            let mut project = Project::starter("Seats", Mode::TwoD);
+            project.workbench = WorkbenchSettings {
+                mode: WorkbenchMode::FixedBrush,
+                ..Default::default()
+            };
+            let pad = |b: &str| InputBinding::GamepadButton { button: b.into() };
+            let mut p1 = InputAction::new(
+                "Fire",
+                vec![pad("south"), InputBinding::Mouse { button: Mb::Left }],
+            );
+            p1.player = 0;
+            let mut p2 = InputAction::new("Fire2", vec![pad("south")]);
+            p2.player = 2;
+            project.settings.input.actions = vec![p1, p2];
+            let (_tx, rx) = channel();
+            let mut engine = Engine::new(rx, Mode::TwoD);
+            engine.project = project.clone();
+            engine.running = true;
+            engine.window_focused = true;
+            engine.authority = false;
+            let tap = Tap::default();
+            let mut app = App::new();
+            app.insert_resource(Time::<()>::default());
+            app.insert_resource(Time::<Real>::default());
+            app.insert_resource(crate::engine::Dimension(Mode::TwoD));
+            app.init_resource::<ButtonInput<KeyCode>>();
+            app.init_resource::<ButtonInput<MouseButton>>();
+            app.add_message::<bevy::input::mouse::MouseMotion>();
+            app.add_message::<bevy::window::WindowFocused>();
+            app.init_resource::<crate::ui::UiManager>();
+            app.init_resource::<crate::sound::SoundState>();
+            app.init_resource::<bevy::input::touch::Touches>();
+            app.init_resource::<crate::player_camera::BodyFacing>();
+            app.init_resource::<LinkRequest>();
+            let mut wb = crate::workbench::WorkbenchHost::default();
+            wb.sync_from_project(&project, 1);
+            app.insert_resource(wb);
+            app.insert_resource(Following {
+                server: std::sync::Mutex::new(Box::new(tap.clone())),
+                poses: Default::default(),
+                last_tick: 0,
+                trace: None,
+                prediction: Default::default(),
+            });
+            crate::engine::InsertEngine::insert_engine(&mut app, engine);
+            app.world_mut()
+                .spawn((Window::default(), bevy::window::PrimaryWindow));
+            let a = app.world_mut().spawn(Gamepad::default()).id();
+            let b = app.world_mut().spawn(Gamepad::default()).id();
+            app.add_systems(Update, crate::world::publish_sensors);
+            app.add_systems(Last, send_input);
+            (app, tap, a, b)
+        }
+
+        #[test]
+        fn player_two_reaches_server_and_fires_events_while_player_one_is_in_create() {
+            let (mut app, tap, _, b) = two_seat_app();
+            app.update();
+            app.world_mut()
+                .get_mut::<Gamepad>(b)
+                .unwrap()
+                .digital_mut()
+                .press(GamepadButton::South);
+            app.update();
+            assert!(tap.0.lock().unwrap().last().unwrap().sensors.actions["Fire2"].held);
+
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .enter_create("workspace", &Default::default(), &Default::default());
+            app.update();
+            app.update();
+            let last = tap.0.lock().unwrap().last().unwrap().clone();
+            assert!(last.sensors.actions["Fire2"].held, "P2 held reaches server");
+            assert!(!last.sensors.actions["Fire"].held, "P1 remains fenced");
+
+            // Release and re-press P2 while P1 is still in Create -> P2 event must still fire!
+            app.world_mut()
+                .get_mut::<Gamepad>(b)
+                .unwrap()
+                .digital_mut()
+                .release(GamepadButton::South);
+            app.update();
+            app.world_mut()
+                .get_mut::<Gamepad>(b)
+                .unwrap()
+                .digital_mut()
+                .press(GamepadButton::South);
+            app.update();
+            let events = format!("{:?}", tap.0.lock().unwrap().last().unwrap().events);
+            assert!(
+                events.to_lowercase().contains("fire2"),
+                "P2 action event must still fire while P1 is in Create: {events}"
+            );
+        }
+
+        #[test]
+        fn mouse_pressed_in_create_stays_fenced_on_exit_and_motor_reset_syncs_to_server() {
+            let (mut app, tap, _, _) = two_seat_app();
+            app.update();
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .enter_create("workspace", &Default::default(), &Default::default());
+            app.update();
+            assert!(
+                tap.0.lock().unwrap().last().unwrap().reset_seat0_motor,
+                "enter_create signals server motor boundary reset (H3)"
+            );
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.update();
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .leave_create(&Default::default());
+            app.update();
+            let last = tap.0.lock().unwrap().last().unwrap().clone();
+            assert!(
+                !last.sensors.actions["Fire"].pressed,
+                "H4: no false press on exit"
+            );
+            assert!(
+                !last.sensors.mouse_down,
+                "H4: raw mouse_down stays fenced until release"
+            );
+            assert!(last.events.is_empty(), "no Fire event leaked on exit");
+        }
+
+        #[test]
+        fn player_one_does_not_get_false_press_on_exit_when_player_two_holds_button() {
+            let (mut app, tap, _, b) = two_seat_app();
+            app.update();
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .enter_create("workspace", &Default::default(), &Default::default());
+            app.update();
+            // Player 2 presses South while Player 1 is in Create.
+            app.world_mut()
+                .get_mut::<Gamepad>(b)
+                .unwrap()
+                .digital_mut()
+                .press(GamepadButton::South);
+            app.update();
+            assert!(tap.0.lock().unwrap().last().unwrap().sensors.actions["Fire2"].held);
+            assert!(!tap.0.lock().unwrap().last().unwrap().sensors.actions["Fire"].held);
+
+            // Player 1 exits Create while Player 2 still holds South:
+            // P1's merged `Fire` must NOT synthesize a false press, while P2 stays held.
+            app.world_mut()
+                .resource_mut::<crate::workbench::WorkbenchHost>()
+                .leave_create(&Default::default());
+            app.update();
+            let last = tap.0.lock().unwrap().last().unwrap().clone();
+            assert!(
+                !last.sensors.actions["Fire"].pressed && !last.sensors.actions["Fire"].held,
+                "Player 1 must not get a false press from Player 2's held pad button on exit"
+            );
+            assert!(
+                last.sensors.actions["Fire2"].held,
+                "Player 2 keeps holding Fire2 uninterrupted"
+            );
         }
     }
 }

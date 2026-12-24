@@ -115,7 +115,15 @@ instance is a whole actor carrying a `Prefab` component (`PrefabLink`: the
 source `ResourceRef` and the sorted property paths it overrides), so the
 runtime and everything else see a plain actor. A path is one top-level
 field (`Look.visual`, `Collider#1.collider`, a graph key like `strands`);
-`Place`, `Parent` and the name are always the instance's own.
+`Place`, `Parent`, `EncounterZone.zone_id` and the name are always the instance's own.
+Prefab sync preserves per-instance `EncounterZone.zone_id` values, refreshes them on
+instantiation/duplication/clone, drops orphaned `EncounterZone.*` overrides when a
+prefab removes the component, and mints a fresh `zone_id` when a prefab gains one.
+`EncounterZone` splits `bounds` and `zone` into sibling fields so resizing an instance
+does not shadow rule updates from the prefab. `Project.workbench` holds opt-in
+Workbench settings (default `Off`, omitted from plain files when default).
+Save slots and plugin save stores support branch isolation (`saves/branches/<id>/<branch>/`)
+via atomic writes while preserving legacy author save paths when no branch is active.
 `prefabs::mark_overrides` runs before every commit and compares each touched
 instance with the tracker's committed copy: a changed path that differs from
 the prefab becomes an override, one set back to the prefab's value stops

@@ -145,13 +145,19 @@ impl Editor {
                                 message,
                                 updates::Message::Log(_) | updates::Message::Status(_)
                             );
-                            if let updates::Message::Status(next) = &message
-                                && this.inspecting_blend()
-                            {
+                            if let updates::Message::Status(next) = &message {
                                 let old = &this.state["status"];
-                                refresh |= old.is_null() != next.is_null()
-                                    || old["volumes"] != next["volumes"]
-                                    || old["volume_trace"] != next["volume_trace"];
+                                if this.inspecting_blend() {
+                                    refresh |= old.is_null() != next.is_null()
+                                        || old["volumes"] != next["volumes"]
+                                        || old["volume_trace"] != next["volume_trace"];
+                                }
+                                if old["encounter_trace"] != next["encounter_trace"]
+                                    || old["workbench"] != next["workbench"]
+                                {
+                                    refresh = true;
+                                    this.dirty.actors = true;
+                                }
                             }
                             this.dirty.apply(&mut this.state, message);
                         }

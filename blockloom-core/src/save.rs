@@ -9,7 +9,7 @@ use crate::value::Evaluated;
 use crate::vm::{VariableSnapshot, Variables};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
@@ -18,6 +18,23 @@ pub struct SaveData {
     pub globals: HashMap<String, Evaluated>,
     #[serde(default)]
     pub actors: HashMap<String, HashMap<String, Evaluated>>,
+    /// Persisted `OncePerSavedWorld` Encounter Zone claims.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub encounter_claims: BTreeMap<String, crate::encounter::AdmissionReceipt>,
+    /// Persisted Encounter Zone salvage credits per owner actor.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub encounter_credits: BTreeMap<String, i64>,
+    /// Persisted desired door states set by `OncePerSavedWorld` zones so doors
+    /// stay open (or shut) after loading a saved world.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub encounter_gates: BTreeMap<String, bool>,
+    /// Persisted light colors set by `OncePerSavedWorld` zones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub encounter_light_colors: BTreeMap<String, String>,
 }
 
 impl SaveData {
@@ -132,23 +149,96 @@ pub fn normalize_slot(name: &str) -> String {
     }
 }
 
+/// Normalizes a local variation branch id for save isolation. Returns `None`
+/// for the original authored branch (`""` or `"author"`), keeping legacy save
+/// paths byte-identical. Lowercases for cross-platform case-insensitive file
+/// systems and rejects invalid characters or Windows reserved device names.
+pub fn normalize_branch(branch: &str) -> Result<Option<String>, String> {
+    let trimmed = branch.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "author" {
+        return Ok(None);
+    }
+    if trimmed.len() > 64
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(
+            "Invalid save branch id: use 1 to 64 ASCII letters, digits, hyphens or underscores"
+                .into(),
+        );
+    }
+    if is_reserved_branch_name(&trimmed) {
+        return Err(format!(
+            "Reserved save branch id \"{trimmed}\": choose another branch name"
+        ));
+    }
+    Ok(Some(trimmed))
+}
+
+fn is_reserved_branch_name(lower: &str) -> bool {
+    matches!(
+        lower,
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+fn saves_root(project_id: &str, branch: Option<&str>) -> Result<PathBuf, String> {
+    let base = crate::project::data_dir().join("saves");
+    match branch.map(normalize_branch).transpose()?.flatten() {
+        Some(branch) => Ok(base.join("branches").join(project_id).join(branch)),
+        None => Ok(base),
+    }
+}
+
+/// Where one named slot of a project lives inside `branch` (`None` = original).
+pub fn slot_path_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<PathBuf, String> {
+    let dir = saves_root(project_id, branch)?;
+    let slot = normalize_slot(slot);
+    Ok(if slot == DEFAULT_SLOT {
+        dir.join(format!("{project_id}.json"))
+    } else {
+        dir.join(format!("{project_id}__{slot}.json"))
+    })
+}
+
+/// Where plugin save blobs live for `project_id` and `branch` (`None` = original).
+pub fn plugin_save_dir_in(project_id: &str, branch: Option<&str>) -> Result<PathBuf, String> {
+    Ok(saves_root(project_id, branch)?.join(format!("{project_id}.plugins")))
+}
+
 /// Where one named slot of a project lives. The default slot is the legacy
 /// path above; the rest sit beside it as `{id}__{slot}.json`.
 pub fn slot_path(project_id: &str, slot: &str) -> PathBuf {
-    if normalize_slot(slot) == DEFAULT_SLOT {
-        return path(project_id);
-    }
-    crate::project::data_dir()
-        .join("saves")
-        .join(format!("{project_id}__{}.json", normalize_slot(slot)))
+    slot_path_in(project_id, None, slot).expect("author branch is always valid")
 }
 
-/// Every slot with a file on disk, default first then alphabetical. A
-/// missing saves dir reads as none rather than failing the run.
-pub fn list_slots(project_id: &str) -> Vec<String> {
-    let dir = crate::project::data_dir().join("saves");
+/// Every slot with a file on disk inside `branch`, default first then alphabetical.
+pub fn list_slots_in(project_id: &str, branch: Option<&str>) -> Result<Vec<String>, String> {
+    let dir = saves_root(project_id, branch)?;
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut slots = Vec::new();
     let plain = format!("{project_id}.json");
@@ -170,17 +260,28 @@ pub fn list_slots(project_id: &str) -> Vec<String> {
         let default = slots.remove(at);
         slots.insert(0, default);
     }
-    slots
+    Ok(slots)
 }
 
-/// Deletes one named slot's file. Answers whether a file was there.
-pub fn delete_slot(project_id: &str, slot: &str) -> Result<bool, String> {
-    let file = slot_path(project_id, slot);
+/// Every slot with a file on disk, default first then alphabetical. A
+/// missing saves dir reads as none rather than failing the run.
+pub fn list_slots(project_id: &str) -> Vec<String> {
+    list_slots_in(project_id, None).unwrap_or_default()
+}
+
+/// Deletes one named slot's file in `branch`. Answers whether a file was there.
+pub fn delete_slot_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<bool, String> {
+    let file = slot_path_in(project_id, branch, slot)?;
     if !file.is_file() {
         return Ok(false);
     }
     std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(true)
+}
+
+/// Deletes one named slot's file. Answers whether a file was there.
+pub fn delete_slot(project_id: &str, slot: &str) -> Result<bool, String> {
+    delete_slot_in(project_id, None, slot)
 }
 
 pub fn read(path: &Path) -> Result<SaveData, String> {
@@ -192,11 +293,8 @@ pub fn read(path: &Path) -> Result<SaveData, String> {
 }
 
 pub fn write(path: &Path, data: &SaveData) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
     let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::write_atomic(path, json)
 }
 
 #[cfg(test)]
@@ -222,6 +320,7 @@ mod tests {
                 actor.clone(),
                 HashMap::from([("name".to_string(), Evaluated::Text("Ada".to_string()))]),
             )]),
+            ..Default::default()
         };
         data.apply(&project, &variables);
 
@@ -307,5 +406,20 @@ mod tests {
                 .to_string_lossy()
                 .ends_with("game__slot-1.json")
         );
+    }
+
+    #[test]
+    fn branch_normalization_folds_case_rejects_reserved_and_refuses_author_fallback() {
+        assert_eq!(normalize_branch("Author").unwrap(), None);
+        assert_eq!(
+            normalize_branch("MyBranch").unwrap().as_deref(),
+            Some("mybranch")
+        );
+        assert!(normalize_branch("CON").is_err());
+        assert!(normalize_branch("lpt1").is_err());
+        assert!(normalize_branch("../escape").is_err());
+        assert!(slot_path_in("game", Some("../escape"), "default").is_err());
+        assert!(plugin_save_dir_in("game", Some("CON")).is_err());
+        assert!(list_slots_in("game", Some("../escape")).is_err());
     }
 }

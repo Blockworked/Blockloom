@@ -63,6 +63,7 @@ impl Launch {
             Ok(pack) => pack,
             Err(e) => fatal(&e),
         };
+        validate_pack_workbench(&pack);
         // The pack's own folder is the project folder as far as the rest of
         // the runtime is concerned, so assets and script libraries resolve
         // exactly as they do when the editor plays a project.
@@ -91,6 +92,7 @@ impl Launch {
     /// browser entry point's whole job. Web builds ship SDR-only, since no
     /// browser swapchain takes the HDR takeover.
     pub fn from_pack(mut pack: GamePack) -> Self {
+        validate_pack_workbench(&pack);
         pack.hdr = false;
         Self::Web {
             pack: Box::new(pack),
@@ -100,6 +102,7 @@ impl Launch {
     /// The same pack from the APK's assets: the Android entry point's whole
     /// job. Android builds ship SDR-only, like web ones.
     pub fn from_android(mut pack: GamePack) -> Self {
+        validate_pack_workbench(&pack);
         pack.hdr = false;
         Self::Android {
             pack: Box::new(pack),
@@ -217,6 +220,21 @@ pub(crate) fn locate_pack(path: &Path) -> Option<PathBuf> {
         .filter(|candidate| candidate.extension().is_some_and(|ext| ext == "app"))
         .map(|app| pack::pack_path(&pack::game_dir(&app.join("Contents/Resources"))))
         .find(|candidate| candidate.is_file())
+}
+
+/// Verifies that the pack's Workbench configuration is valid and supported by
+/// this player binary. A player compiled without the `workbench` feature
+/// refuses any pack that requires Workbench support instead of running half-sealed.
+fn validate_pack_workbench(pack: &GamePack) {
+    if let Err(err) = pack.project.workbench.validate() {
+        fatal(&err);
+    }
+    #[cfg(not(feature = "workbench"))]
+    if pack.requires_workbench() {
+        fatal(
+            "This game pack requires the in-game Workbench runtime, which is not built into this player: rebuild with a Workbench-enabled player or seal Workbench before exporting",
+        );
+    }
 }
 
 pub(crate) fn fatal(message: &str) -> ! {

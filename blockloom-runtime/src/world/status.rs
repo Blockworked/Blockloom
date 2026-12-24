@@ -11,19 +11,27 @@ pub fn report_status(
     pace: Option<Res<crate::performance::LoopPace>>,
     sim: Option<Res<crate::performance::SimSplit>>,
     update: Option<Res<crate::performance::UpdateSplit>>,
-    batches: Option<Res<crate::batching::Batches>>,
-    culling: Option<Res<crate::culling::Culling>>,
-    clouds: Option<Res<crate::clouds::CloudStats>>,
+    (batches, culling, clouds, volumes, terrain): (
+        Option<Res<crate::batching::Batches>>,
+        Option<Res<crate::culling::Culling>>,
+        Option<Res<crate::clouds::CloudStats>>,
+        Option<Res<crate::volumes::VolumeBlend>>,
+        Option<Res<crate::terrain::TerrainStats>>,
+    ),
     streaming: crate::streaming::StreamingReport,
     gpu: crate::gpu::GpuReport,
-    volumes: Option<Res<crate::volumes::VolumeBlend>>,
-    terrain: Option<Res<crate::terrain::TerrainStats>>,
     (vfx, decals, destruction, scaling, indirect): (
         Option<Res<crate::vfx::VfxStats>>,
         Option<Res<crate::decals::Decals>>,
         Option<Res<crate::destruction::Destruction>>,
         Option<Res<crate::quality::Scaling>>,
         Option<Res<crate::indirect::IndirectDrawCounters>>,
+    ),
+    (encounters, workbench, mirror, following): (
+        Option<Res<crate::encounters::EncounterRuntime>>,
+        Option<Res<crate::workbench::WorkbenchHost>>,
+        Option<Res<crate::workbench::ClientWorkbenchMirror>>,
+        Option<Res<crate::server::Following>>,
     ),
     actors: Query<(&ActorId, &Transform, &Visibility)>,
 ) {
@@ -387,6 +395,31 @@ pub fn report_status(
         }
     }
     render_metrics.sort_by(|a, b| a.name.cmp(&b.name));
+    let (encounter_trace, workbench_status) = if following.is_some() {
+        let mut status = mirror.as_ref().and_then(|m| m.workbench.clone());
+        if let Some((mode, focus, region)) =
+            workbench.as_deref().and_then(|w| w.live_mode_overlay())
+        {
+            if let Some(wb) = status.as_mut() {
+                wb.mode = mode;
+                wb.focus = focus;
+                wb.region = region;
+            } else {
+                status = workbench.and_then(|w| w.status(engine.save_branch.as_deref()));
+            }
+        }
+        (
+            mirror
+                .map(|m| m.encounter_trace.clone())
+                .unwrap_or_default(),
+            status,
+        )
+    } else {
+        (
+            encounters.map(|e| e.trace.clone()).unwrap_or_default(),
+            workbench.and_then(|w| w.status(engine.save_branch.as_deref())),
+        )
+    };
     bridge::send(&RuntimeMessage::Status(Status {
         running: engine.running || engine.starting,
         paused: engine.paused,
@@ -397,6 +430,8 @@ pub fn report_status(
         globals,
         volumes: volumes.as_ref().map(|v| v.statuses()).unwrap_or_default(),
         volume_trace: volumes.map(|v| v.trace.clone()).unwrap_or_default(),
+        encounter_trace,
+        workbench: workbench_status,
     }));
 }
 
@@ -535,9 +570,11 @@ pub fn apply_rumble(
 pub fn apply_cursor_lock(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     mut targets: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let wanted = engine.wants_cursor_locked;
+    let fenced = workbench.is_some_and(|w| w.is_fenced());
+    let wanted = engine.wants_cursor_locked && !fenced;
     if !engine.running {
         engine.wants_cursor_locked = false;
         engine.look_lock_offered = false;
@@ -553,11 +590,12 @@ pub fn apply_cursor_lock(
             }
         }
     }
+    let effective_lock = engine.running && engine.wants_cursor_locked && !fenced;
     let Ok((mut window, mut cursor)) = targets.single_mut() else {
         // Embedded there is no window: the editor's view holds the pointer.
-        if engine.wants_cursor_locked != wanted {
+        if effective_lock != wanted {
             crate::bridge::send(&RuntimeMessage::PointerLock {
-                locked: engine.wants_cursor_locked,
+                locked: effective_lock,
             });
         }
         return;
@@ -566,16 +604,21 @@ pub fn apply_cursor_lock(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (&mut window, &mut cursor);
-        crate::web::want_pointer_lock(engine.running && engine.wants_cursor_locked);
+        crate::web::want_pointer_lock(effective_lock);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    lock_window_cursor(&engine, &mut window, &mut cursor);
+    lock_window_cursor(&engine, fenced, &mut window, &mut cursor);
 }
 
 /// Grabs or frees a native window's pointer to match what the game wants.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn lock_window_cursor(engine: &Engine, window: &mut Window, cursor: &mut CursorOptions) {
-    if !engine.running {
+pub(crate) fn lock_window_cursor(
+    engine: &Engine,
+    fenced: bool,
+    window: &mut Window,
+    cursor: &mut CursorOptions,
+) {
+    if !engine.running || fenced {
         set_cursor_locked(cursor, false);
         return;
     }

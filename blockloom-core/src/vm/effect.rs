@@ -151,6 +151,11 @@ pub enum Effect {
         actor: String,
         intensity: f32,
     },
+    /// The actor's light color (`#RRGGBB`), for the rest of the run.
+    SetLightColor {
+        actor: String,
+        color: String,
+    },
     /// How strongly the actor's surface glows, times its emissive tint.
     SetEmissiveStrength {
         actor: String,

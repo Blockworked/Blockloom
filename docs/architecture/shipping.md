@@ -39,9 +39,14 @@ the project folder, which is why assets and native libraries keep the spelling
 they have inside a project.
 
 The pack is written at the oldest version that can run it: 1 for a plain
-game, 2 with plugins, 3 with an enabled game system, so an older player refuses
-a game whose rules it would skip. Desktop and web builds include enabled
-systems. Android builds refuse them.
+game, 2 with plugins, 3 with an enabled game system, and 4 when opt-in
+in-game Workbench mode is enabled or any scene authors an `EncounterZone`,
+so an older player refuses a game whose rules it would skip. `GamePack::from_json`
+validates the pack version header before deserializing the full document, and
+a player built without the `workbench` Cargo feature refuses any pack that
+requires Workbench support. Desktop builds can ship Workbench enabled or sealed
+(`seal_workbench`); web and Android exports require Workbench to be sealed.
+Desktop and web builds include enabled systems. Android builds refuse them.
 
 Project Settings holds one image asset for build branding. Packaging converts
 it into a multi-size Windows ICO, a macOS ICNS and a Linux PNG; an empty setting

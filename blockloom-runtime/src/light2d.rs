@@ -590,6 +590,10 @@ fn gather(
         let Some(spec) = engine.actor(&id.0).and_then(|a| a.components.light2d()) else {
             continue;
         };
+        let mut spec = spec.clone();
+        if let Some(color) = run.color.get(&id.0) {
+            spec.color = color.clone();
+        }
         let intensity = run.intensity.get(&id.0).copied().unwrap_or(spec.intensity);
         let position = transform.translation.truncate();
         let sample = spec.sample(position.to_array(), spin(transform), intensity, time);

@@ -87,23 +87,50 @@ fn data_root() -> PathBuf {
     std::env::temp_dir().join("blockloom")
 }
 
+fn saves_root(project_id: &str, branch: Option<&str>) -> Result<PathBuf, String> {
+    let base = data_root().join("saves");
+    match branch
+        .map(blockloom_core::save::normalize_branch)
+        .transpose()?
+        .flatten()
+    {
+        Some(b) => Ok(base.join("branches").join(project_id).join(b)),
+        None => Ok(base),
+    }
+}
+
 /// This game's save file. Same shape as `save::path`, rooted on device.
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 pub fn save_path(project_id: &str) -> PathBuf {
     save_slot_path(project_id, blockloom_core::save::DEFAULT_SLOT)
 }
 
+/// One named save slot's file in `branch` (`None` = author). Uses a nested
+/// branch directory so branch and slot names can never collide.
+pub fn save_slot_path_in(
+    project_id: &str,
+    branch: Option<&str>,
+    slot: &str,
+) -> Result<PathBuf, String> {
+    let dir = saves_root(project_id, branch)?;
+    let slot = blockloom_core::save::normalize_slot(slot);
+    Ok(if slot == blockloom_core::save::DEFAULT_SLOT {
+        dir.join(format!("{project_id}.json"))
+    } else {
+        dir.join(format!("{project_id}__{slot}.json"))
+    })
+}
+
+/// Where plugin save blobs live on Android inside `branch`.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub fn plugin_save_dir_in(project_id: &str, branch: Option<&str>) -> Result<PathBuf, String> {
+    Ok(saves_root(project_id, branch)?.join(format!("{project_id}.plugins")))
+}
+
 /// One named save slot's file. Same shape as `save::slot_path`, rooted on
 /// device; the default slot is the legacy path above.
 pub fn save_slot_path(project_id: &str, slot: &str) -> PathBuf {
-    let slot = blockloom_core::save::normalize_slot(slot);
-    if slot == blockloom_core::save::DEFAULT_SLOT {
-        data_root().join("saves").join(format!("{project_id}.json"))
-    } else {
-        data_root()
-            .join("saves")
-            .join(format!("{project_id}__{slot}.json"))
-    }
+    save_slot_path_in(project_id, None, slot).expect("author branch is always valid")
 }
 
 /// A cache file under the data dir, e.g. `surfaces/<key>.json`.

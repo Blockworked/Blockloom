@@ -603,6 +603,7 @@ pub fn drain_preview_inputs(
     mut key_buttons: ResMut<ButtonInput<KeyCode>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     target: Option<Res<PreviewTarget>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -611,6 +612,7 @@ pub fn drain_preview_inputs(
     if inputs.is_empty() {
         return;
     }
+    let fenced = workbench.is_some_and(|w| w.is_fenced());
     let window_size = windows
         .single()
         .map(|window| Vec2::new(window.width(), window.height()))
@@ -621,7 +623,9 @@ pub fn drain_preview_inputs(
     for input in inputs {
         match &input {
             PreviewInput::Text { text } => {
-                type_preview_text(&mut manager, &mut engine, text);
+                if !fenced {
+                    type_preview_text(&mut manager, &mut engine, text);
+                }
             }
             PreviewInput::Touch {
                 id,

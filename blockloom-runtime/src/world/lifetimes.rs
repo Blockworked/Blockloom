@@ -387,6 +387,7 @@ pub fn apply_lifetimes(
                 };
                 copy.id = clone.clone();
                 copy.refresh_physics_ids();
+                copy.refresh_zone_ids();
                 if let Some(entity) = engine.entities.get(of).copied() {
                     if let Ok(transform) = transforms.get(entity) {
                         let stretch = copy.placement().stretch;
@@ -486,6 +487,7 @@ pub(crate) const REBUILD_ONLY: &[&str] = &[
     "Room",
     "Parallax",
     "Probe",
+    "EncounterZone",
 ];
 
 pub(crate) fn alone(actor: &Actor) -> bool {

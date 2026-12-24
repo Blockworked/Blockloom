@@ -365,11 +365,12 @@ pub fn activate(manager: &mut UiManager, engine: &mut Engine, id: &str) {
 pub fn navigation(
     mut manager: ResMut<UiManager>,
     mut engine: NonSendMut<Engine>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
 ) {
-    if !engine.running || manager.focus().is_some() {
+    if !engine.running || manager.focus().is_some() || workbench.is_some_and(|w| w.is_fenced()) {
         return;
     }
     let direction = if keys.just_pressed(KeyCode::ArrowDown)
@@ -453,11 +454,15 @@ pub fn hover(
     mut engine: NonSendMut<Engine>,
     mut captured: Local<Option<(String, Vec2)>>,
     mut manager: ResMut<UiManager>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     pointer: Option<Res<crate::preview::PreviewPointer>>,
     buttons: Res<ButtonInput<MouseButton>>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
 ) {
+    if workbench.is_some_and(|w| w.is_fenced()) {
+        return;
+    }
     let window = windows.iter().next();
     let point = pointer
         .as_ref()
@@ -677,11 +682,17 @@ pub fn touch(
     mut touches: MessageReader<bevy::input::touch::TouchInput>,
     mut manager: ResMut<UiManager>,
     mut engine: NonSendMut<Engine>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut capture: Local<std::collections::HashMap<u64, (String, Vec2, bool)>>,
 ) {
     use bevy::input::touch::TouchPhase;
+    if workbench.is_some_and(|w| w.is_fenced()) {
+        touches.clear();
+        capture.clear();
+        return;
+    }
     for touch in touches.read() {
         if !engine.running {
             continue;

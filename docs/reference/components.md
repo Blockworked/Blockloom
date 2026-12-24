@@ -29,6 +29,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Sprite](#sprite)
 - [Volume](#volume)
 - [Sound zone](#soundzone)
+- [Encounter zone](#encounterzone)
 - [Probe](#probe)
 - [Terrain](#terrain)
 - [Fracture](#fracture)
@@ -987,6 +988,44 @@ Add component calls it "Sound zone".
 | `zone.muffle` | number | `0.0` | Lowpass and loss inside, 0-1. |
 | `zone.buses` | list of one of `Master`, `Music`, `Sfx` | `["Sfx"]` | Buses the zone's reverb and muffle apply to. |
 | `zone.impulse` | text |  | A recorded room (a WAV impulse response) to convolve with instead of the parametric tail. Empty uses the parametric reverb. |
+
+## EncounterZone
+
+Add component calls it "Encounter zone". A 2D world starts it with its own defaults.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `bounds` | record |  |  |
+| `bounds.offset` | x y z | `[0.0,0.0,0.0]` |  |
+| `bounds.half_extents` | x y z | `[2.0,1.5,2.0]` |  |
+| `bounds.extra_pieces` | list of record | `[]` |  |
+| `bounds.extra_pieces[].piece_id` | text |  |  |
+| `bounds.extra_pieces[].offset` | x y z |  |  |
+| `bounds.extra_pieces[].half_extents` | x y z |  |  |
+| `bounds.extra_pieces[].rotation` | x y z |  | Local Euler rotation in degrees (XYZ). |
+| `zone` | record |  |  |
+| `zone.enabled` | switch | `true` |  |
+| `zone.label` | text | `Encounter zone` |  |
+| `zone.trigger` | one of `Enter`, `Exit`, `Dwell` | `Enter` |  |
+| `zone.dwell_ticks` | whole number 1 to 3600 | `2` |  |
+| `zone.start_policy` | one of `Quiet`, `FireOnActivate` | `Quiet` |  |
+| `zone.repeat_scope` | one of `EveryEligible`, `OncePerRun`, `OncePerSavedWorld` | `OncePerRun` |  |
+| `zone.activation_slot` | text | `primary` |  |
+| `zone.entrant_filter` | one of `PlayersOnly`, `AnyActor`, `Named` | `PlayersOnly` |  |
+| `zone.entrant_name` | text |  |  |
+| `zone.condition` | one of `Always`, `GlobalVarTruthy`, `GlobalVarEquals` | `Always` |  |
+| `zone.condition_var` | text |  |  |
+| `zone.condition_value` | text |  |  |
+| `zone.rule_revision` | whole number from 0 | `1` |  |
+| `zone.actions` | list of record | `[]` |  |
+| `zone.actions[].action_id` | text |  |  |
+| `zone.actions[].target_scope` | one of `Unset`, `LocalMember`, `SelfActor` |  |  |
+| `zone.actions[].target_member` | text |  | Prefab member path (`""` is the prefab root when `target_scope == LocalMember`). |
+| `zone.actions[].target_kind` | one of `Door`, `Light`, `AudioCue`, `RewardOwner` |  |  |
+| `zone.actions[].effect` | one of `SetDoorOpen`, `SetDoorClosed`, `SetLightColor`, `PlayLocalCue`, `AddSalvageCredit` |  |  |
+| `zone.actions[].color` | color |  |  |
+| `zone.actions[].cue` | text |  |  |
+| `zone.actions[].delta` | whole number |  |  |
 
 ## Probe
 

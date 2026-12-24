@@ -349,6 +349,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 ty: "boolean (default: off)",
                 required: false,
             },
+            ArgSpec {
+                name: "sealWorkbench",
+                ty: "boolean (strip Workbench to Off in export, default: off)",
+                required: false,
+            },
         ],
     },
     CommandSpec {
@@ -400,6 +405,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "rememberPasswords",
                 ty: "boolean (default: off)",
+                required: false,
+            },
+            ArgSpec {
+                name: "sealWorkbench",
+                ty: "boolean (strip Workbench to Off in export, default: off)",
                 required: false,
             },
             ArgSpec {
@@ -3144,6 +3154,40 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ty: "object",
             required: true,
         }],
+    },
+    CommandSpec {
+        name: "set-workbench",
+        cmd: "set_workbench",
+        aliases: &["set_workbench"],
+        summary: "Set opt-in in-game Workbench mode, variation policy, Encounter zones and caps for the next run.",
+        args: &[ArgSpec {
+            name: "settings",
+            ty: "object",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "rehearse-encounter",
+        cmd: "rehearse_encounter",
+        aliases: &["rehearse_encounter"],
+        summary: "Run an isolated shadow rehearsal for an EncounterZone actor without mutating live world state.",
+        args: &[
+            ArgSpec {
+                name: "actorId",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "subject",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "conditionOk",
+                ty: "boolean",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "set-systems",

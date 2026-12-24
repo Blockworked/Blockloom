@@ -10,6 +10,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Room", "Room"),
             ("Parallax", "Parallax"),
             ("Camera", "Camera"),
+            ("EncounterZone", "Encounter zone"),
             ("Persist", "Persist across scenes"),
         ],
     ),
@@ -57,6 +58,7 @@ pub(super) fn title(tag: &str) -> &'static str {
 
 pub(super) struct Spec {
     pub key: String,
+    multi: bool,
     fields: Vec<Value>,
     axes: Vec<String>,
 }
@@ -65,24 +67,55 @@ impl Spec {
     pub fn new(tag: &str, three: bool) -> Self {
         let mode = if three { Mode::ThreeD } else { Mode::TwoD };
         let ty = registry::component_type(tag, mode).unwrap();
-        let Some(wrapper) = ty.fields.first() else {
+        if ty.fields.is_empty() {
             return Self {
                 key: String::new(),
+                multi: false,
                 fields: vec![],
                 axes: vec![],
             };
-        };
+        }
+        if ty.fields.len() > 1 {
+            let mut fields: Vec<Value> = ty.fields.iter().map(|f| json!(f)).collect();
+            let mut axes = vec![];
+            adapt(&mut fields, &ty.default, "", &mut axes);
+            for field in &mut fields {
+                field["ui"]["advanced"] = false.into();
+            }
+            return Self {
+                key: String::new(),
+                multi: true,
+                fields,
+                axes,
+            };
+        }
+        let wrapper = &ty.fields[0];
         let field = json!(wrapper);
         let mut fields = field["fields"].as_array().cloned().unwrap_or_default();
         let key = wrapper.name.clone();
         let mut axes = vec![];
         adapt(&mut fields, &ty.default[&key], "", &mut axes);
         fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
-        Self { key, fields, axes }
+        Self {
+            key,
+            multi: false,
+            fields,
+            axes,
+        }
     }
 
     pub fn display(&self, component: &Value) -> Value {
-        let mut body = component[&self.key].clone();
+        let mut body = if self.multi {
+            let mut map = serde_json::Map::new();
+            for field in &self.fields {
+                if let Some(name) = field["name"].as_str() {
+                    map.insert(name.to_string(), component[name].clone());
+                }
+            }
+            Value::Object(map)
+        } else {
+            component[&self.key].clone()
+        };
         for path in &self.axes {
             if let Some(value) = body.pointer_mut(path)
                 && let Some(items) = value.as_array()
@@ -118,7 +151,15 @@ impl Spec {
             }
         }
         let mut record = component.clone();
-        record[&self.key] = next;
+        if self.multi {
+            if let Some(obj) = next.as_object() {
+                for (k, v) in obj {
+                    record[k] = v.clone();
+                }
+            }
+        } else {
+            record[&self.key] = next;
+        }
         record
     }
 }
@@ -216,6 +257,10 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Buoyancy { buoyancy } => buoyancy.normalize(),
         Moisture { moisture } => moisture.normalize(),
         SoundZone { zone } => zone.normalize(),
+        EncounterZone { bounds, zone, .. } => {
+            bounds.normalize();
+            zone.normalize();
+        }
         Emitter { emitter } => emitter.normalize(),
         Trail { trail } => trail.normalize(),
         Volume { volume } => {

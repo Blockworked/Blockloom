@@ -190,6 +190,16 @@ impl Actor {
         self.components.visual()
     }
 
+    /// Assigns fresh persistent ids to any `EncounterZone` on this actor so a
+    /// duplicate or prefab copy never shares identity with its source.
+    pub fn refresh_zone_ids(&mut self) {
+        for component in self.components.iter_mut() {
+            if let ActorComponent::EncounterZone { zone_id, .. } = component {
+                *zone_id = crate::encounter::new_zone_id();
+            }
+        }
+    }
+
     /// Re-expresses everything here that is a length (where it stands, what
     /// it looks like, where it hangs off its parent, its joint) in `to`'s
     /// units, when `from` is the other dimension. A 2D z is only a draw
@@ -614,6 +624,18 @@ impl Scene {
             {
                 zone.normalize();
             }
+            if let Some(ActorComponent::EncounterZone {
+                bounds,
+                zone,
+                zone_id,
+            }) = actor.components.get_mut("EncounterZone")
+            {
+                bounds.normalize();
+                zone.normalize();
+                if zone_id.trim().is_empty() {
+                    *zone_id = crate::encounter::new_zone_id();
+                }
+            }
             if let Some(ActorComponent::Room { room }) = actor.components.get_mut("Room") {
                 room.normalize();
             }
@@ -626,6 +648,19 @@ impl Scene {
             actor.graph.migrate_bool_slots();
             actor.graph.normalize_block_colors();
             actor.graph.prune_orphaned_comments();
+        }
+        // Repair duplicate EncounterZone ids within the scene.
+        let mut seen_zones = std::collections::HashSet::new();
+        for actor in &mut self.actors {
+            for component in actor.components.iter_mut() {
+                if let ActorComponent::EncounterZone { zone_id, .. } = component
+                    && (zone_id.trim().is_empty() || !seen_zones.insert(zone_id.clone()))
+                {
+                    let fresh = crate::encounter::new_zone_id();
+                    seen_zones.insert(fresh.clone());
+                    *zone_id = fresh;
+                }
+            }
         }
     }
 
@@ -729,6 +764,11 @@ pub struct ProjectFile {
         skip_serializing_if = "crate::multiplayer::MultiplayerSettings::is_default"
     )]
     pub multiplayer: crate::multiplayer::MultiplayerSettings,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::workbench::WorkbenchSettings::is_default"
+    )]
+    pub workbench: crate::workbench::WorkbenchSettings,
     #[serde(
         default,
         skip_serializing_if = "crate::locale::Localization::is_default"
@@ -988,6 +1028,8 @@ pub struct Project {
     /// (and written absent) for a project that has none of that.
     pub physics: crate::physics::PhysicsSettings,
     pub multiplayer: crate::multiplayer::MultiplayerSettings,
+    /// Opt-in runtime Workbench policy and authoring budgets. Off by default.
+    pub workbench: crate::workbench::WorkbenchSettings,
     /// Localized interface strings plus the language a fresh run speaks.
     /// Absent (and written absent) for a project with no translations.
     pub localization: crate::locale::Localization,
@@ -1049,7 +1091,7 @@ impl Project {
         active_actors: bool,
     ) -> Result<S::Ok, S::Error> {
         let active = self.active_scene_ref();
-        let mut s = serializer.serialize_struct("Project", 16)?;
+        let mut s = serializer.serialize_struct("Project", 17)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("icon", &self.icon)?;
@@ -1088,6 +1130,9 @@ impl Project {
         }
         if !self.multiplayer.is_default() {
             s.serialize_field("multiplayer", &self.multiplayer)?;
+        }
+        if !self.workbench.is_default() {
+            s.serialize_field("workbench", &self.workbench)?;
         }
         if !self.localization.is_default() {
             s.serialize_field("localization", &self.localization)?;
@@ -1134,6 +1179,8 @@ impl<'de> Deserialize<'de> for Project {
             physics: crate::physics::PhysicsSettings,
             #[serde(default)]
             multiplayer: crate::multiplayer::MultiplayerSettings,
+            #[serde(default)]
+            workbench: crate::workbench::WorkbenchSettings,
             #[serde(default)]
             localization: crate::locale::Localization,
             #[serde(default)]
@@ -1183,6 +1230,7 @@ impl<'de> Deserialize<'de> for Project {
             plugin_resources: de.plugin_resources,
             physics: de.physics,
             multiplayer: de.multiplayer,
+            workbench: de.workbench,
             localization: de.localization,
             systems: de.systems,
             settings: de.settings.clone().unwrap_or_default(),
@@ -1456,6 +1504,7 @@ impl Project {
             plugin_resources: Vec::new(),
             physics: crate::physics::PhysicsSettings::default(),
             multiplayer: Default::default(),
+            workbench: Default::default(),
             localization: Default::default(),
             systems: Vec::new(),
             settings: crate::settings::GameSettings::starter(),
@@ -1693,7 +1742,14 @@ impl Project {
                 {
                     constraint.target = next.clone();
                 }
+                if let ActorComponent::Prefab { prefab } = component
+                    && !prefab.instance.is_empty()
+                    && let Some(next) = remap.get(&prefab.instance)
+                {
+                    prefab.instance = next.clone();
+                }
             }
+            actor.refresh_zone_ids();
         }
         let new_id = copy.id.clone();
         self.scenes.push(copy);
@@ -2608,6 +2664,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         plugin_resources: file.plugin_resources,
         physics: file.physics,
         multiplayer: file.multiplayer,
+        workbench: file.workbench,
         localization: file.localization,
         systems: file.systems,
         settings: file.settings.clone().unwrap_or_default(),
@@ -2643,6 +2700,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         plugin_resources: project.plugin_resources.clone(),
         physics: project.physics.clone(),
         multiplayer: project.multiplayer.clone(),
+        workbench: project.workbench.clone(),
         localization: project.localization.clone(),
         systems: project.systems.clone(),
         settings: Some(project.settings.clone()),

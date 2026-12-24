@@ -549,27 +549,40 @@ fn host_services(engine: &Engine) -> blockloom_plugin_host::services::HostServic
     }
     // The browser keeps plugin saves in localStorage beside the variable saves.
     #[cfg(target_arch = "wasm32")]
-    let saves: Arc<dyn BlobStore> = Arc::new(blockloom_plugin_host::storage::KvStore::new(
-        crate::web::LocalKv,
-        crate::web::plugin_save_prefix(&engine.project.id),
-    ));
+    let saves: Arc<dyn BlobStore> = {
+        let prefix =
+            crate::web::plugin_save_prefix_in(&engine.project.id, engine.save_branch.as_deref())
+                .unwrap_or_else(|_| {
+                    crate::web::plugin_save_prefix_in(&engine.project.id, None).unwrap()
+                });
+        Arc::new(blockloom_plugin_host::storage::KvStore::new(
+            crate::web::LocalKv,
+            prefix,
+        ))
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let saves: Arc<dyn BlobStore> =
-        Arc::new(DiskStore::new(save_dir_for(&engine.project.id), false));
+        match save_dir_for(&engine.project.id, engine.save_branch.as_deref()) {
+            Ok(dir) => Arc::new(DiskStore::new(dir, false)),
+            Err(err) => {
+                tracing::warn!("Refusing invalid plugin save branch: {err}");
+                Arc::new(blockloom_plugin_host::storage::MemoryStore::default())
+            }
+        };
     host.with_save_store(saves)
 }
 
-/// Where a project's plugin saves live, beside its variable saves. Always
-/// the project's own dir, never a save slot's: plugins keep one store.
+/// Where a project's plugin saves live, beside its variable saves. Branch
+/// runs (`branch = Some(...)`) get their own isolated directory.
 #[cfg(all(feature = "plugins", not(target_arch = "wasm32")))]
-fn save_dir_for(project_id: &str) -> std::path::PathBuf {
+fn save_dir_for(project_id: &str, branch: Option<&str>) -> Result<std::path::PathBuf, String> {
     #[cfg(target_os = "android")]
     {
-        crate::android::save_path(project_id).with_extension("plugins")
+        crate::android::plugin_save_dir_in(project_id, branch)
     }
     #[cfg(not(target_os = "android"))]
     {
-        blockloom_core::save::path(project_id).with_extension("plugins")
+        blockloom_core::save::plugin_save_dir_in(project_id, branch)
     }
 }
 
@@ -716,6 +729,33 @@ pub fn sync_sections(
     _: &mut std::collections::BTreeSet<String>,
 ) -> Vec<(String, Value)> {
     Vec::new()
+}
+
+/// Invokes a Workbench cosmetic paint op (`paint_commit` / `paint_undo`) on a
+/// hosted world plugin and routes its visual-only effects to the host.
+#[cfg(feature = "workbench")]
+pub(crate) fn call_workbench_op(
+    engine: &mut Engine,
+    plugin: &str,
+    op: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    #[cfg(feature = "plugins")]
+    {
+        let Some(world) = engine.plugins.world.clone() else {
+            return Err(format!(
+                "Plugin \"{plugin}\" is not loaded in this run: press Play with the plugin enabled"
+            ));
+        };
+        let (answer, outcomes) = world.borrow_mut().act_with_answer(plugin, op, args)?;
+        apply(engine, applied(outcomes));
+        Ok(answer)
+    }
+    #[cfg(not(feature = "plugins"))]
+    {
+        let _ = (engine, plugin, op, args);
+        Err("This runtime was built without plugin support: rebuild with plugins enabled".into())
+    }
 }
 
 /// Starts the opened modules and hosts them for the run.

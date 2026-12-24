@@ -212,6 +212,7 @@ pub fn instantiate(
                 .retain(|c| !matches!(c, ActorComponent::Prefab { .. }));
             actor.id = ids[member.id.as_str()].clone();
             actor.refresh_physics_ids();
+            actor.refresh_zone_ids();
             match member.parent.as_deref().and_then(|p| ids.get(p)) {
                 Some(id) if !member.id.is_empty() => actor.components.set_parent(id),
                 _ => actor.components.set_parent(""),
@@ -267,6 +268,7 @@ pub fn link_mut(actor: &mut Actor) -> Option<&mut PrefabLink> {
 /// Paths that are always the instance's own.
 fn own(path: &str) -> bool {
     path == "name"
+        || path == "EncounterZone.zone_id"
         || path
             .split('.')
             .next()
@@ -366,10 +368,12 @@ pub fn rebuild(instance: &Actor, prefab: &Actor) -> Result<Actor, String> {
     let (mine, my_slots) = fields(instance);
     let (theirs, their_slots) = fields(prefab);
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
+    let their_bases: std::collections::HashSet<&str> =
+        their_slots.iter().map(|s| s.base.as_str()).collect();
     for (key, value) in &theirs {
         if keep(key) {
-            if let Some(own) = mine.get(key) {
-                merged.insert(key.clone(), own.clone());
+            if let Some(own_val) = mine.get(key) {
+                merged.insert(key.clone(), own_val.clone());
             }
         } else {
             merged.insert(key.clone(), value.clone());
@@ -379,6 +383,24 @@ pub fn rebuild(instance: &Actor, prefab: &Actor) -> Result<Actor, String> {
         if !theirs.contains_key(key) && keep(key) {
             merged.insert(key.clone(), value.clone());
         }
+    }
+    // EncounterZone integrity across all 4 add/delete/sync combinations:
+    // - If `EncounterZone.zone` is absent (instance deleted it, or prefab dropped it),
+    //   drop any orphaned `EncounterZone.*` keys (such as `zone_id` or `bounds`).
+    // - If `EncounterZone.zone` is present (inherited or instance-added), ensure
+    //   `EncounterZone.zone_id` is present and non-empty.
+    let has_encounter_zone = merged.contains_key("EncounterZone.zone");
+    if !has_encounter_zone {
+        merged.retain(|k, _| !k.starts_with("EncounterZone."));
+    } else if merged
+        .get("EncounterZone.zone_id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        merged.insert(
+            "EncounterZone.zone_id".to_string(),
+            json!(crate::encounter::new_zone_id()),
+        );
     }
     let mut object = Map::new();
     object.insert("id".into(), json!(instance.id));
@@ -422,13 +444,82 @@ pub fn rebuild(instance: &Actor, prefab: &Actor) -> Result<Actor, String> {
             instance.name
         )
     })?;
-    if let Some(own_link) = link(instance).cloned() {
+    if let Some(mut own_link) = link(instance).cloned() {
+        // Prune stale EncounterZone overrides if neither prefab nor instance has one.
+        if !has_encounter_zone && !their_bases.contains("EncounterZone") {
+            own_link
+                .overrides
+                .retain(|o| !o.starts_with("EncounterZone."));
+        }
         actor
             .components
             .0
             .push(ActorComponent::Prefab { prefab: own_link });
     }
     Ok(actor)
+}
+
+/// Infers the encounter slot kind for a prefab member from its components or
+/// authored role tag (`Door`, `Light`, `AudioCue`, `RewardOwner`).
+pub fn infer_slot_kind(actor: &Actor) -> crate::encounter::SlotKind {
+    use crate::encounter::SlotKind;
+    if actor.components.contains("Light") || actor.components.contains("Light2D") {
+        return SlotKind::Light;
+    }
+    if actor.components.contains("SoundZone") {
+        return SlotKind::AudioCue;
+    }
+    for (name, _) in actor.components.custom() {
+        if name.eq_ignore_ascii_case("Door") {
+            return SlotKind::Door;
+        }
+        if name.eq_ignore_ascii_case("Light") || name.eq_ignore_ascii_case("Lamp") {
+            return SlotKind::Light;
+        }
+        if name.eq_ignore_ascii_case("AudioCue") || name.eq_ignore_ascii_case("Cue") {
+            return SlotKind::AudioCue;
+        }
+        if name.eq_ignore_ascii_case("RewardOwner") {
+            return SlotKind::RewardOwner;
+        }
+    }
+    let lower = actor.name.to_ascii_lowercase();
+    if lower.contains("light") || lower.contains("lamp") {
+        SlotKind::Light
+    } else if lower.contains("cue") || lower.contains("sound") || lower.contains("chime") {
+        SlotKind::AudioCue
+    } else {
+        SlotKind::Door
+    }
+}
+
+/// Builds a typed `PrefabInstanceSnapshot` for the instance rooted at
+/// `instance_root` from `actors`. Refuses duplicate member paths.
+pub fn instance_member_snapshot(
+    world_scope: &str,
+    actors: &[Actor],
+    instance_root: &str,
+) -> Result<crate::encounter::PrefabInstanceSnapshot, String> {
+    use crate::encounter::{InstanceMember, PrefabInstanceSnapshot};
+    let mut members = Vec::new();
+    for actor in actors {
+        let Some(prefab) = link(actor) else {
+            continue;
+        };
+        let is_root = actor.id == instance_root
+            && prefab.member.is_empty()
+            && (prefab.instance.is_empty() || prefab.instance == instance_root);
+        let is_child = prefab.instance == instance_root && !prefab.member.is_empty();
+        if is_root || is_child {
+            members.push(InstanceMember {
+                scene_actor_id: actor.id.clone(),
+                member_path: prefab.member.clone(),
+                kind: infer_slot_kind(actor),
+                display_name: actor.name.clone(),
+            });
+        }
+    }
+    PrefabInstanceSnapshot::from_members(world_scope, instance_root, members)
 }
 
 #[cfg(test)]
@@ -505,6 +596,85 @@ mod tests {
     }
 
     #[test]
+    fn encounter_zone_sync_keeps_distinct_zone_ids_and_inherits_rules_after_resize() {
+        use crate::encounter::{EncounterBounds, EncounterZoneSpec};
+        let project = Project::starter("Airlock", Mode::ThreeD);
+        let mut prefab = project.active_scene().actors[0].clone();
+        prefab.components.0.push(ActorComponent::EncounterZone {
+            bounds: EncounterBounds::for_mode(true),
+            zone: EncounterZoneSpec {
+                label: "Airlock v1".into(),
+                ..Default::default()
+            },
+            zone_id: "prefab-source-id".into(),
+        });
+
+        let members = vec![Member {
+            id: String::new(),
+            parent: None,
+            actor: prefab.clone(),
+        }];
+        let mut seq = 0u32;
+        let mut next_id = || {
+            seq += 1;
+            format!("inst-{seq}")
+        };
+        let src = crate::resources::ResourceRef {
+            id: "p1".into(),
+            path: "assets/airlock.blockprefab".into(),
+        };
+        let mut a = instantiate(&members, &src, &mut next_id).pop().unwrap();
+        let b = instantiate(&members, &src, &mut next_id).pop().unwrap();
+        let zid_a = a.components.encounter_zone().unwrap().2.to_string();
+        let zid_b = b.components.encounter_zone().unwrap().2.to_string();
+        assert_ne!(zid_a, "prefab-source-id");
+        assert_ne!(zid_b, "prefab-source-id");
+        assert_ne!(zid_a, zid_b);
+
+        // Resize instance A only -> overrides `EncounterZone.bounds`, NOT `zone`.
+        let before_a = a.clone();
+        a.components.encounter_zone_mut().unwrap().0.half_extents = [5.0, 2.0, 5.0];
+        let mut overrides = Vec::new();
+        mark(&before_a, &a, &prefab, &mut overrides);
+        assert_eq!(overrides, ["EncounterZone.bounds"]);
+        link_mut(&mut a).unwrap().overrides = overrides;
+
+        // Prefab edits its rule label -> both instances keep their own zone_id
+        // AND resized instance A still receives the rule update!
+        let mut updated = prefab.clone();
+        updated.components.encounter_zone_mut().unwrap().1.label = "Airlock v2".into();
+        let rebuilt_a = rebuild(&a, &updated).unwrap();
+        let rebuilt_b = rebuild(&b, &updated).unwrap();
+        assert_eq!(rebuilt_a.components.encounter_zone().unwrap().2, zid_a);
+        assert_eq!(rebuilt_b.components.encounter_zone().unwrap().2, zid_b);
+        assert_eq!(
+            rebuilt_a
+                .components
+                .encounter_zone()
+                .unwrap()
+                .0
+                .half_extents,
+            [5.0, 2.0, 5.0]
+        );
+        assert_eq!(
+            rebuilt_a.components.encounter_zone().unwrap().1.label,
+            "Airlock v2"
+        );
+
+        // Prefab drops EncounterZone -> rebuild drops orphan zone_id cleanly.
+        let mut dropped = updated.clone();
+        dropped.components.remove("EncounterZone");
+        let rebuilt_dropped = rebuild(&rebuilt_a, &dropped).unwrap();
+        assert!(rebuilt_dropped.components.encounter_zone().is_none());
+
+        // Prefab regains EncounterZone -> rebuild mints a fresh non-empty zone_id.
+        let rebuilt_regained = rebuild(&rebuilt_dropped, &updated).unwrap();
+        let zid_new = rebuilt_regained.components.encounter_zone().unwrap().2;
+        assert!(!zid_new.is_empty());
+        assert_ne!(zid_new, "prefab-source-id");
+    }
+
+    #[test]
     fn a_prefab_that_nests_itself_is_refused() {
         let dir = std::env::temp_dir().join(format!("blockloom-prefab-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("assets")).unwrap();
@@ -552,5 +722,65 @@ mod tests {
         assert_eq!(rebuilt.name, "Mine");
         assert_eq!(rebuilt.placement().position[0], 123.0);
         assert_eq!(rebuilt.components.0.len(), instance.components.0.len());
+    }
+
+    #[test]
+    fn deleting_or_adding_encounter_zone_on_instance_keeps_syncing() {
+        use crate::encounter::{EncounterBounds, EncounterZoneSpec};
+        let make_zone = |label: &str, id: &str| ActorComponent::EncounterZone {
+            bounds: EncounterBounds::for_mode(true),
+            zone: EncounterZoneSpec {
+                label: label.into(),
+                ..Default::default()
+            },
+            zone_id: id.into(),
+        };
+        let make_inst = |prefab: &Actor| {
+            let members = vec![Member {
+                id: String::new(),
+                parent: None,
+                actor: prefab.clone(),
+            }];
+            let mut n = 0;
+            let src = crate::resources::ResourceRef {
+                id: "p".into(),
+                path: "assets/p.blockprefab".into(),
+            };
+            instantiate(&members, &src, &mut || {
+                n += 1;
+                format!("i{n}")
+            })
+            .pop()
+            .unwrap()
+        };
+
+        // deleting prefab's EncounterZone on an instance must keep syncing cleanly.
+        let project = Project::starter("R", Mode::ThreeD);
+        let mut prefab_with = project.active_scene().actors[0].clone();
+        prefab_with.components.0.push(make_zone("z", "src"));
+        let mut inst_del = make_inst(&prefab_with);
+        let before = inst_del.clone();
+        inst_del.components.remove("EncounterZone");
+        let mut o = Vec::new();
+        mark(&before, &inst_del, &prefab_with, &mut o);
+        link_mut(&mut inst_del).unwrap().overrides = o;
+        let rebuilt_del = rebuild(&inst_del, &prefab_with).expect("sync after instance delete");
+        assert!(rebuilt_del.components.encounter_zone().is_none());
+
+        // adding an EncounterZone to an instance whose prefab lacks one must survive sync.
+        let prefab_plain = project.active_scene().actors[0].clone();
+        let mut inst_add = make_inst(&prefab_plain);
+        let before = inst_add.clone();
+        inst_add.components.0.push(make_zone("mine", "local-id"));
+        let mut o = Vec::new();
+        mark(&before, &inst_add, &prefab_plain, &mut o);
+        link_mut(&mut inst_add).unwrap().overrides = o;
+        let rebuilt_add = rebuild(&inst_add, &prefab_plain).expect("sync after instance add");
+        let (_, z, zid) = rebuilt_add
+            .components
+            .encounter_zone()
+            .expect("instance-added zone must survive sync");
+        assert_eq!(z.label, "mine");
+        assert_eq!(zid, "local-id");
     }
 }

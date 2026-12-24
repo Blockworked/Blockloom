@@ -58,6 +58,7 @@ pub mod creature_motion;
 pub mod decals;
 pub mod destruction;
 mod distribution;
+pub mod encounter;
 pub mod environment_asset;
 pub mod fields;
 pub mod figure;
@@ -124,6 +125,7 @@ pub mod weather2d;
 pub mod web_build;
 pub mod wind;
 pub mod wire;
+pub mod workbench;
 
 /// Registers Blockloom's own reporter blocks with blockstitch, so a saved
 /// project using them evaluates. Every entry point calls it; twice is fine.

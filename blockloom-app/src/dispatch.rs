@@ -181,6 +181,11 @@ impl Backend {
                 app,
                 arg(&args, "settings")?,
             )?),
+            "set_workbench" => to_json(commands::set_workbench(
+                state,
+                app,
+                arg(&args, "settings")?,
+            )?),
             "set_systems" => to_json(commands::set_systems(state, app, arg(&args, "systems")?)?),
             "create_system" => to_json(commands::create_system(
                 state,
@@ -1301,6 +1306,18 @@ impl Backend {
                 state,
                 blockloom_protocol::EditorMessage::KickGuest {
                     id: arg(&args, "id")?,
+                },
+            )?),
+            "workbench_command" => to_json(commands::workbench_command(
+                state,
+                arg::<blockloom_protocol::WorkbenchCommand>(&args, "command")?,
+            )?),
+            "rehearse_encounter" => to_json(commands::workbench_command(
+                state,
+                blockloom_protocol::WorkbenchCommand::RehearseEncounter {
+                    actor: arg(&args, "actorId")?,
+                    subject: arg(&args, "subject").unwrap_or_default(),
+                    condition_ok: arg(&args, "conditionOk").ok(),
                 },
             )?),
             "pause_project" => to_json(commands::pause_project(state, app, arg(&args, "paused")?)?),

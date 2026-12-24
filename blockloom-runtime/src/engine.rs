@@ -471,6 +471,10 @@ pub struct Engine {
     /// doubles as a profile name, so "Slot 1" and a player name are the
     /// same file either way.
     pub save_slot: String,
+    /// Active save branch for Workbench variations (`None` = author saves).
+    pub save_branch: Option<String>,
+    /// Monotonic counter bumped whenever save data reloads or switches slot/branch.
+    pub save_serial: u64,
     /// Every slot with a file on disk, refreshed when a slot is switched
     /// or deleted rather than listed every tick.
     pub save_slots: Vec<String>,
@@ -727,6 +731,8 @@ impl Engine {
             save_data: SaveData::default(),
             save_path: PathBuf::new(),
             save_slot: blockloom_core::save::DEFAULT_SLOT.to_string(),
+            save_branch: None,
+            save_serial: 0,
             save_slots: Vec::new(),
             language: blockloom_core::locale::DEFAULT_LANGUAGE.to_string(),
             logic: None,

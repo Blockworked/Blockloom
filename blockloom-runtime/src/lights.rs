@@ -74,6 +74,8 @@ const MALI_VENDOR: u32 = 0x13B5;
 pub struct LightsRun {
     /// Actor id -> `set my light to`, in the light's own unit.
     pub intensity: HashMap<String, f32>,
+    /// Actor id -> cosmetic or Encounter Zone light color override (`#RRGGBB`).
+    pub color: HashMap<String, String>,
     /// Actor id -> whether `turn my light's shadows` left it casting.
     pub shadows: HashMap<String, bool>,
     /// `set shadow distance`, over the project's.
@@ -96,6 +98,9 @@ pub fn apply_light_effects(
         match effect {
             Effect::SetLightIntensity { actor, intensity } => {
                 run.intensity.insert(actor.clone(), intensity.max(0.0));
+            }
+            Effect::SetLightColor { actor, color } => {
+                run.color.insert(actor.clone(), color.clone());
             }
             Effect::SetLightShadows { actor, enabled } => {
                 run.shadows.insert(actor.clone(), *enabled);
@@ -120,6 +125,9 @@ fn wanted(engine: &Engine, run: &LightsRun, actor: &str) -> Option<LightSpec> {
     if let Some(intensity) = run.intensity.get(actor) {
         // The block speaks the light's own unit.
         spec.intensity = *intensity;
+    }
+    if let Some(color) = run.color.get(actor) {
+        spec.color = color.clone();
     }
     if let Some(shadows) = run.shadows.get(actor) {
         spec.shadows = *shadows;

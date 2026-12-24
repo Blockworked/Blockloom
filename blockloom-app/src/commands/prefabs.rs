@@ -141,6 +141,7 @@ fn sync_instance(
                     .retain(|c| !matches!(c, ActorComponent::Prefab { .. }));
                 actor.id = new_id();
                 actor.refresh_physics_ids();
+                actor.refresh_zone_ids();
                 actor.components.remove("Camera");
                 let mut place = actor.placement();
                 for (axis, d) in shift.iter().enumerate() {

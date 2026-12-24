@@ -571,6 +571,8 @@ pub(crate) fn open_project(
         }
     };
     s.interface_edit = None;
+    s.workbench_rehearsal = None;
+    s.workbench_status = None;
     s.open = Some(OpenProject::new(
         project,
         dir.clone(),
@@ -665,6 +667,8 @@ pub(crate) fn create_project(
     let revision = sync::read_revision(&dir);
     let owns_lock = sync::write_lock(&dir, &owner_lock(&session)).is_ok();
     s.interface_edit = None;
+    s.workbench_rehearsal = None;
+    s.workbench_status = None;
     s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
     s.library = library::list();
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
@@ -683,6 +687,8 @@ pub(crate) fn close_project(
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     close_open_project(&mut s, !discard)?;
+    s.workbench_rehearsal = None;
+    s.workbench_status = None;
     s.library = library::list();
     emit(app, &mut s);
     Ok(())
@@ -827,6 +833,53 @@ pub(crate) fn set_multiplayer(
     s.project_mut().unwrap().multiplayer = settings;
     auto_save(&mut s);
     emit(app, &mut s);
+    Ok(())
+}
+
+/// Updates project-level opt-in Workbench policy. Never
+/// triggers a mid-run `Patch`/`Load`; takes effect on the next run.
+pub(crate) fn set_workbench(
+    state: &SharedState,
+    app: &AppHandle,
+    settings: blockloom_core::workbench::WorkbenchSettings,
+) -> Result<(), String> {
+    settings.validate()?;
+    let mut s = lock(state)?;
+    if s.running {
+        return Err(
+            "Stop playback before changing Workbench settings: changes apply to the next run"
+                .into(),
+        );
+    }
+    let project = s.project().ok_or("Open a project first")?;
+    if project.workbench == settings {
+        return Ok(());
+    }
+    push_undo(&mut s);
+    s.project_mut().unwrap().workbench = settings;
+    auto_save(&mut s);
+    emit(app, &mut s);
+    Ok(())
+}
+
+/// Forwards an opt-in Workbench or Encounter Zone rehearsal command to the
+/// attached runtime.
+pub(crate) fn workbench_command(
+    state: &SharedState,
+    command: blockloom_protocol::WorkbenchCommand,
+) -> Result<(), String> {
+    let mut s = lock(state)?;
+    let Some(runtime) = s.runtime.as_mut() else {
+        return Err("Open the game view or press Play first: no game runtime is active".into());
+    };
+    if !runtime.send(&blockloom_protocol::EditorMessage::Workbench(command)) {
+        s.runtime = None;
+        s.running = false;
+        s.paused = false;
+        s.status = None;
+        s.preview_port = None;
+        return Err("Lost the connection to the game runtime: press Play to start it again".into());
+    }
     Ok(())
 }
 
@@ -995,6 +1048,8 @@ pub(crate) fn import_project(
     let revision = sync::read_revision(&dir);
     let owns_lock = sync::write_lock(&dir, &owner_lock(&session)).is_ok();
     s.interface_edit = None;
+    s.workbench_rehearsal = None;
+    s.workbench_status = None;
     s.open = Some(OpenProject::new(project, dir, revision, owns_lock, false));
     if let Some(message) = plugin_notice {
         s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
@@ -2379,6 +2434,7 @@ pub(crate) fn duplicate_actor(
     copy.components.remove("Camera");
     // A copy's colliders and body are its own, not shared with the original.
     copy.refresh_physics_ids();
+    copy.refresh_zone_ids();
     let id = project.add_actor(copy);
     s.selected_actor = Some(id.clone());
     auto_save(&mut s);
@@ -3953,6 +4009,7 @@ pub(crate) fn run_build_game(
         fast,
         stream_scenes: params.stream_scenes.then_some(params.shared_assets),
         sdr_only: target.is_web() || !hdr.unwrap_or(target.hdr_default().0),
+        seal_workbench: params.seal_workbench,
         store_pass,
         key_pass,
         remember_passwords,

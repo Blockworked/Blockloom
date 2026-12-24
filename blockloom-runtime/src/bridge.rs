@@ -125,6 +125,7 @@ pub fn send(message: &RuntimeMessage) {
                 | RuntimeMessage::ScriptLoaded { .. }
                 | RuntimeMessage::Fatal { .. }
                 | RuntimeMessage::PluginDiagnostics { .. }
+                | RuntimeMessage::Workbench(_)
         )
     {
         return;

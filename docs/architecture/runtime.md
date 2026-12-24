@@ -488,3 +488,33 @@ Blocks are `play cutscene`, `skip cutscene`, `shake camera by`,
 with `is cutscene playing?` and `cutscene time` reporters. Reels are
 authored as JSON through `set-scene-component`; there is no visual
 timeline editor.
+
+## Opt-in Workbench and Encounter Zones
+
+When `project.workbench.mode` is `Off` (the default) or when `blockloom-runtime`
+is built without the `workbench` Cargo feature, no Create shortcut (`F6`),
+standalone shelf UI, cosmetic brush broker, or Encounter Zone rehearsal route
+is active.
+
+When enabled, `blockloom-runtime/src/workbench.rs` enforces a per-seat input
+fence (`fence_workbench_input`, ordered after `preview::drain_preview_inputs`
+and before `ui_systems::canvas` and `world::back_button`): Seat 0 keys,
+actions, pointer, touch, wheel, screen-reader requests and `SeatView` camera
+yaw are fenced while Player 2+ pads stay isolated, Player 0 motors reset via
+`motor::reset_input_boundary` without synthesizing a jump-cut release, and
+held controls require neutral after leaving Create mode. Cosmetic tile paint
+uses `Level::touch_visual` (rebuilding meshes without bumping physics query
+revisions or replacing colliders), and VOXEL cosmetic paint (`paint_preview`,
+`paint_commit`, `paint_undo`) keeps terrain tile `MeshMember.shape_revision`
+constant so `plugin_meshes` swaps visuals in place without touching Rapier
+colliders, `collision_ready`, or `pending`.
+
+`blockloom-runtime/src/encounters.rs` runs inside `simulation::add_simulation`
+gated by `is_authority`. It latches tick simulation before `finish_step`,
+samples `PhysicsPose`s in `FixedPostUpdate`, reduces multi-piece logical-union
+membership and dwell via `MembershipReducer`, and delivers compiled local
+prefab actions at tick N+1 through `EncounterEvaluator` and
+`AdmissionLedger`. Shadow rehearsal (`rehearse_encounter`) uses a separate
+`ShadowRehearsalHost` and never mutates live doors, lights, cues, or claims.
+In integrated server mode, `ServerTick` mirrors encounter traces and Workbench
+status to the drawing world for editor `Status` reports (protocol 42).

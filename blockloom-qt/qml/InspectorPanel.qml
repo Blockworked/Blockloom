@@ -424,11 +424,11 @@ Rectangle {
     readonly property var addable: {
         if (!actor) return [];
         const held = actor.components.map(componentName);
-        return ["Look","Render","Body","Rigidbody","Collider","Constraint","CharacterController","CharacterMotor","PlayerCamera","Joint","Brain","Camera","Script","Parent","Material","Emitter","Trail","Light","Light2d","Conveyor","Hazard","Animation","Sprite","Volume","SoundZone","Probe","Terrain","Fracture","Water","Buoyancy","Parallax","Room","Persist","Custom"]
+        return ["Look","Render","Body","Rigidbody","Collider","Constraint","CharacterController","CharacterMotor","PlayerCamera","Joint","Brain","Camera","Script","Parent","Material","Emitter","Trail","Light","Light2d","Conveyor","Hazard","Animation","Sprite","Volume","SoundZone","Probe","Terrain","Fracture","Water","Buoyancy","Parallax","Room","EncounterZone","Persist","Custom"]
             .filter(n => n !== "Sprite" || !is3d)
             .filter(n => n !== "Fracture" || is3d)
             .filter(n => (n !== "Light2d" && n !== "Conveyor" && n !== "Hazard") || !is3d)
-            .filter(n => n === "Custom" || n === "Collider" || n === "Constraint" || n === "Script" || held.indexOf(n) < 0).map(n => ({ value: n, label: n === "Custom" ? "Custom…" : (n === "Light2d" ? "2D light" : n === "Conveyor" ? "Conveyor belt" : n === "Hazard" ? "Hurt volume" : n === "SoundZone" ? "Sound zone" : n) }))
+            .filter(n => n === "Custom" || n === "Collider" || n === "Constraint" || n === "Script" || held.indexOf(n) < 0).map(n => ({ value: n, label: n === "Custom" ? "Custom…" : (n === "Light2d" ? "2D light" : n === "Conveyor" ? "Conveyor belt" : n === "Hazard" ? "Hurt volume" : n === "SoundZone" ? "Sound zone" : n === "EncounterZone" ? "Encounter zone" : n) }))
             .concat(pluginTypes.filter(t => t.kind === "component" && held.indexOf(t.name) < 0).map(t => ({ value: "plugin:" + t.name, label: t.displayName + " (" + t.pluginName + ")" })));
     }
     function add(name) {

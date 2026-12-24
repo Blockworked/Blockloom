@@ -154,7 +154,12 @@ pub fn act_on_requests(
     mut requests: MessageReader<ActionRequest>,
     mut manager: ResMut<UiManager>,
     mut engine: NonSendMut<Engine>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
+    if workbench.is_some_and(|w| w.is_fenced()) {
+        requests.clear();
+        return;
+    }
     for request in requests.read() {
         if !engine.running {
             continue;

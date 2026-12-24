@@ -52,7 +52,7 @@ mod walk;
 mod water;
 mod worldgen;
 
-use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData};
+use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshMember};
 use blockloom_plugin_sdk::{Error, Host, Plugin, Value, json};
 
 use grid::{Grid, SECTION, Shape};
@@ -67,6 +67,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_CELLS: i64 = 4_194_304;
 /// What a save's `version` says; saves from before signed cells don't load.
 const CHECKPOINT_VERSION: u64 = 3;
+/// Checkpoint version carrying non-destructive cosmetic paint tints.
+const CHECKPOINT_VERSION_PAINT: u64 = 4;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -301,6 +303,9 @@ struct World {
     /// The mesh names each chunk has drawn, so a remesh can retire the ones
     /// it no longer makes.
     published: BTreeMap<[i32; 3], BTreeSet<String>>,
+    /// Per-mesh-name collision shape revision; geometry edits bump it while
+    /// cosmetic paint keeps it fixed so the host reuses the collider intact.
+    tile_shape_revs: BTreeMap<String, u64>,
     tick_rules: ticks::TickRules,
     graph: Option<std::sync::Arc<graphgen::Graph>>,
     ticks: ticks::Ticks,
@@ -423,7 +428,12 @@ impl World {
     }
 
     fn checkpoint(&self) -> Value {
-        json!({"version":CHECKPOINT_VERSION,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        let version = if self.grid.has_paint_tints() {
+            CHECKPOINT_VERSION_PAINT
+        } else {
+            CHECKPOINT_VERSION
+        };
+        json!({"version":version,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.joints.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
@@ -454,7 +464,10 @@ type Checkpoint = (
 );
 
 fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
-    if value["version"].as_u64() != Some(CHECKPOINT_VERSION) {
+    if !matches!(
+        value["version"].as_u64(),
+        Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT)
+    ) {
         return Err(Error::new("unsupported voxel checkpoint version"));
     }
     let settings: Settings = serde_json_from(value["settings"].clone()).map_err(Error::new)?;
@@ -759,6 +772,7 @@ impl World {
             surface: settings.surface,
             seed: settings.seed,
             published: BTreeMap::new(),
+            tile_shape_revs: BTreeMap::new(),
             tick_rules,
             graph: None,
             ticks: ticks::Ticks::default(),
@@ -1904,6 +1918,8 @@ impl World {
                 water: (!levels.is_empty()).then_some(&levels),
                 candidates: None,
                 ambient: None,
+                // Populated from `&self.grid` inside `mesh_region_lod` so `self` stays unborrowed across `cull_cells`/`gpu_mesh::build`.
+                paint: None,
             };
             // Free the buffers of the tiles about to be redrawn; the rest
             // still draw.
@@ -2055,6 +2071,11 @@ impl World {
                             } else {
                                 None
                             };
+                            let shape_revision = {
+                                let rev = self.tile_shape_revs.entry(name.clone()).or_insert(0);
+                                *rev += 1;
+                                *rev
+                            };
                             let mesh = MeshData {
                                 name: name.clone(),
                                 positions: group.positions,
@@ -2074,7 +2095,13 @@ impl World {
                                 // quad edges (research study 087).
                                 collider_kind: ColliderKind::Terrain,
                                 collider_boxes: Vec::new(),
-                                member: None,
+                                member: Some(MeshMember {
+                                    incarnation: 1,
+                                    shape_revision,
+                                    grid_origin: [0.0; 3],
+                                    sockets: BTreeMap::new(),
+                                    center_of_mass: None,
+                                }),
                                 blend,
                                 texture_layers: if arrayed {
                                     array.clone().unwrap_or_default()
@@ -2122,8 +2149,190 @@ impl World {
                 self.published.insert(chunk, names);
             }
         }
+        effects.extend(self.flush_paint());
         effects.extend(self.release_fragments());
         effects
+    }
+
+    /// Visual-only remesh for cosmetic paint tiles. Never touches `pending`,
+    /// `collision_ready`, `relight`, `ticks`, or `shape_revision`, so the host
+    /// swaps mesh+material in place while leaving the Rapier collider intact.
+    fn flush_paint(&mut self) -> Vec<Value> {
+        let dirty = self.grid.take_paint_dirty_tiles();
+        if dirty.is_empty() || self.surface != Surface::Cubes || self.packed_terrain() {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        let rules = light::LightRules::new(&self.registry, &self.palette);
+        let daylight = self.settings.daylight.clamp(0.0, 1.0) as f32;
+        let levels = water::Levels::new(&self.registry);
+        let family = self.registry.families();
+        let looks = self.registry.looks();
+        let looks = (!looks.is_empty()).then_some(looks);
+        let array = (self.settings.texture_arrays && self.surface == Surface::Cubes)
+            .then(|| self.registry.texture_layers())
+            .filter(|l| !l.is_empty() && l.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS);
+        let sliced = cfg!(target_arch = "wasm32")
+            && self.settings.preset == "infinite"
+            && self.surface == Surface::Cubes;
+        let tile_width = if sliced { MESH_TILE / 2 } else { MESH_TILE };
+        let tiles_per_axis = SECTION / tile_width;
+        let lit = self.settings.lighting.then_some(&rules);
+        let sun = self.settings.sun_direction.map(|c| c as f32);
+        let filters = self.registry.filters();
+        let colored = self.settings.colored_sun && !filters.is_empty();
+        let packed = self.packed_terrain();
+        for (chunk, tile_mask) in dirty {
+            self.distant.dirty(chunk);
+            // Never publish orphan cosmetic meshes for sections that have not
+            // been meshed or were already evicted.
+            if !self.published.contains_key(&chunk) {
+                continue;
+            }
+            for z in 0..tiles_per_axis {
+                for y in 0..tiles_per_axis {
+                    for x in 0..tiles_per_axis {
+                        let index = ((z * tiles_per_axis + y) * tiles_per_axis + x) as usize;
+                        if !sliced && tile_mask & (1 << index) == 0 {
+                            continue;
+                        }
+                        let base =
+                            [0, 1, 2].map(|a| chunk[a] * SECTION + [x, y, z][a] * tile_width);
+                        let extent =
+                            [0, 1, 2].map(|a| (self.grid.max()[a] - base[a]).clamp(0, tile_width));
+                        if extent.contains(&0) {
+                            continue;
+                        }
+                        let origin =
+                            [0, 1, 2].map(|a| self.origin[a] + base[a] as f32 * self.voxel);
+                        let tile_field = lit.map(|rules| {
+                            light::LightField::compute(&self.grid, rules, base, extent)
+                        });
+                        let tile_tint = tile_field.as_ref().and_then(|f| {
+                            colored.then(|| {
+                                light::SunTint::compute(
+                                    &self.grid, &rules, &filters, f, daylight, sun, base, extent,
+                                )
+                            })
+                        });
+                        let shading = mesher::Shading {
+                            light: tile_field.as_ref().map(|f| (f, daylight)),
+                            rules: Some(&rules),
+                            array: array.as_deref(),
+                            texture_seed: (self.worldgen.highlands()
+                                && array.is_some()
+                                && looks.is_none())
+                            .then(|| worldgen::seed32(self.seed)),
+                            family: Some(&family),
+                            looks: looks.as_ref(),
+                            sun: tile_tint.as_ref(),
+                            water: (!levels.is_empty()).then_some(&levels),
+                            candidates: None,
+                            ambient: None,
+                            paint: None,
+                        };
+                        let groups = mesher::mesh_region_with(
+                            &self.grid,
+                            &self.palette,
+                            Some(&self.registry),
+                            shading,
+                            base,
+                            extent,
+                            self.voxel,
+                        );
+                        for ((glow, texture), group) in groups {
+                            let name =
+                                chunk_name(base.map(|c| c / tile_width), glow, texture.as_deref());
+                            let emission = glow
+                                .and_then(|m| self.palette.get(m))
+                                .filter(|m| m.emission > 0.0)
+                                .map(|m| m.color.map(|c| c * m.emission));
+                            let blend = match group.layer {
+                                registry::Layer::Opaque => MeshBlend::Opaque,
+                                registry::Layer::Cutout => MeshBlend::Cutout,
+                                registry::Layer::Translucent => MeshBlend::Translucent,
+                            };
+                            let arrayed = texture.as_deref() == Some(mesher::ARRAY);
+                            // Reuse existing shape_revision so host swaps visuals only.
+                            let shape_revision =
+                                *self.tile_shape_revs.entry(name.clone()).or_insert(1);
+                            let mesh = MeshData {
+                                name: name.clone(),
+                                positions: group.positions,
+                                normals: group.normals,
+                                colors: group.colors,
+                                indices: group.indices,
+                                origin,
+                                emission,
+                                roughness: 0.9,
+                                transition_ms: 0,
+                                collider: self.solid
+                                    && glow
+                                        .and_then(|m| self.registry.get(m))
+                                        .is_none_or(|d| d.collide),
+                                collider_kind: ColliderKind::Terrain,
+                                collider_boxes: Vec::new(),
+                                member: Some(MeshMember {
+                                    incarnation: 1,
+                                    shape_revision,
+                                    grid_origin: [0.0; 3],
+                                    sockets: BTreeMap::new(),
+                                    center_of_mass: None,
+                                }),
+                                blend,
+                                texture_layers: if arrayed {
+                                    array.clone().unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                },
+                                layers: group.layers,
+                                uvs: group.uvs,
+                                texture: group.texture.filter(|_| !arrayed),
+                                gpu: None,
+                                body: None,
+                                cull_cell: Some(base.map(|c| c.div_euclid(visibility::TILE))),
+                            };
+                            effects.push(terrain_effect(&mesh, group.tile_texture));
+                            if packed || self.lod_publisher.active {
+                                effects.push(
+                                    json!({"effect":"mesh_visibility","name":name,"visible":false}),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        effects
+    }
+
+    /// Validates whether `cell` is eligible for non-destructive cosmetic paint.
+    fn check_cosmetic_paint_cell(&self, at: [i32; 3]) -> Result<(grid::Block, u64), String> {
+        if self.surface != Surface::Cubes {
+            return Err(
+                "Cosmetic paint requires Cubes surface: Smooth terrain is unsupported in V1".into(),
+            );
+        }
+        if self.packed_terrain() {
+            return Err(
+                "Cosmetic paint is unavailable on packed distant terrain: disable packed_terrain"
+                    .into(),
+            );
+        }
+        if !self.grid.contains(at) {
+            return Err("Cell is outside the world bounds: paint inside the terrain".into());
+        }
+        let block = self.grid.get(at);
+        if block == 0 {
+            return Err("Cannot paint empty air: target an occupied solid voxel".into());
+        }
+        if self.registry.get(block).is_some_and(|d| d.fluid.is_some()) {
+            return Err("Cannot paint fluid cells: target solid opaque cubes".into());
+        }
+        if self.grid.contents(at).is_some() || self.grid.shape_at(at) != Shape::Cube {
+            return Err("Cannot paint carved or shaped cells: target plain solid cubes".into());
+        }
+        Ok((block, self.grid.paint_version(at)))
     }
     /// The culling tiles of one section.
     fn cull_tiles(&self, chunk: [i32; 3]) -> impl Iterator<Item = [i32; 3]> {
@@ -3868,9 +4077,106 @@ impl Plugin for Voxel {
                 let grid = &self.world()?.grid;
                 let material = grid.get(at);
                 let shape = grid.shape_at(at).name();
+                let paint_version = grid.paint_version(at);
+                let paint = grid.paint_tint_rgb8(at);
                 Ok(
-                    json!({"material": material, "shape": shape, "density": f64::from(grid.density(at))/256.0, "value": material}),
+                    json!({"material": material, "shape": shape, "density": f64::from(grid.density(at))/256.0, "value": material, "paint": paint, "paint_version": paint_version}),
                 )
+            }
+            "paint_preview" => {
+                let world = self.world()?;
+                let cells = parse_paint_cells(&args).map_err(Error::bad_argument)?;
+                let mut rows = Vec::with_capacity(cells.len());
+                for at in cells {
+                    let (material, version) = world
+                        .check_cosmetic_paint_cell(at)
+                        .map_err(Error::bad_argument)?;
+                    world.grid.watch_paint_cell(at);
+                    rows.push(json!({
+                        "cell": at,
+                        "material": material,
+                        "paint": world.grid.paint_tint_rgb8(at),
+                        "version": version,
+                    }));
+                }
+                Ok(json!({"cells": rows}))
+            }
+            "paint_commit" | "paint_undo" => {
+                const MAX_PAINT_EDITS: usize = 4096;
+                let clear = op == "paint_undo";
+                let color = if clear {
+                    None
+                } else {
+                    Some(parse_rgb8(&args["color"]).map_err(Error::bad_argument)?)
+                };
+                let entries = args["edits"].as_array().ok_or_else(|| {
+                    Error::bad_argument(
+                        "edits must be an array of {cell, expected_version}: supply edits",
+                    )
+                })?;
+                if entries.len() > MAX_PAINT_EDITS {
+                    return Err(Error::bad_argument(format!(
+                        "Too many paint edits ({} > {MAX_PAINT_EDITS}): reduce brush size",
+                        entries.len()
+                    )));
+                }
+                let world = self.world()?;
+                // Validate every cell, uniqueness and required version BEFORE mutating (atomic).
+                let mut plan = Vec::with_capacity(entries.len());
+                let mut seen = BTreeSet::new();
+                for item in entries {
+                    let at = parse_cell_array(&item["cell"]).map_err(Error::bad_argument)?;
+                    if !seen.insert(at) {
+                        return Err(Error::bad_argument(format!(
+                            "Duplicate cell {at:?} in paint edits: list each cell at most once"
+                        )));
+                    }
+                    let (_, live_ver) = world
+                        .check_cosmetic_paint_cell(at)
+                        .map_err(Error::bad_argument)?;
+                    let expected = item
+                        .get("expected_version")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            Error::bad_argument(format!(
+                                "Missing expected_version for cell {at:?}: call paint_preview first"
+                            ))
+                        })?;
+                    if expected != live_ver {
+                        return Err(Error::bad_argument(format!(
+                            "Stale paint version at {at:?} (expected {expected}, got {live_ver}): re-preview before applying"
+                        )));
+                    }
+                    let next_color = if clear {
+                        item.get("restore")
+                            .filter(|v| !v.is_null())
+                            .map(parse_rgb8)
+                            .transpose()
+                            .map_err(Error::bad_argument)?
+                    } else {
+                        color
+                    };
+                    plan.push((
+                        at,
+                        Some(expected),
+                        next_color,
+                        world.grid.paint_tint_rgb8(at),
+                    ));
+                }
+                let mut applied = Vec::with_capacity(plan.len());
+                for (at, expected, next_color, prev_color) in plan {
+                    let new_ver = world
+                        .grid
+                        .set_paint_tint(at, next_color, expected)
+                        .map_err(Error::bad_argument)?;
+                    applied.push(json!({
+                        "cell": at,
+                        "previous": prev_color,
+                        "version": new_ver,
+                    }));
+                }
+                let effects = world.flush_paint();
+                Ok(json!({"applied": applied, "effects": effects}))
             }
             "lod_sample" => {
                 let at = cell(&args)?;
@@ -4206,6 +4512,59 @@ blockloom_plugin_sdk::export_plugin!(Voxel);
 // The web player links the plugin and hosts it through this entry.
 #[cfg(all(target_arch = "wasm32", feature = "embedded"))]
 blockloom_plugin_sdk::linked_plugin!(Voxel, linked_entry);
+
+fn parse_cell_array(value: &Value) -> Result<[i32; 3], String> {
+    let arr = value
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| "cell must be a [x, y, z] integer array".to_string())?;
+    let mut out = [0i32; 3];
+    for (i, item) in arr.iter().enumerate() {
+        let v = item
+            .as_i64()
+            .filter(|n| (*n >= i64::from(i32::MIN)) && (*n <= i64::from(i32::MAX)))
+            .ok_or_else(|| "cell coordinates must be 32-bit integers".to_string())?;
+        out[i] = v as i32;
+    }
+    Ok(out)
+}
+
+fn parse_paint_cells(args: &Value) -> Result<Vec<[i32; 3]>, String> {
+    let items = args["cells"]
+        .as_array()
+        .ok_or_else(|| "cells must be an array of [x, y, z] coordinates".to_string())?;
+    if items.len() > 4096 {
+        return Err("Paint preview exceeds 4096 cell limit: shrink the brush".into());
+    }
+    items.iter().map(parse_cell_array).collect()
+}
+
+fn parse_rgb8(value: &Value) -> Result<[u8; 3], String> {
+    if let Some(hex) = value.as_str() {
+        let hex = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Paint color must be #RRGGBB or [r, g, b]".into());
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).map_err(|e| e.to_string())?;
+        let g = u8::from_str_radix(&hex[2..4], 16).map_err(|e| e.to_string())?;
+        let b = u8::from_str_radix(&hex[4..6], 16).map_err(|e| e.to_string())?;
+        return Ok([r, g, b]);
+    }
+    if let Some(arr) = value.as_array()
+        && arr.len() == 3
+    {
+        let mut out = [0u8; 3];
+        for (i, item) in arr.iter().enumerate() {
+            let v = item
+                .as_u64()
+                .filter(|n| *n <= 255)
+                .ok_or_else(|| "RGB bytes must be 0 to 255".to_string())?;
+            out[i] = v as u8;
+        }
+        return Ok(out);
+    }
+    Err("Paint color must be #RRGGBB or [r, g, b]".into())
+}
 
 #[cfg(feature = "embedded")]
 pub mod embedded;
@@ -4933,5 +5292,225 @@ mod graph_tests {
                 .unwrap_err()
                 .contains("worldgen_file")
         );
+    }
+}
+
+#[cfg(test)]
+mod cosmetic_paint_tests {
+    use super::*;
+
+    #[test]
+    fn cosmetic_paint_keeps_shape_revision_and_collision_ready_across_section_seam() {
+        let settings = Settings {
+            preset: "empty".into(),
+            size: [64.0, 32.0, 32.0],
+            streamed: false,
+            solid: true,
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        // Build solid stone floor spanning section 0 (x=31) and section 1 (x=32).
+        for x in 30..=34 {
+            assert!(world.grid.set([x, 0, 0], 1));
+        }
+        let initial = world.flush();
+        assert!(!initial.is_empty());
+        let rev_before = world.tile_shape_revs.clone();
+        assert!(world.collision_ready.contains_key(&[0, 0, 0]));
+        assert!(world.collision_ready.contains_key(&[1, 0, 0]));
+        assert!(world.pending.is_empty());
+
+        // Paint cells across x=31 and x=32 with gold tint (unpainted blocks start at version 0).
+        let init31 = world.grid.paint_version([31, 0, 0]);
+        let init32 = world.grid.paint_version([32, 0, 0]);
+        assert_eq!((init31, init32), (0, 0));
+        let v31 = world
+            .grid
+            .set_paint_tint([31, 0, 0], Some([240, 200, 40]), Some(init31))
+            .unwrap();
+        let v32 = world
+            .grid
+            .set_paint_tint([32, 0, 0], Some([240, 200, 40]), Some(init32))
+            .unwrap();
+        assert_eq!((v31, v32), (init31 + 1, init32 + 1));
+        // Stale ABA version is rejected without mutating.
+        assert!(
+            world
+                .grid
+                .set_paint_tint([31, 0, 0], Some([200, 30, 30]), Some(init31))
+                .is_err()
+        );
+        // Air cell cannot be cosmetically painted.
+        assert!(
+            world
+                .grid
+                .set_paint_tint([31, 5, 0], Some([240, 200, 40]), None)
+                .is_err()
+        );
+        // Paint remesh preserves collision_ready, pending, and exact shape_revision!
+        let paint_effects = world.flush_paint();
+        assert!(paint_effects.len() >= 2);
+        assert_eq!(world.tile_shape_revs, rev_before);
+        assert!(world.collision_ready.contains_key(&[0, 0, 0]));
+        assert!(world.collision_ready.contains_key(&[1, 0, 0]));
+        assert!(world.pending.is_empty());
+        // Emitted mesh keeps member with identical shape_revision so host reuses collider.
+        let mesh = unpack(&paint_effects[0]);
+        let member = mesh.member.expect("terrain tile has MeshMember");
+        assert_eq!(member.incarnation, 1);
+        assert_eq!(member.shape_revision, rev_before[&mesh.name]);
+
+        // Checkpoint bumps to version 4 when tints exist, and round-trips tints and versions.
+        let cp = world.checkpoint();
+        assert_eq!(cp["version"].as_u64(), Some(CHECKPOINT_VERSION_PAINT));
+        let (restored, ..) = decode_checkpoint(&world, cp).unwrap();
+        assert_eq!(restored.paint_tint_rgb8([31, 0, 0]), Some([240, 200, 40]));
+        assert_eq!(restored.paint_version([31, 0, 0]), v31);
+        assert_eq!(restored.paint_tint_rgb8([32, 0, 0]), Some([240, 200, 40]));
+
+        // LAN SectionRecord carries cosmetic paint tints across section sync.
+        let rec = world.grid.section_record([0, 0, 0]);
+        let mut guest = Grid::new([64, 32, 32]);
+        guest.apply_section(&rec, 255).unwrap();
+        assert_eq!(guest.paint_tint_rgb8([31, 0, 0]), Some([240, 200, 40]));
+
+        // Undo clears tints while advancing paint_version monotonically.
+        let u31 = world
+            .grid
+            .set_paint_tint([31, 0, 0], None, Some(v31))
+            .unwrap();
+        let u32 = world
+            .grid
+            .set_paint_tint([32, 0, 0], None, Some(v32))
+            .unwrap();
+        assert_eq!((u31, u32), (v31 + 1, v32 + 1));
+        assert!(!world.grid.has_paint_tints());
+        assert_eq!(
+            world.checkpoint()["version"].as_u64(),
+            Some(CHECKPOINT_VERSION)
+        );
+    }
+
+    #[test]
+    fn block_swap_invalidates_paint_preview_and_undo_and_duplicates_are_atomic() {
+        use blockloom_plugin_api::manifest::Capability;
+        use blockloom_plugin_host::{
+            native::NativeModule, services::HostServices, storage::MemoryStore,
+        };
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let plugin = unsafe {
+            NativeModule::from_entry(
+                crate::blockloom_plugin_entry_v1,
+                BTreeSet::from([Capability::ProjectStorage]),
+                HostServices::new("0.0.1")
+                    .with_save_store(Arc::new(MemoryStore::default()))
+                    .for_plugin("com.blockworked.voxel"),
+            )
+        }
+        .unwrap();
+        plugin
+            .call_json(
+                "world.start",
+                &json!({"resources":[{"type_id":"world","payload":{"size":[32,16,32],"preset":"empty"}}]}),
+            )
+            .unwrap();
+        plugin
+            .call_json("set", &json!({"x":5,"y":4,"z":5,"material":1}))
+            .unwrap();
+        let preview = plugin
+            .call_json("paint_preview", &json!({"cells":[[5,4,5]]}))
+            .unwrap();
+        let v_before = preview["cells"][0]["version"].as_u64().unwrap();
+
+        // duplicate cells in one commit fail atomically with zero mutation.
+        let dup_edit = json!({"cell":[5,4,5],"expected_version":v_before});
+        assert!(
+            plugin
+                .call_json(
+                    "paint_commit",
+                    &json!({"color":"#F0C828","edits":[dup_edit.clone(), dup_edit]}),
+                )
+                .is_err()
+        );
+        let after_dup = plugin
+            .call_json("paint_preview", &json!({"cells":[[5,4,5]]}))
+            .unwrap();
+        assert!(after_dup["cells"][0]["paint"].is_null());
+
+        // missing expected_version is refused.
+        assert!(
+            plugin
+                .call_json(
+                    "paint_commit",
+                    &json!({"color":"#F0C828","edits":[{"cell":[5,4,5]}]}),
+                )
+                .is_err()
+        );
+
+        // replacing block invalidates prior preview version.
+        plugin
+            .call_json("set", &json!({"x":5,"y":4,"z":5,"material":0}))
+            .unwrap();
+        plugin
+            .call_json("set", &json!({"x":5,"y":4,"z":5,"material":3}))
+            .unwrap();
+        assert!(
+            plugin
+                .call_json(
+                    "paint_commit",
+                    &json!({"color":"#F0C828","edits":[{"cell":[5,4,5],"expected_version":v_before}]}),
+                )
+                .is_err()
+        );
+
+        // replacing block after commit also invalidates undo.
+        let p2 = plugin
+            .call_json("paint_preview", &json!({"cells":[[5,4,5]]}))
+            .unwrap();
+        let v2 = p2["cells"][0]["version"].as_u64().unwrap();
+        let committed = plugin
+            .call_json(
+                "paint_commit",
+                &json!({"color":"#F0C828","edits":[{"cell":[5,4,5],"expected_version":v2}]}),
+            )
+            .unwrap();
+        let v_painted = committed["applied"][0]["version"].as_u64().unwrap();
+        plugin
+            .call_json("set", &json!({"x":5,"y":4,"z":5,"material":0}))
+            .unwrap();
+        plugin
+            .call_json("set", &json!({"x":5,"y":4,"z":5,"material":2}))
+            .unwrap();
+        assert!(
+            plugin
+                .call_json(
+                    "paint_undo",
+                    &json!({"edits":[{"cell":[5,4,5],"expected_version":v_painted,"restore":"#112233"}]}),
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unpainted_world_stores_zero_paint_versions() {
+        let settings = Settings {
+            preset: "flat".into(),
+            size: [64.0, 32.0, 64.0],
+            streamed: false,
+            solid: true,
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        assert_eq!(world.grid.paint_versions_len(), 0);
+        assert!(!world.grid.has_paint_tints());
+        let cp = world.checkpoint();
+        assert_eq!(cp["version"].as_u64(), Some(CHECKPOINT_VERSION));
+        assert!(cp["grid"].get("paint_versions").is_none());
+        assert!(cp["grid"].get("paint_tints").is_none());
+        // Writing a plain block without any paint preview still stores 0 paint_versions.
+        world.grid.set_shaped([10, 4, 10], 1, Shape::Cube);
+        assert_eq!(world.grid.paint_versions_len(), 0);
     }
 }

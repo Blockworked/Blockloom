@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 41;
+pub const PROTOCOL_VERSION: u32 = 42;
 
 /// Initial window and preview size until the editor measures the Game pane.
 pub const GAME_SIZE: (u32, u32) = (960, 720);
@@ -282,8 +282,109 @@ pub enum EditorMessage {
         #[serde(default)]
         erosion: Option<blockloom_core::terrain::sculpt::Erosion>,
     },
+    /// Scoped Workbench control and Encounter Zone rehearsal messages.
+    /// Ignored when Workbench is disabled on the project.
+    Workbench(WorkbenchCommand),
     /// Close the window and exit.
     Shutdown,
+}
+
+/// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum WorkbenchCommand {
+    /// Switch local seat between Play and Create mode for `region`.
+    SetMode {
+        create: bool,
+        #[serde(default)]
+        region: Option<String>,
+    },
+    /// Pin the active save branch (`None` = original `"author"` branch).
+    /// Only accepted while stopped (between runs).
+    SetSaveBranch {
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    /// Run an isolated shadow rehearsal of the `EncounterZone` on `actor`.
+    /// Never mutates live doors, lights, audio or saves.
+    RehearseEncounter {
+        actor: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        condition_ok: Option<bool>,
+    },
+    /// Stage and apply a cosmetic 2D tile paint stroke.
+    PaintTile {
+        actor: String,
+        x: i32,
+        y: i32,
+        tile: i32,
+    },
+    /// Stage and apply a cosmetic prop appearance tint.
+    PaintProp { actor: String, color: String },
+    /// Stage and apply a cosmetic VOXEL paint stroke through the hosted plugin.
+    PaintVoxel {
+        #[serde(default = "default_voxel_plugin_id")]
+        plugin: String,
+        color: String,
+        edits: Vec<([i32; 3], u64)>,
+    },
+    /// Undo the top Workbench cosmetic brush stroke.
+    UndoBrush,
+}
+
+fn default_voxel_plugin_id() -> String {
+    "com.blockworked.voxel".to_string()
+}
+
+/// Runtime -> editor Workbench event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkbenchEvent {
+    Status(WorkbenchRuntimeStatus),
+    RehearsalTrace {
+        actor: String,
+        rows: Vec<EncounterTraceEntry>,
+    },
+    Notice {
+        message: String,
+        error: bool,
+    },
+}
+
+/// Current Workbench state reported beside live runtime status.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkbenchRuntimeStatus {
+    pub enabled: bool,
+    pub mode: String,
+    pub focus: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_branch: Option<String>,
+    pub undo_depth: usize,
+    pub revision: u64,
+}
+
+/// One explainable Encounter Zone trace row ("Why didn't this fire?").
+/// Separate from `VolumeTraceRow`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EncounterTraceEntry {
+    pub tick: u64,
+    pub zone_id: String,
+    pub zone_actor: String,
+    pub zone_label: String,
+    pub mode: String,
+    pub phase: String,
+    pub status: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winner: Option<String>,
 }
 
 /// Live session state, separate from the saved project.
@@ -413,6 +514,8 @@ pub enum RuntimeMessage {
         block: String,
         args: Vec<serde_json::Value>,
     },
+    /// Scoped Workbench status or shadow rehearsal trace.
+    Workbench(WorkbenchEvent),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -714,6 +817,12 @@ pub struct Status {
     /// Each blended property's lerp, only while the blend is frozen.
     #[serde(default)]
     pub volume_trace: Vec<VolumeTraceRow>,
+    /// Explainable Encounter Zone admission and rehearsal trace rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encounter_trace: Vec<EncounterTraceEntry>,
+    /// Live opt-in Workbench state, absent when Workbench is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<WorkbenchRuntimeStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -15,9 +15,14 @@ use super::*;
 pub fn back_button(
     mut engine: NonSendMut<Engine>,
     manager: Res<crate::ui::UiManager>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     mut presses: MessageReader<KeyboardInput>,
 ) {
+    let fenced = workbench.is_some_and(|w| w.is_fenced());
     for press in presses.read() {
+        if fenced {
+            continue;
+        }
         if press.state != ButtonState::Pressed || press.logical_key != Key::BrowserBack {
             continue;
         }
@@ -42,6 +47,7 @@ pub fn back_button(
 pub fn type_into_focused_input(
     mut engine: NonSendMut<Engine>,
     mut manager: ResMut<crate::ui::UiManager>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     mut typed: MessageReader<KeyboardInput>,
     // Optional so a world without a window (or a test) needs neither.
     ime_messages: Option<Res<Messages<Ime>>>,
@@ -52,6 +58,10 @@ pub fn type_into_focused_input(
     let mut imes: Vec<Ime> = ime_messages
         .map(|m| ime_cursor.read(&m).cloned().collect())
         .unwrap_or_default();
+    if workbench.as_deref().is_some_and(|w| w.is_fenced()) {
+        typed.clear();
+        return;
+    }
     let focused = manager.focus().map(str::to_string);
     // The window asks the platform for composition only while an input holds
     // the keyboard, so a game's own keys never open an input method.
@@ -89,11 +99,13 @@ pub fn type_into_focused_input(
     // a full field takes no more, and a numeric one takes no letters. What
     // is refused is simply not there - a rubbed-out keystroke rather than
     // an error, since a person holding a key down means no harm by it.
+    let escape_consumed = workbench.as_deref().is_some_and(|w| w.consumed_escape());
     for key in typed.read() {
         if key.state != ButtonState::Pressed {
             continue;
         }
         match &key.logical_key {
+            Key::Escape if escape_consumed => {}
             Key::Escape => release = true,
             // The phone's back button behaves like escape in a field: it
             // hands the keyboard back rather than typing anything.
@@ -195,8 +207,12 @@ pub fn detect_clicks(
     )>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
-    if !engine.running || !buttons.just_pressed(MouseButton::Left) {
+    if workbench.is_some_and(|w| w.is_fenced() || w.is_mouse_fenced("left"))
+        || !engine.running
+        || !buttons.just_pressed(MouseButton::Left)
+    {
         return;
     }
     // Embedded in the editor there is no window, only the preview pointer.
@@ -357,10 +373,11 @@ pub fn scroll_ui_lists(
     laid_out: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut scrolls: Query<(&mut ScrollPosition, &Node, &ComputedNode)>,
     preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
     // Drained whatever happens, so a wheel over nothing never lands later.
     let wheels: Vec<MouseWheel> = wheels.read().copied().collect();
-    if wheels.is_empty() {
+    if wheels.is_empty() || workbench.is_some_and(|w| w.is_fenced()) {
         return;
     }
     // Embedded there is no window, only the preview pointer, as for clicks.
@@ -421,8 +438,10 @@ pub fn drag_input_selection(
         &UiGlobalTransform,
     )>,
     preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
+    workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
-    if !engine.running
+    if workbench.is_some_and(|w| w.is_fenced())
+        || !engine.running
         || !buttons.pressed(MouseButton::Left)
         || buttons.just_pressed(MouseButton::Left)
     {

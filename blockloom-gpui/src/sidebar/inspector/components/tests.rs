@@ -60,6 +60,24 @@ fn queued_volume_override_preserves_a_later_weight_change() {
 }
 
 #[test]
+fn encounter_zone_form_edits_bounds_and_zone_while_preserving_zone_id() {
+    let mut raw = json!(default_component("EncounterZone", Mode::ThreeD).unwrap());
+    raw["zone_id"] = json!("zone-keep-me");
+    let spec = Spec::new("EncounterZone", true);
+    let mut displayed = spec.display(&raw);
+    assert!(displayed.get("zone_id").is_none());
+    displayed["zone"]["label"] = json!("Airlock Alpha");
+    displayed["bounds"]["half_extents"]["0"] = json!(6.0);
+    let edited = spec.record(&raw, displayed);
+    assert_eq!(edited["zone_id"], "zone-keep-me");
+    assert_eq!(edited["zone"]["label"], "Airlock Alpha");
+    assert_eq!(edited["bounds"]["half_extents"][0], 6.0);
+    let checked_val = json!(checked(edited).unwrap());
+    assert_eq!(checked_val["zone_id"], "zone-keep-me");
+    assert_eq!(checked_val["zone"]["label"], "Airlock Alpha");
+}
+
+#[test]
 fn component_commands_target_the_actor_and_undo_independently() {
     const CHILD: &str = "BLOCKLOOM_COMPONENTS_TEST";
     let Some(root) = std::env::var_os(CHILD) else {

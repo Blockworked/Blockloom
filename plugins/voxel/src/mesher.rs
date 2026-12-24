@@ -56,6 +56,8 @@ pub(crate) struct Shading<'a> {
     pub candidates: Option<&'a FaceRows>,
     pub ambient: Option<u8>,
     pub texture_seed: Option<u32>,
+    /// Sparse cosmetic cell tint overrides (quantized sRGB).
+    pub paint: Option<&'a BTreeMap<[i32; 3], [u8; 3]>>,
 }
 
 impl Shading<'_> {
@@ -348,11 +350,11 @@ pub(crate) fn terrain_collider(
 /// Same as `mesh_region`, with per-face block textures from the registry
 /// when given. Groups are keyed by glowing material and texture path, so
 /// faces with different textures never merge into one mesh.
-pub(crate) fn mesh_region_with(
-    grid: &Grid,
+pub(crate) fn mesh_region_with<'a>(
+    grid: &'a Grid,
     palette: &Palette,
     registry: Option<&crate::registry::Registry>,
-    shading: Shading,
+    shading: Shading<'a>,
     base: [i32; 3],
     extent: [i32; 3],
     voxel: f32,
@@ -361,16 +363,19 @@ pub(crate) fn mesh_region_with(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn mesh_region_lod(
-    grid: &Grid,
+pub(crate) fn mesh_region_lod<'a>(
+    grid: &'a Grid,
     palette: &Palette,
     registry: Option<&crate::registry::Registry>,
-    shading: Shading,
+    mut shading: Shading<'a>,
     base: [i32; 3],
     extent: [i32; 3],
     voxel: f32,
     stride: Option<usize>,
 ) -> BTreeMap<(Option<crate::grid::Block>, Option<String>), Group> {
+    if shading.paint.is_none() && grid.has_paint_tints() {
+        shading.paint = Some(grid.paint_tints_map());
+    }
     // Only the far renderer simplifies cells. The authoritative grid stays untouched.
     // Sample the tile and its face halo once, a section slice at a time,
     // instead of looking up each voxel for all six face directions. Faces
@@ -837,11 +842,14 @@ pub(crate) fn cube_quads(
         for sign in [1, -1] {
             let n = extent[u] as usize;
             let rows = extent[v] as usize;
-            // Material in the low 16 bits, then the face's light, appearance
-            // mask and sun tint, so faces merge only where all match.
-            let mut mask = vec![0u32; n * rows];
+            // Low 32 bits: material (16), light (4), look (4), sun tint (8).
+            // Upper 32 bits: slice-local cosmetic paint index (0 = unpainted),
+            // so painted cells never greedy-merge with unpainted neighbours.
+            let mut mask = vec![0u64; n * rows];
+            let mut paint_palette: Vec<[u8; 3]> = Vec::new();
             for slice in 0..extent[axis] {
                 mask.fill(0);
+                paint_palette.clear();
                 let mut populated = false;
                 for j in 0..extent[v] {
                     let face = axis * 2 + usize::from(sign < 0);
@@ -875,9 +883,9 @@ pub(crate) fn cube_quads(
                         if !shading.hides(material, material_at(next))
                             && !covered(material, next, axis, -sign)
                         {
-                            let level = u32::from(shading.level(next));
+                            let level = u64::from(shading.level(next));
                             // Include orientation in the greedy merge key on unconnected terrain.
-                            let look = u32::from(match shading.texture_seed {
+                            let look = u64::from(match shading.texture_seed {
                                 Some(seed) => crate::pack::orientation(
                                     seed,
                                     cell,
@@ -885,10 +893,26 @@ pub(crate) fn cube_quads(
                                 ),
                                 None => shading.join(material, cell, axis, sign, &material_at),
                             });
-                            let tint = u32::from(shading.tint(next));
+                            let tint = u64::from(shading.tint(next));
+                            let paint_idx = match shading.paint.and_then(|p| p.get(&cell)) {
+                                Some(&rgb) => {
+                                    let idx = paint_palette
+                                        .iter()
+                                        .position(|p| *p == rgb)
+                                        .unwrap_or_else(|| {
+                                            paint_palette.push(rgb);
+                                            paint_palette.len() - 1
+                                        });
+                                    (idx as u64) + 1
+                                }
+                                None => 0,
+                            };
                             populated = true;
-                            mask[j as usize * n + i as usize] =
-                                u32::from(material) | level << 16 | look << 20 | tint << 24;
+                            mask[j as usize * n + i as usize] = u64::from(material)
+                                | level << 16
+                                | look << 20
+                                | tint << 24
+                                | paint_idx << 32;
                         }
                     }
                 }
@@ -906,7 +930,8 @@ pub(crate) fn cube_quads(
                         let material = (key & 0xffff) as crate::grid::Block;
                         let level = (key >> 16 & 0xf) as u8;
                         let joined = (key >> 20 & 0xf) as u8;
-                        let tint = (key >> 24) as u8;
+                        let tint = (key >> 24 & 0xff) as u8;
+                        let paint_idx = (key >> 32) as usize;
                         let mut w = 1;
                         while i + w < n && mask[j * n + i + w] == key {
                             w += 1;
@@ -919,6 +944,19 @@ pub(crate) fn cube_quads(
                             mask[row * n + i..row * n + i + w].fill(0);
                         }
                         if let Some(look) = palette.get(material) {
+                            let base_color = if paint_idx > 0 {
+                                let rgb = paint_palette[paint_idx - 1];
+                                rgb.map(|c| {
+                                    let s = f32::from(c) / 255.0;
+                                    if s <= 0.04045 {
+                                        s / 12.92
+                                    } else {
+                                        ((s + 0.055) / 1.055).powf(2.4)
+                                    }
+                                })
+                            } else {
+                                look.color
+                            };
                             emit(
                                 Quad {
                                     axis,
@@ -927,7 +965,7 @@ pub(crate) fn cube_quads(
                                     at: [i as i32, j as i32],
                                     size: [w as i32, h as i32],
                                     color: shading.tinted(
-                                        look.color.map(|c| c * crate::light::brightness(level)),
+                                        base_color.map(|c| c * crate::light::brightness(level)),
                                         tint,
                                     ),
                                     look: joined,
@@ -1571,6 +1609,7 @@ mod tests {
             looks: None,
             sun: None,
             water: None,
+            paint: None,
         };
         let groups = mesh_region_with(
             &grid,

@@ -409,6 +409,7 @@ pub fn header_of(p: &Project) -> Project {
         plugin_resources,
         physics,
         multiplayer,
+        workbench,
         localization,
         systems,
         settings,
@@ -427,6 +428,7 @@ pub fn header_of(p: &Project) -> Project {
         plugin_resources: plugin_resources.clone(),
         physics: physics.clone(),
         multiplayer: multiplayer.clone(),
+        workbench: workbench.clone(),
         localization: localization.clone(),
         systems: systems.clone(),
         settings: settings.clone(),
@@ -448,6 +450,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         plugin_resources,
         physics,
         multiplayer,
+        workbench,
         localization,
         systems,
         settings,
@@ -464,6 +467,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         && *plugin_resources == b.plugin_resources
         && *physics == b.physics
         && *multiplayer == b.multiplayer
+        && *workbench == b.workbench
         && *localization == b.localization
         && *systems == b.systems
         && *settings == b.settings

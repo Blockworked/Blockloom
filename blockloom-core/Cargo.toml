@@ -26,6 +26,7 @@ flate2.workspace = true
 crc32fast.workspace = true
 half = "2"
 rustc-hash = "2"
+sha2.workspace = true
 # Unzipping the Android cmdline-tools bootstrap: pure Rust, fine on wasm.
 zip = { version = "7.2", default-features = false, features = ["deflate"] }
 
@@ -36,7 +37,6 @@ zip = { version = "7.2", default-features = false, features = ["deflate"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Index script literals and name the hosted Web build parts on the exporting machine.
 aho-corasick = "1"
-sha2.workspace = true
 # Turns a guest language's component into core wasm plus JS for web builds
 # (what `jco transpile` runs). Pinned to the release built on the same
 # wasmtime-environ as the desktop component host.
