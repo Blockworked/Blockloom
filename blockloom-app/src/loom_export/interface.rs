@@ -87,3 +87,35 @@ pub(super) fn rename(doc: &mut Value) {
         rename(style);
     }
 }
+
+/// Leaves the game's own touch controls out of a scene's interface: Loom
+/// refuses the field and draws its own, so touch-only widgets go altogether.
+pub(super) fn drop_touch(world: &mut Value) {
+    fn walk(nodes: &mut Value) {
+        let Some(nodes) = nodes.as_array_mut() else {
+            return;
+        };
+        nodes.retain(|node| node["touch"]["touch_only"] != Value::Bool(true));
+        for node in nodes {
+            if let Some(node) = node.as_object_mut() {
+                node.remove("touch");
+            }
+            if let Some(children) = node.get_mut("children") {
+                walk(children);
+            }
+            let slots = node.pointer_mut("/instance/slots");
+            for slot in slots.and_then(Value::as_object_mut).into_iter().flatten() {
+                walk(slot.1);
+            }
+        }
+    }
+    if let Some(nodes) = world.pointer_mut("/interface/nodes") {
+        walk(nodes);
+    }
+    let parts = world.pointer_mut("/interface/components");
+    for part in parts.and_then(Value::as_object_mut).into_iter().flatten() {
+        if let Some(nodes) = part.1.get_mut("nodes") {
+            walk(nodes);
+        }
+    }
+}

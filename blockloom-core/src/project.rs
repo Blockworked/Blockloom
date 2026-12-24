@@ -2202,10 +2202,12 @@ impl Project {
 
     /// Renames an input action and every block that names it: the
     /// `when action pressed` header, the `bind`/`clear` slots holding plain
-    /// text, and the action reporter args, in every scene.
+    /// text, and the action reporter args, in every scene, plus the touch
+    /// controls of each scene's own interface.
     pub fn rename_input_action(&mut self, old: &str, new: &str) -> Result<String, String> {
         let renamed = self.settings.input.rename_action(old, new)?;
         for scene in &mut self.scenes {
+            scene.world.interface.rename_action(old, &renamed);
             for actor in &mut scene.actors {
                 actor.graph.walk_instructions_mut(&mut |ins| {
                     match &mut ins.kind {

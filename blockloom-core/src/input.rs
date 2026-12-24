@@ -361,6 +361,14 @@ pub struct InputAction {
     /// mouse and every pad; n reads only the nth pad.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub player: u8,
+    /// The picture on its on-screen touch control, in place of the name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schema(label = "Touch picture")]
+    pub touch_image: String,
+    /// What its touch control says, and is called aloud, when not its name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schema(label = "Touch label")]
+    pub touch_label: String,
 }
 
 impl InputAction {
@@ -373,6 +381,17 @@ impl InputAction {
             processors: Vec::new(),
             map: String::new(),
             player: 0,
+            touch_image: String::new(),
+            touch_label: String::new(),
+        }
+    }
+
+    /// What a touch control for it says.
+    pub fn touch_name(&self) -> &str {
+        if self.touch_label.is_empty() {
+            &self.name
+        } else {
+            &self.touch_label
         }
     }
 
@@ -410,6 +429,8 @@ impl InputAction {
     fn normalize(&mut self) {
         self.name = normalize_action(&self.name);
         self.map = self.map.trim().to_string();
+        self.touch_image = self.touch_image.trim().to_string();
+        self.touch_label = self.touch_label.trim().to_string();
         let clean = |list: Vec<InputBinding>| {
             let mut seen = HashSet::new();
             let mut kept = Vec::new();
@@ -451,7 +472,7 @@ pub struct InputConfig {
     #[serde(default)]
     pub actions: Vec<InputAction>,
     /// Show a stick and buttons on touch screens for the keys and actions the
-    /// game reads. Turn it off for a game that draws its own.
+    /// game reads. A control the game places itself replaces the one for its action.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     #[schema(label = "On-screen touch controls")]
     pub touch_controls: bool,

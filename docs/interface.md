@@ -115,6 +115,45 @@ layout, animations, bindings and interactions are authoritative in Play.
 The existing input widget remains append/backspace based, without selection or
 IME editing.
 
+## Touch controls
+
+A built game on a phone or tablet shows a stick and buttons for the actions and
+keys it reads. There are two ways to make them your own.
+
+**Art on the automatic ones.** In Project settings, Input actions, pick an action
+and set its Touch picture. Its button shows the picture instead of the action's
+name. Touch label changes the words, which screen readers still say. Any image in
+the project works; a square one with a clear background fits best. A picture on
+the action a stick drives goes on the stick's knob. A button for a plain key wears
+the picture of an action bound to that key, so to give it one, bind the key to an
+action.
+
+**Your own layout.** Build it in the Interface designer like any other screen:
+
+1. Add a widget for each control, such as an Image or a Panel, and place it where
+   a thumb reaches. Anchor it to a bottom corner so it stays there both ways up.
+   Keep it at least 44 pixels each way.
+2. For a button, open Touch, choose Holds an action and set the Action.
+3. For a stick, choose Stick and set a two-axis Action such as Move, or set Left,
+   Right, Up and Down to one action each. Make it a Canvas and put one widget in
+   its middle for the knob, which follows the finger.
+4. Give it a pressed look: a fill, or another picture on an Image. A control
+   without one fades a little while held.
+5. Turn on Only while using touch for the widget that holds them all, so they
+   aren't there for someone with a keyboard or gamepad.
+
+While a control of yours is on screen, the automatic one for its action goes away
+and the others stay. Hide yours and it comes back. To show no automatic controls
+at all, turn off On-screen touch controls on the Input actions page; dragging to
+look around goes with them. Give a control a Spoken name if its action's name
+doesn't say enough. The mouse works your controls too, so you can try them in
+Play. To see the touch-only ones there, start Blockloom with
+`BLOCKLOOM_TOUCH_CONTROLS=1`.
+
+Outside the editor, both are plain fields: `touch_image` and `touch_label` on an
+action, and on a widget
+`"touch": {"control": "Hold", "action": "Jump", "touch_only": true}`.
+
 ## Shell and MCP
 
 The same backend commands are available through the shell and generated MCP

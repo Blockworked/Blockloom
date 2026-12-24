@@ -102,6 +102,9 @@ pub struct UiPaint {
     pub fonts: Vec<String>,
     /// How an Image widget fills its box; unset keeps the image's own size.
     pub image_fit: Option<UiImageFit>,
+    /// The picture an Image widget shows in this state; unset keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// How an image fills its widget. `Sliced` borders are `[left, right, top, bottom]`
@@ -139,6 +142,7 @@ impl UiPaint {
                 self.fonts.clone()
             },
             image_fit: self.image_fit.or(base.image_fit),
+            image: self.image.clone().or(base.image.clone()),
         }
     }
 }
@@ -440,6 +444,94 @@ impl UiAccess {
     }
 }
 
+/// What fingers on a widget do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+pub enum UiTouchControl {
+    /// Nothing beyond a click.
+    #[default]
+    None,
+    /// Hold the action down while a finger is on it.
+    Hold,
+    /// Push the action, or one action per direction, as a stick does. The
+    /// first widget inside it is the knob and follows the finger.
+    Stick,
+}
+
+/// Makes a widget an on-screen touch control the author lays out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct UiTouch {
+    #[serde(skip_serializing_if = "is_no_control")]
+    pub control: UiTouchControl,
+    /// The input action a Hold holds, or the two-axis one a Stick pushes.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub action: String,
+    /// What a Stick holds each way, for a game with an action per direction.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub left: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub right: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub up: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub down: String,
+    /// Shown, with everything inside it, only while the player uses touch.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub touch_only: bool,
+}
+
+fn is_no_control(control: &UiTouchControl) -> bool {
+    *control == UiTouchControl::None
+}
+
+impl UiTouch {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// A stick's own actions: left, right, up and down.
+    pub fn sides(&self) -> [&str; 4] {
+        [&self.left, &self.right, &self.up, &self.down].map(|name| name.trim())
+    }
+
+    /// Every action it drives, as written.
+    pub fn actions(&self) -> impl Iterator<Item = &str> {
+        let sides = match self.control {
+            UiTouchControl::Stick => self.sides(),
+            _ => [""; 4],
+        };
+        let main = match self.control {
+            UiTouchControl::None => "",
+            _ => self.action.trim(),
+        };
+        std::iter::once(main)
+            .chain(sides)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Follows an input action to its new name.
+    pub fn rename_action(&mut self, old: &str, new: &str) {
+        let Self {
+            action,
+            left,
+            right,
+            up,
+            down,
+            ..
+        } = self;
+        for name in [action, left, right, up, down] {
+            if name.trim().eq_ignore_ascii_case(old.trim()) {
+                *name = new.to_string();
+            }
+        }
+    }
+
+    /// What a control with no words of its own is called: its actions.
+    pub fn name(&self) -> String {
+        self.actions().collect::<Vec<_>>().join(", ")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct UiWidget {
@@ -469,6 +561,9 @@ pub struct UiWidget {
     /// What a screen reader hears of it, over its kind and words.
     #[serde(skip_serializing_if = "UiAccess::is_default")]
     pub access: UiAccess,
+    /// What fingers on it drive, for a touch control of the game's own.
+    #[serde(skip_serializing_if = "UiTouch::is_default")]
+    pub touch: UiTouch,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize, Schema)]
 pub enum UiScale {

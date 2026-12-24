@@ -459,6 +459,7 @@ pub fn hover(
     pointer: Option<Res<crate::preview::PreviewPointer>>,
     buttons: Res<ButtonInput<MouseButton>>,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
+    thumbs: Option<Res<crate::touch_controls::TouchControls>>,
 ) {
     if workbench.is_some_and(|w| w.is_fenced()) {
         return;
@@ -483,12 +484,19 @@ pub fn hover(
     for id in ids {
         let n = manager.get_mut(&id).unwrap();
         let hovered = hit.as_ref() == Some(&id);
-        let pressed = hovered && buttons.pressed(MouseButton::Left);
+        let pressed = (hovered && buttons.pressed(MouseButton::Left))
+            || thumbs.as_ref().is_some_and(|t| t.presses(&id));
         let entered = n.hovered != hovered;
         if entered || n.pressed != pressed {
             n.hovered = hovered;
             n.pressed = pressed;
             n.dirty = true;
+            // A pressed control fades with everything in it.
+            if n.is_touch_control() {
+                for inside in manager.subtree(&id) {
+                    manager.mark_dirty(&inside);
+                }
+            }
         }
         if entered {
             emit_event(
@@ -698,8 +706,9 @@ pub fn touch(
         if !engine.running {
             continue;
         }
-        // A finger on an on-screen control isn't the interface's.
-        if thumbs.as_ref().is_some_and(|t| t.claims(touch.id)) && !capture.contains_key(&touch.id) {
+        // A finger on an automatic control isn't the interface's.
+        if thumbs.as_ref().is_some_and(|t| t.overlays(touch.id)) && !capture.contains_key(&touch.id)
+        {
             continue;
         }
         let point = touch.position * windows.iter().next().map_or(1., Window::scale_factor);
@@ -1104,11 +1113,24 @@ pub fn atlas(
     mut cache: Local<UiAtlas>,
 ) {
     let mut sources: Vec<(String, Handle<Image>)> = Vec::new();
-    for id in manager.ids() {
-        let Some(node) = manager.get(id).filter(|n| n.kind == UiKind::Image) else {
-            continue;
-        };
-        let path = node.spec.content.trim();
+    // Every state's picture, so pressing something doesn't repack the sheet.
+    let pictures = manager
+        .ids()
+        .iter()
+        .filter_map(|id| manager.get(id))
+        .filter(|node| node.kind == UiKind::Image)
+        .flat_map(|node| {
+            let styles = &node.styles;
+            [
+                &styles.normal,
+                &styles.hover,
+                &styles.pressed,
+                &styles.disabled,
+                &styles.focused,
+            ]
+            .map(|paint| node.picture(paint))
+        });
+    for path in pictures {
         if path.is_empty() || sources.iter().any(|(p, _)| p == path) {
             continue;
         }
@@ -1154,7 +1176,8 @@ pub fn atlas(
         let Ok(mut image) = nodes.get_mut(node.entity) else {
             continue;
         };
-        let path = node.spec.content.trim();
+        let paint = manager.paint(node);
+        let path = node.picture(&paint);
         let (handle, rect) = match (&cache.sheet, cache.rects.get(path)) {
             (Some(sheet), Some(rect)) => (sheet.clone(), Some(*rect)),
             _ => (
