@@ -2045,6 +2045,7 @@ impl VariationStore {
     pub const AUTHOR_HEAD: &'static str = "author";
     pub const AUTHOR_REVISION: &'static str = "author-v1";
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_world(
         &mut self,
         id: impl Into<String>,

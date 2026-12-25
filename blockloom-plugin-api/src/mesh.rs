@@ -199,10 +199,11 @@ impl MeshJoint {
                 "plugin joint {name}: both endpoints are the same body socket"
             ));
         }
-        if self.enabled && self.motor.mode != MeshJointMotorMode::Off {
-            if self.kind != MeshJointKind::Hinge {
-                return Err(format!("plugin joint {name}: only a hinge has a motor"));
-            }
+        if self.enabled
+            && self.motor.mode != MeshJointMotorMode::Off
+            && self.kind != MeshJointKind::Hinge
+        {
+            return Err(format!("plugin joint {name}: only a hinge has a motor"));
         }
         let finite = self.motor.target.is_finite()
             && self.motor.max_force.is_finite()

@@ -364,6 +364,7 @@ pub(crate) fn is_authority(following: Option<Res<crate::server::Following>>) -> 
 /// `update` and already running: the playmode test runner and the tests.
 /// `rebuild` builds the world from the document the way Play does; without
 /// it, actors are spawned bare for a test to dress.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn headless(mut engine: Engine, mode: Mode, rebuild: bool) -> App {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;

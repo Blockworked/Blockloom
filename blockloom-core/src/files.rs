@@ -39,12 +39,13 @@ fn replace(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     }
     let temp = temp_path(path);
     let result = (|| {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        if durable {
-            file.sync_all()?;
+        {
+            let mut file = std::fs::File::create(&temp)?;
+            file.write_all(bytes)?;
+            if durable {
+                file.sync_all()?;
+            }
         }
-        drop(file);
         std::fs::rename(&temp, path)
     })();
     if let Err(e) = result {

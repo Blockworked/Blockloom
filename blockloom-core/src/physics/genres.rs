@@ -631,30 +631,6 @@ pub(super) fn ui_puzzle(name: &str, mode: Mode) -> Result<Project, String> {
     Ok(project)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_lights_solution_solves_the_starting_board() {
-        let mut lights = [1u8; 9];
-        for cell in LIGHTS_SOLUTION {
-            for f in lights_flipped(cell) {
-                lights[f] ^= 1;
-            }
-        }
-        assert_ne!(lights, [1; 9], "the board starts unsolved");
-        for cell in LIGHTS_SOLUTION {
-            for f in lights_flipped(cell) {
-                lights[f] ^= 1;
-            }
-        }
-        assert_eq!(lights, [1; 9]);
-        assert_eq!(lights_flipped(4).len(), 5);
-        assert_eq!(lights_flipped(0).len(), 3);
-    }
-}
-
 /// Seats past the host's in the LAN co-op template: players 2 to 4.
 const GUESTS: u8 = 3;
 
@@ -1053,4 +1029,28 @@ pub(super) fn doorways(name: &str, mode: Mode) -> Result<Project, String> {
     scene.set_rigidbody(&id, spec, &library)?;
     scene.add_collider(&id, ColliderSpec::from_look(), &library)?;
     Ok(finish(project, library))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lights_solution_solves_the_starting_board() {
+        let mut lights = [1u8; 9];
+        for cell in LIGHTS_SOLUTION {
+            for f in lights_flipped(cell) {
+                lights[f] ^= 1;
+            }
+        }
+        assert_ne!(lights, [1; 9], "the board starts unsolved");
+        for cell in LIGHTS_SOLUTION {
+            for f in lights_flipped(cell) {
+                lights[f] ^= 1;
+            }
+        }
+        assert_eq!(lights, [1; 9]);
+        assert_eq!(lights_flipped(4).len(), 5);
+        assert_eq!(lights_flipped(0).len(), 3);
+    }
 }

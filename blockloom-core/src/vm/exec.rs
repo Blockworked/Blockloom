@@ -49,13 +49,16 @@ pub type ListValues = HashMap<String, Vec<ListItem>>;
 /// Every actor's own lists, by actor id.
 pub type ActorLists = HashMap<String, ListValues>;
 
+/// Each value as it was before its first change: owner (`None` for a shared
+/// one), name and what it held.
+type Undo<T> = Vec<(Option<String>, String, T)>;
+
 #[derive(Debug, Default)]
 struct ListState {
     globals: ListValues,
     actors: ActorLists,
-    /// While a game system's call runs: each list as it was before its
-    /// first change, by owner (`None` for a shared one) and name.
-    undo: Option<Vec<(Option<String>, String, Vec<ListItem>)>>,
+    /// The lists a running game system's call has changed.
+    undo: Option<Undo<Vec<ListItem>>>,
 }
 
 impl ListState {
@@ -243,9 +246,8 @@ pub type ActorDicts = HashMap<String, DictValues>;
 struct DictState {
     globals: DictValues,
     actors: ActorDicts,
-    /// While a game system's call runs: each dict as it was before its
-    /// first change, by owner (`None` for a shared one) and name.
-    undo: Option<Vec<(Option<String>, String, Vec<DictEntry>)>>,
+    /// The dicts a running game system's call has changed.
+    undo: Option<Undo<Vec<DictEntry>>>,
 }
 
 impl DictState {

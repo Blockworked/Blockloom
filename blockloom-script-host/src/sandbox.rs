@@ -28,6 +28,9 @@ use wasmi::{
     TypedFunc,
 };
 
+/// The actor's name (offset, length), the event kind and its four numbers.
+type EventArgs = (i32, i32, i32, f64, f64, f64, f64);
+
 /// Fuel budget for a hot entry point (`tick`/`frame`/`ui`): ten milliseconds
 /// of work, after which the call stops rather than the frame.
 pub const TICK_BUDGET_MS: u32 = 10;
@@ -185,7 +188,7 @@ pub struct WasmScript {
     ui: Option<TypedFunc<(i32, i32, f32), ()>>,
     stop: Option<TypedFunc<(i32, i32), ()>>,
     destroy: Option<TypedFunc<(i32, i32), ()>>,
-    event: TypedFunc<(i32, i32, i32, f64, f64, f64, f64), ()>,
+    event: TypedFunc<EventArgs, ()>,
 }
 
 impl WasmScript {

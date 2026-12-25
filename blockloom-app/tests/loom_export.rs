@@ -2423,7 +2423,7 @@ blockloom::export_system!(event = event);"#,
         .map(std::sync::Arc::new),
     );
     let system = |id: &str| {
-        blockloom_core::systems::GameSystem::new(id, &format!("assets/scripts/systems/{id}.rs"))
+        blockloom_core::systems::GameSystem::new(id, format!("assets/scripts/systems/{id}.rs"))
     };
     let mut off = system("rules");
     off.id = "off".into();

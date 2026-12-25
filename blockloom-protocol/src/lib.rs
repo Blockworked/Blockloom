@@ -191,6 +191,8 @@ pub struct InterfaceClip {
 }
 
 /// Editor -> runtime.
+// Messages are few and short-lived, so the largest one's size costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum EditorMessage {

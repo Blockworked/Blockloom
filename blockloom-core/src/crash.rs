@@ -136,16 +136,15 @@ fn report(
     mut location: String,
     thread: String,
     mut backtrace: String,
-    log: Vec<String>,
+    mut log: Vec<String>,
 ) -> Report {
     // The user's own folder names stay on their machine.
     let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
-    let scrub = |text: String| match &home {
-        Some(home) if home.len() > 1 => text.replace(home.as_str(), "~"),
-        _ => text,
-    };
-    message = scrub(message);
-    let log: Vec<String> = log.into_iter().map(scrub).collect();
+    if let Some(home) = home.filter(|h| h.len() > 1) {
+        for text in log.iter_mut().chain([&mut message]) {
+            *text = text.replace(&home, "~");
+        }
+    }
     truncate(&mut message, FIELD_LIMIT);
     truncate(&mut location, FIELD_LIMIT);
     truncate(&mut backtrace, BACKTRACE_LIMIT);

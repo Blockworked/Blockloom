@@ -277,10 +277,8 @@ fn serve_conn(inner: Arc<Inner>, stream: Conn, conn_id: u64) {
             break;
         }
     }
-    if registered {
-        if let Ok(mut clients) = inner.clients.lock() {
-            clients.remove(&conn_id);
-        }
+    if registered && let Ok(mut clients) = inner.clients.lock() {
+        clients.remove(&conn_id);
     }
 }
 
@@ -429,13 +427,13 @@ impl Host {
             inner,
             listener: None,
         };
-        if settings.enabled {
-            if let Err(error) = host.start_listener() {
-                eprintln!("blockloom MCP server: {error}");
-                if let Ok(mut stored) = host.inner.settings.lock() {
-                    stored.enabled = false;
-                    let _ = stored.save();
-                }
+        if settings.enabled
+            && let Err(error) = host.start_listener()
+        {
+            eprintln!("blockloom MCP server: {error}");
+            if let Ok(mut stored) = host.inner.settings.lock() {
+                stored.enabled = false;
+                let _ = stored.save();
             }
         }
         host

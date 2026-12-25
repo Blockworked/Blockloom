@@ -26,7 +26,7 @@ pub(crate) fn now() -> i64 {
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) },
         0
     );
-    ts.tv_sec as i64 * 1_000_000_000 + ts.tv_nsec as i64
+    ts.tv_sec * 1_000_000_000 + ts.tv_nsec
 }
 
 #[derive(Resource, Clone, Copy, Default)]

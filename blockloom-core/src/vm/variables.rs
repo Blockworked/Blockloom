@@ -36,6 +36,9 @@ pub(crate) struct ScopeId(u32);
 
 type Slots = Vec<Option<Evaluated>>;
 
+/// A write's slot (actor id, or `None` for a global) and what it held.
+type SlotBefore = (Option<String>, VarId, Option<Evaluated>);
+
 #[derive(Debug, Default)]
 struct VariableState {
     ids: FxHashMap<String, VarId>,
@@ -44,9 +47,8 @@ struct VariableState {
     scope_ids: FxHashMap<String, ScopeId>,
     /// Actor id and slots per scope; `None` once the actor is forgotten.
     scopes: Vec<Option<(String, Slots)>>,
-    /// While a game system's call runs: each write's slot (actor id, or
-    /// `None` for a global) and what it held, so a trap can put them back.
-    undo: Option<Vec<(Option<String>, VarId, Option<Evaluated>)>>,
+    /// The writes a running game system's call made, so a trap can put them back.
+    undo: Option<Vec<SlotBefore>>,
     /// Names written since [`Variables::take_touched`] last ran, once each,
     /// so a player's bindings wake on writes instead of reading every source.
     touched: Vec<VarId>,
@@ -138,7 +140,7 @@ impl VariableState {
         self.touch(var);
         if self.undo.is_some() {
             let before = self.slot_before(actor, scope, var);
-            self.undo.as_mut().unwrap().push(before);
+            self.undo.get_or_insert_default().push(before);
         }
         if let Some(slot) = scope
             .and_then(|scope| self.slots_mut(scope))

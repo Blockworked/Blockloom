@@ -620,8 +620,8 @@ mod tests {
         if ordinary {
             std::fs::remove_file(path).unwrap();
         }
-        let pixels = pixels.lock().unwrap().clone();
-        pixels
+
+        pixels.lock().unwrap().clone()
     }
 
     #[cfg(feature = "plugins")]

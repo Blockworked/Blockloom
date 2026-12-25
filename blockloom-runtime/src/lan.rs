@@ -29,6 +29,7 @@ pub fn snap_distance(mode: blockloom_core::scene::Mode) -> f32 {
 }
 
 /// One action as a LAN guest holds it.
+#[cfg(feature = "multiplayer")]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RemoteAction {
     pub held: bool,
@@ -37,6 +38,7 @@ pub struct RemoteAction {
 }
 
 /// The action a later player's copy stands for: `Jump P2` is player 1's `Jump`.
+#[cfg(feature = "multiplayer")]
 pub fn base_action(name: &str, player: u8) -> &str {
     let suffix = format!(" P{}", u16::from(player) + 1);
     if name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)

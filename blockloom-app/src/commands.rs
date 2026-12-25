@@ -4681,11 +4681,7 @@ fn register_scene_file(
             .project()
             .map(|p| p.world.mode)
             .unwrap_or(blockloom_core::scene::Mode::TwoD);
-        let fresh = blockloom_core::project::Scene::new(
-            if stem.is_empty() { "Scene" } else { &stem },
-            mode,
-        );
-        fresh
+        blockloom_core::project::Scene::new(if stem.is_empty() { "Scene" } else { &stem }, mode)
     });
     let project = s
         .project_mut()

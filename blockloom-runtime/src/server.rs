@@ -220,6 +220,7 @@ pub fn for_clients(effect: &Effect) -> bool {
 }
 
 /// Verbs about hosting and joining, which never reach LAN guests.
+#[cfg(feature = "multiplayer")]
 pub const LAN_VERBS: &[&str] = &["host_lan", "close_lan", "join_lan"];
 
 /// A running integrated server. Dropping it stops the thread.

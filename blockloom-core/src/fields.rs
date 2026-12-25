@@ -936,7 +936,7 @@ pub fn blank_field_value(
     if let (Some(block_id), FieldId::CallArg(index)) = (kind.called_block(), field) {
         let declared = blocks
             .iter()
-            .find(|def| &def.id == block_id)?
+            .find(|def| def.id == block_id)?
             .input_types()
             .nth(index)?;
         return match declared {

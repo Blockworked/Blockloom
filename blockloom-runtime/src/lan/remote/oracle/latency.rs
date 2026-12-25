@@ -129,7 +129,11 @@ fn measure(route: Route) {
             duration = ms(start, edge) / 1000.;
         }
         let x = if sampling && i % STRIDE < 6 {
-            if i / STRIDE % 2 == 0 { 1. } else { -1. }
+            if (i / STRIDE).is_multiple_of(2) {
+                1.
+            } else {
+                -1.
+            }
         } else {
             0.
         };

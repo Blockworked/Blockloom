@@ -500,8 +500,8 @@ mod tests {
         let image = flat(24, 4, |x, _| [(x / 4) as f32; 3]);
         let cube = HdrCube::from_image(&image, 2048);
         assert_eq!(cube.size, 4);
-        for face in 0..6 {
-            assert_eq!(cube.faces[face][5], [face as f32; 3]);
+        for (index, face) in cube.faces.iter().enumerate() {
+            assert_eq!(face[5], [index as f32; 3]);
         }
         let tall = flat(8, 48, |_, y| [(y / 8) as f32; 3]);
         let cube = HdrCube::from_image(&tall, 4);

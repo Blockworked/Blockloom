@@ -155,11 +155,9 @@ mod link {
                     }
                     continue;
                 }
-                match StudioLink::connect(path, &self.client_name, &self.client_version) {
-                    Ok(link) => {
-                        self.links.insert(path.clone(), link);
-                    }
-                    Err(_) => {}
+                if let Ok(link) = StudioLink::connect(path, &self.client_name, &self.client_version)
+                {
+                    self.links.insert(path.clone(), link);
                 }
             }
         }

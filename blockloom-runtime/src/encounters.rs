@@ -1229,7 +1229,7 @@ mod tests {
         };
 
         let mut root = Actor::new(
-            &format!("{prefix} Airlock"),
+            format!("{prefix} Airlock"),
             Visual::Cuboid {
                 color: "#666666".into(),
                 size: [1.0, 1.0, 1.0],
@@ -1293,7 +1293,7 @@ mod tests {
         });
 
         let mut door = Actor::new(
-            &format!("{prefix} Door"),
+            format!("{prefix} Door"),
             Visual::Cuboid {
                 color: "#888888".into(),
                 size: [1.0, 2.0, 0.2],
@@ -1318,7 +1318,7 @@ mod tests {
         });
 
         let mut chime = Actor::new(
-            &format!("{prefix} Chime"),
+            format!("{prefix} Chime"),
             Visual::Cuboid {
                 color: "#AAAAAA".into(),
                 size: [0.3, 0.3, 0.3],
@@ -1381,7 +1381,7 @@ mod tests {
 
         for idx in [1, 2] {
             let mut p = Actor::new(
-                &format!("Player {idx}"),
+                format!("Player {idx}"),
                 Visual::Cuboid {
                     color: "#FFFFFF".into(),
                     size: [0.6, 1.8, 0.6],

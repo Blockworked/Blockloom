@@ -482,7 +482,7 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
-    use super::{Draft, GraphEffect, Node, ShaderGraph, Sheet, connect, inputs, palette, remove};
+    use super::{Draft, GraphEffect, Node, Sheet, connect, inputs, palette, remove};
     use blockloom_core::{project::Project, scene::Mode};
     use serde_json::json;
 

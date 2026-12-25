@@ -1386,10 +1386,10 @@ mod voxel_integration_tests {
                 {
                     errors.push(text.clone());
                 }
-                blockloom_plugin_host::world::Outcome::Error { message, .. } => {
-                    if !errors.iter().any(|line| line == message) {
-                        errors.push(message.clone());
-                    }
+                blockloom_plugin_host::world::Outcome::Error { message, .. }
+                    if !errors.iter().any(|line| line == message) =>
+                {
+                    errors.push(message.clone());
                 }
                 _ => {}
             }

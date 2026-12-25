@@ -186,7 +186,11 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
             ));
         }
         if !color(&scene.world.background)
-            || scene.world.gravity.iter().any(|v| !(v.abs() <= 100_000.))
+            || scene
+                .world
+                .gravity
+                .iter()
+                .any(|v| v.is_nan() || v.abs() > 100_000.)
         {
             errors.push(format!(
                 "{name}: use a #RRGGBB background and gravity within ±100000"
@@ -529,7 +533,10 @@ fn web_camera_2d(world: &Value, expected: &mut Value) -> Result<(), String> {
         return Err("Loom cannot turn the 2D view yet: set the 2D camera rotation to 0".into());
     }
     if settings.bounds.as_ref().is_some_and(|b| {
-        b.min.iter().chain(&b.max).any(|v| !(v.abs() <= 1e6))
+        b.min
+            .iter()
+            .chain(&b.max)
+            .any(|v| v.is_nan() || v.abs() > 1e6)
             || b.min[0] > b.max[0]
             || b.min[1] > b.max[1]
     }) {
@@ -1243,7 +1250,7 @@ fn web_parent(
     };
     if actor
         .parent_offset()
-        .is_some_and(|o| o.iter().any(|n| !(n.abs() <= 1e6)))
+        .is_some_and(|o| o.iter().any(|n| n.is_nan() || n.abs() > 1e6))
     {
         return Err("Invalid parent offset: keep it within ±1000000".into());
     }
@@ -1412,7 +1419,7 @@ fn web_emitter(part: &mut Value) -> Result<(), String> {
         UpdateModule::Attractor { target, .. } => valid_name(target) || target.is_empty(),
         _ => true,
     });
-    if normal != spec || !(spec.speed <= 1e5) || !colors || !targets {
+    if normal != spec || spec.speed.is_nan() || spec.speed > 1e5 || !colors || !targets {
         return Err("Invalid emitter: keep its dials in the inspector's ranges, its colors #RRGGBB and each attractor target a short actor name".into());
     }
     // Unused here, so reset to defaults Loom checks exactly.

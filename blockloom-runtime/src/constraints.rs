@@ -505,7 +505,7 @@ pub mod d2 {
                 }
                 let mut map = raw.second_to_first.unwrap_or_default();
                 if let Some(a) = a {
-                    map = map * a.inverse();
+                    map *= a.inverse();
                 }
                 if let Some(b) = b {
                     map = *b * map;

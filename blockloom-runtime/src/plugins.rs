@@ -639,7 +639,7 @@ pub fn scene_changed(engine: &mut Engine) {
 /// Each hosted module's `sync.sections` answer for LAN guests, asked with
 /// the `(generation, revision)` it last answered. A module without the op,
 /// or one that fails, lands in `unsynced` and is not asked again this run.
-#[cfg(feature = "plugins")]
+#[cfg(all(feature = "plugins", feature = "multiplayer"))]
 pub fn sync_sections(
     engine: &Engine,
     seen: &std::collections::BTreeMap<String, (u64, u64)>,
@@ -722,7 +722,7 @@ pub(crate) fn act_for_test_scoped(
         .expect("scoped plugin action system")
 }
 
-#[cfg(not(feature = "plugins"))]
+#[cfg(all(not(feature = "plugins"), feature = "multiplayer"))]
 pub fn sync_sections(
     _: &Engine,
     _: &std::collections::BTreeMap<String, (u64, u64)>,

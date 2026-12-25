@@ -154,7 +154,7 @@ pub fn run(force_tcp: bool) {
         assert_eq!(socket.extension().unwrap(), "port");
         check_tcp_auth(&socket);
     }
-    assert_eq!(Settings::load().enabled, true);
+    assert!(Settings::load().enabled);
     assert_eq!(Settings::load().access, blockloom_app::mcp::Access::Edit);
 
     let mut bridge = Bridge::spawn(&data);
@@ -634,7 +634,7 @@ pub fn run(force_tcp: bool) {
     assert!(off.contains("No Blockloom editor has studio_id"), "{off}");
     let empty = bridge.ok("list_studios", json!({}));
     assert_eq!(empty["studios"].as_array().unwrap().len(), 0);
-    assert_eq!(Settings::load().enabled, false);
+    assert!(!Settings::load().enabled);
 
     host.request(&json!({"op": "set", "enabled": true}))
         .unwrap();

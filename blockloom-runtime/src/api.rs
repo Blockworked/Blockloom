@@ -28,6 +28,7 @@ pub fn add_engine_module(module: impl BlockloomModule) {
 }
 
 /// Links the queued modules' plugin code without building them.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(crate) fn link_engine_modules() {
     if let Ok(modules) = ENGINE_MODULES.lock() {
         for module in modules.iter() {

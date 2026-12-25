@@ -784,10 +784,10 @@ pub fn publish_sensors(
         let (held_now, pressed, released, value, vector) = if is_seat0 && fenced {
             // Suppress charged-release edge on entry into Create; fence any
             // control held during Create so exit never synthesizes a press.
-            if was || raw_held {
-                if let Some(wb) = workbench.as_deref_mut() {
-                    wb.fence_action(&lower);
-                }
+            if (was || raw_held)
+                && let Some(wb) = workbench.as_deref_mut()
+            {
+                wb.fence_action(&lower);
             }
             (false, false, false, 0.0, [0.0; 2])
         } else if is_seat0

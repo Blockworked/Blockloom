@@ -17,8 +17,7 @@ fn usage() -> &'static str {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    for arg in &args {
+    if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--help" | "-h" => {
                 print!("{}", usage());

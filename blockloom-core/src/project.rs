@@ -4008,11 +4008,11 @@ mod tests {
             .graph
             .create_variable("score")
             .unwrap();
-        for index in 0..2 {
+        for actor in &mut project.actors[..2] {
             let read = crate::value::Value::Var {
                 name: "score".to_string(),
             };
-            project.actors[index]
+            actor
                 .graph
                 .push_strand(crate::blocks::Strand::with_instructions(
                     0,
@@ -4396,7 +4396,7 @@ mod tests {
             .graph
             .create_list("queue")
             .unwrap();
-        for index in 0..2 {
+        for actor in &mut project.actors[..2] {
             let adds = Instruction::new(InstructionKind::AddToList {
                 value: crate::value::Value::number(1.0),
                 name: "queue".to_string(),
@@ -4411,7 +4411,7 @@ mod tests {
                     saved: Box::new(crate::value::Value::number(0.0)),
                 },
             });
-            project.actors[index]
+            actor
                 .graph
                 .push_strand(crate::blocks::Strand::with_instructions(
                     0,
@@ -4452,7 +4452,7 @@ mod tests {
             .graph
             .create_variable("score")
             .unwrap();
-        for index in 0..2 {
+        for actor in &mut project.actors[..2] {
             let body = ["score", "lives"]
                 .into_iter()
                 .flat_map(|name| {
@@ -4467,7 +4467,7 @@ mod tests {
                 count: crate::value::Value::number(2.0),
                 body,
             });
-            project.actors[index]
+            actor
                 .graph
                 .push_strand(crate::blocks::Strand::with_instructions(0, 0, vec![repeat]));
         }
@@ -4516,7 +4516,7 @@ mod tests {
             .graph
             .create_dict("save")
             .unwrap();
-        for index in 0..2 {
+        for actor in &mut project.actors[..2] {
             let sets = Instruction::new(InstructionKind::SetDictValue {
                 key: crate::value::Value::text("hp"),
                 value: crate::value::Value::number(1.0),
@@ -4532,7 +4532,7 @@ mod tests {
                     saved: Box::new(crate::value::Value::number(0.0)),
                 },
             });
-            project.actors[index]
+            actor
                 .graph
                 .push_strand(crate::blocks::Strand::with_instructions(
                     0,
@@ -4708,7 +4708,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
-        let scene_path = source.join(&project.scenes[0].asset_path());
+        let scene_path = source.join(project.scenes[0].asset_path());
         let scene_before = std::fs::read(&scene_path).unwrap();
 
         let dest = temp.0.join("dest");
@@ -4720,7 +4720,7 @@ mod tests {
         assert!(imported.actor(&actor_id).is_some());
         assert_eq!(read_project_dir(&dir).unwrap().id, imported.id);
         assert_eq!(
-            std::fs::read(dir.join(&project.scenes[0].asset_path())).unwrap(),
+            std::fs::read(dir.join(project.scenes[0].asset_path())).unwrap(),
             scene_before
         );
         assert_eq!(
@@ -4811,7 +4811,8 @@ mod tests {
     fn importing_a_zip_rejects_unsafe_entries_bad_files_and_non_projects() {
         let temp = TempDir::new();
         let dest = temp.0.join("dest");
-        let cases: Vec<(&str, Vec<(&str, &[u8])>, &str)> = vec![
+        type Case<'a> = (&'a str, Vec<(&'a str, &'a [u8])>, &'a str);
+        let cases: Vec<Case> = vec![
             (
                 "traversal.zip",
                 vec![("../evil.txt", b"x".as_slice())],
@@ -4943,12 +4944,12 @@ mod tests {
             serde_json::to_string(&value).unwrap(),
         )
         .unwrap();
-        std::fs::remove_file(source.join(&project.scenes[0].asset_path())).unwrap();
+        std::fs::remove_file(source.join(project.scenes[0].asset_path())).unwrap();
         let dest = temp.0.join("dest");
         let (imported, dir) = import_project_to(&source, &dest).unwrap();
         assert_eq!(imported.name, "Old Folder");
         assert_ne!(imported.id, project.id);
-        assert!(dir.join(&imported.scenes[0].asset_path()).is_file());
+        assert!(dir.join(imported.scenes[0].asset_path()).is_file());
         let loaded = read_project_dir(&dir).unwrap();
         assert_eq!(loaded.id, imported.id);
         assert_eq!(loaded.scenes.len(), 1);

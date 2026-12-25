@@ -328,16 +328,17 @@ pub(crate) fn web_component_codes() -> String {
     serde_json::Value::Object(json).to_string()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "components")]
 pub use blockloom_script_host::act_for_asked;
 #[cfg(not(target_arch = "wasm32"))]
 use blockloom_script_host::missing_export;
 pub use blockloom_script_host::{
-    Asked, ScriptEvent, clear_script_data, forget_script_data, number_for, pose_bytes_for,
-    text_for, with_event_words, with_script_stores,
+    Asked, ScriptEvent, clear_script_data, forget_script_data, with_event_words, with_script_stores,
 };
 #[cfg(target_arch = "wasm32")]
 use blockloom_script_host::{Ctx, act_for, missing_export};
+#[cfg(any(target_arch = "wasm32", feature = "components", test))]
+pub use blockloom_script_host::{number_for, pose_bytes_for, text_for};
 
 /// Tells the shared host where its run-log messages go: this player's
 /// bridge. Safe to call any number of times.
@@ -345,6 +346,12 @@ pub(crate) fn install_host() {
     blockloom_script_host::set_messenger(crate::bridge::send);
 }
 
+/// Scripts in a browser. Each one is its own wasm module with its own memory,
+/// so a string it passes is an offset into that memory, not a pointer the
+/// player can follow: the imports here copy arguments out of it and answers
+/// back in, around the same host calls a native script reaches through
+/// [`HostApi`]. One instance per file, shared by every actor running it, the
+/// way one library is natively.
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use super::*;
@@ -869,8 +876,6 @@ mod browser {
         }
     }
 }
-
-/// One named reading of a water sample, as `READ_WATER` spells them.
 
 #[cfg(test)]
 mod tests {

@@ -2415,13 +2415,7 @@ pub fn act_for(ctx: &mut Ctx, what: u32, a: &str, b: &str, c: &str, numbers: &[f
     ctx.asked.effects.push(effect);
 }
 
-/// Scripts in a browser. Each one is its own wasm module with its own memory,
-/// so a string it passes is an offset into that memory, not a pointer the
-/// player can follow: the imports here copy arguments out of it and answers
-/// back in, around the same host calls a native script reaches through
-/// [`HostApi`]. One instance per file, shared by every actor running it, the
-/// way one library is natively.
-
+/// One named reading of a water sample, as `READ_WATER` spells them.
 fn water_reading(sample: &blockloom_core::water::WaterSample, what: &str) -> Option<f32> {
     let key: String = what
         .chars()
@@ -3107,13 +3101,15 @@ mod tests {
 
     #[test]
     fn look_2d_verbs_match_the_blocks_effects_and_readers() {
-        let mut sensors = Sensors::default();
-        sensors.camera2d = blockloom_core::sense::Camera2dSense {
-            zoom: 48.0,
-            rotation: 2.5,
-            at_bounds: true,
-            shaking: false,
-            cover: 0.25,
+        let mut sensors = Sensors {
+            camera2d: blockloom_core::sense::Camera2dSense {
+                zoom: 48.0,
+                rotation: 2.5,
+                at_bounds: true,
+                shaking: false,
+                cover: 0.25,
+            },
+            ..Sensors::default()
         };
         sensors.light2d.night = true;
         sensors.camera.position = [1.0, 2.0, 3.0];

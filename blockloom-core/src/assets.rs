@@ -305,7 +305,7 @@ pub fn find(project_dir: &Path, query: &str, limit: usize) -> Result<Vec<AssetEn
             }
         }
     }
-    found.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    found.sort_by_key(|a| a.path.to_lowercase());
     Ok(found)
 }
 
