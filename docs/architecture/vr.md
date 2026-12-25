@@ -100,7 +100,22 @@ head loosely (`panels::FLAT`, `flat_space`).
 The hand that last pulled its trigger points. While its ray is on something
 clickable a beam shows, and pulling the trigger clicks it. That pull belongs to
 the interface until it lets go (`Aimed.claimed`), so the gamepad's trigger stays
-up and nothing fires; its stick scrolls the list it points at. Off the interface, a pull also clicks the actor pointed at.
+up and nothing fires; its stick scrolls the list it points at. Off the
+interface, a pull also clicks the actor pointed at. A wall in front of a screen
+stops the click (`panels::Walls`), unless the screen shows on top.
+
+While a text input has the keyboard, `xr/keyboard.rs` puts one under the
+player's eyes to point at with either hand. It sends `KeyboardInput` like real
+keys, so the input's own rules hold, with no key code, so nothing the game binds
+to a key fires.
+
+## Fades and flashes
+
+What covers the window flat covers the whole view on a headset: the screen cover
+and flash (`ScreenFx::washes`), a cutscene's fade (`CinePlayer::wash`), a scene
+transition (`SceneVeil::cover`) and the head in a wall. `xr/veil.rs` lays them
+over each other in one colour. Wipes, irises and circles become fades there, and
+a cutscene's bars aren't drawn. A new wash needs a line in `draw_veil`.
 
 ## Standing as an actor
 
@@ -274,9 +289,8 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 
 ## Not there yet
 
-- Typing: a text input takes a real keyboard only.
-- Flashes, fades and speech bubbles are flat, so they are on the flat panel
-  rather than over the whole view or over their actor.
+- Speech bubbles are flat, so they are on the flat panel rather than over their
+  actor. The keyboard has one layout (US letters and common signs).
 - Hand tracking. Two hands on one held actor (the second takes it).
 - Only the local player's hands: a LAN guest in VR sends none yet.
 - Shadow cascades are drawn for each eye, and the software occlusion buffer only

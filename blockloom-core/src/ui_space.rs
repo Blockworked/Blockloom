@@ -69,6 +69,10 @@ pub struct UiSpace {
     /// The pixels its widgets are laid out in.
     #[schema(unit = "px", hide_if = "on=Window")]
     pub resolution: [u32; 2],
+    /// How far round it bends towards whoever looks at it, like a curved
+    /// monitor. Its width is along the curve; 0 is flat.
+    #[schema(unit = "deg", min = 0, max = 180, step = 5, hide_if = "on=Window")]
+    pub curve: f32,
     /// Catches up with the head after it turns away, instead of sticking to
     /// it, which is easier to wear.
     #[schema(show_if = "on=Head")]
@@ -93,6 +97,7 @@ impl Default for UiSpace {
             rotation: [0.0; 3],
             width: 1.0,
             resolution: [960, 720],
+            curve: 0.0,
             follow: true,
             face_player: false,
             on_top: false,
@@ -112,6 +117,11 @@ impl UiSpace {
     /// Its resolution, within what a GPU can draw.
     pub fn pixels(&self) -> [u32; 2] {
         self.resolution.map(|side| side.clamp(16, MAX_SIDE))
+    }
+
+    /// How far round it bends, in radians. None for a flat one.
+    pub fn bend(&self) -> Option<f32> {
+        (self.curve.is_finite() && self.curve >= 1.0).then(|| self.curve.min(180.0).to_radians())
     }
 
     /// Its width and height in metres.
@@ -149,6 +159,15 @@ mod tests {
         };
         assert_eq!(space.pixels(), [16, MAX_SIDE]);
         assert!(space.size().iter().all(|side| side.is_finite()));
+        let bent = |curve| {
+            UiSpace {
+                curve,
+                ..space.clone()
+            }
+            .bend()
+        };
+        assert_eq!(bent(f32::NAN), None);
+        assert_eq!(bent(900.0), Some(std::f32::consts::PI));
     }
 
     #[test]

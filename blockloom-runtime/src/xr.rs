@@ -15,6 +15,8 @@ mod eyes;
 mod hands;
 #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod held;
+#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+mod keyboard;
 
 mod mirror;
 pub use mirror::Mirrored;

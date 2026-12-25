@@ -299,6 +299,7 @@ pub fn register(app: &mut App) {
             return;
         }
     };
+    super::keyboard::register(app);
     app.insert_resource(controls)
         .add_systems(OxrSendActionBindings, suggest)
         .add_systems(XrSessionCreated, (attach, spawn))
@@ -306,7 +307,7 @@ pub fn register(app: &mut App) {
             PreUpdate,
             (
                 sync.before(OxrActionSetSyncSet),
-                (place, feel, aim_hands, press)
+                (place, feel, aim_hands, super::keyboard::type_keys, press)
                     .chain()
                     .after(OxrActionSetSyncSet)
                     .after(XrSpaceSyncSet)

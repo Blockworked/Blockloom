@@ -5,19 +5,24 @@
 
 use crate::edit::{self, SceneEditor, ScreenAt};
 use crate::engine::{ActorId, Dimension, Engine, PendingEffects, PhysicsPose, PrevPose};
+use crate::grab::HeldNow;
+use crate::queries::QueryAccess;
 use crate::ui::{UiManager, UiRoot};
 use crate::world::WorldCamera;
 use crate::xr::{Hand, Headset, PlayerSpace};
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::ecs::system::SystemParam;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::transform::TransformSystems;
 use bevy::ui::{ComputedNode, IsDefaultUiCamera, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
+use blockloom_core::physics::query::{self, QueryFilter, QueryRequest, TriggerPolicy};
 use blockloom_core::ui_space::{UiPlace, UiSpace};
 use blockloom_protocol::RuntimeMessage;
 use std::collections::HashMap;
@@ -25,6 +30,9 @@ use std::collections::HashMap;
 /// The panel everything flat is on under a headset. Screens' own panels are
 /// named by their file, which is never empty.
 pub const FLAT: &str = "";
+
+/// The keyboard a headset player types on (`xr/keyboard.rs`).
+pub const KEYBOARD: &str = "/keyboard";
 
 /// Pixels per interface pixel on the flat panel, which fills more of a
 /// headset's view than a window fills of a desk.
@@ -46,6 +54,7 @@ struct Make {
     pixels: UVec2,
     scale: f32,
     on_top: bool,
+    bend: Option<f32>,
 }
 
 #[derive(Component)]
@@ -63,6 +72,20 @@ pub struct Panel {
     base: Transform,
 }
 
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
+impl Panel {
+    pub fn root(&self) -> Option<Entity> {
+        self.root
+    }
+
+    pub fn pixels(&self) -> Vec2 {
+        self.make.pixels.as_vec2()
+    }
+}
+
 /// A panel's interface root, sized by its own texture.
 #[derive(Component)]
 pub struct PanelRoot(pub UVec2);
@@ -75,6 +98,19 @@ fn flat_space(window: Vec2) -> UiSpace {
         position: [0.0, -0.05, -1.6],
         width: 1.7,
         resolution: pixels.to_array(),
+        on_top: true,
+        ..UiSpace::default()
+    }
+}
+
+/// Lies below the eyes like a tray, in reach of both hands' pointers.
+fn keyboard_space() -> UiSpace {
+    UiSpace {
+        on: UiPlace::Head,
+        position: [0.0, -0.42, -0.7],
+        rotation: [-38.0, 0.0, 0.0],
+        width: 0.66,
+        resolution: [1100, 500],
         on_top: true,
         ..UiSpace::default()
     }
@@ -143,6 +179,9 @@ pub fn sync(
         {
             wanted.push((FLAT.into(), flat_space(window), FLAT_SHARPNESS));
         }
+        if headset && manager.focus().is_some() {
+            wanted.push((KEYBOARD.into(), keyboard_space(), 1.0));
+        }
     }
 
     let mut roots: HashMap<String, Entity> = HashMap::new();
@@ -152,6 +191,7 @@ pub fn sync(
             pixels: UVec2::from_array(space.pixels()),
             scale,
             on_top: space.on_top,
+            bend: space.bend(),
         };
         let found = wanted
             .iter()
@@ -171,7 +211,7 @@ pub fn sync(
         // A health bar goes with its enemy.
         let there = panel.space.on != UiPlace::Actor
             || actors.iter().any(|actor| actor.0 == panel.space.actor);
-        let shown = key == FLAT || there && manager.screen_shown(&key);
+        let shown = [FLAT, KEYBOARD].contains(&key.as_str()) || there && manager.screen_shown(&key);
         visibility.set_if_neq(if shown {
             Visibility::Visible
         } else {
@@ -215,6 +255,7 @@ pub fn sync(
             commands.entity(home).add_child(widget);
         }
     }
+    roots.remove(KEYBOARD);
     manager.set_homes(roots);
     for (panel, camera, root) in stale {
         for entity in [Some(panel), Some(camera), root].into_iter().flatten() {
@@ -277,10 +318,16 @@ fn spawn(
         pixels,
         scale,
         on_top: space.on_top,
+        bend: space.bend(),
     };
     commands.spawn((
         Name::new("interface panel"),
-        Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))),
+        Mesh3d(
+            meshes.add(
+                make.bend
+                    .map_or_else(|| Rectangle::new(1.0, 1.0).into(), bent),
+            ),
+        ),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color_texture: Some(image),
             unlit: true,
@@ -305,6 +352,35 @@ fn spawn(
         },
     ));
     root
+}
+
+/// A panel a metre along its curve and a metre high, its sides brought
+/// towards whoever is in front of it.
+fn bent(bend: f32) -> Mesh {
+    // Fine enough that its edges read as a curve.
+    let columns = (bend.to_degrees() / 4.0).ceil().max(2.0) as u32;
+    let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
+    for column in 0..=columns {
+        let along = column as f32 / columns as f32;
+        let (sin, cos) = ((along - 0.5) * bend).sin_cos();
+        for (y, v) in [(0.5, 0.0), (-0.5, 1.0)] {
+            positions.push([sin / bend, y, (1.0 - cos) / bend]);
+            normals.push([-sin, 0.0, cos]);
+            uvs.push([along, v]);
+        }
+    }
+    let faces = (0..columns).flat_map(|column| {
+        let i = column * 2;
+        [i, i + 1, i + 2, i + 2, i + 1, i + 3]
+    });
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(faces.collect()))
 }
 
 /// Where a panel that follows the head has settled, in the player's space.
@@ -521,23 +597,89 @@ fn stand(space: &UiSpace, base: &Transform, viewer: Option<Vec3>) -> Transform {
         at.look_to(away, Vec3::Y);
     }
     let [width, height] = space.size();
-    at.scale = Vec3::new(width, height, 1.0);
+    // A curve comes as far forward as it is wide.
+    let depth = space.bend().map_or(1.0, |_| width);
+    at.scale = Vec3::new(width, height, depth);
     at
 }
 
 /// Where `ray` meets the front of a panel standing `at`: how far along, and
 /// the spot as a fraction of the panel from its top left, past 0..1 off it.
-fn strike(ray: Ray3d, at: &Transform) -> Option<(f32, Vec2)> {
+fn strike(ray: Ray3d, at: &Transform, bend: Option<f32>) -> Option<(f32, Vec2)> {
     let back = at.rotation.inverse();
-    let from = back * (ray.origin - at.translation);
-    let along = back * *ray.direction;
-    // The front faces +Z.
-    if along.z > -1e-4 || from.z <= 0.0 {
+    let from = back * (ray.origin - at.translation) / at.scale;
+    let along = back * *ray.direction / at.scale;
+    let Some(bend) = bend else {
+        // The front faces +Z.
+        if along.z > -1e-4 || from.z <= 0.0 {
+            return None;
+        }
+        let reach = -from.z / along.z;
+        let spot = (from + along * reach).truncate();
+        return Some((reach, Vec2::new(spot.x + 0.5, 0.5 - spot.y)));
+    };
+    // Round the axis it bends about, seen from above. Only the way out of
+    // that circle meets the front.
+    let radius = 1.0 / bend;
+    let (from2, along2) = (from.xz() - Vec2::new(0.0, radius), along.xz());
+    let a = along2.length_squared();
+    let b = from2.dot(along2);
+    let inside = b * b - a * (from2.length_squared() - radius * radius);
+    if a < 1e-8 || inside < 0.0 {
         return None;
     }
-    let reach = -from.z / along.z;
-    let spot = (from + along * reach).truncate() / at.scale.truncate();
-    Some((reach, Vec2::new(spot.x + 0.5, 0.5 - spot.y)))
+    let reach = (inside.sqrt() - b) / a;
+    if reach <= 0.0 {
+        return None;
+    }
+    let out = from2 + along2 * reach;
+    let turn = out.x.atan2(-out.y) / bend;
+    Some((
+        reach,
+        Vec2::new(turn + 0.5, 0.5 - (from.y + along.y * reach)),
+    ))
+}
+
+/// What stands between whoever points and what they point at.
+#[derive(SystemParam)]
+pub struct Walls<'w, 's> {
+    engine: NonSend<'w, Engine>,
+    queries: QueryAccess<'w, 's>,
+    held: Option<Res<'w, HeldNow>>,
+}
+
+impl Walls<'_, '_> {
+    /// Whether something solid is nearer than `reach` along `ray`. The
+    /// players, what a hand holds or wears and the actor the panel is on
+    /// aren't in the way.
+    fn between(&self, ray: Ray3d, reach: f32, space: &UiSpace) -> bool {
+        let request = QueryRequest::Ray {
+            from: ray.origin.to_array(),
+            to: ray.get_point((reach - 0.02).max(0.0)).to_array(),
+            all: true,
+        };
+        let filter = QueryFilter {
+            triggers: TriggerPolicy::Ignore,
+            ..QueryFilter::default()
+        };
+        let engine = &*self.engine;
+        let hits = self.queries.scope(engine.contact_ticks, || {
+            query::dispatch(&request, &filter, 16).hits
+        });
+        let held = self.held.as_ref().map(|held| &held.0);
+        let theirs = |id: &str| {
+            id == space.actor
+                || held.is_some_and(|held| held.iter().flatten().any(|hold| hold.actor == id))
+                || engine.actor(id).is_some_and(|actor| {
+                    let parts = &actor.components;
+                    parts.character_controller().is_some()
+                        || parts.vr_hand().is_some()
+                        || parts.vr_player().is_some()
+                })
+        };
+        hits.iter()
+            .any(|hit| !theirs(&hit.actor) && !engine.parents_of(&hit.actor).any(theirs))
+    }
 }
 
 /// Where the interface is being pointed at.
@@ -576,6 +718,23 @@ pub struct Aimed {
     pub scrolls: bool,
 }
 
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
+impl Aimed {
+    /// Whether the trigger was pulled this frame, and whether it is down.
+    pub fn press(&self) -> (bool, bool) {
+        (self.down && !self.was_down, self.down)
+    }
+
+    /// Typing isn't clicking: it leaves the input it types in alone.
+    fn typing(&self) -> bool {
+        let on = |key: &str| key == KEYBOARD;
+        self.at.as_ref().is_some_and(|at| on(&at.panel)) || self.grabbed.as_deref().is_some_and(on)
+    }
+}
+
 type Boxes<'w, 's> = Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>;
 
 /// The nearest panel with something clickable under `ray`. A `grabbed` one
@@ -586,13 +745,14 @@ fn find(
     panels: &Query<(&Panel, &Transform, &Visibility)>,
     manager: &UiManager,
     boxes: &Boxes,
+    walls: &Walls,
 ) -> Option<(f32, PointAt)> {
-    let mut struck: Vec<(f32, PointAt)> = panels
+    let mut struck: Vec<(f32, PointAt, &UiSpace)> = panels
         .iter()
         .filter(|(panel, _, seen)| panel.space.clickable && **seen != Visibility::Hidden)
         .filter(|(panel, ..)| grabbed.is_none_or(|key| key == panel.key))
         .filter_map(|(panel, at, _)| {
-            let (reach, spot) = strike(ray, at)?;
+            let (reach, spot) = strike(ray, at, panel.make.bend)?;
             let inside = spot.cmpge(Vec2::ZERO).all() && spot.cmple(Vec2::ONE).all();
             if !inside && grabbed.is_none() {
                 return None;
@@ -605,25 +765,30 @@ fn find(
                     logical: physical / panel.make.scale,
                     physical,
                 },
+                &panel.space,
             ))
         })
         .collect();
     struck.sort_by(|a, b| a.0.total_cmp(&b.0));
-    struck.into_iter().find(|(_, at)| {
+    let found = struck.into_iter().find(|(_, at, _)| {
         grabbed.is_some()
+            || at.panel == KEYBOARD
             || manager
                 .hit_on(&at.panel, at.physical, |node| {
                     crate::world::screen_rect(boxes, node.entity)
                 })
                 .is_some()
-    })
+    });
+    let (reach, at, space) = found?;
+    // A wall stops a click like it stops the eye, but not a drag under way.
+    let hidden = grabbed.is_none() && !space.on_top && walls.between(ray, reach, space);
+    (!hidden).then_some((reach, at))
 }
 
 /// Points at panels with the mouse, where the flat interface has nothing
 /// under it. A locked mouse points with the middle of the view.
 pub fn aim_mouse(
     mut aimed: ResMut<Aimed>,
-    engine: NonSend<Engine>,
     headset: Option<Res<Headset>>,
     manager: Res<UiManager>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -632,6 +797,7 @@ pub fn aim_mouse(
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     panels: Query<(&Panel, &Transform, &Visibility)>,
     boxes: Boxes,
+    walls: Walls,
 ) {
     if headset.is_some() {
         return;
@@ -640,6 +806,7 @@ pub fn aim_mouse(
         aimed.grabbed = None;
     }
     let found = (|| {
+        let engine = &*walls.engine;
         if panels.is_empty() || !engine.running {
             return None;
         }
@@ -657,7 +824,14 @@ pub fn aim_mouse(
             flat.logical
         };
         let ray = camera.viewport_to_world(at, cursor).ok()?;
-        find(ray, aimed.grabbed.as_deref(), &panels, &manager, &boxes)
+        find(
+            ray,
+            aimed.grabbed.as_deref(),
+            &panels,
+            &manager,
+            &boxes,
+            &walls,
+        )
     })();
     let at = found.map(|(_, at)| at);
     if buttons.just_pressed(MouseButton::Left) {
@@ -680,6 +854,7 @@ pub fn aim_hands(
     manager: Res<UiManager>,
     panels: Query<(&Panel, &Transform, &Visibility)>,
     boxes: Boxes,
+    walls: Walls,
 ) {
     let aimed = &mut *aimed;
     // Lets go later than it takes hold, so a resting finger doesn't chatter.
@@ -700,9 +875,16 @@ pub fn aim_hands(
         origin: ray.translation,
         direction: ray.forward(),
     });
-    let found = aimed
-        .ray
-        .and_then(|ray| find(ray, aimed.grabbed.as_deref(), &panels, &manager, &boxes));
+    let found = aimed.ray.and_then(|ray| {
+        find(
+            ray,
+            aimed.grabbed.as_deref(),
+            &panels,
+            &manager,
+            &boxes,
+            &walls,
+        )
+    });
     if aimed.down && !aimed.was_down {
         aimed.claimed = found.is_some();
         aimed.grabbed = found.as_ref().map(|(_, at)| at.panel.clone());
@@ -783,21 +965,23 @@ impl UiPointer<'_, '_> {
     }
 
     pub fn pressed(&self) -> bool {
-        self.trigger()
-            .map_or_else(|| self.buttons.pressed(MouseButton::Left), |a| a.down)
+        self.trigger().map_or_else(
+            || self.buttons.pressed(MouseButton::Left),
+            |a| a.down && !a.typing(),
+        )
     }
 
     pub fn just_pressed(&self) -> bool {
         self.trigger().map_or_else(
             || self.buttons.just_pressed(MouseButton::Left),
-            |a| a.down && !a.was_down,
+            |a| a.press().0 && !a.typing(),
         )
     }
 
     pub fn just_released(&self) -> bool {
         self.trigger().map_or_else(
             || self.buttons.just_released(MouseButton::Left),
-            |a| !a.down && a.was_down,
+            |a| !a.down && a.was_down && !a.typing(),
         )
     }
 }
@@ -893,24 +1077,54 @@ mod tests {
     }
 
     #[test]
+    fn a_curved_panel_is_hit_along_its_curve() {
+        let space = UiSpace {
+            curve: 90.0,
+            ..space()
+        };
+        let at = stand(&space, &Transform::IDENTITY, None);
+        let bend = space.bend();
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let (reach, spot) = strike(ray(eye, Vec3::new(0.0, 1.0, -2.0)), &at, bend).unwrap();
+        assert!((reach - 2.0).abs() < 1e-4);
+        assert!(spot.abs_diff_eq(Vec2::splat(0.5), 1e-4));
+        // Every corner of its mesh is where a ray at it says it is.
+        let mesh = bent(bend.unwrap());
+        let corners = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        let corners = corners.as_float3().unwrap();
+        let [first, last] = [corners[0], corners[corners.len() - 1]].map(Vec3::from);
+        let left = at.transform_point(first);
+        assert!(left.z > -2.0 + 0.3 && left.x < -0.8, "{left}");
+        let (_, spot) = strike(ray(eye, left), &at, bend).unwrap();
+        assert!(spot.abs_diff_eq(Vec2::ZERO, 1e-3), "{spot}");
+        let (_, spot) = strike(ray(eye, at.transform_point(last)), &at, bend).unwrap();
+        assert!(spot.abs_diff_eq(Vec2::ONE, 1e-3), "{spot}");
+        assert!(
+            strike(ray(eye, Vec3::new(0.0, 1.0, 5.0)), &at, bend)
+                .is_none_or(|(_, s)| s.x > 1.0 || s.x < 0.0)
+        );
+    }
+
+    #[test]
     fn a_ray_lands_on_the_panels_front_in_its_own_pixels() {
         let at = stand(&space(), &Transform::IDENTITY, None);
         let eye = Vec3::new(0.0, 1.0, 0.0);
-        let (reach, spot) = strike(ray(eye, Vec3::new(0.0, 1.0, -2.0)), &at).unwrap();
+        let (reach, spot) = strike(ray(eye, Vec3::new(0.0, 1.0, -2.0)), &at, None).unwrap();
         assert!((reach - 2.0).abs() < 1e-5);
         assert!(spot.abs_diff_eq(Vec2::splat(0.5), 1e-5));
         // The top left corner is a metre left and half a metre up.
-        let (_, corner) = strike(ray(eye, Vec3::new(-1.0, 1.5, -2.0)), &at).unwrap();
+        let (_, corner) = strike(ray(eye, Vec3::new(-1.0, 1.5, -2.0)), &at, None).unwrap();
         assert!(corner.abs_diff_eq(Vec2::ZERO, 1e-5));
         // From behind, and pointing away, it isn't there.
         assert!(
             strike(
                 ray(Vec3::new(0.0, 1.0, -4.0), Vec3::new(0.0, 1.0, -2.0)),
-                &at
+                &at,
+                None,
             )
             .is_none()
         );
-        assert!(strike(ray(eye, Vec3::new(0.0, 1.0, 5.0)), &at).is_none());
+        assert!(strike(ray(eye, Vec3::new(0.0, 1.0, 5.0)), &at, None).is_none());
     }
 
     #[test]
@@ -934,7 +1148,7 @@ mod tests {
         let at = stand(&turning, &Transform::IDENTITY, Some(viewer));
         let towards = (viewer - at.translation).normalize();
         assert!((at.rotation * Vec3::Z).abs_diff_eq(towards, 1e-5));
-        assert!(strike(ray(viewer, at.translation), &at).is_some());
+        assert!(strike(ray(viewer, at.translation), &at, None).is_some());
     }
 
     #[test]

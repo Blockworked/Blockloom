@@ -162,7 +162,7 @@ screen's inputs while it runs.
 `UiLayer.space` (`blockloom-core/src/ui_space.rs`) says where a screen is drawn
 in a 3D scene: `Window` (flat, the default), `World`, `Actor`, `Head`,
 `LeftHand` or `RightHand`, with a position and rotation from that, a width in
-metres, a resolution, and whether it follows the head loosely, faces the player,
+metres, a resolution, how far round it curves, and whether it follows the head loosely, faces the player,
 shows over the world and takes clicks. It is on the layer, not in the file, so
 one menu file can be flat in one scene and on a wall in the next. `World` and
 `Actor` work without a headset; the worn ones then draw flat.
@@ -196,8 +196,9 @@ Every pointer goes through `panels::UiPointer`, which answers which panel is
 pointed at and where on it. The mouse reaches a panel only where the flat
 interface has nothing under it, and a locked mouse points with the middle of the
 view. `UiManager::hit_on` tests one panel's elements only, since each panel's
-boxes start from its own corner. Not yet: a wall in front of a panel doesn't stop
-a click on it, and tooltips are flat only.
+boxes start from its own corner. Something solid in front of a panel stops a click
+on it (`Walls`), unless it shows on top; players, what a hand holds or wears and
+the actor the panel is on don't. Not yet: tooltips are flat only.
 
 Scripts name widgets through typed handles, not wire strings: the prelude's
 `Actor::widget(id)` gives a `Widget` whose writes take a `UiProp` (the

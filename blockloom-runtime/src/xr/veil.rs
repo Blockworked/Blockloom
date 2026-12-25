@@ -3,7 +3,10 @@
 
 use super::PlayerSpace;
 use super::stand::Standing;
+use crate::cinematic::CinePlayer;
+use crate::engine::Engine;
 use crate::panels::ON_TOP;
+use crate::screenfx::ScreenFxState;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -149,7 +152,24 @@ fn spawn(
     commands.insert_resource(looks);
 }
 
+/// Colours laid over each other, the last on top: rgb linear, and how much
+/// they hide together.
+fn over(washes: impl IntoIterator<Item = Color>) -> Vec4 {
+    let mut sum = Vec4::ZERO;
+    for wash in washes {
+        let [r, g, b, a] = wash.to_linear().to_f32_array();
+        sum = Vec4::new(r * a, g * a, b * a, a) + sum * (1.0 - a);
+    }
+    (sum.xyz() / sum.w.max(1e-6)).extend(sum.w)
+}
+
+/// Everything that covers the view: the game's own cover and flash, a
+/// cutscene's fade, a scene transition, and the player's head in a wall.
+#[allow(clippy::too_many_arguments)]
 fn draw_veil(
+    engine: NonSend<Engine>,
+    fx: Res<ScreenFxState>,
+    cinema: Option<Res<CinePlayer>>,
     standing: Res<Standing>,
     player: Res<PlayerSpace>,
     mut veils: Query<
@@ -165,7 +185,18 @@ fn draw_veil(
     let Ok((mut at, mut visibility, material)) = veils.single_mut() else {
         return;
     };
-    let shown = standing.actor.is_some() && (standing.cover > 0.002 || standing.edge > 0.002);
+    let (cover, edge) = match standing.actor {
+        Some(_) => (standing.cover, standing.edge),
+        None => (0.0, 0.0),
+    };
+    let black = |cover: f32| Color::BLACK.with_alpha(cover);
+    let color = over(
+        fx.0.washes()
+            .into_iter()
+            .chain(cinema.and_then(|cinema| cinema.wash()))
+            .chain([black(engine.veil.cover()), black(cover)]),
+    );
+    let shown = color.w > 0.002 || edge > 0.002;
     visibility.set_if_neq(if shown {
         Visibility::Inherited
     } else {
@@ -177,8 +208,8 @@ fn draw_veil(
     let head = player.root * player.head;
     at.set_if_neq(Transform::from_translation(head.translation));
     let next = VeilMaterial {
-        color: Vec4::new(0.0, 0.0, 0.0, standing.cover),
-        ring: head.forward().extend(standing.edge),
+        color,
+        ring: head.forward().extend(edge),
     };
     if materials.get(&material.0) != Some(&next)
         && let Some(mut material) = materials.get_mut(&material.0)
@@ -263,6 +294,17 @@ fn draw_arc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn washes_lie_over_each_other() {
+        let half = |color: Color| color.with_alpha(0.5);
+        assert_eq!(over([]).w, 0.0);
+        assert_eq!(over([Color::BLACK, Color::WHITE]), Vec4::ONE);
+        let both = over([half(Color::BLACK), half(Color::WHITE)]);
+        assert!((both.w - 0.75).abs() < 1e-6);
+        // Half white over a quarter black.
+        assert!((both.x - 2.0 / 3.0).abs() < 1e-6, "{both}");
+    }
 
     #[test]
     fn dots_sit_evenly_along_the_curve() {

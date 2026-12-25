@@ -141,6 +141,15 @@ impl SceneVeil {
         *self = SceneVeil::default();
     }
 
+    /// How much of the view it hides, 0 to 1.
+    #[cfg_attr(
+        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
+    pub fn cover(&self) -> f32 {
+        if self.running() { self.t } else { 0.0 }
+    }
+
     pub fn running(&self) -> bool {
         self.phase != VeilPhase::Idle
     }
@@ -169,6 +178,7 @@ pub fn drive_veil(
     mut engine: NonSendMut<crate::engine::Engine>,
     real: Res<Time<Real>>,
     warmup: Option<Res<crate::streaming::Warmup>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut nodes: Query<
         (Entity, &mut Node, &mut BackgroundColor),
         (With<VeilNode>, Without<VeilCircle>),
@@ -206,7 +216,8 @@ pub fn drive_veil(
         }
         VeilPhase::Covered | VeilPhase::Idle => {}
     }
-    if !engine.veil.running() {
+    // A headset has it over the whole view (`xr/veil.rs`).
+    if !engine.veil.running() || headset.is_some() {
         for (entity, _, _) in &nodes {
             commands.entity(entity).despawn();
         }

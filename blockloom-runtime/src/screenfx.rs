@@ -129,6 +129,20 @@ impl ScreenFx {
     }
 }
 
+impl ScreenFx {
+    /// The cover and then the flash, as colours over the whole view.
+    #[cfg_attr(
+        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
+    pub fn washes(&self) -> [Color; 2] {
+        [
+            rgb(self.color).with_alpha(self.cover.clamp(0.0, 1.0)),
+            rgb(self.flash_color).with_alpha(self.flash_alpha()),
+        ]
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct ScreenFxState(pub ScreenFx);
 
@@ -168,6 +182,7 @@ fn drive_screenfx(
     mut look: ResMut<crate::light2d::Look2d>,
     mut state: ResMut<ScreenFxState>,
     real: Res<Time<Real>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut flashes: Query<(Entity, &mut BackgroundColor), (With<FlashNode>, Without<CoverNode>)>,
     mut covers: Query<(Entity, &CoverNode, &mut Node, &mut BackgroundColor), Without<FlashNode>>,
     mut discs: Query<
@@ -185,8 +200,10 @@ fn drive_screenfx(
     state.0.step(real.delta_secs().max(0.0));
     let fx = &state.0;
 
+    // A headset has both over the whole view (`xr/veil.rs`).
+    let flat = headset.is_none();
     let alpha = fx.flash_alpha();
-    if alpha > 0.0 {
+    if alpha > 0.0 && flat {
         let color = rgb(fx.flash_color).with_alpha(alpha);
         if let Some((_, mut bg)) = flashes.iter_mut().next() {
             bg.0 = color;
@@ -208,7 +225,7 @@ fn drive_screenfx(
     let cover = fx.cover.clamp(0.0, 1.0);
     sense_cover(cover);
     let stale = covers.iter().any(|(_, built, _, _)| built.0 != fx.kind);
-    if cover <= 0.0 || stale {
+    if cover <= 0.0 || stale || !flat {
         for (entity, _, _, _) in &covers {
             commands.entity(entity).despawn();
         }
