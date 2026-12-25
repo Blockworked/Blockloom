@@ -30,6 +30,13 @@ pub struct EngineCrate {
     pub local: bool,
 }
 
+impl EngineCrate {
+    /// The crate's package name.
+    pub fn package(&self) -> String {
+        self.lib.replace('_', "-")
+    }
+}
+
 /// The engine crates the active plugins carry, in plugin-id order.
 pub fn engine_crates(active: &ActivePlugins) -> Result<Vec<EngineCrate>, String> {
     let mut crates = Vec::new();
@@ -531,12 +538,16 @@ pub fn generate(dir: &Path, engine: &Path, crates: &[EngineCrate]) -> Result<Pat
     for engine_crate in crates {
         manifest.push_str(&format!(
             "{} = {{ path = {} }}\n",
-            engine_crate.lib.replace('_', "-"),
+            engine_crate.package(),
             quote(&engine_crate.dir)
         ));
     }
     manifest.push_str("\n[workspace]\n\n");
-    manifest.push_str(&engine_tables_from(engine, &relative(&dir, engine))?);
+    manifest.push_str(&with_sibling_patches(
+        &engine_tables_from(engine, &relative(&dir, engine))?,
+        crates,
+        quote,
+    ));
     let main = main_source(crates);
     blockloom_core::files::write_atomic(&dir.join("Cargo.toml"), manifest.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -552,6 +563,27 @@ pub fn generate(dir: &Path, engine: &Path, crates: &[EngineCrate]) -> Result<Pat
         let _ = blockloom_core::files::replace_file(&dir.join("Cargo.lock"), &lock);
     }
     Ok(dir)
+}
+
+/// The patch tables with every plugin's crate in them, so a plugin can name
+/// another's crate by version and get the one this project installed.
+fn with_sibling_patches(
+    tables: &str,
+    crates: &[EngineCrate],
+    quote: impl Fn(&Path) -> String,
+) -> String {
+    if crates.len() < 2 {
+        return tables.to_string();
+    }
+    const PATCH: &str = "[patch.crates-io]\n";
+    let siblings: String = crates
+        .iter()
+        .map(|c| format!("{} = {{ path = {} }}\n", c.package(), quote(&c.dir)))
+        .collect();
+    match tables.split_once(PATCH) {
+        Some((before, after)) => format!("{before}{PATCH}{siblings}{after}"),
+        None => format!("{tables}\n{PATCH}{siblings}"),
+    }
 }
 
 /// The library a web or Android player is built from: the same modules,
@@ -915,6 +947,38 @@ mod tests {
         .unwrap();
         assert!(config.contains(&format!("foo = {{ path = \"{root}/vendor/foo\" }}")));
         assert!(!config.contains("[profile"));
+    }
+
+    #[test]
+    fn a_plugin_can_name_another_plugins_crate() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = temp.path().join("engine");
+        std::fs::create_dir_all(&engine).unwrap();
+        std::fs::write(
+            engine.join("Cargo.toml"),
+            "[workspace]\n\n[patch.crates-io]\nfoo = { path = \"vendor/foo\" }\n",
+        )
+        .unwrap();
+        let plugin = |lib: &str| EngineCrate {
+            plugin: format!("com.example.{lib}"),
+            dir: PathBuf::from(format!("/plugins/{lib}/engine")),
+            lib: lib.into(),
+            hash: "h1".into(),
+            local: false,
+        };
+        let build = temp.path().join("build");
+        let made = |crates: &[EngineCrate]| {
+            let dir = generate(&build, &engine, crates).unwrap();
+            std::fs::read_to_string(dir.join("Cargo.toml")).unwrap()
+        };
+        let both = made(&[plugin("a_game"), plugin("a_world")]);
+        let (_, patches) = both.split_once("[patch.crates-io]").unwrap();
+        assert!(patches.contains("a-world = { path = \"/plugins/a_world/engine\" }"));
+        assert!(patches.contains("foo = "));
+        assert!(
+            !made(&[plugin("a_game")])
+                .contains("\na-game = { path = \"/plugins/a_game/engine\" }\nfoo")
+        );
     }
 
     #[test]

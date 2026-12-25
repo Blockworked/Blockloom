@@ -579,7 +579,7 @@ Auto and Filter run the shared `denoise.wesl` temporal and five wavelet
 passes, then resolve to a color attachment. None and Restir keep raw paths.
 Unsupported surfaces keep forward shading. A bounded atlas holds the CPU
 readable RGBA8 base color, metallic-roughness and emission maps. Packed
-voxel hits use the plugin palette or 16x16 face tiles. Cairnlight supplies
+voxel hits use the plugin palette or 16x16 face tiles. The plugin supplies
 the pack's top, side and bottom tiles, cutouts and seeded top rotations.
 The web player has no editor accumulation or EXR capture mode.
 

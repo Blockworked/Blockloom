@@ -168,6 +168,8 @@ struct Solver<'a> {
     provider: &'a dyn CandidateProvider,
     options: &'a Options,
     memo: BTreeMap<(String, Option<Source>), Vec<Candidate>>,
+    /// Where the project says a plugin comes from, whoever else needs it.
+    sources: BTreeMap<String, Source>,
     best: Option<(usize, ResolveError)>,
 }
 
@@ -200,11 +202,12 @@ impl Solver<'_> {
     }
 
     fn candidates(&mut self, need: &Need) -> Result<Vec<Candidate>, ResolveError> {
-        let key = (need.id.clone(), need.source.clone());
+        let source = need.source.as_ref().or_else(|| self.sources.get(&need.id));
+        let key = (need.id.clone(), source.cloned());
         if !self.memo.contains_key(&key) {
             let found = self
                 .provider
-                .candidates(&need.id, need.source.as_ref())
+                .candidates(&need.id, key.1.as_ref())
                 .map_err(ResolveError::Source)?;
             self.memo.insert(key.clone(), found);
         }
@@ -450,6 +453,10 @@ pub fn resolve(
         provider,
         options,
         memo: BTreeMap::new(),
+        sources: requests
+            .iter()
+            .filter_map(|r| Some((r.id.clone(), r.source.clone()?)))
+            .collect(),
         best: None,
     };
     let pending: Vec<Need> = requests
@@ -548,6 +555,27 @@ mod tests {
         assert_eq!(versions(&r), ["com.x.a@1.0.0", "com.x.b@1.4.0"]);
         assert_eq!(r.order, ["com.x.b", "com.x.a"]);
         assert_eq!(r.dependencies_of("com.x.a"), ["com.x.b"]);
+    }
+
+    #[test]
+    fn a_dependency_comes_from_where_the_project_says() {
+        struct Folder(Fake);
+        impl CandidateProvider for Folder {
+            fn candidates(&self, id: &str, at: Option<&Source>) -> Result<Vec<Candidate>, String> {
+                let mut all = self.0.candidates(id, at)?;
+                let newest = Version::new(2, 0, 0);
+                all.retain(|c| (c.manifest.version == newest) == at.is_some());
+                Ok(all)
+            }
+        }
+        let mut fake = Fake::default();
+        fake.add("com.x.a", "1.0.0", json!({"com.x.b": "^2"}), json!({}));
+        fake.add("com.x.b", "1.0.0", json!({}), json!({}));
+        fake.add("com.x.b", "2.0.0", json!({}), json!({}));
+        let mut b = request("com.x.b", "*");
+        b.source = Some(Source::Path("plugins/b".into()));
+        let r = resolve(&[request("com.x.a", "*"), b], &Folder(fake), &options()).unwrap();
+        assert_eq!(versions(&r), ["com.x.a@1.0.0", "com.x.b@2.0.0"]);
     }
 
     #[test]
