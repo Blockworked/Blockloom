@@ -10,7 +10,7 @@ use super::spec::{BodyType, CollisionDetection, MassSource, RigidbodySpec};
 use super::{controller::MoveMode, motor, query};
 use crate::blocks::{InstructionKind as K, Strand, VariableDef};
 use crate::components::ActorComponent;
-use crate::grab::GrabbableSpec;
+use crate::grab::{GrabbableSpec, Hand, VrHandSpec};
 use crate::project::{Actor, Project};
 use crate::scene::{BodyKind, Mode, Visual};
 use crate::ui::{UiAnchor, UiBinding, UiConverter, UiKind, UiProp, UiSource};
@@ -277,6 +277,74 @@ fn menu_strands() -> Vec<Strand> {
     ]
 }
 
+/// A hand to wear: a palm, a thumb, and fingers that close with the grip.
+/// Swap its look for a model of your own, or delete it for plain controllers.
+fn glove(scene: &mut crate::project::Scene, hand: Hand) {
+    let (name, side) = match hand {
+        Hand::Left => ("Left", -1.0),
+        Hand::Right => ("Right", 1.0),
+    };
+    let skin = "#F2F5F7";
+    // The palm lies beside the fist's middle, the knuckles ahead of it.
+    let mut palm = actor_at(
+        &format!("{name} glove"),
+        cuboid(skin, [0.026, 0.085, 0.08]),
+        [side * 0.3, 1.0, -0.4],
+    );
+    palm.components.insert(ActorComponent::VrHand {
+        vr_hand: VrHandSpec {
+            hand,
+            position: [side * 0.028, 0.02, 0.0],
+            ..VrHandSpec::default()
+        },
+    });
+    let palm = scene.add_actor(palm);
+    let hang = |scene: &mut crate::project::Scene, mut part: Actor, on: &str, offset| {
+        part.components.set_parent(on);
+        part.components.set_parent_offset(Some(offset));
+        scene.add_actor(part)
+    };
+    let thumb = actor_at(
+        &format!("{name} thumb"),
+        cuboid(skin, [0.05, 0.022, 0.022]),
+        [0.0; 3],
+    );
+    hang(scene, thumb, &palm, [side * -0.03, -0.02, -0.045]);
+
+    let mut knuckles = actor_at(
+        &format!("{name} knuckles"),
+        cuboid("#CBD5E1", [0.024; 3]),
+        [0.0; 3],
+    );
+    own(&mut knuckles, "curl", Evaluated::Number(0.0));
+    let grip = ask("vr_squeeze", vec![word(hand.name()), word("grip")]);
+    let goal = op(Op::Add, vec![num(15.0), op(Op::Mul, vec![grip, num(75.0)])]);
+    // Turning by the difference keeps up with the hand they hang off.
+    let by = op(
+        Op::Mul,
+        vec![minus(var("goal"), var("curl")), num(f64::from(-side))],
+    );
+    own(&mut knuckles, "goal", Evaluated::Number(0.0));
+    give(
+        &mut knuckles,
+        vec![forever(vec![
+            set("goal", goal),
+            K::Turn {
+                axis: crate::scene::Axis::Z,
+                degrees: by,
+            },
+            set("curl", var("goal")),
+        ])],
+    );
+    let knuckles = hang(scene, knuckles, &palm, [0.0, -0.045, 0.0]);
+    let fingers = actor_at(
+        &format!("{name} fingers"),
+        cuboid(skin, [0.022, 0.07, 0.078]),
+        [0.0; 3],
+    );
+    hang(scene, fingers, &knuckles, [0.0, -0.036, 0.0]);
+}
+
 fn grabbable(actor: &mut Actor, grabbable: GrabbableSpec) {
     actor
         .components
@@ -364,6 +432,10 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
     let mut strands = vec![climbing()];
     strands.extend(menu_strands());
     give(actor, strands);
+
+    for hand in Hand::BOTH {
+        glove(scene, hand);
+    }
 
     // The table, within reach of somebody who only leans.
     let wood = "#9C6644";

@@ -1,8 +1,11 @@
 //! The controllers: tracked hands, and one gamepad made of their buttons, so
 //! a game with gamepad bindings, rumble and menu navigation needs nothing new.
 
+use crate::engine::Engine;
+use crate::grab::worn::worn;
 use crate::panels::{Aimed, ON_TOP, aim_hands};
 use crate::xr::{Buzz, Hand, HandPad, PlayerSpace};
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::InputSystems;
 use bevy::input::gamepad::{
     GamepadAxis, GamepadButton, GamepadConnection, GamepadConnectionEvent,
@@ -275,6 +278,10 @@ fn as_gamepad(left: &Held, right: &Held) -> ([(GamepadButton, f32); 12], [(Gamep
 #[derive(Resource, Default)]
 struct Feel([Held; 2]);
 
+/// The plain controller drawn in a hand that wears nothing of the game's.
+#[derive(Component)]
+struct Plain(Hand);
+
 /// Where a controller is held, and where it points.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum Tracked {
@@ -307,7 +314,13 @@ pub fn register(app: &mut App) {
             )
                 .run_if(openxr_session_running),
         )
-        .add_systems(PostUpdate, point.before(TransformSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            (
+                point.before(TransformSystems::Propagate),
+                bare.before(VisibilitySystems::VisibilityPropagate),
+            ),
+        )
         .init_resource::<Feel>()
         .add_observer(buzz);
 }
@@ -388,10 +401,11 @@ fn spawn(
                 }
             };
             let mut entity = commands.spawn((tracked, space, Visibility::Hidden));
-            if let Tracked::Grip(_) = tracked {
+            if let Tracked::Grip(side) = tracked {
                 // A grip's -Z runs up through the closed hand.
                 entity.with_children(|hand| {
                     hand.spawn((
+                        Plain(side),
                         Mesh3d(handle.clone()),
                         MeshMaterial3d(dark.clone()),
                         Transform::from_rotation(Quat::from_rotation_x(
@@ -400,6 +414,7 @@ fn spawn(
                         NotShadowCaster,
                     ));
                     hand.spawn((
+                        Plain(side),
                         Mesh3d(head.clone()),
                         MeshMaterial3d(dark.clone()),
                         Transform::from_xyz(0.0, 0.0, -0.05),
@@ -433,6 +448,23 @@ fn place(
             Visibility::Inherited
         } else {
             Visibility::Hidden
+        });
+    }
+}
+
+/// Puts the plain controller away while the game dresses that hand itself.
+fn bare(engine: NonSend<Engine>, mut plain: Query<(&Plain, &mut Visibility)>) {
+    let dressed = |hand| engine.running && worn(&engine).any(|(_, _, spec)| spec.hand == hand);
+    let [left, right] = Hand::BOTH.map(dressed);
+    for (Plain(hand), mut visibility) in &mut plain {
+        let gone = match hand {
+            Hand::Left => left,
+            Hand::Right => right,
+        };
+        visibility.set_if_neq(if gone {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
         });
     }
 }

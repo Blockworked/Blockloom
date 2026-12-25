@@ -972,6 +972,13 @@ impl Engine {
         blockloom_core::project::reaches(&self.parents, parent, child)
     }
 
+    /// Everything `actor` hangs off, the nearest first.
+    pub fn parents_of(&self, actor: &str) -> impl Iterator<Item = &str> {
+        let up = |id: &str| self.parents.get(id).map(String::as_str);
+        // The map can't be deeper than it is long, so a loop ends as well.
+        std::iter::successors(up(actor), move |id| up(id)).take(self.parents.len())
+    }
+
     /// Whether `actor` is carrying `component` at this moment in the run.
     pub fn has_component(&self, actor: &str, component: &str) -> bool {
         self.attached.holds(actor, component)

@@ -71,6 +71,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Grabbable",
     "VrPlayer",
     "VrSticks",
+    "VrHand",
     "Parallax",
     "Room",
     "Persist",
@@ -504,6 +505,9 @@ pub enum ActorComponent {
     VrSticks {
         vr_sticks: crate::vr_player::VrSticksSpec,
     },
+    /// Wears this actor on one of the VR player's hands, in place of the
+    /// plain controller. 3D only.
+    VrHand { vr_hand: crate::grab::VrHandSpec },
     /// Holds water and passes it to the moist bodies it touches: cloth
     /// wicks, soil soaks, a seed sprouts.
     Moisture {
@@ -568,6 +572,7 @@ impl ActorComponent {
             ActorComponent::Grabbable { .. } => "Grabbable",
             ActorComponent::VrPlayer { .. } => "VrPlayer",
             ActorComponent::VrSticks { .. } => "VrSticks",
+            ActorComponent::VrHand { .. } => "VrHand",
             ActorComponent::Moisture { .. } => "Moisture",
             ActorComponent::Parallax { .. } => "Parallax",
             ActorComponent::Room { .. } => "Room",
@@ -1098,6 +1103,14 @@ impl Components {
     pub fn vr_sticks(&self) -> Option<&crate::vr_player::VrSticksSpec> {
         match first!(self, VrSticks) {
             Some(ActorComponent::VrSticks { vr_sticks }) => Some(vr_sticks),
+            _ => None,
+        }
+    }
+
+    /// Which of the VR player's hands wears the actor, if one does.
+    pub fn vr_hand(&self) -> Option<&crate::grab::VrHandSpec> {
+        match first!(self, VrHand) {
+            Some(ActorComponent::VrHand { vr_hand }) => Some(vr_hand),
             _ => None,
         }
     }

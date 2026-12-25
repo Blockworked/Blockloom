@@ -38,6 +38,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Grabbable](#grabbable)
 - [VrPlayer](#vrplayer)
 - [VrSticks](#vrsticks)
+- [VrHand](#vrhand)
 - [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
@@ -1338,6 +1339,18 @@ A 2D world starts it with its own defaults.
 | `vr_sticks.turn_speed` | number 10 to 360 (°/s) | `120.0` | Used when `turn` is `Smooth`. |
 | `vr_sticks.teleport` | switch | `true` | Pushing the right stick forward aims a jump to a spot on the ground, and letting it go makes it. |
 | `vr_sticks.teleport_range` | number 1 to 50 (m) | `8.0` | **Teleport reach** Used when `teleport` is set. |
+
+## VrHand
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_hand` | record |  |  |
+| `vr_hand.enabled` | switch | `true` | Whether the hand wears it right now. |
+| `vr_hand.hand` | one of `Left`, `Right` | `Right` |  |
+| `vr_hand.position` | x y z (m) | `[0.0,0.0,0.0]` | **Sits at** Where it sits in the hand, from the middle of the closed fist: X to the right, -Z out of the front of the fist. |
+| `vr_hand.rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Turned** How it turns in the hand. |
 
 ## Moisture
 

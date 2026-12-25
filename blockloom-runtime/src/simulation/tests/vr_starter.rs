@@ -128,3 +128,38 @@ fn the_vr_starters_wrist_menu_sets_comfort_and_tidies() {
     assert!(game.place(&cube).distance(stood) < 0.05);
     blockloom_core::vr_player::reset();
 }
+
+#[test]
+fn the_vr_starters_gloves_sit_on_the_hands_and_close_with_the_grip() {
+    let mut game = starter(0.0, 0.0);
+    let [glove, fingers, left] =
+        ["Right glove", "Right fingers", "Left glove"].map(|name| game.named(name));
+    let raised = |grip: f32| Headset {
+        hand: [0.4, 1.3, 0.2],
+        grip,
+        ..RESTING
+    };
+    for _ in 0..20 {
+        game.tick(raised(0.0));
+    }
+    let hand = game.origin() + Vec3::new(0.4, 1.3, 0.2);
+    assert!(game.place(&glove).distance(hand) < 0.05);
+    let open = game.place(&fingers) - hand;
+    // Straight ahead of the fist, but for a natural curl.
+    assert!(open.y < -0.05 && open.x > 0.0, "{open}");
+    for _ in 0..20 {
+        game.tick(raised(1.0));
+    }
+    let closed = game.place(&fingers) - hand;
+    assert!(closed.x < open.x - 0.02, "{open} then {closed}");
+
+    // The hand nobody holds isn't there, and nor are its fingers.
+    let sight = |id: &str| {
+        let entity = game.app.world().non_send::<Engine>().entities[id];
+        *game.app.world().get::<Visibility>(entity).unwrap()
+    };
+    assert_ne!(sight(&glove), Visibility::Hidden);
+    assert_ne!(sight(&fingers), Visibility::Hidden);
+    assert_eq!(sight(&left), Visibility::Hidden);
+    assert_eq!(sight(&game.named("Left fingers")), Visibility::Hidden);
+}

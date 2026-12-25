@@ -3,12 +3,14 @@
 //! once; what the game does to them comes from the simulation (`vr_player`).
 
 use super::PlayerSpace;
-use crate::engine::{Engine, PendingEffects};
+use crate::engine::{ActorId, Engine, PendingEffects};
 use crate::grab::HeldNow;
 use crate::player_camera::BodyFacing;
 use crate::queries::QueryAccess;
 use crate::verbs::calls;
 use crate::vr_player::{self, VrStand, VrTrack};
+use bevy::math::Affine3A;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use blockloom_core::physics::query::{self, QueryFilter, QueryRequest, TriggerPolicy};
 use blockloom_core::vr_player::{Aim, Aimer, Arc, Steer, Teleport, TurnMode, Turner, VrPlayerSpec};
@@ -298,17 +300,19 @@ fn walled(engine: &Engine, queries: &QueryAccess, actor: &str, body: Vec3, eyes:
 pub fn wear(
     engine: NonSend<Engine>,
     standing: Res<Standing>,
-    mut bodies: Query<&mut Transform, Without<ChildOf>>,
+    mut bodies: Query<&mut Transform, With<ActorId>>,
 ) {
-    let entity = standing
-        .actor
-        .as_ref()
-        .and_then(|actor| engine.entities.get(actor));
-    if let Some(&entity) = entity
+    let Some(actor) = &standing.actor else {
+        return;
+    };
+    if let Some(&entity) = engine.entities.get(actor)
         && let Ok(mut at) = bodies.get_mut(entity)
         && at.translation != standing.body
     {
+        let by = Affine3A::from_translation(standing.body - at.translation);
         at.translation = standing.body;
+        let moved = HashMap::from_iter([(actor.as_str(), by)]);
+        super::held::bring(&engine, &moved, &mut bodies);
     }
 }
 

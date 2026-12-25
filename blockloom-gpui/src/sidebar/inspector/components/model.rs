@@ -32,6 +32,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Grabbable", "Grabbable in VR"),
             ("VrPlayer", "VR player"),
             ("VrSticks", "VR stick movement"),
+            ("VrHand", "VR hand"),
             ("Moisture", "Moisture"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
@@ -45,7 +46,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
-        "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" => three,
+        "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrHand" => three,
         _ => GROUPS.iter().flat_map(|g| g.1).any(|entry| entry.0 == tag),
     }
 }
@@ -275,6 +276,7 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Grabbable { grabbable } => grabbable.normalize(),
         VrPlayer { vr_player } => vr_player.normalize(),
         VrSticks { vr_sticks } => vr_sticks.normalize(),
+        VrHand { vr_hand } => vr_hand.normalize(),
         Moisture { moisture } => moisture.normalize(),
         SoundZone { zone } => zone.normalize(),
         EncounterZone { bounds, zone, .. } => {

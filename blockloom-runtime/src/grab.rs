@@ -5,6 +5,8 @@
 //! is told what each hand holds (`HeldNow`) so it can draw it in the hand
 //! without waiting for the next tick.
 
+pub mod worn;
+
 use crate::engine::{ActorId, Engine, PendingEffects};
 use crate::verbs::calls;
 use bevy::prelude::*;
@@ -95,7 +97,9 @@ pub(crate) fn register_simulation(app: &mut App) {
         .init_resource::<HeldNow>()
         .add_systems(
             FixedUpdate,
-            step.in_set(crate::simulation::SimStep::ApplyEffects)
+            (step, worn::wear)
+                .chain()
+                .in_set(crate::simulation::SimStep::ApplyEffects)
                 .after(crate::physics_install::d3::apply_forces)
                 .run_if(crate::is_3d)
                 .run_if(crate::simulation::is_authority),

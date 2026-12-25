@@ -203,6 +203,25 @@ lowering their view.
 `VR player's _` reads it. What the player chose is kept per run over any actor's
 own settings, so it survives scenes and respawns.
 
+## Hands of the game's own
+
+Until a game dresses a hand, it is drawn as a plain controller. A `VrHand`
+component ("VR hand", `VrHandSpec` in `blockloom-core/src/grab.rs`) wears its
+actor on one of the player's hands: a model, a glove, a claw. Position and
+rotation are from the middle of the closed fist, with -Z out of its front. A hand
+can wear any number of actors.
+
+It is an ordinary actor in everything else. `grab/worn.rs` puts it on the hand
+each tick on the authority, so everybody in the game sees it, a collider on it
+touches things (with a dynamic body it is pulled there and stops at walls, as a
+held actor is), and blocks play its animations or turn its parts. How far a grip
+or trigger is squeezed is `VR squeeze`, so fingers that close are a few blocks:
+the VR starter's gloves are the example. It is out of sight, with what hangs off
+it, while the headset doesn't see that hand and in a game played flat.
+
+`xr/held.rs` draws what a hand holds or wears from the hand's newest pose, and
+brings along what hangs off it.
+
 ## Holding things
 
 A `Grabbable` component (`blockloom-core/src/grab.rs`, 3D only) lets a hand

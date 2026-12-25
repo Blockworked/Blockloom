@@ -1,13 +1,16 @@
-//! Draws what a hand holds in the hand. The simulation carries a held actor
+//! Draws what a hand holds or wears in the hand. The simulation carries a held actor
 //! on its own fixed tick, a tick or two behind the headset; drawn from the
 //! hand's newest pose, it never trails the hand. Where the simulation's
 //! body is held back (against a wall), the drawing goes with the body.
 
 use super::PlayerSpace;
 use crate::engine::{ActorId, Engine};
+use crate::grab::worn::worn;
 use crate::grab::{HeldNow, from_core, pose_of_transform, quat_from_core};
+use bevy::math::Affine3A;
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use blockloom_core::grab::Pose;
+use blockloom_core::grab::{Hand, Pose};
 
 /// How far the simulation's pose may lag the hand and still be drawn in it.
 const STUCK_FROM: f32 = 0.05;
@@ -41,7 +44,7 @@ pub(super) fn hold_in_hand(
     player: Res<PlayerSpace>,
     track: Res<crate::vr_player::VrTrack>,
     fixed: Res<Time<Fixed>>,
-    mut actors: Query<(&mut Transform, Has<ChildOf>), With<ActorId>>,
+    mut actors: Query<&mut Transform, With<ActorId>>,
 ) {
     if !engine.running {
         return;
@@ -52,24 +55,51 @@ pub(super) fn hold_in_hand(
     } else {
         Vec3::ZERO
     };
-    for (index, hand) in [player.left, player.right].into_iter().enumerate() {
-        let Some(hold) = &held.0[index] else {
+    let held = held.0.iter().zip(Hand::BOTH).filter_map(|(hold, hand)| {
+        let hold = hold.as_ref()?;
+        Some((hold.actor.as_str(), hand, hold.pose()))
+    });
+    let worn = worn(&engine).map(|(id, _, spec)| (id, spec.hand, spec.grip()));
+    let mut moved: HashMap<&str, Affine3A> = HashMap::default();
+    for (id, hand, offset) in held.chain(worn) {
+        let hand = player.hand(hand);
+        let (true, Some(&entity)) = (hand.tracked, engine.entities.get(id)) else {
             continue;
         };
-        if !hand.tracked {
-            continue;
-        }
-        let Some(&entity) = engine.entities.get(&hold.actor) else {
+        let Ok(mut transform) = actors.get_mut(entity) else {
             continue;
         };
-        // A child's transform is in its parent's frame: leave it to the tick.
-        let Ok((mut transform, false)) = actors.get_mut(entity) else {
-            continue;
-        };
+        let was = transform.compute_affine();
         let grip = player.root * hand.grip;
-        let in_hand = pose_of_transform(grip.translation, grip.rotation).then(&hold.pose());
+        let in_hand = pose_of_transform(grip.translation, grip.rotation).then(&offset);
         transform.translation -= ahead;
         *transform = drawn(&transform, &in_hand);
+        moved.insert(id, transform.compute_affine() * was.inverse());
+    }
+    bring(&engine, &moved, &mut actors);
+}
+
+/// Takes what hangs off actors drawn somewhere else than the simulation has
+/// them along: a gun's barrel, a glove's fingers.
+pub(super) fn bring(
+    engine: &Engine,
+    moved: &HashMap<&str, Affine3A>,
+    actors: &mut Query<&mut Transform, With<ActorId>>,
+) {
+    if moved.is_empty() {
+        return;
+    }
+    for id in engine.parents.keys() {
+        if moved.contains_key(id.as_str()) {
+            continue;
+        }
+        let shift = engine.parents_of(id).find_map(|parent| moved.get(parent));
+        if let Some(shift) = shift
+            && let Some(&entity) = engine.entities.get(id)
+            && let Ok(mut transform) = actors.get_mut(entity)
+        {
+            *transform = Transform::from_matrix(Mat4::from(*shift * transform.compute_affine()));
+        }
     }
 }
 

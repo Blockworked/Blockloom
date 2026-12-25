@@ -9,14 +9,22 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 /// One of the headset player's two hands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Schema)]
 pub enum Hand {
     Left,
+    #[default]
     Right,
 }
 
 impl Hand {
     pub const BOTH: [Hand; 2] = [Hand::Left, Hand::Right];
+
+    pub fn other(self) -> Hand {
+        match self {
+            Hand::Left => Hand::Right,
+            Hand::Right => Hand::Left,
+        }
+    }
 
     pub fn index(self) -> usize {
         match self {
@@ -135,8 +143,7 @@ impl GrabbableSpec {
 
     /// Where the actor sits in the hand's grip frame when it snaps.
     pub fn grip(&self) -> Pose {
-        let [x, y, z] = self.grip_rotation.map(f32::to_radians);
-        let turn = Quat::from_euler(glam::EulerRot::YXZ, y, x, z);
+        let turn = turned(self.grip_rotation);
         // The grip point sits at the hand: the actor is the grip undone.
         let inverse = turn.inverse();
         Pose {
@@ -144,6 +151,54 @@ impl GrabbableSpec {
             rotation: inverse,
         }
     }
+}
+
+/// Wears an actor on one of the player's hands: a glove, a claw, a
+/// controller. It takes the place of the plain controller, shows only while
+/// the headset sees that hand, and is an ordinary actor in everything else,
+/// so blocks can curl its fingers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct VrHandSpec {
+    /// Whether the hand wears it right now.
+    pub enabled: bool,
+    pub hand: Hand,
+    /// Where it sits in the hand, from the middle of the closed fist: X to
+    /// the right, -Z out of the front of the fist.
+    #[schema(label = "Sits at", unit = "m", step = 0.01)]
+    pub position: [f32; 3],
+    /// How it turns in the hand.
+    #[schema(label = "Turned", unit = "°")]
+    pub rotation: [f32; 3],
+}
+
+impl Default for VrHandSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hand: Hand::Right,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+        }
+    }
+}
+
+impl VrHandSpec {
+    pub fn normalize(&mut self) {
+        for v in self.position.iter_mut().chain(&mut self.rotation) {
+            *v = finite(*v, 0.0);
+        }
+    }
+
+    /// Where the actor sits in the hand's grip frame.
+    pub fn grip(&self) -> Pose {
+        Pose::new(Vec3::from(self.position), turned(self.rotation))
+    }
+}
+
+fn turned(degrees: [f32; 3]) -> Quat {
+    let [x, y, z] = degrees.map(f32::to_radians);
+    Quat::from_euler(glam::EulerRot::YXZ, y, x, z)
 }
 
 /// A rigid pose: where and which way. No scale, since hands have none.

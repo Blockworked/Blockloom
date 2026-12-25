@@ -25,29 +25,7 @@ mod veil;
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct Headset;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
-    allow(dead_code)
-)]
-pub enum Hand {
-    Left,
-    #[default]
-    Right,
-}
-
-impl Hand {
-    #[cfg_attr(
-        not(all(feature = "xr", any(windows, target_os = "linux"))),
-        allow(dead_code)
-    )]
-    pub fn other(self) -> Self {
-        match self {
-            Hand::Left => Hand::Right,
-            Hand::Right => Hand::Left,
-        }
-    }
-}
+pub use blockloom_core::grab::Hand;
 
 /// One controller, in the player's space. Its last known place while lost.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
