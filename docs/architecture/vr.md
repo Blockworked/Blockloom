@@ -73,12 +73,26 @@ browser (see The browser's side).
   there, and count what is drawn from the camera marked `Mirrored`.
 - **The sun's shadows are drawn once** (`xr/sun.rs`). The left eye's cascades
   are fitted around what both eyes see, and the right eye reads them
-  (`SharedSunShadows`).
+  (`SharedSunShadows`). The clouds' shadow on the ground goes the same way.
 - **Both eyes in one pass** (`xr/pair.rs`), where the GPU can draw two layers at
   once. See below.
 - **What neither eye can see is skipped.** `culling::cull_views` looks past each
   eye's own depth buffer, and `cull_casters` trims the sun's shadow maps to what
   the two see together (`BothSee`).
+- **What a lens can't show is never drawn** (`xr/edges.rs`). The headset says
+  which part of each picture its lens hides (`XR_KHR_visibility_mask`), and
+  that goes into the depth first, nearest of all, so nothing drawn after it
+  shades there.
+- **The rest of the edges are the game's choice**: `quality.vr_edges`, in Project
+  settings under Performance, or the block that sets rendering. `Softer` and
+  `Softest` draw every pixel only near the middle (35 and 25 degrees). Past that,
+  every other block of 2x2 pixels is left out the same way and colored from the
+  ones around it before the post effects. wgpu has no variable rate shading,
+  which would be the GPU's own way.
+- **Resolution scaling reaches the eyes too** (`quality::scale_views`). With a
+  headset on, dynamic scaling aims for 85% of the time the headset gives each
+  picture (`Headset.frame_ms`), or the project's frame budget if that is less.
+  The VR starter has it on.
 - **The headset sets the pace.** The window's vsync is off and it keeps drawing
   without focus. The simulation stays on its fixed step.
 
@@ -110,8 +124,10 @@ instancing), and the right eye's skip the meshes.
 - **Look out for whole textures.** A layer's view is fine anywhere, but copying
   the eye's main or depth *texture* has to say which layer (`StereoEye::layer`).
 
-`one_pass_draws_what_two_do` compares the pictures (`cargo test -p
-blockloom-runtime one_pass -- --ignored`, on a GPU or lavapipe).
+`one_pass_draws_what_two_do` compares the pictures, and the tests in `xr/edges.rs`
+do the same for what is left out (`cargo test -p blockloom-runtime xr:: --
+--ignored --test-threads=1`, on a GPU or lavapipe). `xr/pictures.rs` is the scene
+they draw.
 
 ## The browser's side
 

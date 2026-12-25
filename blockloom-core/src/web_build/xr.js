@@ -5,7 +5,7 @@
 // with WebGL.
 const blockloomXr = (() => {
   // How `frame` is laid out. web.rs reads the same numbers.
-  const EYE = 11, HAND = 23, START = 5, LENGTH = START + 2 * EYE + 2 * HAND;
+  const EYE = 11, HAND = 23, START = 6, LENGTH = START + 2 * EYE + 2 * HAND;
   const frame = new Float32Array(LENGTH);
   const eyes = [0, 1].map(() => document.createElement("canvas"));
   const windowFrame = window.requestAnimationFrame.bind(window);
@@ -71,7 +71,7 @@ const blockloomXr = (() => {
     const size = views.map((view) => layer.getViewport(view));
     const ground = floor && xrFrame.getPose(floor, space);
     frame.set([2, Math.max(...size.map((s) => s.width)), Math.max(...size.map((s) => s.height)),
-      Number(!!ground), ground?.transform.position.y ?? 0]);
+      Number(!!ground), ground?.transform.position.y ?? 0, session.frameRate ?? 0]);
     for (const eye of [0, 1]) {
       const view = views.find((v) => v.eye === (eye ? "right" : "left")) ?? views[0];
       const at = START + eye * EYE;

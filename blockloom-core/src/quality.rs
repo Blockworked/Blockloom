@@ -196,6 +196,28 @@ pub enum DlssMode {
     UltraPerformance,
 }
 
+/// How much of an eye's picture a headset draws in full. The rest has every
+/// other block of 2x2 pixels colored from the ones around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+pub enum VrEdges {
+    #[default]
+    Full,
+    Softer,
+    Softest,
+}
+
+impl VrEdges {
+    /// How far from straight ahead is drawn in full, `None` for everywhere.
+    /// Eyes seldom turn past 20 degrees before the head follows.
+    pub fn sharp_degrees(self) -> Option<f32> {
+        match self {
+            Self::Full => None,
+            Self::Softer => Some(35.0),
+            Self::Softest => Some(25.0),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(default)]
 pub struct Settings {
@@ -209,6 +231,8 @@ pub struct Settings {
     pub upscaler: Upscaler,
     pub dlss_mode: DlssMode,
     pub sharpness: f32,
+    /// Detail towards the edges of a VR headset's view.
+    pub vr_edges: VrEdges,
 }
 
 impl Default for Settings {
@@ -224,6 +248,7 @@ impl Default for Settings {
             upscaler: Upscaler::Spatial,
             dlss_mode: DlssMode::Auto,
             sharpness: 0.0,
+            vr_edges: VrEdges::Full,
         }
     }
 }
@@ -471,6 +496,18 @@ mod tests {
         let mut settings = Settings::default();
         assert!(settings.set(Setting::DlssMode, "Turbo").is_err());
     }
+
+    #[test]
+    fn softer_edges_in_vr_leave_less_drawn_in_full() {
+        let mut settings = Settings::default();
+        let sharp = ["Full", "Softer", "Softest"].map(|name| {
+            settings.set(Setting::VrEdges, name).unwrap();
+            settings.vr_edges.sharp_degrees()
+        });
+        assert_eq!(sharp[0], None);
+        assert!(sharp[1] > sharp[2] && sharp[2] > Some(20.0));
+        assert!(settings.set(Setting::VrEdges, "Blurry").is_err());
+    }
     #[test]
     fn sanitize_nonfinite_and_inverted_limits() {
         let mut s = Settings {
@@ -542,6 +579,7 @@ pub enum Setting {
     ResolutionScale,
     Upscaler,
     DlssMode,
+    VrEdges,
 }
 
 impl Settings {
@@ -563,6 +601,7 @@ impl Settings {
             }
             Setting::Upscaler => self.upscaler = named(value)?,
             Setting::DlssMode => self.dlss_mode = named(value)?,
+            Setting::VrEdges => self.vr_edges = named(value)?,
         }
         self.normalize();
         Ok(())

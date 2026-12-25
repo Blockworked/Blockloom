@@ -1638,7 +1638,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-quality",
         cmd: "set_quality",
         aliases: &["set_quality"],
-        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode and sharpness.",
+        summary: "Set rendering quality: preset (Low, Medium, High, Ultra), resolution_scale, dynamic_resolution, min_scale, target_ms, auto_drop, over_budget_frames, upscaler (Spatial, Taa, Dlss), dlss_mode, sharpness and vr_edges (Full, Softer, Softest).",
         args: &[ArgSpec {
             name: "quality",
             ty: "object",

@@ -1756,6 +1756,7 @@ pub fn act_for(ctx: &mut Ctx, what: u32, a: &str, b: &str, c: &str, numbers: &[f
                 "ResolutionScale" => blockloom_core::quality::Setting::ResolutionScale,
                 "Upscaler" => blockloom_core::quality::Setting::Upscaler,
                 "DlssMode" => blockloom_core::quality::Setting::DlssMode,
+                "VrEdges" => blockloom_core::quality::Setting::VrEdges,
                 _ => return,
             },
             value: b.to_string(),

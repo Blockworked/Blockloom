@@ -33,7 +33,8 @@
       "over_budget_frames": 120,
       "upscaler": "Spatial",
       "dlss_mode": "Auto",
-      "sharpness": 0.0
+      "sharpness": 0.0,
+      "vr_edges": "Full"
     },
     "input": {
       "actions": [

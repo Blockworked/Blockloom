@@ -1,19 +1,23 @@
 //! The OpenXR side: the session, the player's floor, and pictures of what
 //! they saw for a test.
 
-use super::PlayerSpace;
+use super::edges::Hidden;
+use super::{Headset, PlayerSpace};
 use crate::world::WorldCamera;
 use bevy::app::{AppExit, PluginGroupBuilder};
 use bevy::camera::ManualTextureViewHandle;
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-use bevy_mod_openxr::exts::OxrExtensions;
+use bevy_mod_openxr::exts::{OxrEnabledExtensions, OxrExtensions};
 use bevy_mod_openxr::features::handtracking::HandTrackingPlugin;
 use bevy_mod_openxr::init::OxrInitPlugin;
+use bevy_mod_openxr::poll_events::{OxrEventHandlerExt, OxrEventIn};
 use bevy_mod_openxr::reference_space::OxrReferenceSpacePlugin;
 use bevy_mod_openxr::render::{XR_TEXTURE_INDEX, update_views};
+use bevy_mod_openxr::resources::OxrFrameState;
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::types::{AppInfo, Version};
+use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{XrSessionCreated, XrState};
 use bevy_mod_xr::spaces::XrSpaceLocationFlags;
 use std::path::PathBuf;
@@ -27,7 +31,11 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
                 name: title.to_owned().into(),
                 version: Version(0, 0, 1),
             },
-            exts: OxrExtensions::default(),
+            exts: {
+                let mut exts = OxrExtensions::default();
+                exts.khr_visibility_mask = true;
+                exts
+            },
             ..default()
         })
         // Starts at the player's eyes, wherever they sit or stand.
@@ -42,6 +50,8 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> b
 pub fn register(app: &mut App) {
     app.configure_sets(PostUpdate, super::Stood.after(update_views))
         .add_systems(XrSessionCreated, find_floor)
+        .add_systems(PreUpdate, (note_pace, ask_what_is_hidden))
+        .add_oxr_event_handler(forget_what_is_hidden)
         .add_systems(PostUpdate, note_floor.before(super::Stood));
     if super::controls::register(app) {
         super::hands::register(app);
@@ -57,6 +67,64 @@ pub fn register(app: &mut App) {
 }
 
 /// The floor of the player's room, as the headset has it set up.
+/// Asks each eye's lens what of its picture it can't show.
+fn ask_what_is_hidden(
+    mut commands: Commands,
+    session: Option<Res<OxrSession>>,
+    extensions: Option<Res<OxrEnabledExtensions>>,
+    eyes: Query<(Entity, &XrCamera), Without<Hidden>>,
+) {
+    let (Some(session), Some(extensions)) = (session, extensions) else {
+        return;
+    };
+    for (entity, eye) in &eyes {
+        let mask = extensions.khr_visibility_mask.then(|| {
+            session.get_visibility_mask_khr(
+                openxr::ViewConfigurationType::PRIMARY_STEREO,
+                eye.0,
+                openxr::VisibilityMaskTypeKHR::HIDDEN_TRIANGLE_MESH,
+            )
+        });
+        let corners = match mask {
+            Some(Ok(mask)) => mask
+                .indices
+                .iter()
+                .filter_map(|&index| mask.vertices.get(index as usize))
+                .map(|corner| Vec2::new(corner.x, corner.y))
+                .collect(),
+            Some(Err(error)) => {
+                info!("VR: this headset didn't say what its lenses hide: {error}");
+                default()
+            }
+            None => default(),
+        };
+        commands.entity(entity).insert(Hidden(corners));
+    }
+}
+
+/// Moving the lenses apart or closer changes it.
+fn forget_what_is_hidden(
+    event: OxrEventIn,
+    mut commands: Commands,
+    eyes: Query<Entity, With<Hidden>>,
+) {
+    if let openxr::Event::VisibilityMaskChangedKHR(_) = *event {
+        for eye in &eyes {
+            commands.entity(eye).remove::<Hidden>();
+        }
+    }
+}
+
+fn note_pace(frame: Option<Res<OxrFrameState>>, mut headset: ResMut<Headset>) {
+    let Some(frame) = frame else {
+        return;
+    };
+    let ms = frame.predicted_display_period.as_nanos() as f32 / 1e6;
+    if ms > 0.0 && headset.frame_ms.is_none_or(|was| (was - ms).abs() > 0.1) {
+        headset.frame_ms = Some(ms);
+    }
+}
+
 #[derive(Component)]
 struct Floor;
 

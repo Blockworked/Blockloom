@@ -716,6 +716,7 @@ extern "C" fn act(
                 "ResolutionScale" => blockloom_core::quality::Setting::ResolutionScale,
                 "Upscaler" => blockloom_core::quality::Setting::Upscaler,
                 "DlssMode" => blockloom_core::quality::Setting::DlssMode,
+                "VrEdges" => blockloom_core::quality::Setting::VrEdges,
                 _ => return,
             },
             value: b.to_string(),

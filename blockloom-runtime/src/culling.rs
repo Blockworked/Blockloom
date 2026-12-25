@@ -1766,7 +1766,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<LodPolicy>()
             .init_resource::<Culling>()
-            .insert_resource(crate::xr::Headset)
+            .init_resource::<crate::xr::Headset>()
             .add_systems(Update, select_lod);
         // Off, as it is while the eyes draw.
         let camera = Camera {

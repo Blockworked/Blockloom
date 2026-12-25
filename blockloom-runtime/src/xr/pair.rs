@@ -197,6 +197,7 @@ fn plane(facing: Quat, middle: Vec3A, inwards: Vec3A, back: f32) -> HalfSpace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pictures::{Stage, differ};
     use super::*;
     use bevy::camera::primitives::Sphere;
     use bevy::camera::{CameraProjection, PerspectiveProjection};
@@ -305,180 +306,25 @@ fn clip(at: vec3<f32>) -> vec4<f32> { return a_view.clip_from_world * vec4(at, 1
         assert!(!draws_two(layers, Msaa::Off));
     }
 
-    /// A headset's eye: 90 degrees, leaning towards its own side.
-    fn eye(index: u32, target: Handle<Image>, msaa: Msaa) -> impl Bundle {
-        let side = if index == 0 { -1.0 } else { 1.0 };
-        let near = 0.1;
-        let projection = bevy_mod_xr::camera::XrProjection {
-            near,
-            projection_matrix: Mat4::from_cols(
-                Vec4::X,
-                Vec4::Y,
-                Vec4::new(side * 0.2, 0.0, 0.0, -1.0),
-                Vec4::new(0.0, 0.0, near, 0.0),
-            ),
-        };
-        (
-            Camera3d::default(),
-            bevy::camera::RenderTarget::from(target),
-            Projection::custom(projection),
-            XrCamera(index),
-            bevy::camera::Hdr,
-            bevy::core_pipeline::prepass::DepthPrepass,
-            msaa,
-            Transform::from_xyz(side * 0.032, 1.7, 3.0).looking_to(Vec3::NEG_Z, Vec3::Y),
-        )
-    }
-
-    /// Opaque, cut-out and see-through things under a sun and coloured lamps.
-    fn furnish(app: &mut App) {
-        let mesh = |app: &mut App, mesh: Mesh| {
-            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
-            meshes.add(mesh)
-        };
-        let ground = mesh(app, Plane3d::default().mesh().size(20.0, 20.0).build());
-        let ball = mesh(app, bevy::shape::Sphere::new(0.4).mesh().build());
-        let block = mesh(app, Cuboid::from_size(Vec3::splat(0.7)).mesh().build());
-        let mut paint = |color: Color, alpha_mode: AlphaMode| {
-            app.world_mut()
-                .resource_mut::<Assets<StandardMaterial>>()
-                .add(StandardMaterial {
-                    base_color: color,
-                    alpha_mode,
-                    ..default()
-                })
-        };
-        let gray = paint(Color::srgb(0.6, 0.6, 0.6), AlphaMode::Opaque);
-        let red = paint(Color::srgb(0.9, 0.2, 0.1), AlphaMode::Opaque);
-        let cut = paint(Color::srgb(0.1, 0.8, 0.3), AlphaMode::Mask(0.5));
-        let glass = paint(Color::srgba(0.2, 0.4, 0.9, 0.4), AlphaMode::Blend);
-        app.world_mut()
-            .spawn((Mesh3d(ground), MeshMaterial3d(gray)));
-        for (index, x) in (-4..=4).enumerate() {
-            let (mesh, paint) = match index % 3 {
-                0 => (&ball, &red),
-                1 => (&block, &cut),
-                _ => (&ball, &glass),
-            };
-            app.world_mut().spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(paint.clone()),
-                Transform::from_xyz(x as f32 * 0.8, 0.8, (index % 4) as f32 * -0.9),
-            ));
-        }
-        for (x, color) in [
-            (-2.5, Color::srgb(1.0, 0.3, 1.0)),
-            (2.0, Color::srgb(0.2, 1.0, 1.0)),
-        ] {
-            app.world_mut().spawn((
-                PointLight {
-                    color,
-                    intensity: 400_000.0,
-                    range: 3.0,
-                    ..default()
-                },
-                Transform::from_xyz(x, 1.2, 0.4),
-            ));
-        }
-        app.world_mut().spawn((
-            DirectionalLight {
-                shadow_maps_enabled: true,
-                illuminance: 8_000.0,
-                ..default()
-            },
-            Transform::from_xyz(3.0, 5.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-    }
-
     /// The same pictures, whether the eyes are drawn together or one by one.
     #[test]
     #[ignore = "needs a GPU or lavapipe"]
     fn one_pass_draws_what_two_do() {
-        use bevy::render::gpu_readback::{Readback, ReadbackComplete};
-        use bevy::render::render_resource::{CachedPipelineState, PipelineCache};
-        use bevy::render::render_resource::{TextureFormat, TextureUsages};
-        use bevy::render::view::StereoTarget;
-        use std::sync::{Arc, Mutex};
-
-        const SIZE: u32 = 192;
         for msaa in [Msaa::Off, Msaa::Sample4] {
-            let mut app = App::new();
-            app.add_plugins(
-                DefaultPlugins
-                    .set(bevy::window::WindowPlugin {
-                        primary_window: None,
-                        ..default()
-                    })
-                    .set(bevy::render::RenderPlugin {
-                        synchronous_pipeline_compilation: true,
-                        ..default()
-                    })
-                    .disable::<bevy::winit::WinitPlugin>()
-                    .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
-                    .disable::<bevy::log::LogPlugin>()
-                    .disable::<bevy::audio::AudioPlugin>(),
-            );
-            register(&mut app);
-            super::super::sun::register(&mut app);
-            app.finish();
-            app.cleanup();
-            furnish(&mut app);
-            let mut pictures = Vec::new();
-            let mut eyes = Vec::new();
-            for index in 0..2 {
-                let mut image =
-                    Image::new_target_texture(SIZE, SIZE, TextureFormat::Rgba8UnormSrgb, None);
-                image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-                let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
-                eyes.push(app.world_mut().spawn(eye(index, image.clone(), msaa)).id());
-                let picture = Arc::new(Mutex::new(Vec::new()));
-                pictures.push(picture.clone());
-                app.world_mut().spawn(Readback::texture(image)).observe(
-                    move |event: On<ReadbackComplete>| {
-                        *picture.lock().unwrap() = event.data.clone();
-                    },
-                );
-            }
-            let draw = |app: &mut App, together: bool| {
-                for _ in 0..12 {
-                    app.update();
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                let render = app.sub_app_mut(bevy::render::RenderApp).world_mut();
-                let paired = render.query::<&StereoTarget>().iter(render).count();
-                assert_eq!(paired, usize::from(together), "{msaa:?}");
-                for pipeline in render.resource::<PipelineCache>().pipelines() {
-                    if let CachedPipelineState::Err(error) = &pipeline.state {
-                        panic!("{error}");
-                    }
-                }
-                pictures
-                    .iter()
-                    .map(|picture| picture.lock().unwrap().clone())
-                    .collect::<Vec<_>>()
-            };
-            let together = draw(&mut app, true);
+            let mut stage = Stage::new(msaa);
+            let together = stage.draw();
+            assert!(stage.draws_together(), "{msaa:?}");
             // Something a pass for both can't draw sends each eye its own way.
-            for eye in &eyes {
-                app.world_mut().entity_mut(*eye).insert(MotionVectorPrepass);
-            }
-            let apart = draw(&mut app, false);
+            stage.on_both_eyes(MotionVectorPrepass);
+            let apart = stage.draw();
+            assert!(!stage.draws_together(), "{msaa:?}");
             for (eye, (one, two)) in together.iter().zip(&apart).enumerate() {
-                assert_eq!(one.len(), (SIZE * SIZE * 4) as usize);
-                let off = one
-                    .iter()
-                    .zip(two)
-                    .filter(|(one, two)| one.abs_diff(**two) > 2)
-                    .count();
+                let off = differ(one, two, 2);
                 assert!(off < 40, "{msaa:?}, eye {eye}: {off} values differ");
             }
             // And they are two pictures, with something in them.
-            let differ = together[0]
-                .iter()
-                .zip(&together[1])
-                .filter(|(left, right)| left.abs_diff(**right) > 8)
-                .count();
-            assert!(differ > 5_000, "the eyes see the same: {differ}");
+            let off = differ(&together[0], &together[1], 8);
+            assert!(off > 5_000, "the eyes see the same: {off}");
         }
     }
 }

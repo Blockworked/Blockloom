@@ -100,12 +100,17 @@ fn wear(world: &mut World) {
     if from.length() as usize == LENGTH {
         from.copy_to(&mut frame.0);
     }
-    let on = frame.on();
+    let (on, picture_ms) = (frame.on(), frame.picture_ms());
+    if let Some(mut headset) = world.get_resource_mut::<Headset>()
+        && headset.frame_ms != picture_ms
+    {
+        headset.frame_ms = picture_ms;
+    }
     if on == world.contains_resource::<Headset>() {
         return;
     }
     let state = if on {
-        world.insert_resource(Headset);
+        world.insert_resource(Headset::default());
         world.init_resource::<PlayerSpace>();
         XrState::Running
     } else {

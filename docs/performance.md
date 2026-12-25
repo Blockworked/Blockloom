@@ -43,6 +43,22 @@ invisible in a screenshot; `docs/perf-results.md` has the numbers.
 When adding a pass or a per-frame system, check it against a near-empty scene
 first: whatever it costs there, every game pays.
 
+## A headset draws everything twice (2026-12-25)
+
+[VR](architecture/vr.md#how-it-draws) says how each of these works. Timed on a
+simulated headset with lavapipe, 1,200 props and an unoptimized player, so only
+the shares mean anything:
+
+- **One set of sun shadows for both eyes**: 15% off the frame.
+- **Skipping what neither eye can see**: a third off, in a scene with walls.
+- **One cloud shadow map for both eyes**: half of what it took.
+- **One pass over the meshes for both eyes** gains nothing here, since lavapipe
+  draws the layers one after the other. It has to be timed on a real GPU.
+
+Resolution scaling had stopped working, with or without a headset:
+`scale_views` ran before the frame's cameras had reached the render world, which
+then overwrote what it did.
+
 ## What a crowd costs (2026-12-22)
 
 Every fixed step used to read every actor, on the server and again on the

@@ -234,7 +234,13 @@ fn effect_rows(registry: &mut Registry) {
             label("set"),
             dropdown(
                 "setting",
-                &["Quality", "ResolutionScale", "Upscaler", "DlssMode"],
+                &[
+                    "Quality",
+                    "ResolutionScale",
+                    "Upscaler",
+                    "DlssMode",
+                    "VrEdges",
+                ],
             ),
             label("to"),
             input("RenderSettingValue", "value"),

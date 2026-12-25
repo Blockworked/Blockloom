@@ -1579,6 +1579,9 @@ impl Actor {
     pub fn set_dlss_mode(&self, mode: &str) {
         self.set_render_setting("DlssMode", mode);
     }
+    pub fn set_vr_edges(&self, edges: &str) {
+        self.set_render_setting("VrEdges", edges);
+    }
 
     /// The camera's exposure in EV100 for the rest of the run: lower is
     /// brighter. Outranks auto-exposure and the project's own value.

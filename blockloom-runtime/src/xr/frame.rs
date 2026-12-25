@@ -9,7 +9,7 @@ use bevy_mod_xr::camera::Fov;
 /// How `xr.js` lays a frame out.
 const EYE: usize = 11;
 const HAND: usize = 23;
-const START: usize = 5;
+const START: usize = 6;
 pub const LENGTH: usize = START + 2 * EYE + 2 * HAND;
 
 /// This frame, as the page handed it over.
@@ -39,6 +39,11 @@ impl Frame {
 
     pub fn floor(&self) -> Option<f32> {
         (self.0[3] > 0.0).then_some(self.0[4])
+    }
+
+    /// How long each picture is up, where the browser says.
+    pub fn picture_ms(&self) -> Option<f32> {
+        (self.0[5] > 0.0).then(|| 1000.0 / self.0[5])
     }
 
     fn pose(&self, at: usize) -> Transform {
@@ -103,14 +108,15 @@ mod tests {
         // Eleven to an eye, and twenty-three to a hand after both eyes.
         assert_eq!(frame.size(), UVec2::new(1, 2));
         assert_eq!(frame.floor(), Some(4.0));
-        assert_eq!(frame.eye(0).0.translation, Vec3::new(5.0, 6.0, 7.0));
-        assert_eq!(frame.eye(1).1.angle_left, 23f32.atan());
+        assert_eq!(frame.picture_ms(), Some(200.0));
+        assert_eq!(frame.eye(0).0.translation, Vec3::new(6.0, 7.0, 8.0));
+        assert_eq!(frame.eye(1).1.angle_left, 24f32.atan());
         let (grip, aim) = frame.hand(Hand::Right).unwrap();
-        assert_eq!(grip.translation, Vec3::new(51.0, 52.0, 53.0));
-        assert_eq!(aim.translation, Vec3::new(58.0, 59.0, 60.0));
+        assert_eq!(grip.translation, Vec3::new(52.0, 53.0, 54.0));
+        assert_eq!(aim.translation, Vec3::new(59.0, 60.0, 61.0));
         let held = frame.held(Hand::Right);
-        assert_eq!(held.stick, Vec2::new(66.0, 67.0));
-        assert_eq!((held.trigger, held.squeeze), (69.0, 70.0));
-        assert_eq!(LENGTH, 73);
+        assert_eq!(held.stick, Vec2::new(67.0, 68.0));
+        assert_eq!((held.trigger, held.squeeze), (70.0, 71.0));
+        assert_eq!(LENGTH, 74);
     }
 }

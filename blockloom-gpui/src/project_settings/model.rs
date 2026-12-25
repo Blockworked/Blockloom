@@ -486,6 +486,11 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
                     ]),
                 ),
                 quality("sharpness", "Sharpness", Number(0., 1.)),
+                quality(
+                    "vr_edges",
+                    "Detail at the edges in VR",
+                    options(&["Full", "Softer", "Softest"]),
+                ),
             ],
         ),
         Page::new(

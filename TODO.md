@@ -2087,6 +2087,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       dropped vs reprojected frames, and session state.
   - [x] One pass for both eyes, one set of sun shadows, and nothing drawn
         that neither eye can see (docs/architecture/vr.md, "How it draws").
+  - [x] Resolution scaling, dynamic too, for the eyes, against the headset's
+        own frame time. Nothing drawn where the lens hides it, and
+        `quality.vr_edges` for less detail towards the edges.
 - [ ] Build and packaging (extends the Phase 7 deploy path, not a second
       one): desktop players keep the system-loader lookup (nothing
       vendored) with a troubleshooting note in the Build dialog; Android

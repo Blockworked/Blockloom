@@ -158,7 +158,8 @@
           "resolution_scale": 1.0,
           "sharpness": 0.0,
           "target_ms": 16.667,
-          "upscaler": "Spatial"
+          "upscaler": "Spatial",
+          "vr_edges": "Full"
         },
         "sound": {
           "master_volume": 1.0,

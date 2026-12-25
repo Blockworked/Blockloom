@@ -5,15 +5,20 @@ use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::visibility::VisibleEntities;
 use bevy::camera::{CameraOutputMode, CameraUpdateSystems, RenderTarget};
+use bevy::core_pipeline::blit::{BlitPipeline, init_blit_pipeline};
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::hash::FixedHasher;
 use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
-use bevy::render::render_resource::BlendState;
+use bevy::render::render_resource::binding_types::{sampler, texture_2d};
+use bevy::render::render_resource::{
+    BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendState, FilterMode, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, TextureSampleType,
+};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ExtractedView, Msaa};
-use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::ui::IsDefaultUiCamera;
 pub use blockloom_core::quality::DrawCost;
 use blockloom_core::quality::{Budget, Controller, GeometryController, Settings, Upscaler};
@@ -143,12 +148,7 @@ pub fn register(app: &mut App) {
             ),
         )
         .add_systems(Last, measure_draws);
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(
-            ExtractSchedule,
-            scale_views.after(bevy::render::camera::extract_cameras),
-        );
-    }
+    scale_drawing(app);
 }
 
 /// Composite the interface at native resolution after the scaled scene, in
@@ -313,8 +313,14 @@ fn insert_encode(overlay: &mut EntityCommands, is_3d: bool, encode: crate::hdr::
     }
 }
 
+/// How much of the time a headset gives each picture this may take. The headset
+/// needs the rest, and shows the last picture again if one is late.
+const HEADSET_SHARE: f32 = 0.85;
+
+#[allow(clippy::too_many_arguments)]
 fn feedback(
     engine: NonSend<Engine>,
+    headset: Option<Res<crate::xr::Headset>>,
     design: Option<Res<crate::ui_design::DesignSession>>,
     diagnostics: Option<Res<DiagnosticsStore>>,
     pace: Option<Res<crate::performance::LoopPace>>,
@@ -337,6 +343,9 @@ fn feedback(
         settings.dynamic_resolution = false;
         settings.auto_drop = false;
         settings.upscaler = Upscaler::Spatial;
+    }
+    if let Some(ms) = headset.and_then(|headset| headset.frame_ms) {
+        settings.target_ms = settings.target_ms.min(ms * HEADSET_SHARE);
     }
     settings.normalize();
     if settings != scaling.settings || engine.rebuild {
@@ -777,35 +786,87 @@ fn configure_cameras(
     }
 }
 
-/// Scale working targets, leaving the output attachment and input coordinates
-/// native. Bevy's final spatial blit fills that attachment in both dimensions.
+/// Has cameras draw at the live resolution scale.
+pub fn scale_drawing(app: &mut App) {
+    if let Some(render) = app.get_sub_app_mut(RenderApp) {
+        render
+            .add_systems(RenderStartup, stretch_smoothly.after(init_blit_pipeline))
+            .add_systems(ExtractSchedule, extract_scale)
+            .add_systems(
+                Render,
+                // What was extracted this frame is only there once its commands
+                // have run.
+                scale_views
+                    .after(RenderSystems::ExtractCommands)
+                    .before(RenderSystems::CreateViews),
+            );
+    }
+}
+
+/// Bevy stretches a camera's picture to full size by the nearest pixel, which
+/// turns to stairs and crawls at any scale but a whole one.
+fn stretch_smoothly(mut blit: ResMut<BlitPipeline>, device: Res<RenderDevice>) {
+    blit.layout = BindGroupLayoutDescriptor::new(
+        "smooth_blit_layout",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+            ),
+        ),
+    );
+    blit.sampler = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..default()
+    });
+}
+
+/// On a drawn camera: how much of its full size it works at.
+#[derive(Component, Clone, Copy)]
+struct ViewScale(f32);
+
 /// While real DLSS runs it drives its own render resolution through
 /// `MainPassResolutionOverride`, so this stands down rather than scaling
 /// twice.
-fn scale_views(
+fn extract_scale(
+    mut commands: Commands,
     scaling: Extract<Res<Scaling>>,
-    worlds: Extract<Query<RenderEntity, With<WorldCamera>>>,
-    mut views: Query<(&mut ExtractedCamera, &mut ExtractedView)>,
+    cameras: Extract<
+        Query<
+            (RenderEntity, Has<crate::xr::EyeCamera>),
+            Or<(With<WorldCamera>, With<crate::xr::EyeCamera>)>,
+        >,
+    >,
 ) {
-    if dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available) {
-        return;
-    }
-    let scale = scaling.controller.scale;
-    if scale >= 1.0 {
-        return;
-    }
-    for entity in &worlds {
-        let Ok((mut camera, mut view)) = views.get_mut(entity) else {
-            continue;
+    let dlss = dlss_drives_resolution(scaling.settings.upscaler, scaling.dlss_available);
+    for (entity, eye) in &cameras {
+        // It never runs for an eye.
+        let scale = if dlss && !eye {
+            1.0
+        } else {
+            scaling.controller.scale
         };
+        commands.entity(entity).insert(ViewScale(scale));
+    }
+}
+
+/// Scale working targets, leaving the output attachment and input coordinates
+/// native. Bevy's final spatial blit fills that attachment in both dimensions.
+fn scale_views(mut views: Query<(&ViewScale, &mut ExtractedCamera, &mut ExtractedView)>) {
+    for (scale, mut camera, mut view) in &mut views {
         // Sub-viewports need an output rectangle separate from their work size.
-        if camera.viewport.is_some() {
+        if scale.0 >= 1.0 || camera.viewport.is_some() {
             continue;
         }
         let Some(size) = camera.physical_target_size else {
             continue;
         };
-        let size = (size.as_vec2() * scale).round().as_uvec2().max(UVec2::ONE);
+        let size = (size.as_vec2() * scale.0)
+            .round()
+            .as_uvec2()
+            .max(UVec2::ONE);
         camera.physical_target_size = Some(size);
         camera.physical_viewport_size = Some(size);
         view.viewport.z = size.x;
@@ -1059,6 +1120,62 @@ mod tests {
         assert_eq!(settings.resolution_scale, 0.5);
         assert_eq!(settings.upscaler, Upscaler::Taa);
         assert_eq!(app.world().non_send::<Engine>().project, saved);
+    }
+
+    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+    #[test]
+    #[ignore = "needs a GPU or lavapipe"]
+    fn half_resolution_halves_what_each_eye_draws() {
+        use crate::xr::pictures::{SIZE, Stage, differ};
+        use bevy::render::view::ViewTarget;
+        for msaa in [Msaa::Off, Msaa::Sample4] {
+            let mut stage = Stage::new(msaa);
+            let drawn_at = |stage: &mut Stage| {
+                let render = stage.app.sub_app_mut(RenderApp).world_mut();
+                let mut views = render.query::<&ViewTarget>();
+                let sizes = views.iter(render).map(|view| view.main_texture().size());
+                sizes.map(|size| size.width).collect::<Vec<_>>()
+            };
+            let whole = stage.draw();
+            assert_eq!(drawn_at(&mut stage), [SIZE; 2]);
+            stage
+                .app
+                .world_mut()
+                .resource_mut::<Scaling>()
+                .controller
+                .scale = 0.5;
+            let half = stage.draw();
+            assert_eq!(drawn_at(&mut stage), [SIZE / 2; 2]);
+            for (whole, half) in whole.iter().zip(&half) {
+                // Stretched over the same picture, so only edges are far off.
+                let off = differ(whole, half, 40);
+                assert!(
+                    (100..15_000).contains(&off),
+                    "{msaa:?}: {off} values differ"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_headset_sets_a_tighter_budget_than_the_window() {
+        let (_, incoming) = std::sync::mpsc::channel();
+        let mut app = App::new();
+        app.insert_engine(Engine::new(incoming, blockloom_core::scene::Mode::ThreeD))
+            .insert_resource(crate::xr::Headset {
+                frame_ms: Some(1000.0 / 90.0),
+            })
+            .init_resource::<Scaling>()
+            .add_systems(Update, feedback);
+        let mut budget = |own: f32| {
+            let mut engine = app.world_mut().non_send_mut::<Engine>();
+            engine.project.settings.quality.target_ms = own;
+            app.update();
+            app.world().resource::<Scaling>().settings.target_ms
+        };
+        assert!((9.0..10.0).contains(&budget(16.667)));
+        // A game that asks for less time still gets it.
+        assert_eq!(budget(6.0), 6.0);
     }
 
     #[test]

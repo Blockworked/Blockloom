@@ -15,6 +15,11 @@ mod controls;
     feature = "xr",
     any(windows, target_os = "linux", target_arch = "wasm32")
 ))]
+mod edges;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
 mod eyes;
 #[cfg(all(
     feature = "xr",
@@ -43,6 +48,8 @@ mod mirror;
     any(windows, target_os = "linux", target_arch = "wasm32")
 ))]
 mod pair;
+#[cfg(all(test, feature = "xr", any(windows, target_os = "linux")))]
+pub(crate) mod pictures;
 #[cfg(all(
     feature = "xr",
     any(windows, target_os = "linux", target_arch = "wasm32")
@@ -55,7 +62,10 @@ mod veil;
 /// Present while this world draws to a headset as well as its window. In a
 /// browser that comes and goes with the player's session.
 #[derive(Resource, Clone, Copy, Debug, Default)]
-pub struct Headset;
+pub struct Headset {
+    /// How long it shows each picture for, once it says.
+    pub frame_ms: Option<f32>,
+}
 
 /// On both eyes' cameras: they show the player the world in the world camera's
 /// place.
@@ -231,7 +241,8 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: 
         }
         #[cfg(not(target_arch = "wasm32"))]
         if found {
-            app.insert_resource(Headset).init_resource::<PlayerSpace>();
+            app.init_resource::<Headset>()
+                .init_resource::<PlayerSpace>();
         } else {
             warn!("{NO_ANSWER}");
         }
@@ -261,6 +272,7 @@ pub fn register(app: &mut App) {
         eyes::register(app);
         sun::register(app);
         pair::register(app);
+        edges::register(app);
     }
     let _ = app;
 }

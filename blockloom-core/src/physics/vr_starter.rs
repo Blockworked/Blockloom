@@ -393,6 +393,8 @@ pub(super) fn vr_starter(name: &str, mode: Mode) -> Result<Project, String> {
         }
     })?;
     global(&mut project, "cans down", 0.0);
+    // Late pictures are what makes people sick, so sharpness gives way first.
+    project.settings.quality.dynamic_resolution = true;
     let scene = project.active_scene_mut();
 
     let actor = scene.actor_mut(&player).ok_or("the player went missing")?;
