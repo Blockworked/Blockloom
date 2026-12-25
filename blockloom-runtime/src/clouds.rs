@@ -8,6 +8,7 @@ use bevy::core_pipeline::{
     prepass::{DepthPrepass, ViewPrepassTextures},
 };
 use bevy::diagnostic::FrameCount;
+use bevy::pbr::SharedSunShadows;
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
@@ -18,6 +19,7 @@ use bevy::render::render_resource::binding_types::*;
 use bevy::render::render_resource::*;
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
+use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, Msaa, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
@@ -797,7 +799,8 @@ fn compatible_history(mut old: CloudUniforms, next: CloudUniforms) -> bool {
 
 #[derive(Component)]
 struct History {
-    shadow: (Texture, TextureView),
+    /// The shadow map, unless this camera reads another's.
+    shadow: Option<(Texture, TextureView)>,
     size: UVec2,
     /// The march's output before it meets the history: color, then depths.
     raw: [(Texture, TextureView); 2],
@@ -845,7 +848,13 @@ fn prepare(
     shadow: Option<Res<ShadowComposite>>,
     mut shadow_pipelines: ResMut<SpecializedRenderPipelines<ShadowComposite>>,
     mut views: Query<
-        (Entity, &ExtractedView, Option<&Msaa>, Option<&mut History>),
+        (
+            Entity,
+            &ExtractedView,
+            Option<&Msaa>,
+            Option<&mut History>,
+            Has<SharedSunShadows>,
+        ),
         With<CloudView>,
     >,
     stale: Query<Entity, (With<ViewCloud>, Without<CloudView>)>,
@@ -857,7 +866,7 @@ fn prepare(
     let (Some(base), Some(pipeline), Some(shadow)) = (render.uniforms, pipeline, shadow) else {
         return;
     };
-    for (entity, view, msaa, history) in &mut views {
+    for (entity, view, msaa, history, shares) in &mut views {
         let size = view.viewport.zw().max(UVec2::ONE);
         let half = scratch_size(size);
         let clip = view
@@ -913,12 +922,14 @@ fn prepare(
                     })
                 });
                 commands.entity(entity).insert(History {
-                    shadow: texture(
-                        &device,
-                        UVec3::new(2048, 2048, 1),
-                        false,
-                        "working_cloud_shadow",
-                    ),
+                    shadow: (!shares).then(|| {
+                        texture(
+                            &device,
+                            UVec3::new(2048, 2048, 1),
+                            false,
+                            "working_cloud_shadow",
+                        )
+                    }),
                     size: half,
                     raw: ["working_cloud_raw", "working_cloud_raw_depth"]
                         .map(|label| texture(&device, half.extend(1), false, label)),
@@ -979,7 +990,9 @@ fn draw(
         &ViewPrepassTextures,
         &ViewUpsample,
         &ViewFrameUniforms,
+        Option<&SharedSunShadows>,
     )>,
+    others: Query<(&MainEntity, &History)>,
     pipeline: Option<Res<CloudPipeline>>,
     buffer: Res<CloudBuffer>,
     cache: Res<PipelineCache>,
@@ -995,7 +1008,7 @@ fn draw(
     let (Some(pipeline), Some(shadow)) = (pipeline, shadow) else {
         return;
     };
-    let (target, v, h, prepass, up, fu) = view.into_inner();
+    let (target, v, h, prepass, up, fu, shares) = view.into_inner();
     let (Some(march), Some(resolve), Some(bake), Some(uniform), Some(depth), Some(sky)) = (
         cache.get_render_pipeline(v.pipeline),
         cache.get_render_pipeline(pipeline.resolve[v.multi as usize]),
@@ -1069,24 +1082,27 @@ fn draw(
         }
         h.baked.store(true, Ordering::Relaxed);
     }
-    if h.base.shadow.y > 0.0 {
+    // A headset's right eye reads the map the left has just drawn. A texel is
+    // meters wide, so the eyes stand in the same spot.
+    let shared = shares.and_then(|from| {
+        let (_, other) = others.iter().find(|(camera, _)| camera.id() == from.0)?;
+        other.shadow.as_ref()
+    });
+    if h.base.shadow.y > 0.0
+        && let Some((_, map)) = shared.or(h.shadow.as_ref())
+    {
         let (Some(compute), Some(composite)) = (
             cache.get_compute_pipeline(pipeline.shadow),
             cache.get_render_pipeline(v.shadow_pipeline),
         ) else {
             return;
         };
-        let group = device.create_bind_group(
-            "cloud_shadow",
-            &cache.get_bind_group_layout(&pipeline.shadow_layout),
-            &BindGroupEntries::sequential((
-                uniform.clone(),
-                &h.noise.1,
-                &pipeline.repeat,
-                &h.shadow.1,
-            )),
-        );
-        {
+        if shared.is_none() {
+            let group = device.create_bind_group(
+                "cloud_shadow",
+                &cache.get_bind_group_layout(&pipeline.shadow_layout),
+                &BindGroupEntries::sequential((uniform.clone(), &h.noise.1, &pipeline.repeat, map)),
+            );
             let mut pass = ctx
                 .command_encoder()
                 .begin_compute_pass(&ComputePassDescriptor {
@@ -1107,7 +1123,7 @@ fn draw(
                 uniform.clone(),
                 post.source,
                 depth,
-                &h.shadow.1,
+                map,
                 &pipeline.linear,
             )),
         );
