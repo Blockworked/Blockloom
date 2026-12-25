@@ -23,6 +23,8 @@ StitchDialog {
           about: "A rigged figure that walks, runs and jumps on one blended animator, plants its feet and turns its head, and a boulder that knocks it limp for two seconds." },
         { name: "first-person", label: "First person", modes: ["ThreeD"],
           about: "A room with orbs to collect, stairs up to a ledge and a door that slides open once you have them all." },
+        { name: "vr-starter", label: "VR starter", modes: ["ThreeD"],
+          about: "Things to pick up and throw, a popper that shoots cans, a frame to climb and a comfort menu on the wrist, walked with the usual sticks. Plays flat too." },
         { name: "ui-puzzle", label: "Interface puzzle", modes: ["TwoD", "ThreeD"],
           about: "Nine lights made of interface buttons. Each press flips a light and its neighbours; turn them all on." },
         { name: "lan-co-op", label: "LAN co-op", modes: ["TwoD"],

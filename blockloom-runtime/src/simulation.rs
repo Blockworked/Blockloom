@@ -440,6 +440,7 @@ mod tests {
     mod grab;
     mod reactive_lifecycle;
     mod vr_player;
+    mod vr_starter;
 
     use super::*;
     use bevy::time::TimeUpdateStrategy;

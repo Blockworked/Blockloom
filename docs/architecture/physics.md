@@ -462,6 +462,10 @@ stairs to a ledge, a door that glides open on the fourth orb) and `ui-puzzle`
 strands; `LIGHTS_SOLUTION` solves it). Pickups are triggers whose own strand
 counts a global and deletes itself. `simulation::tests` walk the player into
 each first pickup and click the puzzle solved; all four are corpus entries.
+`vr-starter` (3D, `physics/vr_starter.rs`) is what a VR game starts from: a
+first-person player with `VrPlayer` and `VrSticks`, grabbables on a table, a
+popper that shoots, a frame to climb, and two `.blockui` screens (a comfort menu
+on the left wrist, a sign). Shooting, climbing and scoring are its own blocks.
 `third-person` is not: `go limp` starts each body at the bone pose last drawn,
 so where the figure falls depends on frame timing.
 

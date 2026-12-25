@@ -2083,7 +2083,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       `_ direction of VR _`, `rumble VR _`, `turn VR player _ degrees` and
       `recenter VR player`. Buttons come through input actions. Teleporting is
       blocks (`aim VR teleport`, `make the aimed VR teleport`) or the optional
-      `VrSticks` component, with `set VR player's _ to _` for comfort menus. Open: a VR template.
+      `VrSticks` component, with `set VR player's _ to _` for comfort menus.
+      The `vr-starter` template has all of it.
 - [ ] Performance and comfort (numbers on existing machinery, no new
       pipeline): the XR runtime owns frame pacing (72/90/120 Hz by
       headset), sim stays on the fixed tick and renders interpolate as

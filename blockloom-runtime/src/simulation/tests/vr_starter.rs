@@ -1,0 +1,130 @@
+//! The VR starter template, played with a headset that isn't there.
+
+use super::vr_player::{Game, Headset, RESTING};
+use super::*;
+use bevy_rapier3d::prelude::Velocity;
+use blockloom_core::vr_player::TurnMode;
+
+/// The VR starter with its player stood at `x`, `z`.
+fn starter(x: f32, z: f32) -> Game {
+    let mut project =
+        blockloom_core::physics::sample::build("vr-starter", "T", Mode::ThreeD).unwrap();
+    let player = project
+        .actors
+        .iter_mut()
+        .find(|actor| actor.name == "Player")
+        .unwrap();
+    let id = player.id.clone();
+    let place = player.components.placement_mut();
+    place.position = [x, place.position[1], z];
+    Game::play(project, &id)
+}
+
+#[test]
+fn the_vr_starters_popper_knocks_a_can_down() {
+    let mut game = starter(0.0, 0.0);
+    let popper = game.named("Popper");
+    let lying = game.place(&popper) - game.origin();
+    let reach = |grip: f32| Headset {
+        hand: lying.to_array(),
+        grip,
+        ..RESTING
+    };
+    game.tick(reach(0.0));
+    game.tick(reach(1.0));
+    // Barrel forward, a little over a can for the drop on the way.
+    let can = game.place(&game.named("Can")) - game.origin();
+    let aim = |trigger: f32| Headset {
+        hand: [can.x, 1.28, -1.0],
+        held: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        grip: 1.0,
+        trigger,
+        ..RESTING
+    };
+    for _ in 0..40 {
+        game.tick(aim(0.0));
+    }
+    assert_eq!(game.number("cans down"), 0.0);
+    for _ in 0..90 {
+        game.tick(aim(1.0));
+    }
+    assert!(game.number("cans down") >= 1.0);
+}
+
+#[test]
+fn the_vr_starters_frame_can_be_climbed() {
+    let mut game = starter(4.0, -2.4);
+    let start = game.origin();
+    let hold = |y: f32, grip: f32| Headset {
+        hand: [0.0, y, -3.0 - start.z],
+        grip,
+        ..RESTING
+    };
+    game.tick(hold(1.6, 0.0));
+    game.tick(hold(1.6, 1.0));
+    for step in 1..=30 {
+        game.tick(hold(1.6 - 0.6 * step as f32 / 30.0, 1.0));
+    }
+    let up = game.origin().y - start.y;
+    assert!((up - 0.6).abs() < 0.05, "{up}");
+    // Let go with the hand still, which throws nobody anywhere.
+    for _ in 0..12 {
+        game.tick(hold(1.0, 1.0));
+    }
+    for _ in 0..180 {
+        game.tick(hold(1.0, 0.0));
+    }
+    let down = game.origin().y - start.y;
+    assert!(down.abs() < 0.03, "{down}");
+}
+
+#[test]
+fn the_vr_starters_wrist_menu_sets_comfort_and_tidies() {
+    blockloom_core::vr_player::reset();
+    let mut game = starter(0.0, 0.0);
+    let cube = game.named("Cube");
+    let stood = game.place(&cube);
+    let fire = |game: &mut Game, event| {
+        game.app.world_mut().non_send_mut::<Engine>().fire(event);
+        for _ in 0..10 {
+            game.tick(RESTING);
+        }
+    };
+    use blockloom_core::value::Evaluated;
+    use blockloom_core::vm::Event;
+    for (widget, value) in [
+        ("smooth turning", Evaluated::Bool(true)),
+        ("vignette", Evaluated::Number(20.0)),
+    ] {
+        let sense = blockloom_core::sense::UiSense {
+            value: value.clone(),
+            text: String::new(),
+            shown: true,
+        };
+        game.ui.insert(widget.into(), sense);
+        fire(
+            &mut game,
+            Event::UiChanged {
+                id: widget.into(),
+                value,
+            },
+        );
+    }
+    let engine = game.app.world().non_send::<Engine>();
+    let (_, play) = crate::vr_player::player_of(engine, 0).unwrap();
+    assert_eq!(play.sticks.unwrap().turn, TurnMode::Smooth);
+    assert_eq!(play.player.vignette, 20.0);
+
+    // Knocked off the table, then put back by the menu.
+    let entity = game.app.world().non_send::<Engine>().entities[&cube];
+    let mut world = game.app.world_mut().entity_mut(entity);
+    world.get_mut::<Velocity>().unwrap().linear = Vec3::new(0.0, 3.0, -5.0);
+    for _ in 0..30 {
+        game.tick(RESTING);
+    }
+    assert!(game.place(&cube).distance(stood) > 2.0);
+    let id = "tidy up".to_owned();
+    fire(&mut game, Event::UiClicked { id });
+    assert!(game.place(&cube).distance(stood) < 0.05);
+    blockloom_core::vr_player::reset();
+}

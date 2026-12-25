@@ -72,6 +72,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "First person",
             "Climb the stairs and collect every orb to open the door.",
         ),
+        "vr-starter" => (
+            "VR starter",
+            "Throw things, shoot cans, climb a frame and pick your comfort on a wrist menu. Plays flat too.",
+        ),
         "ui-puzzle" => (
             "Interface puzzle",
             "Turn on nine lights. Pressing a light flips it and its neighbours.",
@@ -445,14 +449,14 @@ mod tests {
             starter.switch(Mode::ThreeD);
             let allowed = matches!(
                 key,
-                "physics-playground" | "ui-puzzle" | "third-person" | "first-person"
+                "physics-playground" | "ui-puzzle" | "third-person" | "first-person" | "vr-starter"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
             starter.switch(Mode::TwoD);
             assert_eq!(
                 starter.sample,
-                if matches!(key, "third-person" | "first-person") {
+                if matches!(key, "third-person" | "first-person" | "vr-starter") {
                     ""
                 } else {
                     key

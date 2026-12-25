@@ -10,7 +10,7 @@ use crate::scene::{Mode, Visual};
 use crate::ui::UiAnchor;
 use crate::value::{Evaluated, Op, Value};
 
-fn strand(x: i32, kinds: Vec<K>) -> Strand {
+pub(super) fn strand(x: i32, kinds: Vec<K>) -> Strand {
     Strand::with_instructions(
         x,
         0,
@@ -18,25 +18,25 @@ fn strand(x: i32, kinds: Vec<K>) -> Strand {
     )
 }
 
-fn body(kinds: Vec<K>) -> Body {
+pub(super) fn body(kinds: Vec<K>) -> Body {
     kinds.into_iter().map(Instruction::new).collect()
 }
 
-fn num(n: f64) -> Value {
+pub(super) fn num(n: f64) -> Value {
     Value::number(n)
 }
 
-fn var(name: &str) -> Value {
+pub(super) fn var(name: &str) -> Value {
     Value::Var {
         name: name.to_string(),
     }
 }
 
-fn op(op: Op, args: Vec<Value>) -> Value {
+pub(super) fn op(op: Op, args: Vec<Value>) -> Value {
     Value::op(op, args)
 }
 
-fn global(project: &mut Project, name: &str, value: f64) {
+pub(super) fn global(project: &mut Project, name: &str, value: f64) {
     project.globals.push(VariableDef {
         name: name.to_string(),
         value: Evaluated::Number(value),
@@ -45,7 +45,7 @@ fn global(project: &mut Project, name: &str, value: f64) {
 
 /// Adds an actor with a collider shaped like its look. `body: None` is static
 /// scenery.
-fn place(
+pub(super) fn place(
     scene: &mut Scene,
     library: &super::MaterialLibrary,
     actor: Actor,
@@ -69,7 +69,7 @@ fn place(
     Ok(id)
 }
 
-fn actor_at(name: &str, visual: Visual, at: [f32; 3]) -> Actor {
+pub(super) fn actor_at(name: &str, visual: Visual, at: [f32; 3]) -> Actor {
     let mut actor = Actor::new(name, visual);
     actor.components.placement_mut().position = at;
     actor
@@ -82,7 +82,7 @@ fn rect(color: &str, w: f32, h: f32) -> Visual {
     }
 }
 
-fn cuboid(color: &str, size: [f32; 3]) -> Visual {
+pub(super) fn cuboid(color: &str, size: [f32; 3]) -> Visual {
     Visual::Cuboid {
         color: color.into(),
         size,
@@ -112,7 +112,7 @@ fn pickup_strand(counter: &str, then: Vec<K>) -> Strand {
 
 /// The starter project with its player turned into `preset`, and the
 /// physics document migrated to components.
-fn start(
+pub(super) fn start(
     name: &str,
     mode: Mode,
     preset: PlayerPreset,
@@ -133,7 +133,7 @@ fn start(
     Ok((project, library, player))
 }
 
-fn finish(mut project: Project, library: super::MaterialLibrary) -> Project {
+pub(super) fn finish(mut project: Project, library: super::MaterialLibrary) -> Project {
     project.physics.materials = library;
     project.physics.stamp();
     project
