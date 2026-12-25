@@ -133,5 +133,7 @@ blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }
+bevy_core_pipeline = { path = ".patched-deps/bevy-core-pipeline" }
 bevy_pbr = { path = ".patched-deps/bevy-pbr" }
+bevy_render = { path = ".patched-deps/bevy-render" }
 rapier2d = { path = ".patched-deps/rapier2d" }

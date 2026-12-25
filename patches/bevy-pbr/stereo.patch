@@ -1,0 +1,806 @@
+--- a/src/cluster/gpu.rs
++++ b/src/cluster/gpu.rs
+@@ -59,7 +59,7 @@
+ use bevy_ecs::{
+     component::Component,
+     entity::Entity,
+-    query::With,
++    query::{ROQueryItem, With},
+     resource::Resource,
+     schedule::IntoScheduleConfigs as _,
+     system::{Commands, Query, Res, ResMut},
+@@ -93,7 +93,7 @@
+     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+     sync_world::{MainEntity, MainEntityHashMap, MainEntityHashSet, RenderEntity},
+     texture::{CachedTexture, TextureCache},
+-    view::{ExtractedView, ViewUniform, ViewUniformOffset, ViewUniforms},
++    view::{ExtractedView, StereoEye, ViewUniform, ViewUniformOffset, ViewUniforms},
+     GpuResourceAppExt, MainWorld, Render, RenderApp, RenderSystems,
+ };
+ use bevy_shader::{Shader, ShaderDefVal};
+@@ -818,23 +818,51 @@
+ /// The render command building system that performs GPU clustering on each
+ /// view.
+ fn cluster_on_gpu(
+-    view_query: ViewQuery<(
+-        &MainEntity,
+-        Option<&ViewGpuClusteringBuffers>,
+-        Option<&ViewGpuClusteringPipelineIds>,
+-        Option<&ViewClusteringDummyTexture>,
+-        Option<&ViewClusteringBindGroups>,
+-        Option<&ViewLightProbesUniformOffset>,
+-        Option<&ViewLightsUniformOffset>,
+-        Option<&ViewUniformOffset>,
+-        Option<&ExtractedClusterConfig>,
+-        Option<&ViewClusterBindings>,
+-    )>,
++    view: ViewQuery<Option<&StereoEye>>,
++    views: Query<ClusteredView>,
+     pipeline_cache: Res<PipelineCache>,
+     clustering_mesh_buffers: Res<GpuClusteringMeshBuffers>,
+     render_view_clustering_readback_data: Res<RenderViewClusteringReadbackData>,
+     mut render_context: RenderContext,
+ ) {
++    let entity = view.entity();
++    // The left eye draws the opaque meshes of both, so it clusters for both.
++    let clustered = match view.into_inner() {
++        None => [Some(entity), None],
++        Some(eye) if eye.draws_both() => [Some(entity), Some(eye.other)],
++        Some(_) => return,
++    };
++    for view in views.iter_many(clustered.into_iter().flatten()).flatten() {
++        cluster_view(
++            view,
++            &pipeline_cache,
++            &clustering_mesh_buffers,
++            &render_view_clustering_readback_data,
++            &mut render_context,
++        );
++    }
++}
++
++type ClusteredView = (
++    &'static MainEntity,
++    Option<&'static ViewGpuClusteringBuffers>,
++    Option<&'static ViewGpuClusteringPipelineIds>,
++    Option<&'static ViewClusteringDummyTexture>,
++    Option<&'static ViewClusteringBindGroups>,
++    Option<&'static ViewLightProbesUniformOffset>,
++    Option<&'static ViewLightsUniformOffset>,
++    Option<&'static ViewUniformOffset>,
++    Option<&'static ExtractedClusterConfig>,
++    Option<&'static ViewClusterBindings>,
++);
++
++fn cluster_view(
++    view: ROQueryItem<'_, '_, ClusteredView>,
++    pipeline_cache: &PipelineCache,
++    clustering_mesh_buffers: &GpuClusteringMeshBuffers,
++    render_view_clustering_readback_data: &RenderViewClusteringReadbackData,
++    render_context: &mut RenderContext,
++) {
+     let (
+         view_main_entity,
+         Some(view_gpu_clustering_buffers),
+@@ -846,7 +874,7 @@
+         Some(view_uniform_offset),
+         Some(extracted_cluster_config),
+         Some(view_cluster_bindings),
+-    ) = view_query.into_inner()
++    ) = view
+     else {
+         trace!("Failed to match view query; not clustering");
+         return;
+--- a/src/material.rs
++++ b/src/material.rs
+@@ -58,7 +58,7 @@
+     render_resource::*,
+     renderer::RenderDevice,
+     sync_world::MainEntity,
+-    view::{ExtractedView, Msaa, RenderVisibilityRanges, RetainedViewEntity},
++    view::{ExtractedView, Msaa, RenderVisibilityRanges, RetainedViewEntity, StereoEye},
+     Extract,
+ };
+ use bevy_render::{mesh::allocator::MeshAllocator, sync_world::MainEntityHashMap};
+@@ -998,7 +998,16 @@
+     alpha_mask_render_phases: Res<'w, ViewBinnedRenderPhases<AlphaMask3d>>,
+     transmissive_render_phases: Res<'w, ViewSortedRenderPhases<Transmissive3d>>,
+     transparent_render_phases: Res<'w, ViewSortedRenderPhases<Transparent3d>>,
+-    views: Query<'w, 's, (&'static ExtractedView, &'static RenderVisibleEntities)>,
++    views: Query<
++        'w,
++        's,
++        (
++            &'static ExtractedView,
++            &'static RenderVisibleEntities,
++            Has<ScreenSpaceTransmission>,
++            Option<&'static StereoEye>,
++        ),
++    >,
+     view_key_cache: Res<'w, ViewKeyCache>,
+     specialized_material_pipeline_cache: ResMut<'w, SpecializedMaterialPipelineCache>,
+     pending_mesh_material_queues: ResMut<'w, PendingMeshMaterialQueues>,
+@@ -1033,7 +1042,7 @@
+             dirty_specializations,
+         } = state.get_mut(world).unwrap();
+ 
+-        for (view, visible_entities) in &views {
++        for (view, visible_entities, has_transmission, eye) in &views {
+             all_views.insert(view.retained_view_entity);
+ 
+             if !transparent_render_phases.contains_key(&view.retained_view_entity)
+@@ -1159,6 +1168,19 @@
+                     }
+                 }
+ 
++                // A headset's left eye draws the opaque meshes of both.
++                if let Some(eye) = eye
++                    && matches!(
++                        material.properties.phase_type(has_transmission),
++                        RenderPhaseType::Opaque | RenderPhaseType::AlphaMask
++                    )
++                {
++                    if !eye.draws_both() {
++                        continue;
++                    }
++                    mesh_key |= MeshPipelineKey::MULTIVIEW;
++                }
++
+                 work_items.push(SpecializationWorkItem {
+                     visible_entity: *visible_entity,
+                     retained_view_entity: view.retained_view_entity,
+@@ -1314,19 +1336,7 @@
+                 continue;
+             };
+ 
+-            let render_phase_type = if !has_transmission {
+-                // Fall back to rendering based on alpha mode when `ScreenSpaceTransmission` is disabled
+-                match material.properties.alpha_mode {
+-                    AlphaMode::Blend
+-                    | AlphaMode::Premultiplied
+-                    | AlphaMode::Add
+-                    | AlphaMode::Multiply => RenderPhaseType::Transparent,
+-                    AlphaMode::Opaque | AlphaMode::AlphaToCoverage => RenderPhaseType::Opaque,
+-                    AlphaMode::Mask(_) => RenderPhaseType::AlphaMask,
+-                }
+-            } else {
+-                material.properties.render_phase_type
+-            };
++            let render_phase_type = material.properties.phase_type(has_transmission);
+ 
+             match render_phase_type {
+                 RenderPhaseType::Transmissive => {
+@@ -1847,9 +1857,26 @@
+ 
+ pub(crate) trait MaterialPropertiesExt {
+     fn prepass_reads_material(&self) -> bool;
++
++    /// Which phase draws the material, for a view with or without [`ScreenSpaceTransmission`].
++    fn phase_type(&self, has_transmission: bool) -> RenderPhaseType;
+ }
+ 
+ impl MaterialPropertiesExt for MaterialProperties {
++    fn phase_type(&self, has_transmission: bool) -> RenderPhaseType {
++        if has_transmission {
++            return self.render_phase_type;
++        }
++        // Fall back to rendering based on alpha mode when `ScreenSpaceTransmission` is disabled
++        match self.alpha_mode {
++            AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add | AlphaMode::Multiply => {
++                RenderPhaseType::Transparent
++            }
++            AlphaMode::Opaque | AlphaMode::AlphaToCoverage => RenderPhaseType::Opaque,
++            AlphaMode::Mask(_) => RenderPhaseType::AlphaMask,
++        }
++    }
++
+     fn prepass_reads_material(&self) -> bool {
+         // The default prepass shaders doesn't need material's bind group,
+         // but for user provided prepass shaders currently we don't have a way to known this
+--- a/src/prepass/mod.rs
++++ b/src/prepass/mod.rs
+@@ -40,7 +40,8 @@
+     sync_world::{MainEntityHashSet, RenderEntity},
+     view::{
+         ExtractedView, Msaa, RenderVisibilityRanges, RenderVisibleEntities, RetainedViewEntity,
+-        ViewUniform, ViewUniformOffset, ViewUniforms, VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
++        StereoEye, StereoViewUniforms, ViewUniform, ViewUniformOffset, ViewUniforms, MULTIVIEW,
++        PER_EYE_BINDING, VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
+     },
+     Extract, ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderDebugFlags,
+     RenderStartup, RenderSystems,
+@@ -252,6 +253,7 @@
+ pub struct PrepassPipeline {
+     pub view_layout_motion_vectors: BindGroupLayoutDescriptor,
+     pub view_layout_no_motion_vectors: BindGroupLayoutDescriptor,
++    pub view_layout_both_eyes: BindGroupLayoutDescriptor,
+     pub mesh_layouts: MeshLayouts,
+     pub empty_layout: BindGroupLayoutDescriptor,
+     pub default_prepass_shader: Handle<Shader>,
+@@ -331,12 +333,34 @@
+         ),
+     );
+ 
++    // As above, with a view for each eye.
++    let view_layout_both_eyes = BindGroupLayoutDescriptor::new(
++        "prepass_view_layout_both_eyes",
++        &BindGroupLayoutEntries::with_indices(
++            ShaderStages::VERTEX_FRAGMENT,
++            (
++                (1, uniform_buffer::<GlobalsUniform>(false)),
++                (
++                    14,
++                    buffer_layout(
++                        visibility_ranges_buffer_binding_type,
++                        false,
++                        Some(Vec4::min_size()),
++                    )
++                    .visibility(ShaderStages::VERTEX),
++                ),
++                (PER_EYE_BINDING, uniform_buffer::<[ViewUniform; 2]>(false)),
++            ),
++        ),
++    );
++
+     let depth_clip_control_supported = render_device
+         .features()
+         .contains(WgpuFeatures::DEPTH_CLIP_CONTROL);
+     commands.insert_resource(PrepassPipeline {
+         view_layout_motion_vectors,
+         view_layout_no_motion_vectors,
++        view_layout_both_eyes,
+         mesh_layouts: mesh_pipeline.mesh_layouts.clone(),
+         default_prepass_shader: load_embedded_asset!(asset_server.as_ref(), "prepass.wesl"),
+         skins_use_uniform_buffers: skin::skins_use_uniform_buffers(&render_device.limits()),
+@@ -406,7 +430,10 @@
+     ) -> Result<RenderPipelineDescriptor, SpecializedMeshPipelineError> {
+         let mut shader_defs = shader_defs;
+         let mut bind_group_layouts = vec![
+-            if mesh_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS) {
++            if mesh_key.contains(MeshPipelineKey::MULTIVIEW) {
++                shader_defs.push(MULTIVIEW.into());
++                self.view_layout_both_eyes.clone()
++            } else if mesh_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS) {
+                 self.view_layout_motion_vectors.clone()
+             } else {
+                 self.view_layout_no_motion_vectors.clone()
+@@ -832,6 +859,7 @@
+ pub struct PrepassViewBindGroup {
+     pub motion_vectors: Option<BindGroup>,
+     pub no_motion_vectors: Option<BindGroup>,
++    pub both_eyes: Option<BindGroup>,
+     pub empty_bind_group: BindGroup,
+ }
+ 
+@@ -849,6 +877,7 @@
+     commands.insert_resource(PrepassViewBindGroup {
+         motion_vectors: None,
+         no_motion_vectors: None,
++        both_eyes: None,
+         empty_bind_group,
+     });
+ }
+@@ -858,6 +887,7 @@
+     pipeline_cache: Res<PipelineCache>,
+     prepass_pipeline: Res<PrepassPipeline>,
+     view_uniforms: Res<ViewUniforms>,
++    stereo_view_uniforms: Res<StereoViewUniforms>,
+     globals_buffer: Res<GlobalsBuffer>,
+     previous_view_uniforms: Res<PreviousViewUniforms>,
+     visibility_ranges: Res<RenderVisibilityRanges>,
+@@ -878,6 +908,19 @@
+             )),
+         ));
+ 
++        prepass_view_bind_group.both_eyes =
++            stereo_view_uniforms.uniforms.binding().map(|both_eyes| {
++                render_device.create_bind_group(
++                    "prepass_view_both_eyes_bind_group",
++                    &pipeline_cache.get_bind_group_layout(&prepass_pipeline.view_layout_both_eyes),
++                    &BindGroupEntries::with_indices((
++                        (1, globals_binding.clone()),
++                        (14, visibility_ranges_buffer.as_entire_binding()),
++                        (PER_EYE_BINDING, both_eyes),
++                    )),
++                )
++            });
++
+         if let Some(previous_view_uniforms_binding) = previous_view_uniforms.uniforms.binding() {
+             prepass_view_bind_group.motion_vectors = Some(render_device.create_bind_group(
+                 "prepass_view_motion_vectors_bind_group",
+@@ -986,6 +1029,7 @@
+             &'static Msaa,
+             Option<&'static MotionVectorPrepass>,
+             Option<&'static DeferredPrepass>,
++            Option<&'static StereoEye>,
+         ),
+     >,
+     opaque_prepass_render_phases: Res<'w, ViewBinnedRenderPhases<Opaque3dPrepass>>,
+@@ -1034,8 +1078,14 @@
+ 
+         this_run = system_change_tick.this_run();
+ 
+-        for (extracted_view, visible_entities, msaa, motion_vector_prepass, deferred_prepass) in
+-            &views
++        for (
++            extracted_view,
++            visible_entities,
++            msaa,
++            motion_vector_prepass,
++            deferred_prepass,
++            eye,
++        ) in &views
+         {
+             if !opaque_deferred_render_phases.contains_key(&extracted_view.retained_view_entity)
+                 && !alpha_mask_deferred_render_phases
+@@ -1053,6 +1103,15 @@
+ 
+             all_views.insert(extracted_view.retained_view_entity);
+ 
++            // A headset's left eye draws the depth of both.
++            if eye.is_some_and(|eye| !eye.draws_both()) {
++                pending_prepass_mesh_material_queues
++                    .prepare_for_new_frame(extracted_view.retained_view_entity);
++                specialized_prepass_material_pipeline_cache
++                    .remove(&extracted_view.retained_view_entity);
++                continue;
++            }
++
+             let Some(render_visible_mesh_entities) = visible_entities.get::<Mesh3d>() else {
+                 continue;
+             };
+@@ -1134,6 +1193,9 @@
+ 
+                 let mut mesh_key =
+                     *view_key | MeshPipelineKey::from_bits_retain(mesh.key_bits.bits());
++                if eye.is_some() {
++                    mesh_key |= MeshPipelineKey::MULTIVIEW;
++                }
+ 
+                 let alpha_mode = material.properties.alpha_mode;
+                 match alpha_mode {
+@@ -1537,6 +1599,14 @@
+     ) -> RenderCommandResult {
+         let prepass_view_bind_group = prepass_view_bind_group.into_inner();
+ 
++        if pass.draws_both_eyes() {
++            let Some(both_eyes) = &prepass_view_bind_group.both_eyes else {
++                return RenderCommandResult::Skip;
++            };
++            pass.set_bind_group(I, both_eyes, &[]);
++            return RenderCommandResult::Success;
++        }
++
+         match previous_view_uniform_offset {
+             Some(previous_view_uniform_offset) if has_motion_vector_prepass => {
+                 pass.set_bind_group(
+--- a/src/render/clustered_forward.wesl
++++ b/src/render/clustered_forward.wesl
+@@ -86,8 +86,17 @@
+ fn unpack_clusterable_object_index_ranges(cluster_index: u32) -> ClusterableObjectIndexRanges {
+ @if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3) {
+ 
+-    let offset_and_counts_a = bindings::cluster_offsets_and_counts.data[cluster_index][0];
+-    let offset_and_counts_b = bindings::cluster_offsets_and_counts.data[cluster_index][1];
++    @if(!MULTIVIEW)
++    let offset_and_counts = bindings::cluster_offsets_and_counts.data[cluster_index];
++    @if(MULTIVIEW)
++    var offset_and_counts = bindings::cluster_offsets_and_counts.data[cluster_index];
++    @if(MULTIVIEW) {
++    if bindings::drawneye == 1u {
++        offset_and_counts = bindings::cluster_offsets_and_counts_right.data[cluster_index];
++    }
++    }
++    let offset_and_counts_a = offset_and_counts[0];
++    let offset_and_counts_b = offset_and_counts[1];
+ 
+     // Sum up the counts to produce the range brackets.
+     //
+@@ -141,6 +150,11 @@
+ /// Note that, in the case of a light probe, the index refers to an element in
+ /// one of the two `light_probes` sublists, not the `clustered_lights` list.
+ fn get_clusterable_object_id(index: u32) -> u32 {
++@if(MULTIVIEW) {
++    if bindings::drawneye == 1u {
++        return bindings::clusterable_object_index_lists_right.data[index];
++    }
++}
+ @if(AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3)
+     return bindings::clusterable_object_index_lists.data[index];
+     // The index is correct but in clusterable_object_index_lists we pack 4 u8s into a u32
+--- a/src/render/light.rs
++++ b/src/render/light.rs
+@@ -65,7 +65,7 @@
+     render_resource::*,
+     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+     texture::*,
+-    view::ExtractedView,
++    view::{ExtractedView, StereoEye},
+     Extract, RenderApp,
+ };
+ use bevy_shape::{HalfSpace, ViewFrustum};
+@@ -1039,6 +1039,8 @@
+ #[derive(Resource, Default)]
+ pub struct LightMeta {
+     pub view_gpu_lights: DynamicUniformBuffer<GpuLights>,
++    /// The lights as each of a headset's eyes has them, for passes that draw both.
++    pub stereo_gpu_lights: DynamicUniformBuffer<[GpuLights; 2]>,
+ }
+ 
+ #[derive(Component)]
+@@ -1072,6 +1074,7 @@
+             Has<NoIndirectDrawing>,
+             Option<&AmbientLight>,
+             Option<&SharedSunShadows>,
++            Option<&StereoEye>,
+         ),
+         With<Camera3d>,
+     >,
+@@ -1457,6 +1460,7 @@
+         _no_indirect_drawing,
+         _maybe_ambient_override,
+         _shared_shadows,
++        _eye,
+     ) in sorted_cameras
+         .0
+         .iter()
+@@ -1726,6 +1730,7 @@
+     }
+ 
+     // set up light data for each view
++    let mut both_eyes = [None, None];
+     for (
+         entity,
+         camera_main_entity,
+@@ -1735,6 +1740,7 @@
+         no_indirect_drawing,
+         maybe_ambient_override,
+         shared_shadows,
++        eye,
+     ) in sorted_cameras
+         .0
+         .iter()
+@@ -2128,6 +2134,10 @@
+             }
+         }
+ 
++        if let Some(eye) = eye {
++            both_eyes[eye.layer() as usize] = Some(gpu_lights);
++        }
++
+         commands.entity(entity).insert((
+             ViewShadowBindings {
+                 point_light_depth_texture: point_light_depth_texture.texture.clone(),
+@@ -2144,6 +2154,15 @@
+         ));
+     }
+ 
++    drop(view_gpu_lights_writer);
++    if let [Some(left), Some(right)] = both_eyes {
++        light_meta.stereo_gpu_lights.clear();
++        light_meta.stereo_gpu_lights.push(&[left, right]);
++        light_meta
++            .stereo_gpu_lights
++            .write_buffer(&render_device, &render_queue);
++    }
++
+     // Mark the existing shadow maps as unused this frame so that the first
+     // drawcall to them will clear them.
+     for existing_shadow_view in &existing_shadow_views {
+--- a/src/render/mesh.rs
++++ b/src/render/mesh.rs
+@@ -103,8 +103,8 @@
+ use bevy_render::prelude::Msaa;
+ use bevy_render::sync_world::{MainEntity, MainEntityHashMap};
+ use bevy_render::view::{
+-    texture_format_from_code, texture_format_to_code, ExtractedView,
+-    RenderShadowMapVisibleEntities, RenderVisibleEntities,
++    texture_format_from_code, texture_format_to_code, ExtractedView, Eye,
++    RenderShadowMapVisibleEntities, RenderVisibleEntities, StereoEye, MULTIVIEW,
+ };
+ use bevy_render::RenderSystems::PrepareAssets;
+ use bevy_tasks::ComputeTaskPool;
+@@ -387,9 +387,11 @@
+             Has<ExtractedAtmosphere>,
+             Has<ScreenSpaceReflectionsUniform>,
+             Has<ContactShadows>,
++            Option<&StereoEye>,
+         ),
+     )>,
+     mut seen_views: Local<HashSet<RetainedViewEntity>>,
++    mut drawn_eyes: Local<HashMap<RetainedViewEntity, Option<Eye>>>,
+ ) {
+     seen_views.clear();
+ 
+@@ -406,11 +408,19 @@
+         projection,
+         distance_fog,
+         (has_environment_maps, has_irradiance_volumes),
+-        (has_oit, has_atmosphere, has_ssr, has_contact_shadows),
++        (has_oit, has_atmosphere, has_ssr, has_contact_shadows, eye),
+     ) in views.iter_mut()
+     {
+         seen_views.insert(view.retained_view_entity);
+ 
++        // Which camera draws the opaque meshes, and how, goes by this.
++        let eye = eye.map(|eye| eye.eye);
++        if drawn_eyes.insert(view.retained_view_entity, eye) != Some(eye) {
++            dirty_specializations
++                .views
++                .insert(view.retained_view_entity);
++        }
++
+         let mut view_key = MeshPipelineKey::from_msaa_samples(msaa.samples())
+             | MeshPipelineKey::from_target_format(view.target_format);
+ 
+@@ -514,6 +524,7 @@
+     }
+ 
+     view_key_cache.retain(|view, _| seen_views.contains(view));
++    drawn_eyes.retain(|view, _| seen_views.contains(view));
+ }
+ 
+ #[derive(Component)]
+@@ -3128,7 +3139,8 @@
+         const INVERT_CULLING                    = 1 << 22;
+         const PREPASS_READS_MATERIAL            = 1 << 23;
+         const CONTACT_SHADOWS                   = 1 << 24;
+-        const LAST_FLAG                         = Self::CONTACT_SHADOWS.bits();
++        const MULTIVIEW                         = 1 << 25; // Draws both of a headset's eyes at once
++        const LAST_FLAG                         = Self::MULTIVIEW.bits();
+ 
+         const ALL_PREPASS_BITS                  = Self::DEPTH_PREPASS.bits()
+                                                 | Self::NORMAL_PREPASS.bits()
+@@ -3398,6 +3410,10 @@
+         // Let the shader code know that it's running in a mesh pipeline.
+         shader_defs.push("MESH_PIPELINE".into());
+ 
++        if key.contains(MeshPipelineKey::MULTIVIEW) {
++            shader_defs.push(MULTIVIEW.into());
++        }
++
+         shader_defs.push("VERTEX_OUTPUT_INSTANCE_INDEX".into());
+ 
+         if layout.0.contains(Mesh::ATTRIBUTE_POSITION) {
+@@ -4432,17 +4448,27 @@
+ pub struct SetMeshViewBindGroup<const I: usize>;
+ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshViewBindGroup<I> {
+     type Param = ();
+-    type ViewQuery = (Read<MeshViewBindGroup>,);
++    type ViewQuery = (
++        Read<MeshViewBindGroup>,
++        Option<Read<StereoMeshViewBindGroup>>,
++    );
+     type ItemQuery = ();
+ 
+     #[inline]
+     fn render<'w>(
+         _item: &P,
+-        (mesh_view_bind_group,): ROQueryItem<'w, '_, Self::ViewQuery>,
++        (mesh_view_bind_group, both_eyes): ROQueryItem<'w, '_, Self::ViewQuery>,
+         _entity: Option<()>,
+         _: SystemParamItem<'w, '_, Self::Param>,
+         pass: &mut TrackedRenderPass<'w>,
+     ) -> RenderCommandResult {
++        if pass.draws_both_eyes() {
++            let Some(both_eyes) = both_eyes else {
++                return RenderCommandResult::Skip;
++            };
++            pass.set_bind_group(I, &both_eyes.main, &both_eyes.main_offsets);
++            return RenderCommandResult::Success;
++        }
+         pass.set_bind_group(
+             I,
+             &mesh_view_bind_group.main,
+--- a/src/render/mesh_view_bindings.rs
++++ b/src/render/mesh_view_bindings.rs
+@@ -33,8 +33,8 @@
+     renderer::{RenderAdapter, RenderDevice},
+     texture::{FallbackImage, FallbackImageZero, GpuImage},
+     view::{
+-        Msaa, RenderVisibilityRanges, ViewUniform, ViewUniformOffset, ViewUniforms,
+-        VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
++        Msaa, RenderVisibilityRanges, StereoEye, StereoViewUniforms, ViewUniform,
++        ViewUniformOffset, ViewUniforms, PER_EYE_BINDING, VISIBILITY_RANGES_STORAGE_BUFFER_COUNT,
+     },
+ };
+ use core::fmt::Write;
+@@ -103,6 +103,7 @@
+         const DISTANCE_FOG                     = 1 << 14;
+         const AREA_LIGHT_LUTS                  = 1 << 15;
+         const VIEW_TRANSMISSION_TEXTURE        = 1 << 16;
++        const MULTIVIEW                        = 1 << 17;
+     }
+ }
+ 
+@@ -186,6 +187,9 @@
+         if value.contains(MeshPipelineKey::VIEW_TRANSMISSION_TEXTURE) {
+             result |= MeshPipelineViewLayoutKey::VIEW_TRANSMISSION_TEXTURE;
+         }
++        if value.contains(MeshPipelineKey::MULTIVIEW) {
++            result |= MeshPipelineViewLayoutKey::MULTIVIEW;
++        }
+ 
+         result
+     }
+@@ -524,7 +528,36 @@
+         ));
+     }
+ 
+-    [entries.to_vec(), binding_array_entries.to_vec()]
++    let mut entries = entries.to_vec();
++    if layout_key.contains(MeshPipelineViewLayoutKey::MULTIVIEW) {
++        // The view and lights turn into one per eye, and the right eye's light
++        // clusters come after the left's.
++        let per_eye = |binding: u32, size| BindGroupLayoutEntry {
++            binding: PER_EYE_BINDING + binding,
++            ..uniform_buffer_sized(false, Some(size)).build(0, ShaderStages::VERTEX_FRAGMENT)
++        };
++        let clusters = entries
++            .iter()
++            .filter(|entry| matches!(entry.binding, 9 | 10))
++            .map(|entry| BindGroupLayoutEntry {
++                binding: right_eye_cluster_binding(entry.binding),
++                ..*entry
++            })
++            .collect::<Vec<_>>();
++        entries.retain(|entry| entry.binding > 1);
++        entries.extend([
++            per_eye(0, <[ViewUniform; 2]>::min_size()),
++            per_eye(1, <[GpuLights; 2]>::min_size()),
++        ]);
++        entries.extend(clusters);
++    }
++
++    [entries, binding_array_entries.to_vec()]
++}
++
++/// Where the right eye's light clusters are, given where the left's are.
++fn right_eye_cluster_binding(binding: u32) -> u32 {
++    binding - 9 + PER_EYE_BINDING + 2
+ }
+ 
+ /// Parameters needed by [`layout_entries`].
+@@ -632,6 +665,14 @@
+     pub empty: BindGroup,
+ }
+ 
++/// On a headset's left eye: what [`MeshViewBindGroup::main`] holds, with the
++/// view, lights and light clusters of both eyes.
++#[derive(Component)]
++pub struct StereoMeshViewBindGroup {
++    pub main: BindGroup,
++    pub main_offsets: ArrayVec<u32, 7>,
++}
++
+ /// Mali reuses view bind groups while their resource identities and ranges match.
+ #[derive(Default)]
+ pub struct ViewBindGroupReuseCache {
+@@ -744,6 +785,10 @@
+         Res<FogMeta>,
+         Res<ViewUniforms>,
+     ),
++    (stereo_view_uniforms, eyes): (
++        Res<StereoViewUniforms>,
++        Query<(&StereoEye, &ViewClusterBindings)>,
++    ),
+     views: Query<(
+         Entity,
+         Option<&ExtractedCamera>,
+@@ -1148,6 +1193,48 @@
+                     }
+                 }
+             };
++            if let Ok((eye, _)) = eyes.get(entity)
++                && eye.draws_both()
++                && let Ok((_, right_clusters)) = eyes.get(eye.other)
++                && let Some(both_views) = stereo_view_uniforms.uniforms.binding()
++                && let Some(both_lights) = light_meta.stereo_gpu_lights.binding()
++            {
++                let clusters = [
++                    right_clusters
++                        .clusterable_object_index_lists_binding()
++                        .unwrap(),
++                    right_clusters.offsets_and_counts_binding().unwrap(),
++                ];
++                let mut both_eyes = entries
++                    .entries
++                    .iter()
++                    .filter(|entry| entry.binding > 1)
++                    .cloned()
++                    .collect::<Vec<_>>();
++                both_eyes.extend(
++                    [both_views, both_lights]
++                        .into_iter()
++                        .zip(PER_EYE_BINDING..)
++                        .map(|(resource, binding)| BindGroupEntry { binding, resource }),
++                );
++                both_eyes.extend(clusters.into_iter().zip(9..).map(|(resource, binding)| {
++                    BindGroupEntry {
++                        binding: right_eye_cluster_binding(binding),
++                        resource,
++                    }
++                }));
++                let layout = mesh_pipeline
++                    .get_view_layout(layout_key | MeshPipelineViewLayoutKey::MULTIVIEW);
++                commands.entity(entity).insert(StereoMeshViewBindGroup {
++                    main: render_device.create_bind_group(
++                        "mesh_view_bind_group_both_eyes",
++                        &pipeline_cache.get_bind_group_layout(&layout.main_layout),
++                        &both_eyes,
++                    ),
++                    // The view's and the lights' are first.
++                    main_offsets: offsets[2..].iter().copied().collect(),
++                });
++            }
+             if !reuse {
+                 commands.entity(entity).insert((MeshViewBindGroup {
+                     main_offsets: offsets,
+--- a/src/render/mesh_view_bindings.wesl
++++ b/src/render/mesh_view_bindings.wesl
+@@ -8,8 +8,20 @@
+ @if(MULTIPLE_LIGHT_PROBES_IN_ARRAY || CLUSTERED_DECALS_ARE_USABLE)
+ enable wgpu_binding_array;
+ 
++// Passes that draw both of a headset's eyes at once have a view and lights for
++// each. `per_eye` in bevy_render turns these into arrays once a shader's
++// imports are in, and has every use read the eye being drawn.
++@if(MULTIVIEW) {
++@group(0) @binding(40) var<uniform> view: View;
++@group(0) @binding(41) var<uniform> lights: types::Lights;
++@group(0) @binding(42) var<storage> clusterable_object_index_lists_right: types::ClusterableObjectIndexLists;
++@group(0) @binding(43) var<storage> cluster_offsets_and_counts_right: types::ClusterOffsetsAndCounts;
++var<private> drawneye: u32;
++}
++@if(!MULTIVIEW) {
+ @group(0) @binding(0) var<uniform> view: View;
+ @group(0) @binding(1) var<uniform> lights: types::Lights;
++}
+ @if(NO_CUBE_ARRAY_TEXTURES_SUPPORT)
+ @group(0) @binding(2) var point_shadow_textures: texture_depth_cube;
+ @else
+--- a/src/transmission/node.rs
++++ b/src/transmission/node.rs
+@@ -7,9 +7,9 @@
+     camera::ExtractedCamera,
+     diagnostic::RecordDiagnostics,
+     render_phase::ViewSortedRenderPhases,
+-    render_resource::{RenderPassDescriptor, StoreOp},
++    render_resource::{Origin3d, RenderPassDescriptor, StoreOp, TexelCopyTextureInfo},
+     renderer::{RenderContext, ViewQuery},
+-    view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
++    view::{ExtractedView, StereoEye, ViewDepthStencilTexture, ViewTarget},
+ };
+ use core::ops::Range;
+ use tracing::error;
+@@ -26,6 +26,7 @@
+         Option<&ViewTransmissionTexture>,
+         &ViewDepthStencilTexture,
+         Option<&MainPassResolutionOverride>,
++        Option<&StereoEye>,
+     )>,
+     transmissive_phases: Res<ViewSortedRenderPhases<Transmissive3d>>,
+     mut ctx: RenderContext,
+@@ -40,6 +41,7 @@
+         transmission,
+         depth,
+         resolution_override,
++        eye,
+     ) = view.into_inner();
+ 
+     let Some(transmissive_phase) = transmissive_phases.get(&extracted_view.retained_view_entity)
+@@ -77,7 +79,13 @@
+             for range in split_range(0..transmissive_phase.items.len(), steps) {
+                 // Copy the main texture to the transmission texture
+                 ctx.command_encoder().copy_texture_to_texture(
+-                    target.main_texture().as_image_copy(),
++                    TexelCopyTextureInfo {
++                        origin: Origin3d {
++                            z: eye.map_or(0, StereoEye::layer),
++                            ..Origin3d::ZERO
++                        },
++                        ..target.main_texture().as_image_copy()
++                    },
+                     transmission.texture.as_image_copy(),
+                     physical_target_size.to_extents(),
+                 );

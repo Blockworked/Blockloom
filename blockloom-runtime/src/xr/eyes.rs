@@ -3,12 +3,10 @@
 //! browser.
 
 use super::{Buzz, Hand, PlayerSpace, between, level};
-use crate::culling::Culling;
 use crate::engine::PendingEffects;
 use crate::post::PostStack;
 use crate::verbs::calls;
 use crate::world::WorldCamera;
-use bevy::camera::visibility::{VisibilitySystems, VisibleEntities};
 use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
@@ -19,7 +17,6 @@ use bevy::window::PresentMode;
 use bevy::winit::{UpdateMode, WinitSettings};
 use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{XrState, XrStateChanged, XrTrackingRoot};
-use std::any::TypeId;
 
 /// The camera's own pose, put back before the game reads it again.
 #[derive(Resource, Default)]
@@ -42,6 +39,7 @@ pub fn register(app: &mut App) {
     for mut window in windows.iter_mut(app.world_mut()) {
         window.present_mode = PresentMode::AutoNoVsync;
     }
+    app.register_required_components::<XrCamera, super::EyeCamera>();
     app.init_resource::<Rig>()
         // The headset paces the loop, whether or not the window has focus.
         .insert_resource(WinitSettings {
@@ -61,21 +59,16 @@ pub fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                (
-                    see,
-                    super::stand::step,
-                    super::stand::wear,
-                    put_on,
-                    super::held::hold_in_hand,
-                )
-                    .chain()
-                    .run_if(resource_exists::<PlayerSpace>)
-                    .in_set(super::Stood)
-                    .before(TransformSystems::Propagate),
-                hide_far
-                    .after(VisibilitySystems::CheckVisibility)
-                    .before(VisibilitySystems::MarkNewlyHiddenEntitiesInvisible),
-            ),
+                see,
+                super::stand::step,
+                super::stand::wear,
+                put_on,
+                super::held::hold_in_hand,
+            )
+                .chain()
+                .run_if(resource_exists::<PlayerSpace>)
+                .in_set(super::Stood)
+                .before(TransformSystems::Propagate),
         )
         .add_systems(
             Last,
@@ -264,19 +257,6 @@ fn copy_depth_usage(
         if eye.depth_texture_usages.0 != world.depth_texture_usages.0 {
             eye.depth_texture_usages = world.depth_texture_usages;
         }
-    }
-}
-
-/// Meshes past their last level of detail are as far from the eyes.
-fn hide_far(culling: Res<Culling>, mut eyes: Query<&mut VisibleEntities, With<XrCamera>>) {
-    let hidden = culling.lod_hidden();
-    if hidden.is_empty() {
-        return;
-    }
-    for mut visible in &mut eyes {
-        visible
-            .get_mut(TypeId::of::<Mesh3d>())
-            .retain(|entity| !hidden.contains(entity));
     }
 }
 

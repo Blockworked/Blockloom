@@ -71,11 +71,47 @@ browser (see The browser's side).
   eye's finished picture to the window, cut to its shape, so the scene is drawn
   twice and not three times. The world camera keeps its place: read it from
   there, and count what is drawn from the camera marked `Mirrored`.
+- **The sun's shadows are drawn once** (`xr/sun.rs`). The left eye's cascades
+  are fitted around what both eyes see, and the right eye reads them
+  (`SharedSunShadows`).
+- **Both eyes in one pass** (`xr/pair.rs`), where the GPU can draw two layers at
+  once. See below.
+- **What neither eye can see is skipped.** `culling::cull_views` looks past each
+  eye's own depth buffer, and `cull_casters` trims the sun's shadow maps to what
+  the two see together (`BothSee`).
 - **The headset sets the pace.** The window's vsync is off and it keeps drawing
   without focus. The simulation stays on its fixed step.
 
 OpenXR makes the Vulkan device, so the extensions `display.rs` and `embed.rs`
 ask for are missing under VR. The window stays SDR for that reason.
+
+### One pass for both eyes
+
+Opaque meshes are most of a scene, and both eyes see nearly the same ones. So
+while `pair` finds that the GPU and the settings allow it, the left eye's depth
+prepass and opaque pass draw both eyes with Vulkan's multiview (D3D12's view
+instancing), and the right eye's skip the meshes.
+
+- **The eyes are still two cameras.** Their main and depth textures are two
+  layers of one texture (`StereoEye` on both cameras asks for that), and each
+  camera has a view of its own layer. So skies, fog, water, transparent meshes and
+  post effects draw for one eye at a time, and need to know nothing.
+- **Shaders need to know nothing either.** A pipeline for both eyes has the
+  `MULTIVIEW` shader def. Once a shader's imports are in, `per_eye` in
+  `patches/bevy-render` turns `view` and `lights` into one per eye and has every
+  use read the eye being drawn. That covers a game's own shaders and plugins'.
+- **The left eye keeps what either sees.** Its frustum goes round both
+  (`BothSee`), for the CPU's culling and the GPU's. Each eye still has its own
+  light clusters.
+- **Two passes are the fallback**, and the picture is the same: a browser, a GPU
+  without multiview, MSAA without `MULTISAMPLE_ARRAY` (D3D12), or a prepass a pass
+  for both has no place for (normals, motion vectors, deferred, GPU occlusion).
+  `BLOCKLOOM_XR_TWO_PASSES=1` asks for them, to compare.
+- **Look out for whole textures.** A layer's view is fine anywhere, but copying
+  the eye's main or depth *texture* has to say which layer (`StereoEye::layer`).
+
+`one_pass_draws_what_two_do` compares the pictures (`cargo test -p
+blockloom-runtime one_pass -- --ignored`, on a GPU or lavapipe).
 
 ## The browser's side
 
@@ -327,8 +363,6 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
   actor. The keyboard has one layout (US letters and common signs).
 - Hand tracking. Two hands on one held actor (the second takes it).
 - Only the local player's hands: a LAN guest in VR sends none yet.
-- Shadow cascades are drawn for each eye, and the software occlusion buffer only
-  helps the window.
-- Both eyes in one pass. Every render pass and pipeline in Bevy 0.20 is made for
-  one view (`multiview_mask: None`), and the shaders read one view.
+- Transparent meshes are drawn for each eye, and a browser draws every mesh
+  twice: WebGPU has no multiview.
 - An app for standalone headsets (Quest without a PC). They can play web builds.

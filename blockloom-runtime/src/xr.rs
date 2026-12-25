@@ -38,6 +38,16 @@ mod web;
 
 pub mod held;
 mod mirror;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
+mod pair;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
+mod sun;
 pub use mirror::Mirrored;
 pub mod stand;
 mod veil;
@@ -46,6 +56,19 @@ mod veil;
 /// browser that comes and goes with the player's session.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct Headset;
+
+/// On both eyes' cameras: they show the player the world in the world camera's
+/// place.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct EyeCamera;
+
+/// On the left eye's camera: what the two eyes see together.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct BothSee {
+    pub view: bevy::shape::ViewFrustum,
+    /// Whether they face the same way. Some headsets turn them a little apart.
+    pub parallel: bool,
+}
 
 pub use blockloom_core::grab::Hand;
 
@@ -236,6 +259,8 @@ pub fn register(app: &mut App) {
         #[cfg(target_arch = "wasm32")]
         web::register(app);
         eyes::register(app);
+        sun::register(app);
+        pair::register(app);
     }
     let _ = app;
 }

@@ -2085,6 +2085,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       scaling policy and quality presets; over budget loses density or
       pixel rate before it loses tracking. Profiler lines for per-eye ms,
       dropped vs reprojected frames, and session state.
+  - [x] One pass for both eyes, one set of sun shadows, and nothing drawn
+        that neither eye can see (docs/architecture/vr.md, "How it draws").
 - [ ] Build and packaging (extends the Phase 7 deploy path, not a second
       one): desktop players keep the system-loader lookup (nothing
       vendored) with a troubleshooting note in the Build dialog; Android

@@ -70,6 +70,27 @@ The integration test uses isolated local archives and does not access the networ
   buffers while their sizes hold, instead of making new ones each frame, and
   only the counts are cleared. A view with no lights, probes or decals skips
   the clustering passes.
+- bevy_pbr 0.20.1 (`shared-sun-shadows.patch`): a camera with `SharedSunShadows`
+  reads the cascades another camera drew instead of drawing its own.
+
+## Both eyes in one pass
+
+`stereo.patch` in bevy_render, bevy_core_pipeline and bevy_pbr 0.20.1 lets a
+headset's two cameras (`StereoEye`) share a pass over their opaque meshes. See
+[VR](../docs/architecture/vr.md#one-pass-for-both-eyes) for how it works. A
+camera without `StereoEye` draws as it did.
+
+- bevy_render: `view/stereo.rs` is new and holds the types and `per_eye`, the
+  shader step. The rest puts the two main textures in one, writes both views into
+  one buffer and sets a pipeline's multiview mask.
+- bevy_core_pipeline: the depth texture, and the prepass and opaque pass that
+  draw both layers.
+- bevy_pbr: which eye queues which meshes, the bind groups with both views, and
+  both eyes' light clusters before the left one's prepass.
+
+After an upgrade run `cargo test -p blockloom-runtime one_pass -- --ignored`.
+Bevy may grow multiview of its own (bevyengine/bevy#24422 was one try), which
+would replace this.
 
 The workarounds are the changes from the former vendor copies, not new stability fixes.
 See [the Android investigation](../docs/android-mali-debugging.md) for evidence

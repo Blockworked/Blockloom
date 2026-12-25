@@ -1,0 +1,92 @@
+--- a/src/render/light.rs
++++ b/src/render/light.rs
+@@ -42,6 +42,7 @@
+ use bevy_render::camera::{DirtySpecializations, PendingQueues};
+ use bevy_render::diagnostic::RecordDiagnostics;
+ use bevy_render::erased_render_asset::ErasedRenderAssets;
++use bevy_render::extract_component::ExtractComponent;
+ use bevy_render::mesh::allocator::MeshSlabs;
+ use bevy_render::occlusion_culling::{
+     OcclusionCulling, OcclusionCullingSubview, OcclusionCullingSubviewEntities,
+@@ -65,7 +66,7 @@
+     renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+     texture::*,
+     view::ExtractedView,
+-    Extract,
++    Extract, RenderApp,
+ };
+ use bevy_shape::{HalfSpace, ViewFrustum};
+ use bevy_transform::{components::GlobalTransform, prelude::Transform};
+@@ -1023,6 +1024,13 @@
+     pub lights: Vec<Entity>,
+ }
+ 
++/// On a camera that reads the sun's shadow maps another camera (this one, in the
++/// main world) drew just before it, instead of drawing its own: a headset's two
++/// eyes. The other's [`Cascades`] must cover what this one sees.
++#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, ExtractComponent)]
++#[extract_app(RenderApp)]
++pub struct SharedSunShadows(pub Entity);
++
+ #[derive(Component)]
+ pub struct ViewLightsUniformOffset {
+     pub offset: u32,
+@@ -1063,6 +1071,7 @@
+             Option<&RenderLayers>,
+             Has<NoIndirectDrawing>,
+             Option<&AmbientLight>,
++            Option<&SharedSunShadows>,
+         ),
+         With<Camera3d>,
+     >,
+@@ -1447,6 +1456,7 @@
+         maybe_layers,
+         _no_indirect_drawing,
+         _maybe_ambient_override,
++        _shared_shadows,
+     ) in sorted_cameras
+         .0
+         .iter()
+@@ -1724,6 +1734,7 @@
+         maybe_layers,
+         no_indirect_drawing,
+         maybe_ambient_override,
++        shared_shadows,
+     ) in sorted_cameras
+         .0
+         .iter()
+@@ -1908,6 +1919,34 @@
+ 
+             let gpu_light = &mut gpu_lights.directional_lights[light_index];
+ 
++            // The camera before this one has just drawn cascades that fit both.
++            if let Some(shared) = shared_shadows {
++                if let Some(entities) = light_view_entities.remove(&entity) {
++                    despawn_entities(&mut commands, entities);
++                }
++                let drawn = views
++                    .iter()
++                    .find(|(_, main, ..)| *main == shared.0)
++                    .and_then(|(drawn_by, ..)| light.cascades.get(&drawn_by));
++                match drawn {
++                    Some(cascades) => {
++                        for (gpu_cascade, (cascade, bound)) in gpu_light
++                            .cascades
++                            .iter_mut()
++                            .zip(cascades.iter().zip(&light.cascade_shadow_config.bounds))
++                        {
++                            *gpu_cascade = GpuDirectionalCascade {
++                                clip_from_world: cascade.clip_from_world,
++                                texel_size: cascade.texel_size,
++                                far_bound: *bound,
++                            };
++                        }
++                    }
++                    None => gpu_light.flags &= !DirectionalLightFlags::SHADOW_MAPS_ENABLED.bits(),
++                }
++                continue;
++            }
++
+             // Only deal with cascades when shadows are enabled.
+             if (gpu_light.flags & DirectionalLightFlags::SHADOW_MAPS_ENABLED.bits()) == 0u32 {
+                 if let Some(entities) = light_view_entities.remove(&entity) {

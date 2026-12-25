@@ -1,0 +1,784 @@
+--- a/src/render_phase/draw_state.rs
++++ b/src/render_phase/draw_state.rs
+@@ -132,6 +132,7 @@
+ pub struct TrackedRenderPass<'a> {
+     pass: RenderPass<'a>,
+     state: DrawState,
++    draws_both_eyes: bool,
+ }
+ 
+ impl<'a> TrackedRenderPass<'a> {
+@@ -147,9 +148,21 @@
+                 ..default()
+             },
+             pass,
++            draws_both_eyes: false,
+         }
+     }
+ 
++    /// Notes that the pass draws both of a headset's eyes at once.
++    pub fn for_both_eyes(mut self) -> Self {
++        self.draws_both_eyes = true;
++        self
++    }
++
++    /// Whether what's bound has to hold for both of a headset's eyes.
++    pub fn draws_both_eyes(&self) -> bool {
++        self.draws_both_eyes
++    }
++
+     /// Returns the wgpu [`RenderPass`].
+     ///
+     /// Function invalidates internal tracking state,
+--- a/src/render_resource/pipeline_cache.rs
++++ b/src/render_resource/pipeline_cache.rs
+@@ -4,6 +4,7 @@
+ };
+ use smallvec::SmallVec;
+ 
++use crate::view::{per_eye, BOTH_EYES, MULTIVIEW};
+ use crate::{
+     render_resource::*,
+     renderer::{wgpu_wrapper, RenderDevice},
+@@ -142,7 +143,7 @@
+         ShaderCacheSource::SpirV(_) => {
+             unimplemented!("Enable feature \"shader_format_spirv\" to use SPIR-V shaders")
+         }
+-        ShaderCacheSource::Wgsl(src) => ShaderSource::Wgsl(Cow::Owned(src)),
++        ShaderCacheSource::Wgsl(src) => ShaderSource::Wgsl(Cow::Owned(per_eye(src))),
+     };
+     let module_descriptor = ShaderModuleDescriptor {
+         label: None,
+@@ -616,7 +617,12 @@
+                     .collect();
+ 
+                 let descriptor = RawRenderPipelineDescriptor {
+-                    multiview_mask: None,
++                    multiview_mask: descriptor
++                        .vertex
++                        .shader_defs
++                        .contains(&MULTIVIEW.into())
++                        .then_some(BOTH_EYES)
++                        .flatten(),
+                     depth_stencil: descriptor.depth_stencil.clone(),
+                     label: descriptor.label.as_deref(),
+                     layout: layout.as_ref().map(|layout| -> &PipelineLayout { layout }),
+--- a/src/renderer/render_context.rs
++++ b/src/renderer/render_context.rs
+@@ -2,6 +2,7 @@
+ use crate::render_phase::TrackedRenderPass;
+ use crate::render_resource::{CommandEncoder, RenderPassDescriptor};
+ use crate::renderer::{wgpu_wrapper, RenderDevice};
++use crate::view::BOTH_EYES;
+ use alloc::borrow::Cow;
+ use bevy_derive::{Deref, DerefMut};
+ use bevy_ecs::change_detection::Tick;
+@@ -276,7 +277,12 @@
+         });
+ 
+         let render_pass = command_encoder.begin_render_pass(&descriptor);
+-        TrackedRenderPass::new(&self.render_device, render_pass)
++        let pass = TrackedRenderPass::new(&self.render_device, render_pass);
++        if descriptor.multiview_mask == BOTH_EYES {
++            pass.for_both_eyes()
++        } else {
++            pass
++        }
+     }
+ 
+     /// Adds a finished command buffer to be submitted later.
+--- a/src/texture/texture_attachment.rs
++++ b/src/texture/texture_attachment.rs
+@@ -5,7 +5,7 @@
+ use core::sync::atomic::{AtomicBool, Ordering};
+ use wgpu::{
+     Color as WgpuColor, LoadOp, Operations, RenderPassColorAttachment,
+-    RenderPassDepthStencilAttachment, StoreOp, TextureViewDescriptor,
++    RenderPassDepthStencilAttachment, StoreOp, TextureViewDescriptor, TextureViewDimension,
+ };
+ 
+ /// A wrapper for a [`CachedTexture`] that is used as a [`RenderPassColorAttachment`].
+@@ -156,25 +156,28 @@
+ 
+     /// Create the appropriate views for a depth-stencil texture based on its texture format.
+     fn from_texture(texture: &CachedTexture) -> Self {
++        Self::from_layers(texture, TextureViewDescriptor::default())
++    }
++
++    /// The views of the layers that `layers` picks.
++    fn from_layers(texture: &CachedTexture, layers: TextureViewDescriptor) -> Self {
+         let depth_view = || {
+             texture.texture.create_view(&TextureViewDescriptor {
+                 aspect: wgpu::TextureAspect::DepthOnly,
+-                ..Default::default()
++                ..layers
+             })
+         };
+ 
+         let stencil_view = || {
+             texture.texture.create_view(&TextureViewDescriptor {
+                 aspect: wgpu::TextureAspect::StencilOnly,
+-                ..Default::default()
++                ..layers
+             })
+         };
+ 
+         match texture.texture.format().channels() {
+             wgpu_types::TextureChannel::DEPTH_STENCIL => DepthStencilViews::DepthStencil {
+-                combined_view: texture
+-                    .texture
+-                    .create_view(&TextureViewDescriptor::default()),
++                combined_view: texture.texture.create_view(&layers),
+                 depth_view: depth_view(),
+                 stencil_view: stencil_view(),
+             },
+@@ -231,6 +234,34 @@
+         }
+     }
+ 
++    /// One layer of a texture, as an attachment of its own.
++    pub fn of_layer(
++        texture: CachedTexture,
++        layer: u32,
++        depth_clear_value: Option<f32>,
++        stencil_clear_value: Option<u32>,
++    ) -> Self {
++        let views = DepthStencilViews::from_layers(
++            &texture,
++            TextureViewDescriptor {
++                dimension: Some(TextureViewDimension::D2),
++                base_array_layer: layer,
++                array_layer_count: Some(1),
++                ..Default::default()
++            },
++        );
++        Self {
++            texture,
++            previous_frame_texture: None,
++            depth_stencil_view_attachment: DepthStencilViewAttachment::new(
++                views,
++                depth_clear_value,
++                stencil_clear_value,
++            ),
++            previous_frame_depth_stencil_views: None,
++        }
++    }
++
+     /// Get this texture view as an attachment. The attachment will be cleared with a value of
+     /// `clear_value` if this is the first time calling this function with `store` == [`StoreOp::Store`],
+     /// and a clear value was provided, otherwise it will be loaded.
+--- a/src/texture/texture_cache.rs
++++ b/src/texture/texture_cache.rs
+@@ -1,16 +1,19 @@
+ use crate::{
+     render_resource::{Texture, TextureView},
+     renderer::RenderDevice,
++    view::StereoTexture,
+ };
+ use bevy_ecs::{prelude::ResMut, resource::Resource};
+ use bevy_platform::collections::{hash_map::Entry, HashMap};
+-use wgpu::{TextureDescriptor, TextureViewDescriptor};
++use wgpu::{TextureDescriptor, TextureViewDescriptor, TextureViewDimension};
+ 
+ /// The internal representation of a [`CachedTexture`] used to track whether it was recently used
+ /// and is currently taken.
+ struct CachedTextureMeta {
+     texture: Texture,
+     default_view: TextureView,
++    /// Each layer on its own, for [`TextureCache::get_stereo`].
++    layers: Option<[TextureView; 2]>,
+     taken: bool,
+     frames_since_last_use: usize,
+ }
+@@ -58,6 +61,7 @@
+                 entry.get_mut().push(CachedTextureMeta {
+                     texture: texture.clone(),
+                     default_view: default_view.clone(),
++                    layers: None,
+                     frames_since_last_use: 0,
+                     taken: true,
+                 });
+@@ -72,6 +76,7 @@
+                 entry.insert(vec![CachedTextureMeta {
+                     texture: texture.clone(),
+                     default_view: default_view.clone(),
++                    layers: None,
+                     taken: true,
+                     frames_since_last_use: 0,
+                 }]);
+@@ -83,6 +88,30 @@
+         }
+     }
+ 
++    /// Like [`Self::get`], but two layers of what `descriptor` says, one for each eye.
++    pub fn get_stereo(
++        &mut self,
++        render_device: &RenderDevice,
++        mut descriptor: TextureDescriptor<'static>,
++    ) -> StereoTexture {
++        descriptor.size.depth_or_array_layers = 2;
++        let both = self.get(render_device, descriptor.clone());
++        // The views stay the same from frame to frame, for the bind groups kept by them.
++        let layers = self
++            .textures
++            .get_mut(&descriptor)
++            .and_then(|textures| {
++                textures
++                    .iter_mut()
++                    .find(|meta| meta.texture.id() == both.texture.id())
++            })
++            .expect("the texture was just put here")
++            .layers
++            .get_or_insert_with(|| [0, 1].map(|layer| layer_view(&both.texture, layer)))
++            .clone();
++        StereoTexture::new(both, layers)
++    }
++
+     /// Returns `true` if the texture cache contains no textures.
+     pub fn is_empty(&self) -> bool {
+         self.textures.is_empty()
+@@ -102,6 +131,15 @@
+     }
+ }
+ 
++fn layer_view(texture: &Texture, layer: u32) -> TextureView {
++    texture.create_view(&TextureViewDescriptor {
++        dimension: Some(TextureViewDimension::D2),
++        base_array_layer: layer,
++        array_layer_count: Some(1),
++        ..Default::default()
++    })
++}
++
+ /// Updates the [`TextureCache`] to only retains recently used textures.
+ pub fn update_texture_cache_system(mut texture_cache: ResMut<TextureCache>) {
+     texture_cache.update();
+--- a/src/view/mod.rs
++++ b/src/view/mod.rs
+@@ -1,4 +1,5 @@
+ pub mod composition;
++pub mod stereo;
+ pub mod visibility;
+ pub mod window;
+ 
+@@ -8,6 +9,7 @@
+ };
+ use bevy_diagnostic::FrameCount;
+ pub use composition::*;
++pub use stereo::*;
+ pub use visibility::*;
+ pub use window::*;
+ 
+@@ -26,7 +28,7 @@
+         CachedTexture, ColorAttachment, DepthStencilAttachment, GpuImage, ManualTextureViews,
+         OutputColorAttachment, TextureCache,
+     },
+-    GpuResourceAppExt, Render, RenderApp, RenderSystems,
++    ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderSystems,
+ };
+ use alloc::sync::{Arc, Weak};
+ use bevy_app::{App, Plugin};
+@@ -186,6 +188,9 @@
+                     .in_set(RenderSystems::CreateViews)
+                     .after(crate::camera::sort_cameras),
+             );
++            render_app
++                .init_resource::<StereoViewUniforms>()
++                .add_systems(ExtractSchedule, extract_stereo_eyes);
+             render_app.add_systems(
+                 Render,
+                 (
+@@ -1177,6 +1182,8 @@
+     render_device: Res<RenderDevice>,
+     render_queue: Res<RenderQueue>,
+     mut view_uniforms: ResMut<ViewUniforms>,
++    mut stereo_uniforms: ResMut<StereoViewUniforms>,
++    eyes: Query<&StereoEye>,
+     views: Query<(
+         Entity,
+         Option<&ExtractedCamera>,
+@@ -1198,6 +1205,7 @@
+     else {
+         return;
+     };
++    let mut both = [None, None];
+     for (
+         entity,
+         extracted_camera,
+@@ -1277,31 +1285,43 @@
+             }
+         };
+ 
++        let uniform = ViewUniform {
++            clip_from_world,
++            unjittered_clip_from_world: unjittered_projection * view_from_world,
++            world_from_clip: world_from_view * view_from_clip,
++            world_from_view,
++            view_from_world,
++            clip_from_view,
++            view_from_clip,
++            world_position: extracted_view.world_from_view.translation(),
++            exposure: extracted_camera
++                .map(|c| c.exposure)
++                .unwrap_or_else(|| Exposure::default().exposure()),
++            viewport,
++            main_pass_viewport,
++            frustum,
++            lod_view_world_position,
++            color_grading: extracted_view.color_grading.clone().into(),
++            mip_bias: mip_bias.unwrap_or(&MipBias(0.0)).0,
++            frame_count: frame_count.0,
++        };
+         let view_uniforms = ViewUniformOffset {
+-            offset: writer.write(&ViewUniform {
+-                clip_from_world,
+-                unjittered_clip_from_world: unjittered_projection * view_from_world,
+-                world_from_clip: world_from_view * view_from_clip,
+-                world_from_view,
+-                view_from_world,
+-                clip_from_view,
+-                view_from_clip,
+-                world_position: extracted_view.world_from_view.translation(),
+-                exposure: extracted_camera
+-                    .map(|c| c.exposure)
+-                    .unwrap_or_else(|| Exposure::default().exposure()),
+-                viewport,
+-                main_pass_viewport,
+-                frustum,
+-                lod_view_world_position,
+-                color_grading: extracted_view.color_grading.clone().into(),
+-                mip_bias: mip_bias.unwrap_or(&MipBias(0.0)).0,
+-                frame_count: frame_count.0,
+-            }),
++            offset: writer.write(&uniform),
+         };
++        if let Ok(eye) = eyes.get(entity) {
++            both[eye.layer() as usize] = Some(uniform);
++        }
+ 
+         commands.entity(entity).insert(view_uniforms);
+     }
++
++    if let [Some(left), Some(right)] = both {
++        stereo_uniforms.uniforms.clear();
++        stereo_uniforms.uniforms.push(&[left, right]);
++        stereo_uniforms
++            .uniforms
++            .write_buffer(&render_device, &render_queue);
++    }
+ }
+ 
+ #[derive(Clone)]
+@@ -1403,6 +1423,7 @@
+         &CameraMainTextureUsages,
+         &Msaa,
+         Option<&ResolvedCompositingSpace>,
++        Option<&StereoEye>,
+     )>,
+     view_target_attachments: Res<ViewTargetAttachments>,
+     mut main_texture_atomics: Local<HashMap<MainTextureKey, Weak<AtomicUsize>>>,
+@@ -1410,7 +1431,9 @@
+     main_texture_atomics.retain(|_, weak| weak.strong_count() > 0);
+ 
+     let mut textures = <HashMap<_, _>>::default();
+-    for (entity, camera, view, texture_usage, msaa, resolved_space) in cameras.iter() {
++    let mut stereo = None;
++    let mut eyes = [None, None];
++    for (entity, camera, view, texture_usage, msaa, resolved_space, eye) in cameras.iter() {
+         let Some(target_size) = camera.physical_target_size else {
+             // If we don't have a target size, we can't create the main texture and have to bail
+             commands.entity(entity).try_remove::<ViewTarget>();
+@@ -1463,34 +1486,37 @@
+                     _ => &[],
+                 },
+             };
+-            let a = texture_cache.get(
+-                &render_device,
+-                TextureDescriptor {
+-                    label: Some("main_texture_a"),
+-                    ..descriptor
+-                },
+-            );
+-            let b = texture_cache.get(
+-                &render_device,
+-                TextureDescriptor {
+-                    label: Some("main_texture_b"),
+-                    ..descriptor
+-                },
+-            );
++            let mut get = |descriptor: TextureDescriptor<'static>| match eye {
++                None => texture_cache.get(&render_device, descriptor),
++                // The first eye here makes both eyes' textures.
++                Some(eye) => {
++                    let textures: &mut HashMap<_, StereoTexture> =
++                        stereo.get_or_insert_with(HashMap::default);
++                    let texture = textures
++                        .entry(descriptor.label)
++                        .or_insert_with(|| texture_cache.get_stereo(&render_device, descriptor));
++                    texture.eyes[eye.layer() as usize].clone()
++                }
++            };
++            let a = get(TextureDescriptor {
++                label: Some("main_texture_a"),
++                ..descriptor
++            });
++            let b = get(TextureDescriptor {
++                label: Some("main_texture_b"),
++                ..descriptor
++            });
+             let sampled = if msaa.samples() > 1 {
+-                let sampled = texture_cache.get(
+-                    &render_device,
+-                    TextureDescriptor {
+-                        label: Some("main_texture_sampled"),
+-                        size: target_size.to_extents(),
+-                        mip_level_count: 1,
+-                        sample_count: msaa.samples(),
+-                        dimension: TextureDimension::D2,
+-                        format: main_texture_format,
+-                        usage: TextureUsages::RENDER_ATTACHMENT,
+-                        view_formats: descriptor.view_formats,
+-                    },
+-                );
++                let sampled = get(TextureDescriptor {
++                    label: Some("main_texture_sampled"),
++                    size: target_size.to_extents(),
++                    mip_level_count: 1,
++                    sample_count: msaa.samples(),
++                    dimension: TextureDimension::D2,
++                    format: main_texture_format,
++                    usage: TextureUsages::RENDER_ATTACHMENT,
++                    view_formats: descriptor.view_formats,
++                });
+                 Some(sampled)
+             } else {
+                 None
+@@ -1517,11 +1543,30 @@
+             main_texture: main_texture.clone(),
+         };
+ 
+-        commands.entity(entity).insert(ViewTarget {
++        let target = ViewTarget {
+             main_texture: main_textures.main_texture.clone(),
+             main_textures,
+             main_texture_format,
+             out_texture: out_attachment.cloned(),
+-        });
++        };
++        if let Some(eye) = eye {
++            commands.entity(entity).remove::<StereoTarget>();
++            eyes[eye.layer() as usize] = Some((entity, target.clone()));
++        }
++        commands.entity(entity).insert(target);
++    }
++
++    if let Some(mut textures) = stereo
++        && let [Some((entity, left)), Some((_, right))] = eyes
++        && let Some(a) = textures.remove(&Some("main_texture_a"))
++        && let Some(b) = textures.remove(&Some("main_texture_b"))
++    {
++        let sampled = textures.remove(&Some("main_texture_sampled"));
++        commands.entity(entity).insert(StereoTarget::new(
++            [left, right],
++            a.both,
++            b.both,
++            sampled.map(|sampled| sampled.both),
++        ));
+     }
+ }
+--- /dev/null
++++ b/src/view/stereo.rs
+@@ -0,0 +1,293 @@
++//! A headset's two eyes, drawing their opaque meshes in one pass.
++//!
++//! The eyes stay two cameras, and everything that draws for one view (skies,
++//! fog, transparent meshes, post processing) still runs for each. What they
++//! share is one two-layer texture behind their main and depth textures, a layer
++//! each. The left eye's depth prepass and opaque pass draw into both layers at
++//! once, and the right eye's skip the meshes that are already there.
++//!
++//! A pipeline draws both eyes when its shaders are compiled with `MULTIVIEW`.
++//! [`per_eye`] then gives every shader its own eye's `view`.
++
++use super::{ViewTarget, ViewUniform};
++use crate::{
++    render_resource::{DynamicUniformBuffer, TextureView},
++    sync_world::RenderEntity,
++    texture::{CachedTexture, DepthStencilAttachment},
++    Extract,
++};
++use alloc::{format, string::String, vec::Vec};
++use bevy_camera::Camera;
++use bevy_ecs::prelude::*;
++use core::{num::NonZeroU32, sync::atomic::Ordering};
++use wgpu::{RenderPassColorAttachment, RenderPassDepthStencilAttachment, StoreOp};
++
++/// The shader def that makes a pipeline draw both eyes at once.
++pub const MULTIVIEW: &str = "MULTIVIEW";
++
++/// Which layers a pass for both eyes draws.
++pub const BOTH_EYES: Option<NonZeroU32> = NonZeroU32::new(0b11);
++
++/// The first of the uniforms that shaders see one of per eye.
++pub const PER_EYE_BINDING: u32 = 40;
++
++/// How many bindings from [`PER_EYE_BINDING`] on are per eye: the view and its lights.
++const PER_EYE_BINDINGS: u32 = 2;
++
++/// On both cameras of a headset that draws them together. The left one must
++/// draw first, both need the same size, format and MSAA, and the device needs
++/// [`Features::MULTIVIEW`](wgpu::Features::MULTIVIEW) (with MSAA,
++/// [`Features::MULTISAMPLE_ARRAY`](wgpu::Features::MULTISAMPLE_ARRAY) too).
++#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
++pub struct StereoEye {
++    pub eye: Eye,
++    /// The other eye's camera.
++    pub other: Entity,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Eye {
++    Left,
++    Right,
++}
++
++impl StereoEye {
++    /// The eye's layer in the textures the two share.
++    pub fn layer(&self) -> u32 {
++        self.eye as u32
++    }
++
++    /// The camera whose opaque passes draw for both.
++    pub fn draws_both(&self) -> bool {
++        self.eye == Eye::Left
++    }
++}
++
++pub(super) fn extract_stereo_eyes(
++    mut commands: Commands,
++    eyes: Extract<Query<(RenderEntity, Option<&StereoEye>), With<Camera>>>,
++    drawn: Query<(), With<StereoEye>>,
++) {
++    for (entity, eye) in &eyes {
++        let paired = eye.and_then(|eye| {
++            let (other, back) = eyes.get(eye.other).ok()?;
++            back.is_some().then_some(StereoEye {
++                eye: eye.eye,
++                other,
++            })
++        });
++        match paired {
++            Some(eye) => {
++                commands.entity(entity).insert(eye);
++            }
++            None if drawn.contains(entity) => {
++                commands
++                    .entity(entity)
++                    .remove::<(StereoEye, StereoTarget, StereoDepth)>();
++            }
++            None => {}
++        }
++    }
++}
++
++/// Both eyes' `view`, as [`per_eye`] shaders read it.
++#[derive(Resource, Default)]
++pub struct StereoViewUniforms {
++    pub uniforms: DynamicUniformBuffer<[ViewUniform; 2]>,
++}
++
++/// On the left eye: the two layers of both eyes' main textures.
++#[derive(Component, Clone)]
++pub struct StereoTarget {
++    eyes: [ViewTarget; 2],
++    a: CachedTexture,
++    b: CachedTexture,
++    sampled: Option<CachedTexture>,
++}
++
++impl StereoTarget {
++    pub(super) fn new(
++        eyes: [ViewTarget; 2],
++        a: CachedTexture,
++        b: CachedTexture,
++        sampled: Option<CachedTexture>,
++    ) -> Self {
++        Self {
++            eyes,
++            a,
++            b,
++            sampled,
++        }
++    }
++
++    /// Both eyes' main texture, cleared if this is its first use.
++    pub fn get_color_attachment(&self) -> RenderPassColorAttachment<'_> {
++        let [left, right] = &self.eyes;
++        // Both eyes run the same passes, so they are on the same texture of
++        // the two already, unless one has only just started.
++        let current = left.main_texture.load(Ordering::SeqCst);
++        right.main_texture.store(current, Ordering::SeqCst);
++        right.get_color_attachment();
++        let ops = left.get_color_attachment().ops;
++        let texture = if current == 0 { &self.a } else { &self.b };
++        let (view, resolve_target) = match &self.sampled {
++            Some(sampled) => (sampled, Some(&*texture.default_view)),
++            None => (texture, None),
++        };
++        RenderPassColorAttachment {
++            view: &view.default_view,
++            depth_slice: None,
++            resolve_target,
++            ops,
++        }
++    }
++}
++
++/// On the left eye: the two layers of both eyes' depth.
++#[derive(Component, Clone)]
++pub struct StereoDepth {
++    pub both: TextureView,
++    pub eyes: [DepthStencilAttachment; 2],
++}
++
++impl StereoDepth {
++    /// Both eyes' depth, cleared if this is its first use.
++    pub fn get_attachment(&self, store: StoreOp) -> RenderPassDepthStencilAttachment<'_> {
++        let [left, right] = &self.eyes;
++        right.get_attachment(store);
++        RenderPassDepthStencilAttachment {
++            view: &self.both,
++            ..left.get_attachment(store)
++        }
++    }
++}
++
++/// A two-layer texture, and each layer on its own.
++#[derive(Clone)]
++pub struct StereoTexture {
++    pub both: CachedTexture,
++    pub eyes: [CachedTexture; 2],
++}
++
++impl StereoTexture {
++    pub(crate) fn new(both: CachedTexture, eyes: [TextureView; 2]) -> Self {
++        Self {
++            eyes: eyes.map(|default_view| CachedTexture {
++                texture: both.texture.clone(),
++                default_view,
++            }),
++            both,
++        }
++    }
++}
++
++/// Gives a compiled shader its eye's own uniforms.
++///
++/// The uniforms from [`PER_EYE_BINDING`] on turn from one into one per eye, and
++/// every use of them reads the eye the GPU is drawing. Doing it here, once the
++/// shader's imports are in, means no shader that reads `view` has to know,
++/// a game's own included. Other shaders come back as they are.
++pub fn per_eye(source: String) -> String {
++    let mut uniforms = Vec::new();
++    for binding in PER_EYE_BINDING..PER_EYE_BINDING + PER_EYE_BINDINGS {
++        // The linker puts what is bound on a line of its own.
++        let Some(name) = source
++            .split_once(&format!("@binding({binding})"))
++            .and_then(|(_, bound)| bound.trim_start().strip_prefix("var<uniform>"))
++            .map(str::trim_start)
++        else {
++            continue;
++        };
++        let name_at = source.len() - name.len();
++        let (Some(colon), Some(end)) = (name.find(':'), name.find(';')) else {
++            continue;
++        };
++        uniforms.push((
++            name_at,
++            name[..colon].trim_end(),
++            name_at + colon + 1,
++            name_at + end,
++        ));
++    }
++    if uniforms.is_empty() {
++        return source;
++    }
++
++    // `mesh_view_bindings` names this one for the light clusters, if they're read.
++    const EYE: &str = "drawneye";
++    let declared = tokens(&source).find_map(|(at, token)| {
++        (token.ends_with(EYE) && source[..at].ends_with("var<private> ")).then_some(token)
++    });
++    let eye = declared.unwrap_or(EYE);
++
++    let mut out = String::with_capacity(source.len() + 1024);
++    let mut copied = 0;
++    let mut entry = Entry::None;
++    for (at, token) in tokens(&source) {
++        let end = at + token.len();
++        if let Some((_, _, from, to)) = uniforms.iter().find(|uniform| uniform.0 == at) {
++            out.push_str(&source[copied..*from]);
++            out.push_str(&format!(" array<{}, 2>", source[*from..*to].trim()));
++            copied = *to;
++            continue;
++        }
++        if at < copied {
++            continue;
++        }
++        if uniforms.iter().any(|uniform| uniform.1 == token) {
++            out.push_str(&source[copied..end]);
++            out.push_str(&format!("[{eye}]"));
++            copied = end;
++            continue;
++        }
++        entry = match (entry, token) {
++            (Entry::None, "vertex" | "fragment") if source[..at].ends_with('@') => Entry::Stage,
++            (Entry::Stage, "fn") => Entry::Named,
++            (Entry::Named, "(") => {
++                out.push_str(&source[copied..end]);
++                out.push_str("@builtin(view_index) stereo_view_index: u32, ");
++                copied = end;
++                Entry::Parameters
++            }
++            (Entry::Parameters, "{") => {
++                out.push_str(&source[copied..end]);
++                out.push_str(&format!(" {eye} = stereo_view_index;"));
++                copied = end;
++                Entry::None
++            }
++            (entry, _) => entry,
++        };
++    }
++    out.push_str(&source[copied..]);
++    if declared.is_none() {
++        out.push_str(&format!("\nvar<private> {EYE}: u32;\n"));
++    }
++    out
++}
++
++/// How far into an entry point's header [`per_eye`] is.
++#[derive(Clone, Copy)]
++enum Entry {
++    None,
++    Stage,
++    Named,
++    Parameters,
++}
++
++/// Words and single symbols, with where each starts. Comments are gone by now.
++fn tokens(source: &str) -> impl Iterator<Item = (usize, &str)> {
++    let mut at = 0;
++    core::iter::from_fn(move || {
++        let word = |c: char| c.is_alphanumeric() || c == '_';
++        let start = at + source[at..].find(|c: char| !c.is_whitespace())?;
++        let rest = &source[start..];
++        let first = rest.chars().next()?;
++        let len = if word(first) {
++            rest.find(|c| !word(c)).unwrap_or(rest.len())
++        } else {
++            first.len_utf8()
++        };
++        at = start + len;
++        Some((start, &rest[..len]))
++    })
++}

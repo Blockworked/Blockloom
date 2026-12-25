@@ -54,7 +54,8 @@ rather than selecting its own, and batching leaves LOD'd actors instanced.
 
 `cull_views` runs between Bevy's frustum pass and
 `MarkNewlyHiddenEntitiesInvisible`, removing LOD-culled and occluded meshes
-from the world camera's `VisibleEntities` only, so shadows are untouched.
+from the world camera's `VisibleEntities` only (with a headset on, both eyes'),
+so shadows are untouched.
 Occlusion is a software Hi-Z: the camera-facing faces of solid, opaque
 `Occluder` boxes (cuboid and plane actors) are rasterized, eroded a texel and
 reduced to a max-depth pyramid. Bevy's GPU `OcclusionCulling` and GPU frustum
