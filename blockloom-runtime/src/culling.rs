@@ -300,6 +300,19 @@ struct LodLens {
     factors: [f32; 3],
     hysteresis: f32,
     enabled: bool,
+    /// Which way a headset player looks. Far from it they see little detail.
+    looks: Option<Vec3>,
+}
+
+/// How far a headset player's head turns before levels are looked at again.
+const LOOKED_AWAY: f32 = 0.07;
+
+/// How much of its size something `away` radians from the middle of the view
+/// is worth: all of it in the middle, less towards the edges, where neither
+/// the eye nor the headset's lens shows the difference.
+fn edge_worth(away: f32) -> f32 {
+    let out = ((away - 0.45) / 0.5).clamp(0.0, 1.0);
+    1.0 - 0.6 * out
 }
 
 /// How far the eye has come, which says whose level could have changed.
@@ -341,6 +354,7 @@ pub fn select_lod(
     mut commands: Commands,
     policy: Res<LodPolicy>,
     scaling: Option<Res<crate::quality::Scaling>>,
+    headset: Option<Res<crate::xr::Headset>>,
     mut culling: ResMut<Culling>,
     mut travel: Local<LodTravel>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), With<WorldCamera>>,
@@ -353,7 +367,10 @@ pub fn select_lod(
         Has<crate::terrain::vegetation::ScatterInstance>,
     )>,
 ) {
-    let camera = cameras.iter().find(|(.., camera)| camera.is_active);
+    // A headset's eyes draw for the world camera, which rests.
+    let camera = cameras
+        .iter()
+        .find(|(.., camera)| camera.is_active || headset.is_some());
     let mut lens = LodLens {
         bias: policy.bias,
         factors: scaling.as_ref().map_or([1.0; 3], |s| {
@@ -369,6 +386,14 @@ pub fn select_lod(
             Projection::Perspective(p) => lens.tan = (p.fov * 0.5).tan(),
             Projection::Orthographic(o) => lens.height = o.area.height(),
             _ => {}
+        }
+        if headset.is_some() {
+            let looks = *eye.forward();
+            let before = travel
+                .lens
+                .looks
+                .filter(|was| was.dot(looks) > LOOKED_AWAY.cos());
+            lens.looks = Some(before.unwrap_or(looks));
         }
         travel.distance += f64::from(eye.translation().distance(travel.eye));
         travel.eye = eye.translation();
@@ -400,8 +425,27 @@ pub fn select_lod(
                     } else {
                         lens.factors[2]
                     };
-                let screen = screen_size(projection, distance, radius) * scale;
-                let level = next_level(&group.levels, group.current, screen, policy.hysteresis);
+                let worth = lens
+                    .looks
+                    .filter(|_| distance > radius)
+                    .map_or(1.0, |looks| {
+                        let to = transform.translation() - eye.translation();
+                        // By its nearest edge, so nothing beside the player counts.
+                        let wide = (radius / distance).asin();
+                        edge_worth(to.angle_between(looks) - wide)
+                    });
+                let whole = screen_size(projection, distance, radius) * scale;
+                let scale = scale * worth;
+                let mut level = next_level(
+                    &group.levels,
+                    group.current,
+                    whole * worth,
+                    policy.hysteresis,
+                );
+                // Coarser at the edges, but never gone from them.
+                if level.is_none() && worth < 1.0 && pick(&group.levels, whole).is_some() {
+                    level = Some(group.levels.len() - 1);
+                }
                 let margin = lod_margin(&group.levels, level, distance, radius, scale, &lens);
                 // Not a change anyone after a level is waiting for.
                 group.bypass_change_detection().settled =
@@ -1496,6 +1540,45 @@ mod tests {
 
     /// Skipping groups the eye hasn't come far enough for must give the levels
     /// that looking at every one would.
+    #[test]
+    fn a_headset_shows_less_detail_at_the_edges_of_the_view() {
+        let mut app = App::new();
+        app.init_resource::<LodPolicy>()
+            .init_resource::<Culling>()
+            .insert_resource(crate::xr::Headset)
+            .add_systems(Update, select_lod);
+        // Off, as it is while the eyes draw.
+        let camera = Camera {
+            is_active: false,
+            ..default()
+        };
+        let eye = app.world_mut().spawn((
+            WorldCamera,
+            camera,
+            Projection::Perspective(PerspectiveProjection::default()),
+            GlobalTransform::default(),
+        ));
+        let eye = eye.id();
+        let mut group = |at: Vec3| {
+            let levels = LodGroup::new(1.0).level(0.2, None).level(0.18, None);
+            app.world_mut()
+                .spawn((GlobalTransform::from_translation(at), levels))
+                .id()
+        };
+        // The same size, ahead and to the side.
+        let ahead = group(Vec3::NEG_Z * 9.0);
+        let side = group(Vec3::X * 9.0);
+        let mut levels = |looks: Quat| {
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() =
+                GlobalTransform::from_rotation(looks);
+            app.update();
+            [ahead, side].map(|e| app.world().get::<LodGroup>(e).unwrap().current)
+        };
+        assert_eq!(levels(Quat::IDENTITY), [Some(0), Some(1)]);
+        let right = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        assert_eq!(levels(right), [Some(1), Some(0)]);
+    }
+
     #[test]
     fn a_skipped_group_has_the_level_a_look_would_give() {
         let mut seed = 11u32;
