@@ -118,6 +118,7 @@ fn graph_snapshot(backend: &Backend, actor: Option<&Value>) -> Value {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    buffers.iter_mut().for_each(Value::sort_all_objects);
     buffers.sort_by_key(|b| b.to_string());
     json!({
         "graph": graph,

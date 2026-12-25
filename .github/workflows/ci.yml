@@ -91,11 +91,13 @@ jobs:
           -p blockloom-net
       # The harness, the scaffold's source and process isolation sit behind features.
       - name: Test (plugin kit and isolation)
+        if: ${{ !cancelled() }}
         run: |
           cargo test -p blockloom-plugin-sdk --features testing
           cargo test -p blockloom-plugin-host --features test-fixtures
       # The compute engine's tests open a device, so they are #[ignore]d; lavapipe runs them.
       - name: Test (plugin GPU compute on lavapipe)
+        if: ${{ !cancelled() }}
         env:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
         run: cargo test -p blockloom-plugin-gpu --features engine -- --include-ignored

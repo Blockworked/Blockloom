@@ -861,7 +861,12 @@ dormant = []
             hash: "abcd1234".into(),
             local: true,
         };
-        let runtime = link(&moved, &temp.path().join("with plugin"), &[plugin.clone()]).unwrap();
+        let runtime = link(
+            &moved,
+            &temp.path().join("with plugin"),
+            std::slice::from_ref(&plugin),
+        )
+        .unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
         // One that builds on it, though its id sorts first.
         let dir = temp.path().join("dependent plugin");
