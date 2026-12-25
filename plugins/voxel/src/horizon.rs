@@ -1,6 +1,5 @@
 //! A resident, camera-independent horizon for the highlands. Mesh jobs own
 //! immutable generator inputs. Only the game thread touches the live grid.
-use super::blocks::{self, Blocks, CORNER, Highlands};
 use crate::{
     grid::{Block, SectionAddress as Page},
     palette::Palette,
@@ -15,18 +14,21 @@ use blockloom_engine::bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, futures::check_ready},
 };
+use blocks::{Blocks, CORNER, Highlands};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
+pub mod blocks;
+
 type Tile = [i32; 2];
 const SPAN: i32 = 4;
 const WIDTH: i32 = SPAN * 32;
 const WATER: Block = 28;
-pub(super) const DEFAULT_RADIUS: i32 = if cfg!(target_arch = "wasm32") { 16 } else { 64 };
-pub(super) const MAX_RADIUS: i32 = 200;
+pub const DEFAULT_RADIUS: i32 = if cfg!(target_arch = "wasm32") { 16 } else { 64 };
+pub const MAX_RADIUS: i32 = 200;
 const UPLOAD_BYTES: usize = 16 * 1024 * 1024;
 
 // Keep the shared async pool free for lighting and streaming during long flights.
@@ -40,7 +42,7 @@ impl Workers {
                 self.0 = Some(
                     TaskPoolBuilder::new()
                         .num_threads((cores * 2 / 3).min(14))
-                        .thread_name("Cairnlight terrain".into())
+                        .thread_name("Highlands terrain".into())
                         .build(),
                 );
             } else {
@@ -63,7 +65,7 @@ struct Source {
     packed: bool,
     ids: BTreeMap<String, Block>,
     palette: Palette,
-    pack: super::pack::Pack,
+    pack: crate::pack::Pack,
     size: [i32; 3],
     origin: [f32; 3],
 }
@@ -85,7 +87,7 @@ thread_local! {
     static INPUT: RefCell<Input> = RefCell::default();
     static COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
-pub(crate) fn counts() -> (usize, usize) {
+pub fn counts() -> (usize, usize) {
     COUNTS.get()
 }
 pub(crate) fn stop() {
@@ -322,7 +324,7 @@ fn visibility(
     }
 }
 
-pub(super) fn install(app: &mut App) {
+pub(crate) fn install(app: &mut App) {
     if app.world().contains_resource::<Assets<StandardMaterial>>() {
         blocks::install(app);
         app.add_systems(Update, render);
@@ -352,12 +354,12 @@ impl Horizon {
             };
             i.stop = false;
             self.source = i.reset.take();
-            self.trace = std::env::var_os("CAIRNLIGHT_LOD_TRACE").is_some();
+            self.trace = std::env::var_os("VOXEL_LOD_TRACE").is_some();
             if let Some(source) = &self.source {
                 let crown = blocks::fallback_leaves();
                 let mut pixels = Vec::with_capacity(64 * 1024);
                 let colors = std::array::from_fn(|slot| {
-                    let variation = u8::from(super::pack::turns((slot % 32) as Block, slot < 32));
+                    let variation = u8::from(crate::pack::turns((slot % 32) as Block, slot < 32));
                     let (rgba, rgb) = source.layer(slot, &crown);
                     pixels.extend_from_slice(rgba);
                     // Bit 2 lets opaque layers skip sampling in depth and shadow passes.
@@ -1523,7 +1525,7 @@ mod tests {
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
-                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
                 &[],
                 &[],
             )
@@ -1613,7 +1615,7 @@ mod tests {
     #[test]
     fn a_turn_does_not_submit_another_job_or_drop_coverage() {
         let settings = crate::Settings {
-            noise: vec!["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+            noise: vec!["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
             size: SIZE.map(f64::from),
             preset: "infinite".into(),
             streamed: true,
@@ -1661,7 +1663,7 @@ mod tests {
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
-                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
                 &[],
                 &[],
             )
@@ -1707,7 +1709,7 @@ mod tests {
             texels: 16,
             packed: false,
             terrain: Worldgen::parse(
-                &["noise cairnlight scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
                 &[],
                 &[],
             )

@@ -151,24 +151,24 @@ impl Default for Worldgen {
 
 include!("highlands.rs");
 #[path = "ranges.rs"]
-pub(crate) mod ranges;
+pub mod ranges;
 #[path = "sky.rs"]
-pub(crate) mod sky;
+pub mod sky;
 #[path = "watershed.rs"]
 mod watershed;
 impl Worldgen {
-    pub(crate) fn highlands(&self) -> bool {
+    pub fn highlands(&self) -> bool {
         if !self.allow_highlands {
             return false;
         }
         self.layers.first().is_some_and(|n| {
             matches!(
                 n.name.as_str(),
-                "foothills" | "ranges" | "watershed" | "cairnlight"
+                "foothills" | "ranges" | "watershed" | "highlands"
             )
         })
     }
-    pub(crate) fn ranges(&self) -> bool {
+    pub fn ranges(&self) -> bool {
         if !self.allow_highlands {
             return false;
         }
@@ -176,7 +176,7 @@ impl Worldgen {
             .first()
             .is_some_and(|n| matches!(n.name.as_str(), "ranges" | "foothills"))
     }
-    pub(crate) fn foothills(&self) -> bool {
+    pub fn foothills(&self) -> bool {
         if !self.allow_highlands {
             return false;
         }

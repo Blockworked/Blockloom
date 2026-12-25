@@ -222,7 +222,7 @@ pub(super) fn height(seed: u32, x: i32, z: i32, foothills: bool) -> i32 {
     profile(seed, x, z, foothills).0
 }
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-pub(crate) fn biome(seed: u32, x: i32, z: i32, foothills: bool) -> &'static str {
+pub fn biome(seed: u32, x: i32, z: i32, foothills: bool) -> &'static str {
     let (h, water) = profile(seed, x, z, foothills);
     if water > LAKE && h < water {
         return "Upland spring";

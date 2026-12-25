@@ -29,7 +29,7 @@ impl Hit {
 pub fn cast(grid: &Grid, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit> {
     cast_shifted([0; 3], grid, origin, dir, reach)
 }
-pub(crate) fn cast_shifted(
+pub fn cast_shifted(
     shift: [i32; 3],
     grid: &Grid,
     origin: [f32; 3],
@@ -113,7 +113,7 @@ pub fn water(
 ) -> Option<Hit> {
     water_shifted([0; 3], grid, levels, origin, dir, reach)
 }
-pub(crate) fn water_shifted(
+pub fn water_shifted(
     shift: [i32; 3],
     grid: &Grid,
     levels: &crate::water::Levels,

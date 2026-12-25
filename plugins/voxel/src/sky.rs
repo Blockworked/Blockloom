@@ -6,8 +6,8 @@ use super::{
 };
 use crate::grid::Block;
 
-pub(crate) const HEIGHT: i32 = 3072;
-pub(crate) fn hub(seed: u32) -> [i32; 3] {
+pub const HEIGHT: i32 = 3072;
+pub fn hub(seed: u32) -> [i32; 3] {
     let h = hash(seed, 94, 82, 45);
     [
         (h % 441) as i32 - 220,
@@ -189,7 +189,7 @@ fn group_at(x: i32, z: i32) -> (i32, i32) {
 pub(crate) fn intersects(seed: u32, x: i32, z: i32, width: i32) -> bool {
     overlaps(seed, x, z, width, 0, HEIGHT)
 }
-pub(crate) fn overlaps(seed: u32, x: i32, z: i32, width: i32, lo: i32, hi: i32) -> bool {
+pub fn overlaps(seed: u32, x: i32, z: i32, width: i32, lo: i32, hi: i32) -> bool {
     let [cx, _, cz] = hub(seed);
     let x = x - HOME - cx;
     let z = z - HOME - cz;
@@ -279,7 +279,7 @@ fn site(seed: u32, x: i32, z: i32) -> Option<(Isle, i32, i32, f32)> {
     found
 }
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-pub(crate) fn name(seed: u32, x: i32, z: i32) -> &'static str {
+pub fn name(seed: u32, x: i32, z: i32) -> &'static str {
     match site(seed, x, z).map(|v| v.0.kind) {
         Some(Orrery) => "The Orrery",
         Some(Tarn) => "Mirror tarn",

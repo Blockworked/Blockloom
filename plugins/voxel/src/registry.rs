@@ -312,7 +312,7 @@ impl BlockDef {
 /// The registry: id to definition, plus name lookup.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
-    pub(crate) pack: crate::pack::Pack,
+    pub pack: crate::pack::Pack,
     by_id: BTreeMap<crate::grid::Block, BlockDef>,
     types: BTreeMap<String, BlockType>,
 }

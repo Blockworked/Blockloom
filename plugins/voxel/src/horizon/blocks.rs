@@ -15,9 +15,9 @@ use blockloom_engine::bevy::{
 };
 pub(super) type Blocks = ExtendedMaterial<StandardMaterial, Highlands>;
 pub(super) const CORNER: MeshVertexAttribute =
-    MeshVertexAttribute::new("CairnCorner", 100617343, VertexFormat::Uint32);
+    MeshVertexAttribute::new("HighlandsCorner", 100617343, VertexFormat::Uint32);
 
-pub(super) fn fallback_leaves() -> Vec<u8> {
+pub fn fallback_leaves() -> Vec<u8> {
     include_str!("leaves.txt")
         .lines()
         .flat_map(str::bytes)

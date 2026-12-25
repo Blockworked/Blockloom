@@ -14,7 +14,7 @@ impl BlockloomModule for VoxelModule {
     }
 
     fn build(&self, app: &mut App) {
-        crate::cairn::install(app);
+        crate::horizon::install(app);
         self.link();
     }
 

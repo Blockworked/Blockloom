@@ -5,29 +5,35 @@
 //! Explicit fracture detaches unsupported regions into editable moving bodies.
 //! Project edit lines seed each run; persistent worlds restore player saves.
 
-#![allow(clippy::too_many_arguments, clippy::chunks_exact_to_as_chunks)]
+#![allow(
+    clippy::too_many_arguments,
+    clippy::chunks_exact_to_as_chunks,
+    clippy::len_without_is_empty
+)]
 
 #[cfg(feature = "engine")]
 pub mod engine;
 #[cfg(feature = "engine")]
 pub use engine::blockloom_module;
-mod assembly;
+pub mod assembly;
 mod blockworld;
 #[cfg(feature = "engine")]
-mod cairn;
+pub mod driver;
 mod entities;
-mod pack;
+pub mod pack;
 mod pilot;
 
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
-mod fracture;
+pub mod fracture;
 mod gpu_mesh;
 mod graph_catalog;
 mod graph_preview;
 mod graph_source;
 mod graphgen;
-mod grid;
+pub mod grid;
+#[cfg(feature = "engine")]
+pub mod horizon;
 mod light;
 mod lod;
 mod lod_far;
@@ -37,9 +43,9 @@ mod lod_seam;
 mod lod_select;
 mod mesher;
 mod navigate;
-mod palette;
-mod ray;
-mod registry;
+pub mod palette;
+pub mod ray;
+pub mod registry;
 mod route;
 mod section;
 mod shape;
@@ -49,8 +55,8 @@ mod terrain;
 mod ticks;
 mod visibility;
 mod walk;
-mod water;
-mod worldgen;
+pub mod water;
+pub mod worldgen;
 
 use blockloom_plugin_api::mesh::{ColliderKind, MeshBlend, MeshData, MeshMember};
 use blockloom_plugin_sdk::{Error, Host, Plugin, Value, json};
@@ -73,93 +79,93 @@ const CHECKPOINT_VERSION_PAINT: u64 = 4;
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 #[serde(default)]
-struct Settings {
-    seed: i64,
-    size: [f64; 3],
-    voxel_size: f64,
-    origin: [f64; 3],
-    preset: String,
-    cairnlight: bool,
-    packed_terrain: bool,
-    lighting_texels: u16,
-    solid: bool,
-    surface: Surface,
-    palette_colors: Vec<String>,
-    palette_emission: Vec<f64>,
+pub struct Settings {
+    pub seed: i64,
+    pub size: [f64; 3],
+    pub voxel_size: f64,
+    pub origin: [f64; 3],
+    pub preset: String,
+    pub water_seeks_drops: bool,
+    pub packed_terrain: bool,
+    pub lighting_texels: u16,
+    pub solid: bool,
+    pub surface: Surface,
+    pub palette_colors: Vec<String>,
+    pub palette_emission: Vec<f64>,
     /// A `.blockworld` asset laid over the generated terrain before `edits`.
-    world_file: String,
+    pub world_file: String,
     /// A `.blockset` asset whose `.blockdef` files come before `blocks`.
-    block_set: String,
+    pub block_set: String,
     /// The `.blockgen` worldgen graph the `graph` preset generates from.
-    worldgen_file: String,
+    pub worldgen_file: String,
     /// The world's lowest cell on each axis, a multiple of 32: cells run
     /// from here for `size` cells, below zero too. Only graph and empty
     /// worlds move it.
-    min_cell: [f64; 3],
+    pub min_cell: [f64; 3],
     /// Edits laid over the generated terrain, oldest first (see `apply_edit`).
-    edits: Vec<String>,
-    persistent: bool,
-    save_slot: String,
-    streamed: bool,
-    stream_radius: i32,
-    vertical_radius: i32,
-    max_resident_bytes: usize,
-    max_pages: usize,
-    pages_per_tick: usize,
-    stream_center: [f64; 3],
-    gpu_meshing: bool,
-    visual_lod: bool,
-    lod_distance: f64,
-    lod_split_pixels: f64,
-    lod_merge_pixels: f64,
-    max_fragments: usize,
-    max_fragment_cells: usize,
-    anchor_y: i32,
-    palette_density: Vec<f64>,
+    pub edits: Vec<String>,
+    pub persistent: bool,
+    pub save_slot: String,
+    pub streamed: bool,
+    pub stream_radius: i32,
+    pub vertical_radius: i32,
+    pub max_resident_bytes: usize,
+    pub max_pages: usize,
+    pub pages_per_tick: usize,
+    pub stream_center: [f64; 3],
+    pub gpu_meshing: bool,
+    pub visual_lod: bool,
+    pub lod_distance: f64,
+    pub lod_split_pixels: f64,
+    pub lod_merge_pixels: f64,
+    pub max_fragments: usize,
+    pub max_fragment_cells: usize,
+    pub anchor_y: i32,
+    pub palette_density: Vec<f64>,
     /// Inline block definitions as JSON (see registry.rs). Files under
     /// `assets/blocks/*.json` are imported into this list by the editor.
     #[serde(default)]
-    blocks: Vec<String>,
+    pub blocks: Vec<String>,
     /// Editable noise layers, one `noise <name> ...` line each.
     #[serde(default)]
-    noise: Vec<String>,
+    pub noise: Vec<String>,
     /// Biome rectangles, one `biome <name> ...` line each.
     #[serde(default)]
-    biomes: Vec<String>,
+    pub biomes: Vec<String>,
     /// Modular features, one `feature <tree|rock|pond> ...` line each.
     #[serde(default)]
-    features: Vec<String>,
+    pub features: Vec<String>,
     /// Near render distance in blocks; steps by 32, one chunk.
     #[serde(default = "default_render_distance")]
-    render_distance: i32,
+    pub render_distance: i32,
     /// Far LOD reach in chunks; 128 chunks is 4096 blocks.
     #[serde(default = "default_distant_chunks")]
-    distant_chunks: i32,
+    pub distant_chunks: i32,
     /// Build distant LOD tiles ahead of the camera in budgeted slices.
     #[serde(default)]
-    pregen_distant: bool,
+    pub pregen_distant: bool,
     /// Chunk pages meshed per tick per worker; generation stays budgeted
     /// across ticks so it never blocks a frame.
     #[serde(default = "default_chunk_workers")]
-    chunk_workers: usize,
+    pub chunk_workers: usize,
     /// Shade cube faces by flood-filled block and sky light.
-    lighting: bool,
+    pub lighting: bool,
     /// Draw textured cube faces from one texture array per block set, so a
     /// chunk is one mesh per layer rather than one per texture.
-    texture_arrays: bool,
+    pub texture_arrays: bool,
     /// How bright the sky is, 0 (night) to 1; block light is unaffected.
-    daylight: f64,
+    pub daylight: f64,
     /// Tint sunlit faces by the `transmit` colors of see-through blocks the
     /// sun shines through. A look only; needs `lighting`.
-    colored_sun: bool,
+    pub colored_sun: bool,
     /// Where sunlight travels, from the sun toward the ground.
-    sun_direction: [f64; 3],
+    pub sun_direction: [f64; 3],
     /// Run block ticks (fluids, falling blocks, random rules) while playing.
-    ticks: bool,
+    pub ticks: bool,
     /// Random ticks per 16-cell cube each fixed step; 0 turns them off.
-    random_tick_speed: u32,
+    pub random_tick_speed: u32,
     /// Scheduled ticks run per fixed step; the rest wait for the next.
-    tick_budget: usize,
+    pub tick_budget: usize,
 }
 
 fn default_render_distance() -> i32 {
@@ -182,7 +188,7 @@ impl Default for Settings {
             voxel_size: 1.0,
             origin: [0.0; 3],
             preset: "island".to_string(),
-            cairnlight: false,
+            water_seeks_drops: false,
             packed_terrain: false,
             lighting_texels: 0,
             solid: true,
@@ -242,39 +248,39 @@ impl Settings {
 
 #[derive(Deserialize, Serialize, Clone, Copy, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Surface {
+pub enum Surface {
     #[default]
     Cubes,
     Smooth,
 }
 
-struct World {
-    grid: Grid,
+pub struct World {
+    pub grid: Grid,
     lod_meshes: lod_mesh::Cache,
     lod_selector: lod_select::Selector,
     lod_publisher: lod_publish::Publisher,
     distant: lod_far::Far,
     visual_selector: lod_select::Selector,
-    lod_generation: u64,
-    palette: Palette,
-    registry: registry::Registry,
-    worldgen: worldgen::Worldgen,
+    pub lod_generation: u64,
+    pub palette: Palette,
+    pub registry: registry::Registry,
+    pub worldgen: worldgen::Worldgen,
     voxel: f32,
-    origin: [f32; 3],
-    shift: [i32; 3],
+    pub origin: [f32; 3],
+    pub shift: [i32; 3],
     solid: bool,
     surface: Surface,
-    seed: i64,
-    settings: Settings,
+    pub seed: i64,
+    pub settings: Settings,
     preview: bool,
-    visible: BTreeSet<[i32; 3]>,
+    pub visible: BTreeSet<[i32; 3]>,
     centres: Vec<[i32; 3]>,
     invocation: Option<(i32, i32, usize)>,
-    pending: BTreeSet<[i32; 3]>,
+    pub pending: BTreeSet<[i32; 3]>,
     /// Pending sections that only need some of their mesh tiles redrawn,
     /// as a bit mask (see `grid::Grid::take_dirty_tiles`). Every other
     /// pending section redraws whole.
-    partial: BTreeMap<[i32; 3], u8>,
+    pub partial: BTreeMap<[i32; 3], u8>,
     /// Chunks waiting to be lit again for a new daylight, one a frame.
     relight: BTreeSet<[i32; 3]>,
     /// The section being relit now, with the tiles it has left.
@@ -288,9 +294,9 @@ struct World {
     serial: u64,
     fragments: BTreeMap<u64, fracture::Fragment>,
     next_fragment: u64,
-    assemblies: BTreeMap<u64, assembly::Assembly>,
-    next_assembly: u64,
-    joints: BTreeMap<u64, assembly::AssemblyJoint>,
+    pub assemblies: BTreeMap<u64, assembly::Assembly>,
+    pub next_assembly: u64,
+    pub joints: BTreeMap<u64, assembly::AssemblyJoint>,
     next_joint: u64,
     joint_status: BTreeMap<u64, Value>,
     /// The one seated pilot and its lease, when a seat is occupied.
@@ -308,23 +314,23 @@ struct World {
     tile_shape_revs: BTreeMap<String, u64>,
     tick_rules: ticks::TickRules,
     graph: Option<std::sync::Arc<graphgen::Graph>>,
-    ticks: ticks::Ticks,
-    entities: entities::Entities,
+    pub ticks: ticks::Ticks,
+    pub entities: entities::Entities,
     /// Plugin events edits and ticks raised, sent with the next answer.
     events: Vec<Value>,
     /// The last block entity whose block went away, with what it held.
     last_removed: Value,
-    sync: SectionSync,
+    pub sync: SectionSync,
     navigator: navigate::Navigator,
     /// The next cave masks sent start the host's over.
-    cull_reset: bool,
+    pub cull_reset: bool,
 }
 
 /// Multiplayer section sync: what changed since a guest last heard.
 #[derive(Default)]
-struct SectionSync {
-    // Room deltas include water and watchfires as well as individual clicks.
-    valley: Option<Vec<[i32; 4]>>,
+pub struct SectionSync {
+    /// Every edit since a driver last took them, ticks included, while set.
+    pub journal: Option<Vec<[i32; 4]>>,
     /// Bumped whenever the world is regenerated or restored, which drops
     /// every section a guest holds.
     generation: u64,
@@ -333,7 +339,7 @@ struct SectionSync {
     sections: BTreeMap<[i32; 3], u64>,
     preset: String,
     /// A guest's copy: the generation it last laid the host's sections over.
-    replica: Option<u64>,
+    pub replica: Option<u64>,
 }
 
 impl SectionSync {
@@ -342,7 +348,7 @@ impl SectionSync {
         self.preset = preset.to_string();
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.generation += 1;
         self.sections.clear();
     }
@@ -386,7 +392,7 @@ fn save_key(slot: &str) -> Result<String, Error> {
     Ok(format!("voxel/{slot}.json"))
 }
 
-fn save_service(host: &Host, op: &str, args: &Value) -> Result<Value, Error> {
+pub fn save_service(host: &Host, op: &str, args: &Value) -> Result<Value, Error> {
     let answer = host.call_json(op, args)?;
     if let Some(message) = answer["error"].as_str() {
         return Err(Error::new(message));
@@ -427,7 +433,7 @@ impl World {
         })
     }
 
-    fn checkpoint(&self) -> Value {
+    pub fn checkpoint(&self) -> Value {
         let version = if self.grid.has_paint_tints() {
             CHECKPOINT_VERSION_PAINT
         } else {
@@ -463,7 +469,7 @@ type Checkpoint = (
     BTreeMap<u64, assembly::AssemblyJoint>,
 );
 
-fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
+pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
     if !matches!(
         value["version"].as_u64(),
         Some(CHECKPOINT_VERSION | CHECKPOINT_VERSION_PAINT)
@@ -598,7 +604,7 @@ fn chunk_name(chunk: [i32; 3], glow: Option<crate::grid::Block>, texture: Option
 }
 
 impl World {
-    fn new(settings: &Settings) -> Result<World, String> {
+    pub fn new(settings: &Settings) -> Result<World, String> {
         let mut size = [0i32; 3];
         for (axis, cells) in settings.size.iter().enumerate() {
             let limit = if settings.streamed { 1048576.0 } else { 1024.0 };
@@ -672,7 +678,7 @@ impl World {
         }
         let registry = registry::Registry::parse(&settings.blocks)?;
         let mut tick_rules = ticks::TickRules::new(&registry)?;
-        tick_rules.seek_drops = settings.cairnlight;
+        tick_rules.seek_drops = settings.water_seeks_drops;
         if settings.random_tick_speed > 64 || !(1..=65536).contains(&settings.tick_budget) {
             return Err("random_tick_speed is 0 to 64 and tick_budget 1 to 65536".into());
         }
@@ -820,7 +826,7 @@ impl World {
     }
 
     /// Hands the grid the shapes the registry's block models give.
-    fn attach_blocks(&mut self) {
+    pub fn attach_blocks(&mut self) {
         let shapes: BTreeMap<_, _> = self
             .registry
             .ids()
@@ -845,12 +851,12 @@ impl World {
 
     /// After an edit of the box: wakes ticks there and drops entities whose
     /// block went away, raising `entity_broken` for each.
-    fn touch(&mut self, lo: [i32; 3], hi: [i32; 3]) {
+    pub fn touch(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         let (lo, hi) = (
             [0, 1, 2].map(|a| lo[a].min(hi[a])),
             [0, 1, 2].map(|a| lo[a].max(hi[a])),
         );
-        if let Some(edits) = &mut self.sync.valley {
+        if let Some(edits) = &mut self.sync.journal {
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
                     for z in lo[2]..=hi[2] {
@@ -925,7 +931,7 @@ impl World {
         effects
     }
 
-    fn reset_lod_meshes(&mut self) {
+    pub fn reset_lod_meshes(&mut self) {
         self.partial_mesh = None;
         self.lod_meshes = lod_mesh::Cache::default();
         self.lod_selector = lod_select::Selector::default();
@@ -948,7 +954,7 @@ impl World {
     }
 
     /// Hands a streamed grid what its preset samples from.
-    fn attach_generator(&mut self) {
+    pub fn attach_generator(&mut self) {
         match self.settings.preset.as_str() {
             "infinite" => self.attach_worldgen(),
             "graph" => {
@@ -973,7 +979,7 @@ impl World {
         Ok(())
     }
 
-    fn generate(&mut self, preset: &str, seed: i64) -> Result<(), String> {
+    pub fn generate(&mut self, preset: &str, seed: i64) -> Result<(), String> {
         self.cull_reset = true;
         if !terrain::PRESETS.contains(&preset) {
             return Err(format!(
@@ -1304,7 +1310,7 @@ impl World {
 
     /// A slot's material by id or by registry/block name. Registry names
     /// win so JSON blocks are paintable the moment they register.
-    fn material_id(&self, value: &Value) -> Result<crate::grid::Block, String> {
+    pub fn material_id(&self, value: &Value) -> Result<crate::grid::Block, String> {
         if let Some(name) = value.as_str()
             && let Some(id) = self.registry.id_of(name)
         {
@@ -1333,7 +1339,7 @@ impl World {
     }
 
     /// Fills the box between two corners (any order), clipped to the world.
-    fn fill_box(
+    pub fn fill_box(
         &mut self,
         a: [i32; 3],
         b: [i32; 3],
@@ -1412,7 +1418,7 @@ impl World {
     /// Applies one saved edit line: `set X Y Z material`, `fill X1 Y1 Z1 X2
     /// Y2 Z2 material`, `sphere X Y Z radius material` or `shape X Y Z
     /// shape` (which only reshapes a solid cell).
-    fn apply_edit(&mut self, line: &str) -> Result<u64, String> {
+    pub fn apply_edit(&mut self, line: &str) -> Result<u64, String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (verb, rest) = words.split_first().ok_or("an empty edit")?;
         let cells = |from: usize, count: usize| -> Result<Vec<i32>, String> {
@@ -1693,7 +1699,7 @@ impl World {
         out.into_iter().collect()
     }
 
-    fn packed_terrain(&self) -> bool {
+    pub fn packed_terrain(&self) -> bool {
         cfg!(feature = "engine")
             && self.settings.packed_terrain
             && self.settings.streamed
@@ -2451,7 +2457,7 @@ type GpuBuffer = (u8, Option<String>, u32);
 #[derive(Default)]
 pub struct Voxel {
     #[cfg(feature = "engine")]
-    game: Option<Box<cairn::Game>>,
+    driver: Option<Box<dyn driver::WorldDriver>>,
     render_enabled: bool,
     world: Option<World>,
     invokers: Vec<String>,
@@ -2700,8 +2706,8 @@ impl Voxel {
         );
         #[cfg(feature = "engine")]
         {
-            self.game = (settings.cairnlight && world.packed_terrain()).then(Box::default);
-            cairn::set_active(self.game.is_some());
+            self.driver = None;
+            self.driver = driver::make(&world);
         }
         self.world = Some(world);
         effects.push(json!({"effect": "say", "text": line}));
@@ -3329,7 +3335,7 @@ pub fn convert_edits(settings: &Value) -> Result<(Vec<u8>, usize, Vec<String>), 
     Ok((blockworld::encode(&regions, &header), sections, skipped))
 }
 
-fn serde_json_from<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, String> {
+pub fn serde_json_from<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, String> {
     // The SDK re-exports `serde_json` only as a module path, not its `from_value`.
     blockloom_plugin_sdk::serde_json::from_value(value).map_err(|e| e.to_string())
 }
@@ -3708,13 +3714,6 @@ impl Plugin for Voxel {
                 Ok(json!({"effects":world.flush()}))
             }
             "world.start" => self.start(host, &args),
-            #[cfg(feature = "engine")]
-            "cairn_action" => {
-                if let Some(game) = &mut self.game {
-                    game.click = Some(int(&args, "button")? as usize);
-                }
-                Ok(json!({}))
-            }
             "sync.sections" => {
                 let since = args["since"].as_u64().unwrap_or(0);
                 let generation = args["generation"].as_u64();
@@ -3849,7 +3848,7 @@ impl Plugin for Voxel {
                     // GoTo reaches the host a frame later. Read the new position with its own origin.
                     #[cfg(feature = "engine")]
                     if Some(actor) == self.invokers.first()
-                        && let Some(point) = self.game.as_ref().and_then(|g| g.viewer())
+                        && let Some(point) = self.driver.as_ref().and_then(|d| d.viewer())
                     {
                         points.push(point);
                         continue;
@@ -3879,13 +3878,11 @@ impl Plugin for Voxel {
             }
             "world.stop" => {
                 #[cfg(feature = "engine")]
-                if let Some(game) = self.game.take() {
-                    cairn::set_active(false);
-                    if let Some(w) = &self.world
-                        && let Err(e) = game.save(host, w)
-                    {
-                        host.info(&format!("Could not save Cairnlight: {e:?}"));
-                    }
+                if let Some(mut driver) = self.driver.take()
+                    && let Some(world) = &self.world
+                    && let Err(e) = driver.stop(host, world)
+                {
+                    host.info(&format!("The world's driver could not stop cleanly: {e:?}"));
                 }
                 let mut effects = Vec::new();
                 if let Some(mut world) = self.world.take() {
@@ -3986,14 +3983,14 @@ impl Plugin for Voxel {
                     .filter(|dt| dt.is_finite() && *dt > 0.0 && *dt < 1.0)
                     .unwrap_or(1.0 / 60.0) as f32;
                 #[cfg(feature = "engine")]
-                let (mut effects, step) = if let Some(game) = &mut self.game {
+                let (mut effects, step) = if let Some(driver) = &mut self.driver {
                     if let Some(actor) = self.invokers.first() {
-                        game.step(host, world, actor, dt);
+                        driver.step(host, world, actor, dt);
                     }
                     // Publish poses without integrating bodies twice.
                     (
-                        game.assembly_effects(),
-                        if game.simulates_fleet() { 0. } else { dt },
+                        driver.effects(),
+                        if driver.moves_assemblies() { 0. } else { dt },
                     )
                 } else {
                     (Vec::new(), dt)
@@ -5060,7 +5057,7 @@ mod graph_tests {
     }
 
     #[test]
-    fn ordinary_noise_names_do_not_activate_the_highlands_or_game() {
+    fn ordinary_noise_names_do_not_activate_the_highlands() {
         let settings = Settings {
             noise: vec!["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
             preset: "infinite".into(),
@@ -5071,7 +5068,6 @@ mod graph_tests {
         let world = World::new(&settings).unwrap();
         assert!(!world.worldgen.highlands());
         assert!(!world.packed_terrain());
-        assert!(!world.settings.cairnlight);
     }
 
     #[test]

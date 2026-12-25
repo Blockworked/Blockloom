@@ -408,10 +408,10 @@
           "description": "Modular features, one `feature <tree|rock|pond> biome <name|any> density <n> size <n> material <m>` line each."
         },
         {
-          "name": "cairnlight",
+          "name": "water_seeks_drops",
           "type": "bool",
           "default": false,
-          "description": "Run the Cairnlight sandbox, controls and Loom rooms. Requires the Cairnlight project assets and packed Highlands terrain."
+          "description": "Flowing water heads for the nearest drop instead of spreading evenly."
         }
       ]
     }
@@ -3524,21 +3524,6 @@
         "do": "module",
         "op": "sun"
       }
-    },
-    {
-      "name": "cairn_action",
-      "summary": "Use a control in Cairnlight.",
-      "args": [
-        {
-          "name": "button",
-          "type": "int",
-          "default": 0
-        }
-      ],
-      "action": {
-        "do": "module",
-        "op": "cairn_action"
-      }
     }
   ],
   "panels": [
@@ -5207,20 +5192,6 @@
         }
       ],
       "command": "set_daylight"
-    },
-    {
-      "type_id": "cairn_action",
-      "kind": "statement",
-      "category": "Cairnlight",
-      "label": "use menu control {button}",
-      "slots": [
-        {
-          "name": "button",
-          "type": "int",
-          "default": 0
-        }
-      ],
-      "command": "cairn_action"
     }
   ],
   "kernels": [
