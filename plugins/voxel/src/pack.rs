@@ -2,12 +2,12 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub(crate) struct Tile {
+pub struct Tile {
     pub file: String,
     pub tint: [f32; 3],
 }
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub(crate) struct Pack {
+pub struct Pack {
     #[serde(default)]
     pub ui: bool,
     blocks: BTreeMap<String, BTreeMap<String, Tile>>,
@@ -34,7 +34,7 @@ impl Pack {
         {
             return Self::default();
         }
-        host.info("Cairnlight local terrain textures enabled");
+        host.info("Local terrain textures enabled");
         pack
     }
     pub fn textures(&self, name: &str) -> Option<BTreeMap<String, String>> {
@@ -53,12 +53,12 @@ impl Pack {
 }
 
 // Only natural top faces turn. Keep sides, undersides and crafted grain aligned.
-pub(crate) fn turns(id: u16, top: bool) -> bool {
+pub fn turns(id: u16, top: bool) -> bool {
     top && matches!(id, 1..=6 | 15..=18 | 27)
 }
 
 // The same cell hash drives distant faces in blocks.wesl.
-pub(crate) fn orientation(seed: u32, cell: [i32; 3], turn: bool) -> u8 {
+pub fn orientation(seed: u32, cell: [i32; 3], turn: bool) -> u8 {
     if !turn {
         return 0;
     }

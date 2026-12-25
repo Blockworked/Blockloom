@@ -382,17 +382,17 @@ impl Grid {
     }
 
     #[cfg(feature = "engine")]
-    pub(crate) fn edited_cells(&self) -> impl Iterator<Item = ([i32; 3], Block)> + '_ {
+    pub fn edited_cells(&self) -> impl Iterator<Item = ([i32; 3], Block)> + '_ {
         self.edits.iter().map(|(&p, &id)| (p, id))
     }
 
     #[cfg(feature = "engine")]
-    pub(crate) fn edited_block(&self, cell: [i32; 3]) -> Option<Block> {
+    pub fn edited_block(&self, cell: [i32; 3]) -> Option<Block> {
         self.edits.get(&cell).copied()
     }
 
     #[cfg(feature = "engine")]
-    pub(crate) fn horizon_edits(&self, x: i32, z: i32, width: i32) -> Vec<([i32; 3], Block)> {
+    pub fn horizon_edits(&self, x: i32, z: i32, width: i32) -> Vec<([i32; 3], Block)> {
         self.edits
             .range([x - 1, i32::MIN, i32::MIN]..[x + width + 1, i32::MIN, i32::MIN])
             .filter(|(p, _)| (z - 1..=z + width).contains(&p[2]))

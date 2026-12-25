@@ -66,14 +66,14 @@ impl Far {
     pub fn tiles(&self) -> usize {
         #[cfg(feature = "engine")]
         if self.highlands {
-            return crate::cairn::horizon::counts().0;
+            return crate::horizon::counts().0;
         }
         self.drawn.len()
     }
     pub fn pending(&self) -> usize {
         #[cfg(feature = "engine")]
         if self.highlands {
-            return crate::cairn::horizon::counts().1;
+            return crate::horizon::counts().1;
         }
         self.queue.len() + self.changed.len()
     }
@@ -101,7 +101,7 @@ impl Far {
     pub fn clear(&mut self) -> Vec<Value> {
         #[cfg(feature = "engine")]
         if self.highlands {
-            crate::cairn::horizon::stop();
+            crate::horizon::stop();
         }
         let old = std::mem::take(self);
         old.drawn
@@ -188,7 +188,7 @@ impl Far {
     #[cfg(feature = "engine")]
     pub fn highlands_frame(&mut self, w: &World) {
         self.highlands = true;
-        crate::cairn::horizon::submit(w, std::mem::take(&mut self.changed));
+        crate::horizon::submit(w, std::mem::take(&mut self.changed));
         self.revision = w.grid.revision();
     }
 

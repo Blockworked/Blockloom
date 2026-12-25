@@ -13,8 +13,8 @@ use blockloom_plugin_sdk::{Error, Value, json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The fleet holds ships and detached pieces in the same save.
-pub(crate) const BODY_LIMIT: usize = 128;
+/// The most bodies one save holds, detached pieces included.
+pub const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
 
 fn one() -> u64 {
@@ -341,7 +341,7 @@ fn axis_rotation(axis: [f32; 3]) -> [f32; 4] {
     [0.0, -a[2] / scale, a[1] / scale, scale / 2.0]
 }
 
-pub(crate) fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
+pub fn compound_boxes(grid: &Grid, voxel: f32, pivot: [f32; 3]) -> Vec<ColliderBox> {
     let solid = grid.solid_cells();
     let mut cubes: BTreeSet<[i32; 3]> = solid
         .iter()
@@ -420,7 +420,7 @@ impl Assembly {
         self.sockets.iter().find(|socket| socket.name == name)
     }
 
-    pub(crate) fn restore(&self, world: &World) -> Result<Grid, Error> {
+    pub fn restore(&self, world: &World) -> Result<Grid, Error> {
         Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)
     }
 
@@ -1888,7 +1888,7 @@ pub fn decode_joints(
 
 impl World {
     /// Swaps in assemblies from a save, with the mesh changes that takes.
-    pub(crate) fn replace_assemblies(
+    pub fn replace_assemblies(
         &mut self,
         assemblies: BTreeMap<u64, Assembly>,
     ) -> Result<Vec<Value>, Error> {
