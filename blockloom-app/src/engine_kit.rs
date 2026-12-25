@@ -193,11 +193,9 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             .collect()
     };
     let lib_args = expand(&plugin_args(&kit));
-    let mut plugins = Vec::new();
-    for engine_crate in crates {
+    let mut plugins: Vec<(String, PathBuf)> = Vec::new();
+    for (engine_crate, manifest) in in_build_order(crates)? {
         blockloom_core::build_control::step(&format!("Compiling {}", engine_crate.plugin))?;
-        let manifest = Manifest::read(&engine_crate.dir)
-            .map_err(|e| format!("{}: {e}", engine_crate.plugin))?;
         let tag = &engine_crate.hash[..engine_crate.hash.len().min(16)];
         let mut command = Command::new(&rustc);
         command
@@ -223,9 +221,16 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
             command.arg("--cfg").arg(format!("feature={feature:?}"));
         }
         for dep in &manifest.deps {
+            let sibling = dep.package.replace('-', "_");
+            if let Some((_, file)) = plugins.iter().find(|(lib, _)| *lib == sibling) {
+                command
+                    .arg("--extern")
+                    .arg(format!("{}={}", dep.name, file.display()));
+                continue;
+            }
             let found = pick(&kit, dep).ok_or_else(|| {
                 format!(
-                    "{}: uses the crate {}, which this engine doesn't have (an engine plugin can only use the engine's own crates)",
+                    "{}: uses the crate {}, which this engine doesn't have (an engine plugin can only use the engine's own crates and those of the project's other engine plugins)",
                     engine_crate.plugin, dep.package
                 )
             })?;
@@ -267,6 +272,34 @@ pub fn link(root: &Path, build: &Path, crates: &[EngineCrate]) -> Result<PathBuf
     }
     run(&mut command, "the runtime")?;
     Ok(binary)
+}
+
+/// Each plugin after the plugins whose crates it uses.
+fn in_build_order(crates: &[EngineCrate]) -> Result<Vec<(&EngineCrate, Manifest)>, String> {
+    let mut waiting = Vec::new();
+    for engine_crate in crates {
+        let manifest = Manifest::read(&engine_crate.dir)
+            .map_err(|e| format!("{}: {e}", engine_crate.plugin))?;
+        waiting.push((engine_crate, manifest));
+    }
+    let mut ordered = Vec::new();
+    while !waiting.is_empty() {
+        let ready = waiting.iter().position(|(_, manifest)| {
+            !waiting.iter().any(|(other, _)| {
+                let used = |dep: &Dep| dep.package.replace('-', "_") == other.lib;
+                manifest.deps.iter().any(used)
+            })
+        });
+        let Some(ready) = ready else {
+            let names: Vec<_> = waiting.iter().map(|(c, _)| c.plugin.as_str()).collect();
+            return Err(format!(
+                "Engine plugins that need each other: remove one of {}",
+                names.join(", ")
+            ));
+        };
+        ordered.push(waiting.remove(ready));
+    }
+    Ok(ordered)
 }
 
 fn run(command: &mut Command, what: &str) -> Result<(), String> {
@@ -828,8 +861,39 @@ dormant = []
             hash: "abcd1234".into(),
             local: true,
         };
-        let runtime = link(&moved, &temp.path().join("with plugin"), &[plugin]).unwrap();
+        let runtime = link(&moved, &temp.path().join("with plugin"), &[plugin.clone()]).unwrap();
         assert!(Command::new(runtime).status().unwrap().success());
+        // One that builds on it, though its id sorts first.
+        let dir = temp.path().join("dependent plugin");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let manifest = |uses: &str| {
+            format!(
+                "[package]\nname = \"dependent\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                 [dependencies]\n{uses} = \"0.1\"\n"
+            )
+        };
+        std::fs::write(dir.join("Cargo.toml"), manifest("marker")).unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn blockloom_module() -> u32 { marker::blockloom_module() }",
+        )
+        .unwrap();
+        let dependent = EngineCrate {
+            plugin: "dependent".into(),
+            dir: dir.clone(),
+            lib: "dependent".into(),
+            hash: "dcba4321".into(),
+            local: true,
+        };
+        let both = [dependent, plugin];
+        let runtime = link(&moved, &temp.path().join("with both"), &both).unwrap();
+        assert!(Command::new(runtime).status().unwrap().success());
+        std::fs::write(dir.join("Cargo.toml"), manifest("dependent")).unwrap();
+        assert!(
+            in_build_order(&both)
+                .unwrap_err()
+                .contains("need each other")
+        );
     }
 
     #[test]

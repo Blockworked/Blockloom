@@ -5,10 +5,9 @@ The plugin platform: api, host, SDK, modules, blocks, scene tools, services, eng
 ## Web ray tracing
 
 Engine plugins can insert a `WebRayGrid` resource for packed terrain without
-CPU mesh positions. Cairnlight gathers a 48 by 48 by 48 block volume near
-the camera, including color and emission. It refreshes the volume when
-the camera crosses an eight-block boundary or the world changes, and
-removes it when tracing stops.
+CPU mesh positions: a block volume near the camera, including color and
+emission. Refresh it when the camera moves out of it or the world changes, and
+remove it when tracing stops.
 
 ## Web asset declarations
 
@@ -941,8 +940,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   target can't move (its fingerprints hold absolute paths), so an install
   never runs Cargo: each plugin crate is one rustc run against the kit's
   rlibs (its `Cargo.toml` read for name, edition and dependencies, which
-  must be crates the kit has, no build script) and the runtime one more,
-  in `<data dir>/blockloom/engine-build/`, with the install's `tools/rust`
+  must be crates the kit has or the project's other plugins, no build script)
+  and the runtime one more, in `<data dir>/blockloom/engine-build/`, with the install's `tools/rust`
   rustc at exactly the kit's version. The kit is only read, so it may sit
   anywhere. `plugin-new template=engine` writes a sealed starter from
   `blockloom-engine/templates/lib.rs` (compiled by that crate's
@@ -958,7 +957,24 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   work as a library's would (the editor has no such entry, so its `module`
   commands answer that they run only in the project runtime). Only one
   linked crate may use `export_plugin!` per runtime, since the symbol is
-  fixed. `engine` re-exports the SDK and API as `sdk` and `plugin_api`.
+  fixed; the others use `linked_plugin!`. `engine` re-exports the SDK and API
+  as `sdk` and `plugin_api`.
+  One engine plugin can build on another: its `plugin.json` lists the other
+  under `dependencies` and its `Cargo.toml` names the other's crate by version.
+  A source build patches every project plugin crate into the generated
+  workspace (`with_sibling_patches`); a kit links them in dependency order
+  (`in_build_order`). A dependency comes from the source `plugins.json` gives
+  it, a registry otherwise.
+- **World drivers**: an engine plugin can run a whole game on VOXEL's world.
+  It implements `blockloom_voxel::driver::WorldDriver` and calls
+  `driver::register(id, make)` from its module's `link`. `make` sees each world
+  that starts and returns a driver or none; the first plugin by id wins. VOXEL
+  calls `step` before its own fixed step, streams around `viewer`, publishes
+  `effects`, leaves assemblies alone while `moves_assemblies`, and calls `stop`
+  at the end of a run. A driver may read and edit the `World` directly, and
+  `world.sync.journal` collects every edit while it is set. No game's rules
+  or places live in VOXEL itself: a game lays out Highlands land with
+  `landmarks` lines or registers its own terrain (`docs/voxel-landmarks.md`).
 - **Not yet**: a faster browser host (the page's own WebAssembly instead of wasmi
   in wasm; it needs a fuel substitute, since a browser instance has no budget to
   stop a runaway call), a headless browser proof and native editor modules.

@@ -342,6 +342,22 @@ A module that hosts an SDK `Plugin` registers it with `link_plugin` from
 `link`, and calls `self.link()` from `build`. Hosts that run plugins without a
 world, such as the LAN guest view, call only `link`.
 
+An engine plugin can build on another one. List it under `dependencies` in
+`plugin.json`, and name its crate by version in `Cargo.toml`:
+
+```json
+"dependencies": {"com.blockworked.voxel": "^0.8"}
+```
+
+```toml
+blockloom-voxel = "0.8.0"
+```
+
+The project's runtime links both. With VOXEL, implement `WorldDriver` and call
+`blockloom_voxel::driver::register` from your module's `link` to run your own
+game on its world. Only one plugin in a runtime may use `export_plugin!`, and
+VOXEL does: define your entry with `linked_plugin!`.
+
 After `plugin-install`, the Plugin Manager's Engine plugins section (or
 `build-project-runtime`) builds the project's runtime into
 `.blockloom/runtime/bin/`; Play refuses until it is built and again whenever a
@@ -357,9 +373,10 @@ build.
 An installed Blockloom builds engine plugins from the engine kit it carries
 (`engine/` beside the editor): no source checkout, no network and no Cargo.
 Each crate is compiled with rustc against the engine's own compiled crates, so
-a plugin crate can depend only on crates the engine itself uses (Bevy, serde,
-glam and the rest of the engine's `Cargo.lock`, at the engine's versions and
-features) and can't have a build script. `plugin-new` writes
+a plugin crate can depend only on the project's other engine plugins and on
+crates the engine itself uses (Bevy, serde, glam and the rest of the engine's
+`Cargo.lock`, at the engine's versions and features), and can't have a build
+script. `plugin-new` writes
 `engine/.cargo/config.toml` pointing your crate at this machine's engine, so
 `cargo test` in `engine/` works; it is local and never packaged.
 
