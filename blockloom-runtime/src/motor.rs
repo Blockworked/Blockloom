@@ -8,6 +8,7 @@
 
 use crate::controller::ControllerAccess;
 use crate::engine::Engine;
+use crate::vr_player::Reads;
 use crate::world::WorldCamera;
 use bevy::prelude::*;
 use blockloom_core::movers::Invulnerable;
@@ -94,6 +95,7 @@ pub fn latch_tick_input(
     framed: Option<Res<FrameLatch>>,
     seats: Option<Res<SeatSteps>>,
     layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
     mut held: Local<HashMap<String, bool>>,
 ) {
     let mode = layers
@@ -126,6 +128,16 @@ pub fn latch_tick_input(
             Mode::ThreeD => [stick[0], 0.0, -stick[1]],
             Mode::TwoD => [stick[0], stick[1], 0.0],
         };
+        let reads = drives.as_ref().map_or(Reads::All, |d| d.reads(&actor));
+        if reads == Reads::Nothing {
+            held.remove(&actor);
+            continue;
+        }
+        let direction = if reads == Reads::All {
+            direction
+        } else {
+            [0.0; 3]
+        };
         let was = held.insert(actor.clone(), jump_held).unwrap_or(false);
         motor::submit_input(
             &actor,
@@ -143,6 +155,7 @@ pub fn latch_tick_input(
 pub fn latch_player_input(
     engine: NonSend<Engine>,
     layers: Option<Res<crate::physics_install::PhysicsLayers>>,
+    drives: Option<Res<crate::vr_player::Drives>>,
 ) {
     if !engine.running || engine.paused {
         return;
@@ -174,6 +187,11 @@ pub fn latch_player_input(
                     find("Crouch").is_some_and(|a| a.held),
                 )
             });
+        let direction = match drives.as_ref().map_or(Reads::All, |d| d.reads(&actor)) {
+            Reads::Nothing => continue,
+            Reads::Buttons => [0.0; 3],
+            Reads::All => direction,
+        };
         motor::submit_input(&actor, direction, jump_pressed, jump_held, sprint, crouch);
     }
 }
@@ -293,7 +311,7 @@ pub fn drive_motors(
         let yaw = match spec.space {
             MoveSpace::World => 0.0,
             MoveSpace::Actor => own_yaw,
-            MoveSpace::Camera => seat_yaw.or(camera_yaw).unwrap_or(own_yaw),
+            MoveSpace::Camera => seat_yaw.or(facing.1).or(camera_yaw).unwrap_or(own_yaw),
         };
         let before_support = motor::support_of(&actor);
         let info = carry_of(

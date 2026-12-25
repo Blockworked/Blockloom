@@ -158,6 +158,7 @@ mod verbs;
 mod vfx;
 mod volume_heat;
 mod volumes;
+mod vr_player;
 mod watched;
 mod water;
 mod weather2d;

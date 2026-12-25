@@ -2031,9 +2031,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       blended `Environment`. No XR session means the flat renderer carries
       on and the editor hears why once. 2D worlds stay flat; XR is 3D only.
       Started: `just vr <game>` plays a built 3D game in both eyes with head
-      tracking, seated, through a vendored Bevy 0.20 port of `bevy_oxr` (see
-      `docs/architecture/vr.md`). Open: Windows runs, standing and room-scale
-      spaces, telling the editor why, Android.
+      tracking through a vendored Bevy 0.20 port of `bevy_oxr` (see
+      `docs/architecture/vr.md`). Open: Windows runs, telling the editor why,
+      Android.
 - [x] Menus and the HUD in the headset: a screen's `space` puts it anywhere in a
       3D world, on an actor, the head or a hand, with a controller pointer (see
       Screens in the world in `docs/architecture/interface.md`). Works without a
@@ -2066,8 +2066,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       A `Grabbable` actor is picked up with the grip, carried by velocity or
       exactly, snapped to a grip point for tools, and thrown with the hand's
       speed, on the simulation (see Holding things in `docs/architecture/vr.md`).
-      Open: standing and room-scale spaces, the `Camera` component's VR mode,
-      two-handed holds, a LAN guest's hands.
+      A `VrPlayer` component plays an actor standing, room-scale or seated.
+      How it gets around is the game's, in blocks or scripts, or the optional
+      `VrSticks` component's: walking, snap or smooth turns and teleport (see
+      Getting around in `docs/architecture/vr.md`).
+      Open: two-handed holds, a LAN guest's head and hands.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,
@@ -2078,8 +2081,9 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       snap turn on, smooth turn opt-in, optional vignette while moving.
       Started: `playing in VR?`, `is VR _ tracked?`, `_ of VR _`,
       `_ direction of VR _`, `rumble VR _`, `turn VR player _ degrees` and
-      `recenter VR player`. Buttons come through input actions. Open: a VR
-      template with teleport and snap turn.
+      `recenter VR player`. Buttons come through input actions. Teleporting is
+      blocks (`aim VR teleport`, `make the aimed VR teleport`) or the optional
+      `VrSticks` component, with `set VR player's _ to _` for comfort menus. Open: a VR template.
 - [ ] Performance and comfort (numbers on existing machinery, no new
       pipeline): the XR runtime owns frame pacing (72/90/120 Hz by
       headset), sim stays on the fixed tick and renders interpolate as

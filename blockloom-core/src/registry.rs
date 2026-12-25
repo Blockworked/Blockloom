@@ -67,6 +67,8 @@ pub const COMPONENTS: &[&str] = &[
     "Water",
     "Buoyancy",
     "Grabbable",
+    "VrPlayer",
+    "VrSticks",
     "Moisture",
     "Parallax",
     "Room",
@@ -90,7 +92,7 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Fracture" | "Grabbable" => Some("3d"),
+        "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" => Some("3d"),
         _ => None,
     }
 }
@@ -125,6 +127,8 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Water" => "water",
         "Buoyancy" => "buoyancy",
         "Grabbable" => "grabbable",
+        "VrPlayer" => "vr_player",
+        "VrSticks" => "vr_sticks",
         "Moisture" => "moisture",
         "Parallax" => "parallax",
         "Room" => "room",

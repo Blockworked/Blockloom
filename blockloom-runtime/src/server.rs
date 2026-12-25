@@ -112,6 +112,9 @@ pub struct ServerTick {
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<crate::grab::HeldNow>,
+    /// Where a headset player stands, every tick there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vr: Option<crate::vr_player::VrStand>,
 }
 
 /// The newest of this world's input ticks a host applied, and the motor
@@ -336,6 +339,8 @@ struct Link {
     last_scene: String,
     last_switch_serial: u64,
     last_sent_trace_rev: u64,
+    /// The last tick had a headset player.
+    vr: bool,
 }
 
 /// A server stepped one fixed tick at a time by its owner: the thread
@@ -372,6 +377,7 @@ impl SteppedServer {
             last_scene,
             last_switch_serial,
             last_sent_trace_rev: 0,
+            vr: false,
         });
         app.init_resource::<Outgoing>();
         register(&mut app);
@@ -609,6 +615,7 @@ fn send_tick(
     encounters: Option<Res<crate::encounters::EncounterRuntime>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
+    vr: Option<Res<crate::vr_player::VrStand>>,
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     // Whether the last tick was sent by a running world.
@@ -665,6 +672,11 @@ fn send_tick(
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
+        // Once more when they leave, which says so.
+        vr: vr.map(|vr| *vr).filter(|vr| {
+            let was = std::mem::replace(&mut link.vr, vr.on);
+            vr.on || was
+        }),
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -898,7 +910,7 @@ fn seat_view(
     facing: &crate::player_camera::BodyFacing,
 ) -> SeatView {
     SeatView {
-        yaw: camera_yaw(cameras),
+        yaw: facing.1.or_else(|| camera_yaw(cameras)),
         facing: facing
             .0
             .iter()
@@ -940,7 +952,13 @@ fn preview_frame(
     cameras: Query<&GlobalTransform, With<crate::world::WorldCamera>>,
     facing: Res<crate::player_camera::BodyFacing>,
     mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
+    standing: Option<Res<crate::xr::stand::Standing>>,
 ) {
+    // A headset draws its player on a clock of its own (`VrTrack`).
+    if standing.is_some_and(|standing| standing.actor.is_some()) {
+        following.prediction.rest();
+        return;
+    }
     let live_view = seat_view(&cameras, &facing);
     let view = workbench
         .as_deref_mut()
@@ -1095,6 +1113,7 @@ fn take_ticks(
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
     mut held: Option<ResMut<crate::grab::HeldNow>>,
+    mut track: Option<ResMut<crate::vr_player::VrTrack>>,
     transforms: Query<&Transform, With<ActorId>>,
     time: Res<Time>,
 ) {
@@ -1153,6 +1172,9 @@ fn take_ticks(
         }
         if let (Some(now), Some(held)) = (tick.held, held.as_deref_mut()) {
             *held = now;
+        }
+        if let (Some(stand), Some(track)) = (tick.vr, track.as_deref_mut()) {
+            track.push(stand);
         }
         if let Some(mirror) = mirror.as_deref_mut() {
             if let Some(trace) = tick.encounter_trace {

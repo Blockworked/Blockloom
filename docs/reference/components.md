@@ -36,6 +36,8 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Water](#water)
 - [Buoyancy](#buoyancy)
 - [Grabbable](#grabbable)
+- [VrPlayer](#vrplayer)
+- [VrSticks](#vrsticks)
 - [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
@@ -1308,6 +1310,34 @@ A 2D world starts it with its own defaults.
 | `grabbable.grip_position` | x y z (m) | `[0.0,0.0,0.0]` | **Grip at** Used when `snap` is set. The point the hand holds, in the actor's own frame. |
 | `grabbable.grip_rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Grip turn** Used when `snap` is set. How it turns in the hand. At 0 its -Z points out of the front of the fist, the way a held sword does. |
 | `grabbable.throw` | number 0 to 5 | `1.0` | How much of the hand's speed it leaves with: 1 is as fast as the hand. |
+
+## VrPlayer
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_player` | record |  |  |
+| `vr_player.enabled` | switch | `true` |  |
+| `vr_player.seated` | switch | `false` | Play from a chair: the eyes start at the eye height instead of the player's own height over their floor. |
+| `vr_player.eye_height` | number 0.2 to 3 (m) | `1.600000023841858` | Used when `seated` is set. How far over the actor's feet a seated player's eyes are. |
+| `vr_player.vignette` | number 0 to 100 (%) | `50.0` | Darkens the edges of the view while the game moves the player, however it does, which helps against motion sickness. 0 never does. |
+
+## VrSticks
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `vr_sticks` | record |  |  |
+| `vr_sticks.enabled` | switch | `true` |  |
+| `vr_sticks.walk` | switch | `true` | **Stick walks** The left stick walks the actor's Character motor, at its speeds. |
+| `vr_sticks.steer` | one of `Head`, `Hand` | `Head` | **Walk towards** Used when `walk` is set. |
+| `vr_sticks.turn` | one of `Snap`, `Smooth`, `Off` | `Snap` | **Turning** What the right stick does sideways. |
+| `vr_sticks.turn_angle` | number 5 to 180 (°) | `30.0` | Used when `turn` is `Snap`. |
+| `vr_sticks.turn_speed` | number 10 to 360 (°/s) | `120.0` | Used when `turn` is `Smooth`. |
+| `vr_sticks.teleport` | switch | `true` | Pushing the right stick forward aims a jump to a spot on the ground, and letting it go makes it. |
+| `vr_sticks.teleport_range` | number 1 to 50 (m) | `8.0` | **Teleport reach** Used when `teleport` is set. |
 
 ## Moisture
 

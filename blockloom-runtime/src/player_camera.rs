@@ -12,9 +12,10 @@ use blockloom_core::player_camera::{PlayerCameraSpec, smooth};
 use std::collections::HashMap;
 
 /// The yaw (radians) a camera wants its actor's body turned to, by actor.
-/// Rewritten every frame; the motor driver applies it.
+/// Rewritten every frame; the motor driver applies it. Then the way this
+/// world's player walks, when that isn't the way the camera looks.
 #[derive(Resource, Default)]
-pub struct BodyFacing(pub HashMap<String, f32>);
+pub struct BodyFacing(pub HashMap<String, f32>, pub Option<f32>);
 
 /// What the camera remembers between frames.
 #[derive(Default)]

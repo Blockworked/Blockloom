@@ -135,6 +135,12 @@ const VR_HAND: VerbArg = VerbArg {
     default: "right hand",
 };
 
+const VR_SETTING: VerbArg = VerbArg {
+    name: "setting",
+    ty: ArgType::Choice(crate::vr_player::SETTINGS),
+    default: "vignette",
+};
+
 const fn number(name: &'static str, default: &'static str) -> VerbArg {
     VerbArg {
         name,
@@ -608,6 +614,118 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "vr_set",
+        label: "set VR player's {setting} to {value}",
+        category: "events",
+        section: "VR",
+        purpose: "Changes how the VR player stands and how their sticks move them for the rest of the run, for a comfort menu: it goes over the VR player and VR stick movement components of any scene's actor. Switches take 1 for on and 0 for off; angles are degrees, lengths metres and the vignette 0 to 100. A stick setting does nothing without VR stick movement.",
+        icon: "sliders-horizontal",
+        args: &[VR_SETTING, number("value", "1")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_setting",
+        label: "VR player's {setting}",
+        category: "events",
+        section: "VR",
+        purpose: "How the VR player is set up now: a number, with 1 and 0 for a switch that is on or off. Stick settings are 0 without VR stick movement.",
+        icon: "sliders-horizontal",
+        args: &[VR_SETTING],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_setting,
+        },
+    },
+    VerbSpec {
+        name: "vr_velocity",
+        label: "{axis} speed of VR {part}",
+        category: "events",
+        section: "VR",
+        purpose: "How fast the player is moving their head or a controller themselves, metres a second along the world's axes. Walking, falling or climbing in the game isn't in it, so it can drive climbing, swinging arms or a push off a wall.",
+        icon: "trending-up",
+        args: &[AXIS, VR_PART],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_velocity,
+        },
+    },
+    VerbSpec {
+        name: "vr_squeeze",
+        label: "how far VR {hand} squeezes its {control}",
+        category: "events",
+        section: "VR",
+        purpose: "How far a controller's grip or trigger is squeezed, 0 to 1.",
+        icon: "hand",
+        args: &[
+            VR_HAND,
+            VerbArg {
+                name: "control",
+                ty: ArgType::Choice(&["grip", "trigger"]),
+                default: "grip",
+            },
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_squeeze,
+        },
+    },
+    VerbSpec {
+        name: "vr_aim_teleport",
+        label: "aim VR teleport from {hand} up to {reach} metres",
+        category: "events",
+        section: "VR",
+        purpose: "Starts aiming a teleport along a curve from a hand and shows it to the player, until it is made or stopped. VR stick movement does this by itself; this is for a game with controls of its own.",
+        icon: "crosshair",
+        args: &[VR_HAND, number("reach", "8")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_stop_aiming",
+        label: "stop aiming VR teleport",
+        category: "events",
+        section: "VR",
+        purpose: "Calls off the teleport being aimed.",
+        icon: "x",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_teleport",
+        label: "make the aimed VR teleport",
+        category: "events",
+        section: "VR",
+        purpose: "Moves the VR player to where the teleport being aimed comes down, and stops aiming. Nowhere they can stand moves nobody.",
+        icon: "zap",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_can_teleport",
+        label: "does the aimed VR teleport land?",
+        category: "events",
+        section: "VR",
+        purpose: "Whether the teleport being aimed comes down on ground the player can stand on.",
+        icon: "crosshair",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_vr_can_teleport,
+        },
+    },
+    VerbSpec {
+        name: "vr_landing",
+        label: "{axis} of the aimed VR teleport",
+        category: "events",
+        section: "VR",
+        purpose: "Where the teleport being aimed comes down, for a game with rules of its own about where to; 0 while it lands nowhere.",
+        icon: "move-3d",
+        args: &[AXIS],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_vr_landing,
+        },
+    },
+    VerbSpec {
         name: "vr_holding",
         label: "actor in VR {hand}",
         category: "events",
@@ -631,6 +749,19 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Reporter {
             returns: Returns::Bool,
             read: read_vr_held,
+        },
+    },
+    VerbSpec {
+        name: "vr_holder",
+        label: "VR hand holding {actor}",
+        category: "events",
+        section: "VR",
+        purpose: "Which VR hand holds the actor, `left hand` or `right hand`, or empty for neither: put it in another VR block's hand so a tool answers the trigger of the hand it is in.",
+        icon: "hand",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_vr_holder,
         },
     },
     VerbSpec {
@@ -917,6 +1048,35 @@ fn read_vr_direction(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String>
     Ok(along(&args[0], vr_part(&args[1]).forward))
 }
 
+fn read_vr_velocity(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(along(&args[0], vr_part(&args[1]).velocity))
+}
+
+fn read_vr_squeeze(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = vr_part(&args[0]);
+    let far = if args[1].as_text() == "trigger" {
+        hand.trigger
+    } else {
+        hand.grip
+    };
+    Ok(Evaluated::Number(f64::from(far)))
+}
+
+fn read_vr_can_teleport(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(crate::vr_player::landing().is_some()))
+}
+
+fn read_vr_landing(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let at = crate::vr_player::landing().unwrap_or_default();
+    Ok(along(&args[0], at))
+}
+
+fn read_vr_setting(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Number(crate::vr_player::setting(
+        &args[0].as_text(),
+    )))
+}
+
 fn read_vr_holding(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     let hand = crate::grab::Hand::parse(&args[0].as_text());
     Ok(Evaluated::Text(crate::grab::held(hand)))
@@ -926,6 +1086,11 @@ fn read_vr_held(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Bool(
         crate::grab::holder(&args[0].as_text()).is_some(),
     ))
+}
+
+fn read_vr_holder(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = crate::grab::holder(&args[0].as_text());
+    Ok(Evaluated::Text(hand.map_or("", |h| h.name()).to_owned()))
 }
 
 fn read_lan_game_count(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {

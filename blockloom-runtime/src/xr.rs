@@ -28,6 +28,9 @@ mod hands;
 ))]
 mod held;
 
+pub mod stand;
+mod veil;
+
 /// Present while this world draws to a headset as well as its window.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct Headset;
@@ -72,7 +75,22 @@ pub struct PlayerSpace {
     pub head: Transform,
     pub left: HandPose,
     pub right: HandPose,
+    /// How high the floor of their room is in it, once the headset says.
+    pub floor: Option<f32>,
+    /// How far they have walked around their room, turned into the world.
+    pub walked: [f32; 2],
+    /// How high their eyes are over their floor; 0 while they play seated.
+    pub height: f32,
+    /// How many times their space has jumped of their own doing.
+    pub jumps: u32,
+    /// What the simulation calls the middle of their space, while they stand
+    /// as an actor.
+    pub origin: Option<Vec3>,
 }
+
+/// Where `PlayerSpace` stands this frame is settled.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stood;
 
 impl PlayerSpace {
     #[cfg_attr(not(feature = "xr"), allow(dead_code))]
@@ -113,6 +131,10 @@ impl PlayerSpace {
             head: pose(true, self.head, self.head),
             left: hand(&self.left),
             right: hand(&self.right),
+            walked: self.walked,
+            height: self.height,
+            jumps: self.jumps,
+            origin: self.origin.map(|at| at.to_array()),
         }
     }
 }
@@ -176,6 +198,11 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: 
 
 /// The systems that keep the eyes on the world camera. After the world's own.
 pub fn register(app: &mut App) {
+    if app.world().contains_resource::<Headset>() {
+        app.init_resource::<PlayerSpace>();
+        stand::register(app);
+        veil::register(app);
+    }
     #[cfg(all(
         feature = "xr",
         not(target_arch = "wasm32"),

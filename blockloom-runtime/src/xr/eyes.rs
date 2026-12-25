@@ -23,9 +23,11 @@ use bevy_mod_openxr::init::OxrInitPlugin;
 use bevy_mod_openxr::reference_space::OxrReferenceSpacePlugin;
 use bevy_mod_openxr::render::{XR_TEXTURE_INDEX, update_views};
 use bevy_mod_openxr::resources::OxrViews;
+use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::types::{AppInfo, Version};
 use bevy_mod_xr::camera::XrCamera;
-use bevy_mod_xr::session::{XrState, XrStateChanged, XrTrackingRoot};
+use bevy_mod_xr::session::{XrSessionCreated, XrState, XrStateChanged, XrTrackingRoot};
+use bevy_mod_xr::spaces::XrSpaceLocationFlags;
 use std::any::TypeId;
 use std::path::PathBuf;
 
@@ -72,12 +74,12 @@ pub fn register(app: &mut App) {
         window.present_mode = PresentMode::AutoNoVsync;
     }
     app.init_resource::<Rig>()
-        .init_resource::<PlayerSpace>()
         // The headset paces the loop, whether or not the window has focus.
         .insert_resource(WinitSettings {
             focused_mode: UpdateMode::Continuous,
             unfocused_mode: UpdateMode::Continuous,
         })
+        .add_systems(XrSessionCreated, find_floor)
         .add_systems(First, take_off)
         .add_systems(Update, say_state)
         .add_systems(
@@ -90,8 +92,15 @@ pub fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                (put_on, super::held::hold_in_hand)
+                (
+                    see,
+                    super::stand::step,
+                    super::stand::wear,
+                    put_on,
+                    super::held::hold_in_hand,
+                )
                     .chain()
+                    .in_set(super::Stood)
                     .after(update_views)
                     .before(TransformSystems::Propagate),
                 hide_far
@@ -151,24 +160,37 @@ fn take_off(mut rig: ResMut<Rig>, mut cameras: Query<&mut Transform, With<WorldC
     }
 }
 
-/// Stands the player where the game put its camera, and moves the camera to
-/// their head for everything that asks where the player is looking from.
-fn put_on(
+/// The floor of the player's room, as the headset has it set up.
+#[derive(Component)]
+struct Floor;
+
+/// Follows the floor from the space the eyes are in, so sitting down and
+/// standing up never start the session over.
+fn find_floor(mut commands: Commands, session: Res<OxrSession>, old: Query<Entity, With<Floor>>) {
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    match session.create_reference_space(openxr::ReferenceSpaceType::STAGE, Isometry3d::IDENTITY) {
+        Ok(space) => {
+            commands.spawn((Floor, space.0));
+        }
+        Err(error) => {
+            info!("VR: this headset doesn't say where the floor is, so it is guessed: {error}")
+        }
+    }
+}
+
+/// Notes where the player's head is, and their floor.
+fn see(
     state: Res<XrState>,
     views: Res<OxrViews>,
-    mut rig: ResMut<Rig>,
     mut player: ResMut<PlayerSpace>,
-    mut cameras: Query<(Entity, &mut Transform), With<WorldCamera>>,
-    mut roots: Query<&mut Transform, (With<XrTrackingRoot>, Without<WorldCamera>)>,
-    eyes: Query<(&XrCamera, &Transform), (Without<WorldCamera>, Without<XrTrackingRoot>)>,
+    eyes: Query<(&XrCamera, &Transform)>,
+    floors: Query<(&Transform, &XrSpaceLocationFlags), With<Floor>>,
 ) {
     if *state != XrState::Running || views.is_empty() {
         return;
     }
-    let (Ok((entity, mut camera)), Ok(mut root)) = (cameras.single_mut(), roots.single_mut())
-    else {
-        return;
-    };
     let eye = |index| {
         eyes.iter()
             .find(|(eye, _)| eye.0 == index)
@@ -177,13 +199,42 @@ fn put_on(
     let (Some(left), Some(right)) = (eye(0), eye(1)) else {
         return;
     };
+    player.head = between(left, right);
+    if let Some((floor, _)) = floors.iter().find(|(_, seen)| seen.position_tracked) {
+        player.floor = Some(floor.translation.y);
+    }
+}
+
+/// Stands the player where the game put its camera, unless they stand as an
+/// actor, and moves the camera to their head for everything that asks where
+/// the player is looking from.
+fn put_on(
+    state: Res<XrState>,
+    views: Res<OxrViews>,
+    standing: Res<super::stand::Standing>,
+    mut rig: ResMut<Rig>,
+    mut player: ResMut<PlayerSpace>,
+    mut cameras: Query<(Entity, &mut Transform), With<WorldCamera>>,
+    mut roots: Query<&mut Transform, (With<XrTrackingRoot>, Without<WorldCamera>)>,
+) {
+    if *state != XrState::Running || views.is_empty() {
+        return;
+    }
+    let (Ok((entity, mut camera)), Ok(mut root)) = (cameras.single_mut(), roots.single_mut())
+    else {
+        return;
+    };
+    if standing.actor.is_some() {
+        // Their head is the game's camera, so there is nothing to give back.
+        root.set_if_neq(player.root);
+        camera.set_if_neq(player.root * player.head);
+        return;
+    }
     let authored = *camera;
-    let head = between(left, right);
     root.set_if_neq(level(&authored) * rig.moved);
-    let shown = *root * head;
+    let shown = *root * player.head;
     camera.set_if_neq(shown);
     player.root = *root;
-    player.head = head;
     rig.worn = Some(Worn {
         camera: entity,
         authored,
@@ -380,12 +431,13 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Rig>()
             .init_resource::<PlayerSpace>()
+            .init_resource::<super::super::stand::Standing>()
             .init_resource::<Seen>()
             .insert_resource(state)
             .insert_resource(OxrViews(vec![openxr::View::default(); 2]))
             .add_systems(First, take_off)
             .add_systems(Update, (ease, note).chain())
-            .add_systems(PostUpdate, put_on);
+            .add_systems(PostUpdate, (see, put_on).chain());
         app.world_mut().spawn((WorldCamera, Transform::default()));
         let root = app.world_mut().spawn(XrTrackingRoot).id();
         for (index, x) in [(0, -0.03), (1, 0.03)] {

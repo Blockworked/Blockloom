@@ -144,6 +144,10 @@ pub struct VrPoseSense {
     pub grip: f32,
     #[serde(default)]
     pub trigger: f32,
+    /// How fast the player moves it themselves, metres a second. What the game
+    /// does to them isn't in it. The simulation works it out.
+    #[serde(default)]
+    pub velocity: [f32; 3],
 }
 
 fn upright() -> [f32; 4] {
@@ -159,6 +163,7 @@ impl Default for VrPoseSense {
             rotation: upright(),
             grip: 0.0,
             trigger: 0.0,
+            velocity: [0.0; 3],
         }
     }
 }
@@ -171,6 +176,21 @@ pub struct VrSense {
     pub head: VrPoseSense,
     pub left: VrPoseSense,
     pub right: VrPoseSense,
+    /// How far the head has moved over the floor of the player's room, x and
+    /// z, turned into the world. Only their own steps count.
+    #[serde(default)]
+    pub walked: [f32; 2],
+    /// How high the eyes are over that floor. 0 when a seated player has none.
+    #[serde(default)]
+    pub height: f32,
+    /// Bumped each time the player's space turns or shifts at once by their
+    /// own doing, so the hands' next poses aren't read as a very fast swing.
+    #[serde(default)]
+    pub jumps: u32,
+    /// Where the client had their space when it worked these places out,
+    /// while they stand in as an actor. The simulation is a few ticks on.
+    #[serde(default)]
+    pub origin: Option<[f32; 3]>,
 }
 
 /// The 2D camera's live finishing state.
@@ -833,6 +853,11 @@ pub fn publish_run(time: f64, wall_time: f64, paused: bool, scene: &str, scenes:
         scene.clone_into(&mut s.current_scene);
         scenes.clone_into(&mut s.scene_names);
     });
+}
+
+/// Puts a headset's snapshot in place of the one there.
+pub fn publish_vr(vr: VrSense) {
+    SENSORS.with(|slot| slot.borrow_mut().vr = vr);
 }
 
 /// Sets the players LAN guests hold and their seats' actions (`Jump P2`),

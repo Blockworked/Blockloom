@@ -84,7 +84,7 @@ struct Hold {
 }
 
 #[derive(Resource, Default)]
-pub struct Hands([HandState; 2]);
+pub struct Hands([HandState; 2], (u32, u32));
 
 pub fn register(app: &mut App) {
     app.init_resource::<HeldNow>();
@@ -157,6 +157,7 @@ fn step(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
     time: Res<Time<Fixed>>,
+    stand: Option<Res<crate::vr_player::VrStand>>,
     mut hands: ResMut<Hands>,
     mut now: ResMut<HeldNow>,
     mut bodies: Bodies,
@@ -166,6 +167,9 @@ fn step(
         return;
     }
     let vr = blockloom_core::sense::read(|sensors| sensors.vr);
+    // A teleport or a snap turn takes the hands along, not at any speed.
+    let jumps = (vr.jumps, stand.map_or(0, |stand| stand.jumps));
+    let leapt = std::mem::replace(&mut hands.1, jumps) != jumps;
     let dt = time.timestep().as_secs_f32();
     let clock = time.elapsed_secs_f64();
     let mut grabs: Vec<(Hand, String)> = Vec::new();
@@ -185,6 +189,12 @@ fn step(
         let state = &mut hands.0[hand.index()];
         let tracked = vr.on && sense.tracked;
         let grip = pose_of(&sense);
+        if leapt {
+            state.path.clear();
+            if let Some(hold) = state.hold.as_ref().filter(|_| tracked) {
+                put(hold, grip, &mut bodies);
+            }
+        }
         if tracked {
             state.path.push(clock, grip);
         } else {
@@ -399,6 +409,18 @@ fn release(
         hand,
         phase: GrabPhase::Released,
     });
+}
+
+/// Puts a held body straight in the hand, through whatever is between.
+fn put(hold: &Hold, grip: Pose, bodies: &mut Bodies) {
+    let target = grip.then(&hold.offset);
+    if let Ok((mut transform, _, velocity, _, _, _, None)) = bodies.get_mut(hold.entity) {
+        transform.translation = from_core(target.position);
+        transform.rotation = quat_from_core(target.rotation);
+        if let Some(mut velocity) = velocity {
+            *velocity = Velocity::zero();
+        }
+    }
 }
 
 /// Moves a held actor to the hand: by velocity for a dynamic body, so it

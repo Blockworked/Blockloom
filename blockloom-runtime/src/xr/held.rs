@@ -39,11 +39,19 @@ pub(super) fn hold_in_hand(
     engine: NonSend<Engine>,
     held: Res<HeldNow>,
     player: Res<PlayerSpace>,
+    track: Res<crate::vr_player::VrTrack>,
+    fixed: Res<Time<Fixed>>,
     mut actors: Query<(&mut Transform, Has<ChildOf>), With<ActorId>>,
 ) {
     if !engine.running {
         return;
     }
+    // The player is drawn on a clock of their own, a little behind.
+    let ahead = if player.origin.is_some() {
+        track.ahead(fixed.overstep_fraction())
+    } else {
+        Vec3::ZERO
+    };
     for (index, hand) in [player.left, player.right].into_iter().enumerate() {
         let Some(hold) = &held.0[index] else {
             continue;
@@ -60,6 +68,7 @@ pub(super) fn hold_in_hand(
         };
         let grip = player.root * hand.grip;
         let in_hand = pose_of_transform(grip.translation, grip.rotation).then(&hold.pose());
+        transform.translation -= ahead;
         *transform = drawn(&transform, &in_hand);
     }
 }

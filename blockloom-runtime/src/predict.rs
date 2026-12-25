@@ -204,6 +204,12 @@ impl Prediction {
         }
     }
 
+    /// Predicts nothing until there is input to again.
+    pub(crate) fn rest(&mut self) {
+        self.steps.clear();
+        self.moving_for = None;
+    }
+
     pub fn set_seat(&mut self, seat: u8) {
         if self.seat != seat {
             *self = Self {

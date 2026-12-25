@@ -124,6 +124,7 @@ pub mod vfx;
 pub mod vm;
 pub mod vocabulary;
 pub mod volume;
+pub mod vr_player;
 pub mod water;
 pub mod weather2d;
 pub mod web_build;

@@ -37,6 +37,8 @@ vendored in `third-party/bevy_oxr`.
 - **The eyes sit where the headset says**, so the distance between them (IPD) is
   the player's own, set on the headset. A metre is a metre: the space is never
   scaled, whatever the game does to its camera.
+- **A VR player's head is the camera.** Standing as an actor (below), the camera
+  rig rests (`drive_camera`) and there is no game pose to give back.
 - **The eyes copy the camera's look.** `copy::<C>` in `Last` keeps one component
   the same on both eyes. A new effect that puts a component on the world camera
   needs a line there, or the eyes won't show it.
@@ -85,6 +87,106 @@ clickable a beam shows, and pulling the trigger clicks it. That pull belongs to
 the interface until it lets go (`Aimed.claimed`), so the gamepad's trigger stays
 up and nothing fires; its stick scrolls the list it points at. Off the interface, a pull also clicks the actor pointed at.
 
+## Standing as an actor
+
+A `VrPlayer` component (`blockloom-core/src/vr_player.rs`, 3D only) plays its
+actor from the headset. It maps the player's room onto the actor and moves them
+through the game by nothing at all: how players get around is the game's. The
+actor is an ordinary one, so the same player can be played flat, and a flat run
+ignores the component. Without one, or while it is detached or off, the player
+sits at the game's camera as How it draws says, which is right for a cockpit.
+
+The component says whether they stand on their own floor or play seated at an
+eye height, and how much of the view the vignette takes while the game moves
+them. The body can be a CharacterController (the usual one), a physics body or
+an actor with neither.
+
+**Their own steps are theirs, everything else is the simulation's.** Each frame
+the client adds up how far the head moved over the room's floor
+(`PlayerSpace.walked`, turned into the world) and sends the sum with the head's
+height (`Sensors.vr`). On the authority, `vr_player::follow` moves the body to
+under the head, through its controller if it has one. What a wall refuses is
+kept as `Room.lag`, so leaning over a table or through a wall never pushes the
+world around: the body waits, and catches up when the head comes back.
+
+`vr_player::stand` then says where the tick left them (`VrStand`): `origin` is
+the body plus the lag less `walked`, at its floor. It only moves when the game
+moves the actor, by whatever means. The client stands the head at `origin +
+walked`, with its own newest `walked`, so a real step or lean shows with no
+delay whatever the simulation is doing. The space turns about the head, so a
+turn never shifts it either.
+
+`VrTrack` plays the ticks back about one late on a clock of its own. They come
+from the server's thread at the fixed rate, and at 90 Hz drawing each as it
+arrives moves the whole world by nothing one frame and two ticks the next. A
+jump (`VrStand.jumps`) or a new start (`epoch`) isn't blended. The actor is
+drawn on the same clock (`stand::wear`), and the motor's local prediction rests.
+
+**The simulation reads the hands where it has the player.** The client's poses
+are a few ticks behind it. `vr_player::rebase` shifts them to the newest
+`origin` before any block runs, so a game that pulls the player along by a hand
+sees the hand it just moved, and doesn't shake or overshoot.
+
+- **Height.** The session's space is seated (LOCAL); the floor is read from the
+  headset's STAGE space as a height in it, so a menu can switch between sitting
+  and standing mid-game. A headset with no floor is guessed at the eye height.
+  With a CharacterMotor the capsule follows the player's real height up to the
+  controller's (`motor::set_stature`), and below 0.7 of the tallest they have
+  been they are crouching to the motor.
+- **What they hold** jumps along: `Sensors.vr.jumps` and `VrStand.jumps` count
+  the times the space leapt, and `grab.rs` puts a held body in the hand instead
+  of pulling it there.
+- **Comfort.** `xr/veil.rs` draws one sphere round the head, over the world and
+  under the panels: the vignette, for any movement the game makes, a blink after
+  a jump, and black while the head is through scenery (`stand::walled`). It
+  works by direction from the head, so both eyes see the ring in the same place.
+
+`turn VR player` turns them, and `recenter VR player` sits a seated player at
+the eye height again. `xr/stand.rs`, `xr/veil.rs` and `vr_player.rs` know nothing
+of OpenXR: they need `PlayerSpace` filled in (head, hands, floor) before
+`xr::Stood`.
+
+## Getting around
+
+Two ways, and a game can use both or neither.
+
+**Its own.** Anything that moves an actor moves the player: `move controller`,
+the motor's blocks, `go to`, `set velocity`. What the player does comes from
+`_ of VR _` (where a hand is), `_ speed of VR _` (how fast they move it
+themselves, without the game's own movement), `how far VR _ squeezes its _`,
+the gamepad's sticks and buttons, and the physics queries. While a VR player has
+no sticks component, the project's actions leave their CharacterMotor alone too
+(`Drives`), so a flat player's Move, Jump and Crouch don't leak in and blocks can
+steer it. `simulation/tests/vr_player.rs` makes three of these from blocks only:
+
+- *Climbing*: when the grip closes with `overlap ball` finding something at the
+  hand, keep the hand's place and switch the motor off. Every tick, move the
+  controller by the kept place less the hand's. When the grip opens, switch the
+  motor back on and push it by the hand's speed backwards.
+- *Solid hands (Gorilla Tag)*: every tick, `cast ball` from where the hand was to
+  where it is. A hit stops the hand there: move the controller by where it
+  stopped less where it is, with the motor off, and keep the hand's speed. No
+  hit after one: motor on, and push by the kept speed backwards.
+- *A joystick*: steer the motor from the stick's axes.
+
+The teleport is made of pieces as well: `aim VR teleport from _ up to _` shows
+the curve, `does the aimed VR teleport land?` and `_ of the aimed VR teleport`
+say where it comes down, and `make the aimed VR teleport` goes there. The client
+draws the curve (`vr_player::aim`) and the authority aims again from the same
+hand. It lands on ground within the controller's slope limit with room for the
+body, and never past a wall the hand is through.
+
+**The usual sticks.** A `VrSticks` component beside the `VrPlayer` ("VR stick
+movement"): the left stick walks the actor's CharacterMotor towards the head or
+the left hand, the right turns in snaps or smoothly, and pushing it forward aims
+a teleport that letting go makes. Each is optional, and with walking off either
+stick turns and teleports. The crouch action crouches a standing player by
+lowering their view.
+
+`set VR player's _ to _` changes any of either component for a comfort menu, and
+`VR player's _` reads it. What the player chose is kept per run over any actor's
+own settings, so it survives scenes and respawns.
+
 ## Holding things
 
 A `Grabbable` component (`blockloom-core/src/grab.rs`, 3D only) lets a hand
@@ -118,8 +220,8 @@ interpolation; where the simulation's body is held back by more than 5 cm
 
 Games hear `when I'm [grabbed / let go] in VR` (`Event::Grab`, scripts'
 `EVENT_GRAB`, subject `grabbed`/`let go`, detail the hand) and read `actor in
-VR [hand]` and `is [actor] held in VR?` (`grab::held`, `grab::holder`, kept
-per thread on the authority). `make VR [hand] grab [actor]` puts one in a hand
+VR [hand]`, `is [actor] held in VR?` and `VR hand holding [actor]`
+(`grab::held`, `grab::holder`, kept per thread on the authority). `make VR [hand] grab [actor]` puts one in a hand
 from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
 up until its grip opens. What a held thing does (fire, swing, open) is the
 game's: the hand's trigger still reaches it as `righttrigger2`.

@@ -609,6 +609,16 @@ impl Scene {
             {
                 grabbable.normalize();
             }
+            if let Some(ActorComponent::VrPlayer { vr_player }) =
+                actor.components.get_mut("VrPlayer")
+            {
+                vr_player.normalize();
+            }
+            if let Some(ActorComponent::VrSticks { vr_sticks }) =
+                actor.components.get_mut("VrSticks")
+            {
+                vr_sticks.normalize();
+            }
             if let Some(ActorComponent::Parallax { parallax }) =
                 actor.components.get_mut("Parallax")
             {

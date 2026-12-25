@@ -872,8 +872,12 @@ impl MotorState {
             );
             self.speed = length(flat);
         }
-        // Leaving the ground without a jump reaches down to hold on.
-        let snap = (was_grounded && !grounded && !self.jumping && spec.ground_snap_distance > 0.0)
+        // Leaving the ground without a jump or a push up reaches down to hold on.
+        let snap = (was_grounded
+            && !grounded
+            && !self.jumping
+            && rising <= 1e-3
+            && spec.ground_snap_distance > 0.0)
             .then_some(spec.ground_snap_distance);
         (events, snap)
     }
@@ -887,6 +891,17 @@ struct Tracked {
     intent: MovementIntent,
     /// The controller's standing height, to come back to from a crouch.
     standing_height: Option<f32>,
+    stature: Option<Stature>,
+    /// The capsule was last fitted to a real body's height.
+    fitted: bool,
+}
+
+/// How tall the player's own body is right now, when a headset tells: the
+/// capsule is no taller, and a player who ducks has crouched.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stature {
+    pub height: f32,
+    pub crouched: bool,
 }
 
 #[derive(Default)]
@@ -918,6 +933,8 @@ pub fn register(actor: &str, spec: CharacterMotorSpec) {
                 state: MotorState::default(),
                 intent: MovementIntent::default(),
                 standing_height: None,
+                stature: None,
+                fitted: false,
             },
         );
     });
@@ -1210,6 +1227,15 @@ pub fn submit_input(
     });
 }
 
+/// Says how tall the player's own body is, or that nothing does.
+pub fn set_stature(actor: &str, stature: Option<Stature>) {
+    REGISTRY.with(|registry| {
+        if let Some(t) = registry.borrow_mut().motors.get_mut(actor) {
+            t.stature = stature;
+        }
+    });
+}
+
 /// Neutralizes a player-owned motor at a mode boundary (e.g. Play -> Create)
 /// without synthesizing a jump-release cut or leaving a latched jump press.
 pub fn reset_input_boundary(actor: &str) {
@@ -1232,6 +1258,25 @@ pub struct Driven {
     pub face: Option<f32>,
     pub turn_speed: f32,
     pub events: Vec<MotorEvent>,
+}
+
+/// Reshapes the capsule to a height that changes all the time, as a real
+/// body's does: shorter at once, taller only where there is room. Says
+/// whether it is that tall now.
+fn fit(actor: &str, radius: f32, height: f32, slack: f32, up: [f32; 3], mode: Mode) -> bool {
+    let height = height.max(radius * 2.0);
+    let Some(now) = controller::spec_of(actor).map(|spec| spec.height) else {
+        return true;
+    };
+    let grow = height - now;
+    if grow.abs() < slack {
+        return true;
+    }
+    let room = grow < 0.0
+        || controller::probe_move(actor, scale(up, grow))
+            .is_none_or(|got| dot(got, up) >= grow - 1e-3);
+    room && controller::set_property(actor, ControllerProperty::Height, f64::from(height), mode)
+        .is_ok()
 }
 
 /// Runs one fixed tick of `actor`'s motor through its controller. Needs the
@@ -1278,7 +1323,10 @@ pub fn drive(
             headroom,
             slope_limit: controller_spec.slope_limit,
         };
-        let intent = t.intent;
+        let mut intent = t.intent;
+        // Pressing crouch while ducked is still the button's crouch.
+        let pressed = intent.crouch;
+        intent.crouch |= t.stature.is_some_and(|s| s.crouched);
         t.intent.jump_pressed = false;
         let mut plan = t.state.plan(&t.spec, &intent, &env);
         if let Some(height) = plan.height {
@@ -1293,6 +1341,18 @@ pub fn drive(
                 f64::from(target),
                 mode,
             );
+        }
+        if t.stature.is_some() || t.fitted {
+            let stance = if t.state.crouching && pressed && t.spec.crouch_height > 0.0 {
+                t.spec.crouch_height.min(standing)
+            } else {
+                standing
+            };
+            let body = t.stature.map_or(stance, |s| s.height.min(stance));
+            // Following every tremor would remake the capsule every tick.
+            let slack = if t.stature.is_some() { 0.03 } else { 1e-4 };
+            let fits = fit(actor, controller_spec.radius, body, slack, up, mode);
+            t.fitted = t.stature.is_some() || !fits;
         }
         let mut events = std::mem::take(&mut plan.events);
         let held_support = (

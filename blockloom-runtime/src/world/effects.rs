@@ -553,6 +553,7 @@ pub fn drive_camera(
     bodies: Query<&Transform, Without<WorldCamera>>,
     following: Option<Res<crate::server::Following>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    standing: Option<Res<crate::xr::stand::Standing>>,
 ) {
     // Scroll is read every frame so none queues up behind a held-off camera.
     let scroll: f32 = wheel
@@ -569,6 +570,11 @@ pub fn drive_camera(
     if editor.is_some_and(|editor| crate::edit::editing(&engine, &editor)) {
         return;
     }
+    // The player's own head is the camera, and it says where their body faces.
+    if standing.is_some_and(|standing| standing.actor.is_some()) {
+        return;
+    }
+    facing.1 = None;
     let Some((mut rig, rig_pose, rig_id)) = rigs.iter_mut().next() else {
         return;
     };
