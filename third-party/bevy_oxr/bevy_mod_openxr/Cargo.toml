@@ -1,0 +1,55 @@
+[package]
+name = "bevy_mod_openxr"
+description = "Community crate for OpenXR in Bevy"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/awtterpip/bevy_oxr"
+publish = false
+
+[features]
+default = ["vulkan"]
+vulkan = ["dep:ash", "dep:android_system_properties"]
+fb_passthrough = []
+reflect = ["dep:bevy_reflect"]
+window_support = ["dep:bevy_winit", "dep:bevy_window"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy_android = { version = "0.20", default-features = false }
+jni = "0.22"
+android_system_properties = { version = "0.1.5", optional = true }
+
+[dependencies]
+bevy_app = { version = "0.20", default-features = false }
+bevy_camera = { version = "0.20", default-features = false }
+bevy_derive = { version = "0.20", default-features = false }
+bevy_ecs = { version = "0.20", default-features = false }
+bevy_extract = { version = "0.20", default-features = false }
+bevy_log = { version = "0.20", default-features = false }
+bevy_math = { version = "0.20", default-features = false }
+bevy_platform = { version = "0.20", default-features = false }
+bevy_reflect = { version = "0.20", default-features = false, optional = true }
+# Blockloom turns this on for its own Vulkan extensions, and it changes
+# `RenderCreation::manual`, so it is always on here.
+bevy_render = { version = "0.20", default-features = false, features = ["raw_vulkan_init"] }
+bevy_transform = { version = "0.20", default-features = false }
+bevy_window = { version = "0.20", default-features = false, optional = true }
+bevy_winit = { version = "0.20", default-features = false, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+bevy_mod_xr = { path = "../bevy_mod_xr" }
+openxr = "0.22.0"
+thiserror = "2.0.3"
+wgpu = "30"
+wgpu-hal = "30"
+ash = { version = "0.38", optional = true }
+
+[target.'cfg(target_family = "unix")'.dependencies]
+wgpu = { version = "30", features = ["vulkan-portability"] }
+
+[target.'cfg(target_family = "windows")'.dependencies]
+openxr = { version = "0.22.0", features = ["mint", "static"] }
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
