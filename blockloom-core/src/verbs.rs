@@ -744,7 +744,10 @@ pub fn render_qml(indent: &str) -> String {
     for verb in VERBS {
         out.push_str(indent);
         out.push_str("    ");
-        out.push_str(&verb_json(verb).to_string());
+        // Sorted, since another crate can switch on serde_json's preserve_order.
+        let mut json = verb_json(verb);
+        json.sort_all_objects();
+        out.push_str(&json.to_string());
         out.push_str(",\n");
     }
     out.push_str(indent);

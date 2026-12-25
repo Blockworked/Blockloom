@@ -221,7 +221,7 @@ class PackageTests(unittest.TestCase):
                     patch.object(packaging.shutil, "which", return_value="signtool"), \
                     patch.object(packaging.subprocess, "run", side_effect=lambda cmd, check: calls.append(cmd)):
                 signed = packaging.windows_sign(root)
-            self.assertEqual([f.name for f in signed], ["Qt6Core.dll", "blockloom.exe"])
+            self.assertEqual({f.name for f in signed}, {"Qt6Core.dll", "blockloom.exe"})
             self.assertEqual(len(calls), 1)
             with patch.dict(os.environ, {"BLOCKLOOM_WINDOWS_CERT": ""}):
                 self.assertEqual(packaging.windows_sign(root), [])

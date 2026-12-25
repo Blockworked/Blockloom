@@ -285,11 +285,13 @@ fn a_failed_save_blocks_navigation_until_discard() {
         .dispatch("open_project", json!({"path": dir.to_string_lossy()}))
         .unwrap();
 
-    // Saves replace the file, so it's the folder that has to refuse them.
-    let set = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    // Saves replace the file, so it's the scene's folder that has to refuse them.
+    let scenes = dir.join("assets/scenes");
+    let set =
+        |mode| std::fs::set_permissions(&scenes, std::fs::Permissions::from_mode(mode)).unwrap();
     set(0o555);
     // Root ignores permissions; nothing to prove there.
-    if std::fs::write(dir.join("probe"), "").is_ok() {
+    if std::fs::write(scenes.join("probe"), "").is_ok() {
         set(0o755);
         return;
     }

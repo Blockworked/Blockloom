@@ -30,7 +30,8 @@ fn is_generated_id(s: &str) -> bool {
             && hex(&s.replace('-', "")))
 }
 
-/// Numbers generated ids by first appearance so runs compare equal.
+/// Numbers generated ids by first appearance so runs compare equal. Keys are
+/// walked sorted, since another crate can switch on serde_json's preserve_order.
 #[derive(Default)]
 struct Ids(HashMap<String, usize>);
 
@@ -44,7 +45,9 @@ impl Ids {
             Value::Array(items) => Value::Array(items.iter().map(|v| self.normalize(v)).collect()),
             Value::Object(map) => {
                 let mut out = Map::new();
-                for (k, v) in map {
+                let mut entries: Vec<_> = map.iter().collect();
+                entries.sort_by_key(|(k, _)| *k);
+                for (k, v) in entries {
                     let key = if is_generated_id(k) {
                         self.normalize(&Value::String(k.clone()))
                     } else {
@@ -173,7 +176,8 @@ fn canvas_edits_match_the_recorded_baseline() {
         "project": read("project.blockloom"),
         "scene": read("assets/scenes/Scene 1.blockscene"),
     });
-    let actual = json!({ "steps": steps, "saved_document": ids.normalize(&document) });
+    let mut actual = json!({ "steps": steps, "saved_document": ids.normalize(&document) });
+    actual.sort_all_objects();
     let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
     let expected_path = fixtures().join("expected.json");
     if std::env::var_os("BLOCKLOOM_BLESS").is_some() {
