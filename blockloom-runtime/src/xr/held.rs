@@ -38,7 +38,7 @@ pub(super) fn drawn(simulated: &Transform, in_hand: &Pose) -> Transform {
     }
 }
 
-pub(super) fn hold_in_hand(
+pub fn hold_in_hand(
     engine: NonSend<Engine>,
     held: Res<HeldNow>,
     player: Res<PlayerSpace>,

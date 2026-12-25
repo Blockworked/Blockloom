@@ -30,17 +30,13 @@ mod hands;
     feature = "xr",
     any(windows, target_os = "linux", target_arch = "wasm32")
 ))]
-mod held;
-#[cfg(all(
-    feature = "xr",
-    any(windows, target_os = "linux", target_arch = "wasm32")
-))]
 mod keyboard;
 #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod native;
 #[cfg(all(feature = "xr", target_arch = "wasm32"))]
 mod web;
 
+pub mod held;
 mod mirror;
 pub use mirror::Mirrored;
 pub mod stand;
@@ -93,13 +89,6 @@ pub struct PlayerSpace {
 pub struct Stood;
 
 impl PlayerSpace {
-    #[cfg_attr(
-        not(all(
-            feature = "xr",
-            any(windows, target_os = "linux", target_arch = "wasm32")
-        )),
-        allow(dead_code)
-    )]
     pub fn hand(&self, hand: Hand) -> &HandPose {
         match hand {
             Hand::Left => &self.left,
@@ -107,13 +96,6 @@ impl PlayerSpace {
         }
     }
 
-    #[cfg_attr(
-        not(all(
-            feature = "xr",
-            any(windows, target_os = "linux", target_arch = "wasm32")
-        )),
-        allow(dead_code)
-    )]
     pub fn hand_mut(&mut self, hand: Hand) -> &mut HandPose {
         match hand {
             Hand::Left => &mut self.left,
@@ -153,24 +135,10 @@ impl PlayerSpace {
 
 /// The gamepad the headset's controllers make together.
 #[derive(Component)]
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
 pub struct HandPad;
 
 /// Rumbles one controller, or both: `strength` 0 to 1, and 0 stops it.
 #[derive(Event, Clone, Copy, Debug)]
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
 pub struct Buzz {
     pub hand: Option<Hand>,
     pub strength: f32,
@@ -297,13 +265,6 @@ pub fn level(camera: &Transform) -> Transform {
 }
 
 /// The head, midway between two eyes.
-#[cfg_attr(
-    not(all(
-        feature = "xr",
-        any(windows, target_os = "linux", target_arch = "wasm32")
-    )),
-    allow(dead_code)
-)]
 fn between(left: &Transform, right: &Transform) -> Transform {
     Transform::from_translation(left.translation.midpoint(right.translation))
         .with_rotation(left.rotation.slerp(right.rotation, 0.5))

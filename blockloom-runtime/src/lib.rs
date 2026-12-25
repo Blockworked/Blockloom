@@ -158,6 +158,14 @@ mod verbs;
 mod vfx;
 mod volume_heat;
 mod volumes;
+#[cfg_attr(
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
+    // Only a player that can draw to a headset uses all of it.
+    allow(dead_code)
+)]
 mod vr_player;
 mod watched;
 mod water;
@@ -173,6 +181,14 @@ mod web_server;
 pub use wasm_bindgen;
 mod workbench;
 mod world;
+#[cfg_attr(
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
+    // Only a player that can draw to a headset uses all of it.
+    allow(dead_code)
+)]
 mod xr;
 
 use bevy::asset::{AssetPlugin, UnapprovedPathMode};

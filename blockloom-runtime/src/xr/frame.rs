@@ -101,6 +101,7 @@ mod tests {
             *value = at as f32;
         }
         // Eleven to an eye, and twenty-three to a hand after both eyes.
+        assert_eq!(frame.size(), UVec2::new(1, 2));
         assert_eq!(frame.floor(), Some(4.0));
         assert_eq!(frame.eye(0).0.translation, Vec3::new(5.0, 6.0, 7.0));
         assert_eq!(frame.eye(1).1.angle_left, 23f32.atan());
