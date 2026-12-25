@@ -73,7 +73,10 @@ pub struct Panel {
 }
 
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 impl Panel {
@@ -697,7 +700,10 @@ pub struct PointAt {
 /// trigger. The flat mouse isn't in here.
 #[derive(Resource, Default)]
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 pub struct Aimed {
@@ -719,7 +725,10 @@ pub struct Aimed {
 }
 
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 impl Aimed {
@@ -845,7 +854,10 @@ pub fn aim_mouse(
 /// Points at panels with a controller. Runs before the controllers become a
 /// gamepad, so a trigger pulled on a button doesn't fire the gun too.
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 pub fn aim_hands(

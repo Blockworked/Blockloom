@@ -171,7 +171,7 @@ fn draw_veil(
     fx: Res<ScreenFxState>,
     cinema: Option<Res<CinePlayer>>,
     standing: Res<Standing>,
-    player: Res<PlayerSpace>,
+    player: Option<Res<PlayerSpace>>,
     mut veils: Query<
         (
             &mut Transform,
@@ -196,15 +196,15 @@ fn draw_veil(
             .chain(cinema.and_then(|cinema| cinema.wash()))
             .chain([black(engine.veil.cover()), black(cover)]),
     );
-    let shown = color.w > 0.002 || edge > 0.002;
+    let shown = player.is_some() && (color.w > 0.002 || edge > 0.002);
     visibility.set_if_neq(if shown {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
-    if !shown {
+    let Some(player) = player.filter(|_| shown) else {
         return;
-    }
+    };
     let head = player.root * player.head;
     at.set_if_neq(Transform::from_translation(head.translation));
     let next = VeilMaterial {

@@ -1,4 +1,6 @@
-//! The OpenXR side: the session, and the two eye cameras.
+//! The two eye cameras: they follow the player's head, which is the world
+//! camera, and draw as it does. `native` runs them from OpenXR and `web` from a
+//! browser.
 
 use super::{Buzz, Hand, PlayerSpace, between, level};
 use crate::culling::Culling;
@@ -6,51 +8,18 @@ use crate::engine::PendingEffects;
 use crate::post::PostStack;
 use crate::verbs::calls;
 use crate::world::WorldCamera;
-use bevy::app::{AppExit, PluginGroupBuilder};
 use bevy::camera::visibility::{VisibilitySystems, VisibleEntities};
-use bevy::camera::{Exposure, Hdr, ManualTextureViewHandle};
+use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::ShadowFilteringMethod;
 use bevy::prelude::*;
-use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::transform::TransformSystems;
 use bevy::window::PresentMode;
 use bevy::winit::{UpdateMode, WinitSettings};
-use bevy_mod_openxr::exts::OxrExtensions;
-use bevy_mod_openxr::features::handtracking::HandTrackingPlugin;
-use bevy_mod_openxr::init::OxrInitPlugin;
-use bevy_mod_openxr::reference_space::OxrReferenceSpacePlugin;
-use bevy_mod_openxr::render::{XR_TEXTURE_INDEX, update_views};
-use bevy_mod_openxr::resources::OxrViews;
-use bevy_mod_openxr::session::OxrSession;
-use bevy_mod_openxr::types::{AppInfo, Version};
 use bevy_mod_xr::camera::XrCamera;
-use bevy_mod_xr::session::{XrSessionCreated, XrState, XrStateChanged, XrTrackingRoot};
-use bevy_mod_xr::spaces::XrSpaceLocationFlags;
+use bevy_mod_xr::session::{XrState, XrStateChanged, XrTrackingRoot};
 use std::any::TypeId;
-use std::path::PathBuf;
-
-/// Bevy's plugins with OpenXR making the GPU device, since the headset's
-/// runtime picks which GPU it can show.
-pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str) -> bool {
-    let plugins = bevy_mod_openxr::add_xr_plugins(plugins)
-        .set(OxrInitPlugin {
-            app_info: AppInfo {
-                name: title.to_owned().into(),
-                version: Version(0, 0, 1),
-            },
-            exts: OxrExtensions::default(),
-            ..default()
-        })
-        // Starts at the player's eyes, wherever they sit or stand.
-        .set(OxrReferenceSpacePlugin {
-            default_primary_ref_space: openxr::ReferenceSpaceType::LOCAL,
-        })
-        .disable::<HandTrackingPlugin>();
-    app.add_plugins(plugins);
-    *app.world().resource::<XrState>() != XrState::Unavailable
-}
 
 /// The camera's own pose, put back before the game reads it again.
 #[derive(Resource, Default)]
@@ -79,7 +48,6 @@ pub fn register(app: &mut App) {
             focused_mode: UpdateMode::Continuous,
             unfocused_mode: UpdateMode::Continuous,
         })
-        .add_systems(XrSessionCreated, find_floor)
         .add_systems(First, (take_off, show_on_window))
         .add_systems(Update, say_state)
         .add_systems(
@@ -87,6 +55,7 @@ pub fn register(app: &mut App) {
             apply_verbs
                 .after(crate::world::apply_common)
                 .before(crate::world::clear_effects)
+                .run_if(resource_exists::<PlayerSpace>)
                 .in_set(crate::world::SimulationSet),
         )
         .add_systems(
@@ -100,8 +69,8 @@ pub fn register(app: &mut App) {
                     super::held::hold_in_hand,
                 )
                     .chain()
+                    .run_if(resource_exists::<PlayerSpace>)
                     .in_set(super::Stood)
-                    .after(update_views)
                     .before(TransformSystems::Propagate),
                 hide_far
                     .after(VisibilitySystems::CheckVisibility)
@@ -137,14 +106,6 @@ pub fn register(app: &mut App) {
                 ),
             ),
         );
-    if let Some(dir) = std::env::var_os("BLOCKLOOM_XR_SHOT") {
-        app.insert_resource(Shot {
-            dir: dir.into(),
-            frames: 0,
-        })
-        // Last, so the poses it prints are the ones drawn.
-        .add_systems(Last, shoot);
-    }
 }
 
 /// Gives the game its own camera pose back.
@@ -160,35 +121,9 @@ fn take_off(mut rig: ResMut<Rig>, mut cameras: Query<&mut Transform, With<WorldC
     }
 }
 
-/// The floor of the player's room, as the headset has it set up.
-#[derive(Component)]
-struct Floor;
-
-/// Follows the floor from the space the eyes are in, so sitting down and
-/// standing up never start the session over.
-fn find_floor(mut commands: Commands, session: Res<OxrSession>, old: Query<Entity, With<Floor>>) {
-    for entity in &old {
-        commands.entity(entity).despawn();
-    }
-    match session.create_reference_space(openxr::ReferenceSpaceType::STAGE, Isometry3d::IDENTITY) {
-        Ok(space) => {
-            commands.spawn((Floor, space.0));
-        }
-        Err(error) => {
-            info!("VR: this headset doesn't say where the floor is, so it is guessed: {error}")
-        }
-    }
-}
-
-/// Notes where the player's head is, and their floor.
-fn see(
-    state: Res<XrState>,
-    views: Res<OxrViews>,
-    mut player: ResMut<PlayerSpace>,
-    eyes: Query<(&XrCamera, &Transform)>,
-    floors: Query<(&Transform, &XrSpaceLocationFlags), With<Floor>>,
-) {
-    if *state != XrState::Running || views.is_empty() {
+/// Notes where the player's head is.
+fn see(state: Res<XrState>, mut player: ResMut<PlayerSpace>, eyes: Query<(&XrCamera, &Transform)>) {
+    if *state != XrState::Running {
         return;
     }
     let eye = |index| {
@@ -196,12 +131,8 @@ fn see(
             .find(|(eye, _)| eye.0 == index)
             .map(|(_, at)| at)
     };
-    let (Some(left), Some(right)) = (eye(0), eye(1)) else {
-        return;
-    };
-    player.head = between(left, right);
-    if let Some((floor, _)) = floors.iter().find(|(_, seen)| seen.position_tracked) {
-        player.floor = Some(floor.translation.y);
+    if let (Some(left), Some(right)) = (eye(0), eye(1)) {
+        player.head = between(left, right);
     }
 }
 
@@ -210,14 +141,14 @@ fn see(
 /// the player is looking from.
 fn put_on(
     state: Res<XrState>,
-    views: Res<OxrViews>,
+    eyes: Query<(), With<XrCamera>>,
     standing: Res<super::stand::Standing>,
     mut rig: ResMut<Rig>,
     mut player: ResMut<PlayerSpace>,
     mut cameras: Query<(Entity, &mut Transform), With<WorldCamera>>,
     mut roots: Query<&mut Transform, (With<XrTrackingRoot>, Without<WorldCamera>)>,
 ) {
-    if *state != XrState::Running || views.is_empty() {
+    if *state != XrState::Running || eyes.is_empty() {
         return;
     }
     let (Ok((entity, mut camera)), Ok(mut root)) = (cameras.single_mut(), roots.single_mut())
@@ -364,66 +295,6 @@ fn say_state(mut changes: MessageReader<XrStateChanged>, mut said: Local<Option<
     }
 }
 
-/// `BLOCKLOOM_XR_SHOT=<folder>`: saves what each eye saw, then quits.
-#[derive(Resource)]
-struct Shot {
-    dir: PathBuf,
-    frames: u32,
-}
-
-const SHOT_AFTER: u32 = 240;
-const SHOT_EXIT: u32 = 60;
-
-fn shoot(
-    mut commands: Commands,
-    state: Res<XrState>,
-    mut shot: ResMut<Shot>,
-    placed: Query<(Entity, &GlobalTransform, Has<WorldCamera>), With<Camera3d>>,
-    player: Res<PlayerSpace>,
-    aimed: Res<crate::panels::Aimed>,
-    pads: Query<&Gamepad, With<super::HandPad>>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    if *state != XrState::Running {
-        return;
-    }
-    shot.frames += 1;
-    if shot.frames == SHOT_AFTER {
-        for (index, name) in [(0, "left"), (1, "right")] {
-            commands
-                .spawn(Screenshot::texture_view(ManualTextureViewHandle(
-                    XR_TEXTURE_INDEX + index,
-                )))
-                .observe(save_to_disk(shot.dir.join(format!("{name}.png"))));
-        }
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(shot.dir.join("window.png")));
-        for (entity, at, world) in &placed {
-            let (_, turn, at) = at.to_scale_rotation_translation();
-            info!("VR shot: camera {entity} world={world} at {at} turned {turn}");
-        }
-        let eyes: Vec<Vec3> = placed
-            .iter()
-            .filter(|(.., world)| !world)
-            .map(|(_, at, _)| at.translation())
-            .collect();
-        if let [left, right] = eyes[..] {
-            let ipd = left.distance(right) * 1000.0;
-            info!("VR shot: eyes {ipd:.1} mm apart");
-        }
-        info!("VR shot: {:?}", player.sense());
-        info!(
-            "VR shot: pointing at {:?}, gamepad {}",
-            aimed.at,
-            !pads.is_empty()
-        );
-    }
-    if shot.frames == SHOT_AFTER + SHOT_EXIT {
-        exit.write(AppExit::Success);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,7 +322,6 @@ mod tests {
             .init_resource::<super::super::stand::Standing>()
             .init_resource::<Seen>()
             .insert_resource(state)
-            .insert_resource(OxrViews(vec![openxr::View::default(); 2]))
             .add_systems(First, (take_off, show_on_window))
             .add_systems(Update, (ease, note).chain())
             .add_systems(PostUpdate, (see, put_on).chain());

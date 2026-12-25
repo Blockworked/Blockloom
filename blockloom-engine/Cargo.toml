@@ -18,7 +18,7 @@ default = []
 # The desktop player's whole feature set.
 desktop = ["blockloom-runtime/default"]
 # The web and Android players' set, with the project runtime's own entry.
-portable = ["blockloom-runtime/plugins", "blockloom-runtime/embedder"]
+portable = ["blockloom-runtime/plugins", "blockloom-runtime/xr", "blockloom-runtime/embedder"]
 
 [dev-dependencies]
 # The template's derives look for `bevy` in the crate compiling them.

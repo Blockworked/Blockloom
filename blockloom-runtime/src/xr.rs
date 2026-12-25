@@ -10,20 +10,44 @@ use blockloom_core::scene::Mode;
 use blockloom_core::sense::{VrPoseSense, VrSense};
 
 #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+mod controls;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
 mod eyes;
-#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "xr",
+    any(target_arch = "wasm32", all(test, any(windows, target_os = "linux")))
+))]
+mod frame;
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
 mod hands;
-#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
 mod held;
-#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "xr",
+    any(windows, target_os = "linux", target_arch = "wasm32")
+))]
 mod keyboard;
+#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+mod native;
+#[cfg(all(feature = "xr", target_arch = "wasm32"))]
+mod web;
 
 mod mirror;
 pub use mirror::Mirrored;
 pub mod stand;
 mod veil;
 
-/// Present while this world draws to a headset as well as its window.
+/// Present while this world draws to a headset as well as its window. In a
+/// browser that comes and goes with the player's session.
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct Headset;
 
@@ -70,7 +94,10 @@ pub struct Stood;
 
 impl PlayerSpace {
     #[cfg_attr(
-        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        not(all(
+            feature = "xr",
+            any(windows, target_os = "linux", target_arch = "wasm32")
+        )),
         allow(dead_code)
     )]
     pub fn hand(&self, hand: Hand) -> &HandPose {
@@ -81,7 +108,10 @@ impl PlayerSpace {
     }
 
     #[cfg_attr(
-        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        not(all(
+            feature = "xr",
+            any(windows, target_os = "linux", target_arch = "wasm32")
+        )),
         allow(dead_code)
     )]
     pub fn hand_mut(&mut self, hand: Hand) -> &mut HandPose {
@@ -124,7 +154,10 @@ impl PlayerSpace {
 /// The gamepad the headset's controllers make together.
 #[derive(Component)]
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 pub struct HandPad;
@@ -132,7 +165,10 @@ pub struct HandPad;
 /// Rumbles one controller, or both: `strength` 0 to 1, and 0 stops it.
 #[derive(Event, Clone, Copy, Debug)]
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 pub struct Buzz {
@@ -140,6 +176,10 @@ pub struct Buzz {
     pub strength: f32,
     pub seconds: f32,
 }
+
+/// Present when this world can draw to a headset, whether or not one is on.
+#[derive(Resource)]
+struct Fitted;
 
 /// Whether this launch asks for a headset: `--xr`, or `BLOCKLOOM_XR=1`.
 pub fn asked() -> bool {
@@ -153,7 +193,9 @@ pub const NO_ANSWER: &str = "No VR headset answered, so the game runs flat: star
 /// Why a headset can't show this world, before asking for one.
 pub fn refusal(mode: Mode) -> Option<&'static str> {
     if cfg!(not(any(windows, target_os = "linux"))) {
-        Some("VR needs a Windows or Linux player: run this game on a PC with the headset connected")
+        Some(
+            "VR needs a Windows, Linux or web player: run this game on a PC with the headset connected, or in the headset's own browser",
+        )
     } else if cfg!(not(feature = "xr")) {
         Some("This player was built without VR: build it with `--features xr`")
     } else if !mode.is_3d() {
@@ -177,14 +219,24 @@ pub fn announce(answer: Option<Res<Answer>>) {
     }
 }
 
-/// Adds Bevy's plugins, drawing through OpenXR when `on`. Says whether a
-/// headset answered.
+/// Adds Bevy's plugins, drawing for a headset when `on`. Says whether a
+/// headset answered. A browser's player puts one on later, from the page.
 pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: bool) -> bool {
-    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
+    #[cfg(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    ))]
     if on {
-        let found = eyes::add_plugins(app, plugins, title);
+        #[cfg(target_arch = "wasm32")]
+        let found = web::add_plugins(app, plugins);
+        #[cfg(not(target_arch = "wasm32"))]
+        let found = native::add_plugins(app, plugins, title);
         if found {
-            app.insert_resource(Headset);
+            app.insert_resource(Fitted);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if found {
+            app.insert_resource(Headset).init_resource::<PlayerSpace>();
         } else {
             warn!("{NO_ANSWER}");
         }
@@ -197,16 +249,21 @@ pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: 
 
 /// The systems that keep the eyes on the world camera. After the world's own.
 pub fn register(app: &mut App) {
-    if app.world().contains_resource::<Headset>() {
-        app.init_resource::<PlayerSpace>();
+    if app.world().contains_resource::<Fitted>() {
         stand::register(app);
         veil::register(app);
         mirror::register(app);
     }
-    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
-    if app.world().contains_resource::<Headset>() {
+    #[cfg(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    ))]
+    if app.world().contains_resource::<Fitted>() {
+        #[cfg(not(target_arch = "wasm32"))]
+        native::register(app);
+        #[cfg(target_arch = "wasm32")]
+        web::register(app);
         eyes::register(app);
-        hands::register(app);
     }
     let _ = app;
 }
@@ -241,7 +298,10 @@ pub fn level(camera: &Transform) -> Transform {
 
 /// The head, midway between two eyes.
 #[cfg_attr(
-    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    not(all(
+        feature = "xr",
+        any(windows, target_os = "linux", target_arch = "wasm32")
+    )),
     allow(dead_code)
 )]
 fn between(left: &Transform, right: &Transform) -> Transform {

@@ -217,6 +217,9 @@ waits for asset loads and render pipelines, with the usual ten-second warm-up
 limit. `just web-smoke` checks actor positions through `web::game_actors`.
 Loom's hosted browser test also samples the rendered canvas in Chromium.
 
+A 3D game's page also has Play in VR where the browser has a headset
+(`has_vr`; see The browser's side in [VR](vr.md)).
+
 The browser loads actor scripts and game systems the same way. For a
 component, the build packages its core wasm modules and the JavaScript
 that connects them to the player's [component host](blocks-and-scripts.md#script-sandbox-and-guest-languages).

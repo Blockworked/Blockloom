@@ -227,7 +227,10 @@ impl CaveCulling {
 impl Culling {
     /// Meshes too far off to draw at any level.
     #[cfg_attr(
-        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        not(all(
+            feature = "xr",
+            any(windows, target_os = "linux", target_arch = "wasm32")
+        )),
         allow(dead_code)
     )]
     pub fn lod_hidden(&self) -> &EntityHashSet {

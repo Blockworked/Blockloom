@@ -109,6 +109,7 @@ fn render(title: &str, icon: &[u8], data: &str) -> String {
     };
     TEMPLATE
         .replace("// HOSTED_LOADER", loader)
+        .replace("// VR_SESSION", include_str!("web_build/xr.js"))
         .replace("{{ICON}}", &icon)
         .replace("{{DATA}}", data)
         .replace("{{TITLE}}", &escape(title))
@@ -187,6 +188,10 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
 #cover h1 { margin: 0; font-size: 28px; font-weight: 600; }
 #cover button { font: inherit; font-size: 18px; padding: 12px 28px; border: 0; border-radius: 8px;
   background: #4f7cff; color: white; cursor: pointer; }
+#cover #vr { background: #2c3547; }
+#cover button[hidden], #go-vr[hidden] { display: none; }
+#go-vr { position: fixed; right: 16px; bottom: 16px; font: 16px system-ui, sans-serif; padding: 10px 20px;
+  border: 0; border-radius: 8px; background: #4f7cff; color: white; cursor: pointer; }
 #cover button:disabled { background: #3a4252; color: #9aa3b5; cursor: progress; }
 #scene-loading:not([hidden]) { position: absolute; left: 16px; bottom: 16px; display: flex;
   align-items: center; justify-content: center; gap: 12px; padding: 12px 16px;
@@ -195,6 +200,8 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
 #scene-loading button { font: inherit; padding: 6px 12px; cursor: pointer; }
 #mouse-hint { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none;
   background: #1b212c; color: #e8ecf3; padding: 8px 12px; border-radius: 8px; font: 14px system-ui, sans-serif; }
+#vr-note { position: fixed; right: 16px; bottom: 72px; max-width: 320px; background: #1b212c; color: #e8ecf3;
+  padding: 8px 12px; border-radius: 8px; font: 14px system-ui, sans-serif; }
 #problem { position: fixed; left: 16px; right: 16px; bottom: 16px; padding: 12px 16px;
   background: #3a1414; color: #ffd7d7; font: 14px sans-serif; white-space: pre-wrap;
   border: 1px solid #a33; border-radius: 8px; display: none; }
@@ -202,7 +209,10 @@ html, body { margin: 0; height: 100%; background: #1b212c; overflow: hidden; }
 </head>
 <body>
 <div id="stage"><canvas id="blockloom-canvas" tabindex="0"></canvas></div>
-<div id="cover"><h1>{{TITLE}}</h1><button id="play" disabled>Loading…</button></div>
+<div id="cover"><h1>{{TITLE}}</h1><button id="play" disabled>Loading…</button>
+<button id="vr" hidden>Play in VR</button></div>
+<button id="go-vr" hidden>Play in VR</button>
+<div id="vr-note" role="status" hidden></div>
 <div id="mouse-hint" role="status" hidden>Click the game to capture the mouse</div>
 <div id="problem"></div>
 <script type="application/octet-stream" id="blockloom-data">{{DATA}}</script>
@@ -341,6 +351,8 @@ onmessage = async (event) => {
 
 // HOSTED_LOADER
 
+// VR_SESSION
+
 // The archive: gzip'd entries of a u32 name length, the name, a u32 data
 // length and the data (see `web_build.rs`).
 async function unpack() {
@@ -431,7 +443,11 @@ try {
   play.textContent = "▶ Click to play";
   play.disabled = false;
   // Starting on a click is what lets the game make sound.
-  play.addEventListener("click", () => {
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    vr.hidden = true;
     play.disabled = true;
     play.textContent = "Preparing scene…";
     const canvas = document.getElementById("blockloom-canvas");
@@ -446,11 +462,42 @@ try {
       function reveal() {
         if (player.game_ready && !player.game_ready()) return requestAnimationFrame(reveal);
         document.getElementById("cover").remove();
+        canVr.then(can => { go.hidden = !can || headset.playing; });
         resolve();
       }
       requestAnimationFrame(reveal);
     });
-  }, { once: true });
+  };
+  play.addEventListener("click", start);
+  // Only a 3D game plays in VR, on a player and in a browser that can. A host
+  // that makes its own page may leave the headset's side out.
+  const headset = globalThis.blockloomXr;
+  const vr = document.getElementById("vr");
+  const go = document.getElementById("go-vr");
+  const note = document.getElementById("vr-note");
+  const enter = async () => {
+    try {
+      await headset.enter();
+    } catch (error) {
+      // The game itself is fine, so this isn't a problem that ends it.
+      note.textContent = "VR didn't start: check the headset is connected, then try again. (" + error.message + ")";
+      note.hidden = false;
+      return false;
+    }
+    note.hidden = go.hidden = true;
+    return true;
+  };
+  vr.addEventListener("click", async () => {
+    vr.disabled = true;
+    if (await enter()) start();
+    vr.disabled = false;
+  });
+  // A running game can go into VR and come back whenever its player likes.
+  go.addEventListener("click", enter);
+  const flat = JSON.parse(pack).project.world.mode !== "ThreeD";
+  const canVr = Promise.resolve(!flat && player.has_vr?.() && headset?.supported());
+  if (headset) headset.onleave = () => { go.hidden = false; };
+  canVr.then(can => { vr.hidden = !can || started; });
   window.blockloom = player;
   window.blockloomServer = server;
   window.blockloomReady = true;
@@ -489,6 +536,8 @@ mod tests {
         })
         .unwrap();
         assert!(html.contains("<title>Pond &lt;Game&gt;</title>"));
+        assert!(html.contains("globalThis.blockloomXr = blockloomXr"));
+        assert!(!html.contains("// VR_SESSION") && !html.contains("// HOSTED_LOADER"));
         let start = html.find("id=\"blockloom-data\">").unwrap() + "id=\"blockloom-data\">".len();
         let end = start + html[start..].find("</script>").unwrap();
         let gzipped = base64::engine::general_purpose::STANDARD

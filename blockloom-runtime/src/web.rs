@@ -81,28 +81,28 @@ pub fn start_game(
 
     let mut app = bevy::prelude::App::new();
     register_game_files(&mut app);
-    app.add_plugins(
-        bevy::prelude::DefaultPlugins
-            .set(bevy::prelude::WindowPlugin {
-                primary_window: Some(bevy::prelude::Window {
-                    title,
-                    resolution: bevy::window::WindowResolution::new(
-                        blockloom_protocol::GAME_SIZE.0,
-                        blockloom_protocol::GAME_SIZE.1,
-                    ),
-                    canvas,
-                    // The page sizes the canvas's parent; the game follows it.
-                    fit_canvas_to_parent: true,
-                    ..Default::default()
-                }),
+    let plugins = bevy::prelude::DefaultPlugins
+        .set(bevy::prelude::WindowPlugin {
+            primary_window: Some(bevy::prelude::Window {
+                title: title.clone(),
+                resolution: bevy::window::WindowResolution::new(
+                    blockloom_protocol::GAME_SIZE.0,
+                    blockloom_protocol::GAME_SIZE.1,
+                ),
+                canvas,
+                // The page sizes the canvas's parent; the game follows it.
+                fit_canvas_to_parent: true,
                 ..Default::default()
-            })
-            .set(crate::asset_plugin()),
-    );
+            }),
+            ..Default::default()
+        })
+        .set(crate::asset_plugin());
+    crate::xr::add_plugins(&mut app, plugins, &title, mode.is_3d());
     // Bevy's panic handler replaced ours while the plugins were added.
     #[cfg(target_arch = "wasm32")]
     show_panics();
     crate::add_world(&mut app, mode, launch.into_engine());
+    crate::xr::register(&mut app);
     app.run();
     Ok(())
 }
@@ -137,6 +137,12 @@ pub(crate) fn mount(files: &JsValue, scripts: &JsValue) {
             }));
         });
     }
+}
+
+/// Whether this player can put a 3D game on a headset.
+#[wasm_bindgen]
+pub fn has_vr() -> bool {
+    cfg!(feature = "xr")
 }
 
 /// The opening world has finished loading assets and warming its render pipelines.

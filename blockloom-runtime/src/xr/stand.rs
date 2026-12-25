@@ -69,6 +69,7 @@ pub fn register(app: &mut App) {
             apply_verbs
                 .after(crate::world::apply_common)
                 .before(crate::world::clear_effects)
+                .run_if(resource_exists::<PlayerSpace>)
                 .in_set(crate::world::SimulationSet),
         )
         // A world with a server gets these with its ticks.

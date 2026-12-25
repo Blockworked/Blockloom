@@ -1,10 +1,11 @@
 //! The controllers: tracked hands, and one gamepad made of their buttons, so
 //! a game with gamepad bindings, rumble and menu navigation needs nothing new.
+//! `controls` reads OpenXR's and `web` a browser's.
 
 use crate::engine::Engine;
 use crate::grab::worn::worn;
 use crate::panels::{Aimed, ON_TOP, aim_hands};
-use crate::xr::{Buzz, Hand, HandPad, PlayerSpace};
+use crate::xr::{Hand, HandPad, PlayerSpace};
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::InputSystems;
 use bevy::input::gamepad::{
@@ -16,235 +17,32 @@ use bevy::input::touch::TouchPhase;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::transform::TransformSystems;
-use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
-use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
-use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
-use bevy_mod_openxr::openxr_session_running;
-use bevy_mod_openxr::resources::OxrInstance;
-use bevy_mod_openxr::session::OxrSession;
-use bevy_mod_xr::session::{XrSessionCreated, XrTracker};
-use bevy_mod_xr::spaces::{XrSpaceLocationFlags, XrSpaceSyncSet};
-use openxr::{Action, ActionInput, ActionSet, Haptic, HapticVibration, Path, Posef, Vector2f};
+use bevy_mod_xr::session::XrTracker;
+use bevy_mod_xr::spaces::XrSpaceLocationFlags;
 
-/// A control every controller has under some name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Control {
-    Grip,
-    Aim,
-    Stick,
-    StickClick,
-    Trigger,
-    Squeeze,
-    /// A or X, the button under the thumb.
-    Lower,
-    /// B or Y.
-    Upper,
-    Menu,
-    Buzz,
-}
-use Control::*;
+/// Reading the hands and everything made of them, each frame.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Hands;
 
-/// Controls both hands have in the same place.
-const POSES: &[(Control, &str)] = &[
-    (Grip, "input/grip/pose"),
-    (Aim, "input/aim/pose"),
-    (Buzz, "output/haptic"),
-];
-
-/// What each kind of controller calls them: both hands, then the left's own
-/// and the right's own. One path a runtime doesn't know loses it the profile.
-struct Profile {
-    path: &'static str,
-    both: &'static [(Control, &'static str)],
-    left: &'static [(Control, &'static str)],
-    right: &'static [(Control, &'static str)],
-}
-
-const PROFILES: &[Profile] = &[
-    // Quest, and Rift.
-    Profile {
-        path: "/interaction_profiles/oculus/touch_controller",
-        both: &[
-            (Stick, "input/thumbstick"),
-            (StickClick, "input/thumbstick/click"),
-            (Trigger, "input/trigger/value"),
-            (Squeeze, "input/squeeze/value"),
-        ],
-        left: &[
-            (Lower, "input/x/click"),
-            (Upper, "input/y/click"),
-            (Menu, "input/menu/click"),
-        ],
-        right: &[(Lower, "input/a/click"), (Upper, "input/b/click")],
-    },
-    Profile {
-        path: "/interaction_profiles/valve/index_controller",
-        both: &[
-            (Stick, "input/thumbstick"),
-            (StickClick, "input/thumbstick/click"),
-            (Trigger, "input/trigger/value"),
-            (Squeeze, "input/squeeze/value"),
-            (Lower, "input/a/click"),
-            (Upper, "input/b/click"),
-        ],
-        left: &[],
-        right: &[],
-    },
-    // Windows Mixed Reality. Its touchpad stands in for the A button.
-    Profile {
-        path: "/interaction_profiles/microsoft/motion_controller",
-        both: &[
-            (Stick, "input/thumbstick"),
-            (StickClick, "input/thumbstick/click"),
-            (Trigger, "input/trigger/value"),
-            (Squeeze, "input/squeeze/click"),
-            (Lower, "input/trackpad/click"),
-            (Menu, "input/menu/click"),
-        ],
-        left: &[],
-        right: &[],
-    },
-    // The Vive wand: the touchpad is the stick.
-    Profile {
-        path: "/interaction_profiles/htc/vive_controller",
-        both: &[
-            (Stick, "input/trackpad"),
-            (StickClick, "input/trackpad/click"),
-            (Trigger, "input/trigger/value"),
-            (Squeeze, "input/squeeze/click"),
-            (Menu, "input/menu/click"),
-        ],
-        left: &[],
-        right: &[],
-    },
-    // Anything else has at least these two.
-    Profile {
-        path: "/interaction_profiles/khr/simple_controller",
-        both: &[(Trigger, "input/select/click"), (Menu, "input/menu/click")],
-        left: &[],
-        right: &[],
-    },
-];
-
-const HANDS: [(Hand, &str); 2] = [
-    (Hand::Left, "/user/hand/left"),
-    (Hand::Right, "/user/hand/right"),
-];
+/// Where [`Feel`] is read from the controllers.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Felt;
 
 /// How far a stick leans before it scrolls, and how fast it does held over.
 const STICK_REST: f32 = 0.15;
 const SCROLL_SPEED: f32 = 900.0;
 
-/// Every control a profile binds, with its whole path.
-fn paths(profile: &Profile) -> Vec<(Control, String)> {
-    HANDS
-        .iter()
-        .flat_map(|(hand, user)| {
-            let own = match hand {
-                Hand::Left => profile.left,
-                Hand::Right => profile.right,
-            };
-            POSES
-                .iter()
-                .chain(profile.both)
-                .chain(own)
-                .map(move |(control, path)| (*control, format!("{user}/{path}")))
-        })
-        .collect()
-}
-
-#[derive(Resource)]
-struct Controls {
-    set: ActionSet,
-    hands: [Path; 2],
-    grip: Action<Posef>,
-    aim: Action<Posef>,
-    stick: Action<Vector2f>,
-    stick_click: Action<bool>,
-    trigger: Action<f32>,
-    squeeze: Action<f32>,
-    lower: Action<bool>,
-    upper: Action<bool>,
-    menu: Action<bool>,
-    buzz: Action<Haptic>,
-    pad: Entity,
-}
-
-impl Controls {
-    fn new(instance: &openxr::Instance, pad: Entity) -> openxr::Result<Self> {
-        let hands = [
-            instance.string_to_path(HANDS[0].1)?,
-            instance.string_to_path(HANDS[1].1)?,
-        ];
-        let set = instance.create_action_set("game", "Game", 0)?;
-        Ok(Self {
-            grip: set.create_action("grip", "Hand", &hands)?,
-            aim: set.create_action("aim", "Pointing", &hands)?,
-            stick: set.create_action("stick", "Stick", &hands)?,
-            stick_click: set.create_action("stick_click", "Stick press", &hands)?,
-            trigger: set.create_action("trigger", "Trigger", &hands)?,
-            squeeze: set.create_action("squeeze", "Grip", &hands)?,
-            lower: set.create_action("lower", "A or X", &hands)?,
-            upper: set.create_action("upper", "B or Y", &hands)?,
-            menu: set.create_action("menu", "Menu", &hands)?,
-            buzz: set.create_action("buzz", "Rumble", &hands)?,
-            hands,
-            set,
-            pad,
-        })
-    }
-
-    fn raw(&self, control: Control) -> openxr::sys::Action {
-        match control {
-            Grip => self.grip.as_raw(),
-            Aim => self.aim.as_raw(),
-            Stick => self.stick.as_raw(),
-            StickClick => self.stick_click.as_raw(),
-            Trigger => self.trigger.as_raw(),
-            Squeeze => self.squeeze.as_raw(),
-            Lower => self.lower.as_raw(),
-            Upper => self.upper.as_raw(),
-            Menu => self.menu.as_raw(),
-            Buzz => self.buzz.as_raw(),
-        }
-    }
-
-    fn held(&self, session: &OxrSession, hand: Path) -> Held {
-        fn now<T: ActionInput + Default>(
-            action: &Action<T>,
-            session: &OxrSession,
-            hand: Path,
-        ) -> Option<T> {
-            let state = action.state(session, hand).ok()?;
-            state.is_active.then_some(state.current_state)
-        }
-        let trigger = now(&self.trigger, session, hand);
-        let stick = now(&self.stick, session, hand).unwrap_or_default();
-        Held {
-            // Every profile binds the trigger.
-            on: trigger.is_some(),
-            stick: Vec2::new(stick.x, stick.y),
-            stick_click: now(&self.stick_click, session, hand).unwrap_or_default(),
-            trigger: trigger.unwrap_or_default(),
-            squeeze: now(&self.squeeze, session, hand).unwrap_or_default(),
-            lower: now(&self.lower, session, hand).unwrap_or_default(),
-            upper: now(&self.upper, session, hand).unwrap_or_default(),
-            menu: now(&self.menu, session, hand).unwrap_or_default(),
-        }
-    }
-}
-
 /// One controller's buttons this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Held {
-    on: bool,
-    stick: Vec2,
-    stick_click: bool,
-    trigger: f32,
-    squeeze: f32,
-    lower: bool,
-    upper: bool,
-    menu: bool,
+pub struct Held {
+    pub on: bool,
+    pub stick: Vec2,
+    pub stick_click: bool,
+    pub trigger: f32,
+    pub squeeze: f32,
+    pub lower: bool,
+    pub upper: bool,
+    pub menu: bool,
 }
 
 /// The two controllers as one gamepad, laid out the way a gamepad is held.
@@ -276,7 +74,7 @@ fn as_gamepad(left: &Held, right: &Held) -> ([(GamepadButton, f32); 12], [(Gamep
 
 /// Both controllers' buttons this frame, left then right.
 #[derive(Resource, Default)]
-struct Feel([Held; 2]);
+pub struct Feel(pub [Held; 2]);
 
 /// The plain controller drawn in a hand that wears nothing of the game's.
 #[derive(Component)]
@@ -284,81 +82,46 @@ struct Plain(Hand);
 
 /// Where a controller is held, and where it points.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum Tracked {
+pub enum Tracked {
     Grip(Hand),
     Aim(Hand),
 }
 
 pub fn register(app: &mut App) {
-    let pad = app.world_mut().spawn(HandPad).id();
-    let controls = Controls::new(app.world().resource::<OxrInstance>(), pad);
-    let controls = match controls {
-        Ok(controls) => controls,
-        Err(error) => {
-            warn!("VR controllers can't be read, so use a gamepad or the keyboard: {error}");
-            return;
-        }
-    };
+    app.world_mut().spawn(HandPad);
     super::keyboard::register(app);
-    app.insert_resource(controls)
-        .add_systems(OxrSendActionBindings, suggest)
-        .add_systems(XrSessionCreated, (attach, spawn))
+    app.init_resource::<Feel>()
+        .configure_sets(PreUpdate, Hands.before(InputSystems))
+        .configure_sets(PreUpdate, Felt.in_set(Hands).after(place).before(aim_hands))
+        .add_systems(Startup, spawn)
         .add_systems(
             PreUpdate,
             (
-                sync.before(OxrActionSetSyncSet),
-                (place, feel, aim_hands, super::keyboard::type_keys, press)
-                    .chain()
-                    .after(OxrActionSetSyncSet)
-                    .after(XrSpaceSyncSet)
-                    .before(InputSystems),
+                place.run_if(resource_exists::<PlayerSpace>),
+                aim_hands,
+                super::keyboard::type_keys,
+                press,
             )
-                .run_if(openxr_session_running),
+                .chain()
+                .in_set(Hands),
         )
         .add_systems(
             PostUpdate,
             (
-                point.before(TransformSystems::Propagate),
+                point
+                    .run_if(resource_exists::<PlayerSpace>)
+                    .before(TransformSystems::Propagate),
                 bare.before(VisibilitySystems::VisibilityPropagate),
             ),
-        )
-        .init_resource::<Feel>()
-        .add_observer(buzz);
-}
-
-fn suggest(controls: Res<Controls>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
-    for profile in PROFILES {
-        for (control, path) in paths(profile) {
-            bindings.write(OxrSuggestActionBinding {
-                action: controls.raw(control),
-                interaction_profile: profile.path.into(),
-                bindings: vec![path.into()],
-            });
-        }
-    }
-}
-
-fn attach(controls: Res<Controls>, mut sets: MessageWriter<OxrAttachActionSet>) {
-    sets.write(OxrAttachActionSet(controls.set.clone()));
-}
-
-fn sync(controls: Res<Controls>, mut sets: MessageWriter<OxrSyncActionSet>) {
-    sets.write(OxrSyncActionSet(controls.set.clone()));
+        );
 }
 
 /// The two controllers, drawn as plain grips until a game draws its own.
 fn spawn(
     mut commands: Commands,
-    controls: Res<Controls>,
-    session: Res<OxrSession>,
-    old: Query<Entity, Or<(With<Tracked>, With<Beam>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // A new session makes new spaces.
-    for entity in &old {
-        commands.entity(entity).despawn();
-    }
     let handle = meshes.add(Capsule3d::new(0.016, 0.08));
     let head = meshes.add(Sphere::new(0.024));
     let dark = materials.add(StandardMaterial {
@@ -389,19 +152,14 @@ fn spawn(
             NotShadowCaster,
         ));
     }
-    for ((hand, _), path) in HANDS.into_iter().zip(controls.hands) {
-        for (tracked, action) in [
-            (Tracked::Grip(hand), &controls.grip),
-            (Tracked::Aim(hand), &controls.aim),
-        ] {
-            let space = match session.create_action_space(action, path, Isometry3d::IDENTITY) {
-                Ok(space) => space,
-                Err(error) => {
-                    warn!("A VR controller can't be tracked: {error}");
-                    continue;
-                }
-            };
-            let mut entity = commands.spawn((tracked, space, Visibility::Hidden));
+    for hand in Hand::BOTH {
+        for tracked in [Tracked::Grip(hand), Tracked::Aim(hand)] {
+            let mut entity = commands.spawn((
+                tracked,
+                XrTracker,
+                XrSpaceLocationFlags::default(),
+                Visibility::Hidden,
+            ));
             if let Tracked::Grip(side) = tracked {
                 // A grip's -Z runs up through the closed hand.
                 entity.with_children(|hand| {
@@ -470,27 +228,9 @@ fn bare(engine: NonSend<Engine>, mut plain: Query<(&Plain, &mut Visibility)>) {
     }
 }
 
-/// Reads the controllers' buttons.
-fn feel(
-    controls: Res<Controls>,
-    session: Res<OxrSession>,
-    mut feel: ResMut<Feel>,
-    mut player: ResMut<PlayerSpace>,
-) {
-    feel.0 = controls.hands.map(|hand| controls.held(&session, hand));
-    let player = &mut *player;
-    for (pose, held) in [&mut player.left, &mut player.right]
-        .into_iter()
-        .zip(feel.0)
-    {
-        pose.trigger = held.trigger;
-        pose.squeeze = held.squeeze;
-    }
-}
-
 /// Presses the gamepad's buttons for the controllers'.
 fn press(
-    controls: Res<Controls>,
+    pads: Query<Entity, With<HandPad>>,
     feel: Res<Feel>,
     aimed: Res<Aimed>,
     time: Res<Time<Real>>,
@@ -499,6 +239,9 @@ fn press(
     mut connections: MessageWriter<GamepadConnectionEvent>,
     mut wheel: MessageWriter<MouseWheel>,
 ) {
+    let Ok(pad) = pads.single() else {
+        return;
+    };
     let [mut left, mut right] = feel.0;
     let pointing = match aimed.hand {
         Hand::Left => &mut left,
@@ -533,7 +276,7 @@ fn press(
         } else {
             GamepadConnection::Disconnected
         };
-        let event = GamepadConnectionEvent::new(controls.pad, connection);
+        let event = GamepadConnectionEvent::new(pad, connection);
         // Bevy connects on the event itself and only passes the raw one on.
         events.write(event.clone().into());
         connections.write(event);
@@ -546,12 +289,11 @@ fn press(
     events.write_batch(
         buttons
             .into_iter()
-            .map(|(button, value)| {
-                RawGamepadButtonChangedEvent::new(controls.pad, button, value).into()
-            })
-            .chain(axes.into_iter().map(|(axis, value)| {
-                RawGamepadAxisChangedEvent::new(controls.pad, axis, value).into()
-            })),
+            .map(|(button, value)| RawGamepadButtonChangedEvent::new(pad, button, value).into())
+            .chain(
+                axes.into_iter()
+                    .map(|(axis, value)| RawGamepadAxisChangedEvent::new(pad, axis, value).into()),
+            ),
     );
 }
 
@@ -589,62 +331,9 @@ fn point(
     }
 }
 
-fn buzz(on: On<Buzz>, controls: Res<Controls>, session: Option<Res<OxrSession>>) {
-    let Some(session) = session else {
-        return;
-    };
-    let strength = on.strength.clamp(0.0, 1.0);
-    for ((hand, _), path) in HANDS.into_iter().zip(controls.hands) {
-        if on.hand.is_some_and(|only| only != hand) {
-            continue;
-        }
-        let done = if strength <= 0.0 || on.seconds <= 0.0 {
-            controls.buzz.stop_feedback(&session, path)
-        } else {
-            let nanos = f64::from(on.seconds.min(60.0)) * 1e9;
-            controls.buzz.apply_feedback(
-                &session,
-                path,
-                &HapticVibration::new()
-                    .amplitude(strength)
-                    .frequency(openxr::FREQUENCY_UNSPECIFIED)
-                    .duration(openxr::Duration::from_nanos(nanos as i64)),
-            )
-        };
-        // A controller put down can't buzz, and that's no news.
-        if let Err(error) = done {
-            debug!("The {hand:?} VR controller didn't rumble: {error}");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_profile_tracks_points_buzzes_and_clicks_with_both_hands() {
-        for profile in PROFILES {
-            let paths = paths(profile);
-            for (_, user) in HANDS {
-                for control in [Grip, Aim, Buzz, Trigger] {
-                    assert_eq!(
-                        paths
-                            .iter()
-                            .filter(|(c, path)| *c == control && path.starts_with(user))
-                            .count(),
-                        1,
-                        "{} {control:?} {user}",
-                        profile.path
-                    );
-                }
-            }
-            let mut unique: Vec<_> = paths.iter().map(|(_, path)| path).collect();
-            unique.sort();
-            unique.dedup();
-            assert_eq!(unique.len(), paths.len(), "{}", profile.path);
-        }
-    }
 
     #[test]
     fn the_controllers_lie_where_a_gamepads_controls_do() {

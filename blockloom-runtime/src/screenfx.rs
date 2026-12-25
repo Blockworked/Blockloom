@@ -132,7 +132,10 @@ impl ScreenFx {
 impl ScreenFx {
     /// The cover and then the flash, as colours over the whole view.
     #[cfg_attr(
-        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        not(all(
+            feature = "xr",
+            any(windows, target_os = "linux", target_arch = "wasm32")
+        )),
         allow(dead_code)
     )]
     pub fn washes(&self) -> [Color; 2] {

@@ -113,6 +113,8 @@ web-sys = { version = "0.3", features = [
     "Worker",
     "console",
 ] }
+# VR in the browser, which runs the headset itself (see `xr::web`).
+bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 
 # The embedded Game view hands frames to the editor as dma-bufs, which takes
 # the raw Vulkan device under Bevy's wgpu, with the DRM modifier extension
@@ -140,8 +142,8 @@ openxr = { version = "0.22", optional = true }
 
 [features]
 default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "xr"]
-# Plays 3D games on a VR headset with `--xr` (see `xr`). Windows and Linux only:
-# elsewhere it does nothing.
+# Plays 3D games on a VR headset (see `xr`): with `--xr` on Windows and Linux,
+# and from the page's Play in VR on the web. Elsewhere it does nothing.
 xr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 # Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
 # and Encounter Zone rehearsal). Leaving this feature out produces a sealed

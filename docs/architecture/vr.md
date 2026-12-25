@@ -1,8 +1,8 @@
 # VR
 
-Playing a 3D game on a headset through OpenXR. Windows and Linux players have it
-(the runtime's `xr` feature, on by default); it does nothing until a game asks
-for a headset.
+Playing a 3D game on a headset: through OpenXR in the Windows and Linux players,
+and through WebXR in the web player. It is the runtime's `xr` feature, on by
+default, and does nothing until a game asks for a headset.
 
 ## Running a game on a headset
 
@@ -27,13 +27,22 @@ back. The child says how it went (`RuntimeMessage::Headset`, `xr::Answer`), whic
 the state's `headset` and the Game view show. Status, the run log, pause and step
 are the ordinary editor link.
 
+**In a browser**, a 3D game's web page has a Play in VR button when the browser
+has a headset, such as the one in a Quest: on the cover, and in the corner of the
+running game. Nothing is built differently. Players go in and out of VR as they
+like, and the game carries on flat in the page. A page that isn't on HTTPS or
+localhost never sees a headset, and a site that shows games in an iframe has to
+give it `allow="xr-spatial-tracking"`.
+
 ## How it draws
 
 `blockloom-runtime/src/xr.rs` holds what every build has: the `Headset` resource,
 the reasons for running flat, the comfort settings and `PlayerSpace` (where the
 player's space stands, their head and both hands in it). `xr/eyes.rs` (the
-cameras) and `xr/hands.rs` (the controllers) are the OpenXR side, on the crates
-vendored in `third-party/bevy_oxr`.
+cameras) and `xr/hands.rs` (the controllers) follow whatever headset there is, on
+the types of `bevy_mod_xr`. `xr/native.rs` and `xr/controls.rs` feed them from
+OpenXR, on the crates vendored in `third-party/bevy_oxr`, and `xr/web.rs` from a
+browser (see The browser's side).
 
 - **The world camera is the player's head.** Everything in the runtime looks for
   one `WorldCamera`, so there is still one. After the game has placed it,
@@ -67,6 +76,30 @@ vendored in `third-party/bevy_oxr`.
 OpenXR makes the Vulkan device, so the extensions `display.rs` and `embed.rs`
 ask for are missing under VR. The window stays SDR for that reason.
 
+## The browser's side
+
+Bevy has no WebXR, so the page runs the session: `blockloom-core/src/web_build/xr.js`,
+the `blockloomXr` object every web page carries.
+
+- **It hands over one array a frame** (`frame`): the size of an eye, the floor,
+  and both eyes' and hands' poses and buttons. `xr/frame.rs` reads the same
+  numbers in the same order, so change both together.
+- **The headset comes and goes.** `Headset` and `PlayerSpace` are there only while
+  the page has a session (`wear`), so check for them each frame, and give a system
+  that needs them `run_if(resource_exists::<PlayerSpace>)`. The desktop players
+  have both from start to end.
+- **It paces the game.** A page's own frames stop while a headset shows it, so
+  `requestAnimationFrame` answers from the session's frames until it ends. A
+  simulated headset (IWER, the Immersive Web Emulator) paces itself on the
+  window's frames, and keeps those.
+- **Each eye is drawn on a canvas of its own** and copied to the headset with
+  WebGL. WebXR can take WebGPU's pictures directly (`XRGPUBinding`), but no
+  browser has that on without a flag yet. When they do, `show` in `xr.js` and
+  `draw_on` in `xr/web.rs` are what it replaces.
+
+The browser keeps the controllers' menu button for itself, so `start` and
+`select` are never pressed there: give a game another way to its menu.
+
 ## Controllers
 
 `xr/hands.rs` makes the two controllers one ordinary Bevy gamepad
@@ -82,7 +115,7 @@ with nothing new in the game:
 | Sticks and their clicks | sticks, `leftthumb`, `rightthumb` |
 | Menu (left, right) | `start`, `select` |
 
-`PROFILES` names each control on Quest Touch, Index, Windows Mixed Reality and
+`PROFILES` in `xr/controls.rs` names each control on Quest Touch, Index, Windows Mixed Reality and
 Vive controllers, and the two every other one has. A path a runtime doesn't know
 loses that whole profile, so add one only from the OpenXR specification.
 
@@ -295,4 +328,6 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 - Only the local player's hands: a LAN guest in VR sends none yet.
 - Shadow cascades are drawn for each eye, and the software occlusion buffer only
   helps the window.
-- Standalone headsets (Quest without a PC) and browsers.
+- Both eyes in one pass. Every render pass and pipeline in Bevy 0.20 is made for
+  one view (`multiview_mask: None`), and the shaders read one view.
+- An app for standalone headsets (Quest without a PC). They can play web builds.

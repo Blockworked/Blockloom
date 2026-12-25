@@ -2016,8 +2016,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       (Quest first, Pico / HTC Focus-class devices follow the same loader
       path where their runtime supports it). macOS has no consumer OpenXR
       runtime and iOS has none either, so both stay flat with a logged
-      reason. visionOS is not targeted. WebXR is a later opt-in on top of
-      the Phase 8 web player, not v1.
+      reason. visionOS is not targeted. The web player goes through WebXR
+      instead (The browser's side in `docs/architecture/vr.md`).
 - [ ] Runtime foundation (gated, falls back to flat):
       cargo feature `xr` on `blockloom-runtime` wrapping a community
       OpenXR backend in the `bevy_mod_openxr` / `bevy_oxr` lineage, pinned
@@ -2038,8 +2038,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       3D world, on an actor, the head or a hand, with a controller pointer (see
       Screens in the world in `docs/architecture/interface.md`). Works without a
       headset too.
-- [ ] VR typing, and full-view fades and washes. Walls that
-      stop clicks on a panel behind them.
+- [x] VR typing, full-view fades and washes, and walls that stop clicks on a
+      panel behind them (see `docs/architecture/vr.md`).
 - [x] Place a screen by dragging it in the scene view (see Screens in the world
       in `docs/architecture/interface.md`).
 - [x] Play on the headset from the editor, in a window that mirrors one eye
