@@ -1648,6 +1648,11 @@ pub const EVENTS: &[WitOp] = &[
         name: "EVENT_MOTOR",
         wit: "event.motor",
     },
+    WitOp {
+        abi: abi::EVENT_GRAB,
+        name: "EVENT_GRAB",
+        wit: "event.grab",
+    },
 ];
 
 /// Every entry point a script exports, without the `blockloom_script_`

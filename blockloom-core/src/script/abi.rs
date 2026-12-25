@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 /// Bumped whenever anything in this file changes shape. The host refuses a
 /// library that reports a different one rather than calling into it.
-pub const ABI_VERSION: u32 = 54;
+pub const ABI_VERSION: u32 = 55;
 
 /// A borrowed string, as the boundary passes one. Not NUL-terminated: the
 /// length is the length.
@@ -804,6 +804,9 @@ pub const EVENT_PLUGIN: u32 = 20;
 pub const EVENT_CONTACT: u32 = 21;
 /// This actor's character motor did something. Subject: `jump`, `land`, `leave ground`, `head hit` or `stance change`.
 pub const EVENT_MOTOR: u32 = 22;
+/// A VR hand picked this actor up or let it go. Subject: `grabbed` or `let go`;
+/// detail: `left hand` or `right hand`.
+pub const EVENT_GRAB: u32 = 23;
 
 // ─── The same three calls in a browser ─────────────────────────────────────
 // A web build loads each script as its own wasm module, and one module can't

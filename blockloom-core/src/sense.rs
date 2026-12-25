@@ -128,13 +128,39 @@ pub struct CameraSense {
 }
 
 /// A headset player's head or one of their controllers, in world units.
-#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VrPoseSense {
     /// Whether the headset knows where it is. The rest is its last known.
     pub tracked: bool,
     pub position: [f32; 3],
     /// Where it points, unit length.
     pub forward: [f32; 3],
+    /// Which way it is turned, as a quaternion (x, y, z, w). A hand's is its
+    /// grip's: -Z out of the front of the fist.
+    #[serde(default = "upright")]
+    pub rotation: [f32; 4],
+    /// How far a hand's grip and trigger are squeezed, 0 to 1. The head's are 0.
+    #[serde(default)]
+    pub grip: f32,
+    #[serde(default)]
+    pub trigger: f32,
+}
+
+fn upright() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+impl Default for VrPoseSense {
+    fn default() -> Self {
+        Self {
+            tracked: false,
+            position: [0.0; 3],
+            forward: [0.0; 3],
+            rotation: upright(),
+            grip: 0.0,
+            trigger: 0.0,
+        }
+    }
 }
 
 /// What a VR headset says this frame. All untracked in a flat game.

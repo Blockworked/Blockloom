@@ -251,6 +251,7 @@ impl LoadedLogic {
             }
             Event::EnteredRoom { actor, room } => self.fire_raw("EnteredRoom", &actor, &room, ""),
             Event::Motor { actor, event } => self.fire_raw("Motor", &actor, event.name(), ""),
+            Event::Grab { actor, phase, .. } => self.fire_raw("Grab", &actor, phase.name(), ""),
             Event::Weather { weather } => self.fire_raw("Weather", "", &weather, ""),
             Event::Sprouted { actor, name } => self.fire_raw("Sprouted", &actor, &name, ""),
             Event::CutsceneSignal { signal } => self.fire_raw("CutsceneSignal", "", &signal, ""),

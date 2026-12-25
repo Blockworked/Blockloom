@@ -35,6 +35,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
+- [Grabbable](#grabbable)
 - [Moisture](#moisture)
 - [Parallax](#parallax)
 - [Room](#room)
@@ -1292,6 +1293,21 @@ A 2D world starts it with its own defaults.
 | `buoyancy.angular_drag` | number | `1.0` | How hard it damps the body's spin, per second. |
 | `buoyancy.points` | whole number from 0 | `4` | Where the water is sampled: 1 at the centre, 4 on the corners of the footprint (tips and rolls with the waves), 8 on the box's corners. |
 | `buoyancy.splash` | switch | `true` | Whether this body splashes when it hits the water. |
+
+## Grabbable
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `grabbable` | record |  |  |
+| `grabbable.enabled` | switch | `true` | Whether a hand can pick it up right now. |
+| `grabbable.hold` | one of `Physics`, `Exact` | `Physics` | **Follows** |
+| `grabbable.reach` | number 0 to 2 (m) | `0.07999999821186066` | How close the hand has to come to its surface. |
+| `grabbable.snap` | switch | `false` | Sit in the hand at the grip point instead of where the hand closed on it: tools, handles, guns. |
+| `grabbable.grip_position` | x y z (m) | `[0.0,0.0,0.0]` | **Grip at** Used when `snap` is set. The point the hand holds, in the actor's own frame. |
+| `grabbable.grip_rotation` | x y z (°) | `[0.0,0.0,0.0]` | **Grip turn** Used when `snap` is set. How it turns in the hand. At 0 its -Z points out of the front of the fist, the way a held sword does. |
+| `grabbable.throw` | number 0 to 5 | `1.0` | How much of the hand's speed it leaves with: 1 is as fast as the hand. |
 
 ## Moisture
 

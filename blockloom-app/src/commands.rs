@@ -2746,6 +2746,9 @@ pub(crate) fn set_actor_component(
     if let ActorComponent::Buoyancy { buoyancy } = &mut component {
         buoyancy.normalize();
     }
+    if let ActorComponent::Grabbable { grabbable } = &mut component {
+        grabbable.normalize();
+    }
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
     let session = if separate_undo {
         None

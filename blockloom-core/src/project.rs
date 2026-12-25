@@ -604,6 +604,11 @@ impl Scene {
             {
                 buoyancy.normalize();
             }
+            if let Some(ActorComponent::Grabbable { grabbable }) =
+                actor.components.get_mut("Grabbable")
+            {
+                grabbable.normalize();
+            }
             if let Some(ActorComponent::Parallax { parallax }) =
                 actor.components.get_mut("Parallax")
             {

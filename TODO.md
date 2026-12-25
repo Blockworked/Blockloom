@@ -2063,7 +2063,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       path. v1 is controllers only; hand tracking, eye tracking and
       passthrough/mixed-reality are later items, not v1.
       Started: both controllers are tracked, rumble and act as one gamepad.
-      Open: standing and room-scale spaces, the `Camera` component's VR mode.
+      A `Grabbable` actor is picked up with the grip, carried by velocity or
+      exactly, snapped to a grip point for tools, and thrown with the hand's
+      speed, on the simulation (see Holding things in `docs/architecture/vr.md`).
+      Open: standing and room-scale spaces, the `Camera` component's VR mode,
+      two-handed holds, a LAN guest's hands.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,

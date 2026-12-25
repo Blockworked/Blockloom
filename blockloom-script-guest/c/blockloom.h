@@ -11,7 +11,7 @@
 typedef unsigned int u32;
 typedef int i32;
 
-#define BL_ABI_VERSION 54u
+#define BL_ABI_VERSION 55u
 #define BL_OK 0u
 #define BL_TOO_LONG 2u
 
@@ -308,6 +308,7 @@ typedef int i32;
 #define BL_EVENT_PLUGIN 20u
 #define BL_EVENT_CONTACT 21u
 #define BL_EVENT_MOTOR 22u
+#define BL_EVENT_GRAB 23u
 
 /* The call record the imports take; 56 bytes, field for field the host's
  * WasmCall. */

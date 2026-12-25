@@ -58,6 +58,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         app.insert_resource(recorder);
     }
     crate::catchup::register(app);
+    crate::grab::register_simulation(app);
     app.insert_resource(Dimension(mode))
         .init_resource::<PendingEffects>()
         .init_resource::<crate::tiles::Level>()
@@ -435,6 +436,7 @@ pub(crate) fn headless_server(
 #[cfg(test)]
 mod tests {
     mod doorways;
+    mod grab;
     mod reactive_lifecycle;
 
     use super::*;

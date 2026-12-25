@@ -152,6 +152,26 @@ impl Actor {
         self.verb("vr_recenter", &[]);
     }
 
+    /// The id of the Grabbable actor a VR hand is holding, or empty for none.
+    pub fn vr_holding(&self, hand: &str) -> Option<String> {
+        self.verb_text("vr_holding", &[PluginArg::from(hand)])
+    }
+
+    /// Whether either VR hand is holding the actor.
+    pub fn vr_held(&self, actor: &str) -> Option<bool> {
+        self.verb_number("vr_held", &[PluginArg::from(actor)]).map(|n| n != 0.0)
+    }
+
+    /// Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens. Does nothing without a headset.
+    pub fn vr_grab(&self, hand: &str, actor: &str) {
+        self.verb("vr_grab", &[PluginArg::from(hand), PluginArg::from(actor)]);
+    }
+
+    /// Makes a VR hand drop what it holds, moving at the hand's speed. It can't pick anything up again until its grip opens.
+    pub fn vr_drop(&self, hand: &str) {
+        self.verb("vr_drop", &[PluginArg::from(hand)]);
+    }
+
     /// Opens this run to LAN guests on the port in Project settings, up to its guest limit; each guest plays the next player. Needs multiplayer on in Project settings.
     pub fn host_lan(&self) {
         self.verb("host_lan", &[]);

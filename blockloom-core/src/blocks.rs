@@ -300,6 +300,11 @@ pub enum InstructionKind {
         #[serde(default)]
         event: crate::physics::motor::MotorEvent,
     },
+    /// Runs in a Grabbable actor each time a VR hand picks it up or lets go.
+    WhenGrabbed {
+        #[serde(default)]
+        phase: crate::grab::GrabPhase,
+    },
     /// Runs in the newly loaded scene's actors after a `switch scene to`
     /// finishes loading it, and once at the start of the first scene.
     WhenSceneStarts,
@@ -1946,6 +1951,7 @@ impl BlockKind for InstructionKind {
             | K::WhenSceneStarts
             | K::WhenWeather { .. }
             | K::WhenSprouts { .. }
+            | K::WhenGrabbed { .. }
             | K::WhenSceneEnds
             | K::WhenTestRuns { .. }
             | K::WhenPlayerJoins { .. }
@@ -2016,6 +2022,7 @@ impl BlockKind for InstructionKind {
                 | InstructionKind::WhenSceneStarts
                 | InstructionKind::WhenWeather { .. }
                 | InstructionKind::WhenSprouts { .. }
+                | InstructionKind::WhenGrabbed { .. }
                 | InstructionKind::WhenSceneEnds
                 | InstructionKind::WhenTestRuns { .. }
                 | InstructionKind::WhenPlayerJoins { .. }

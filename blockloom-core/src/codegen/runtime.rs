@@ -1016,7 +1016,7 @@ impl Runner {
                     entry.detail.is_empty() || entry.detail.eq_ignore_ascii_case(detail)
                 }
                 ("CutsceneEnded", "CutsceneEnded") => true,
-                ("Particles", "Particles") | ("Motor", "Motor") => {
+                ("Particles", "Particles") | ("Motor", "Motor") | ("Grab", "Grab") => {
                     entry.actor == &*template && entry.detail == detail
                 }
                 // A plugin's event reaches every actor, or only the one it names.
@@ -1034,7 +1034,7 @@ impl Runner {
             // starts every copy's.
             let running = match kind {
                 "Clicked" | "Collision" | "AnimationEnded" | "AnimationMarker" | "Particles"
-                | "Motor" | "EnteredRoom" => {
+                | "Motor" | "Grab" | "EnteredRoom" => {
                     vec![Rc::from(actor)]
                 }
                 "Plugin" if !actor.is_empty() => vec![Rc::from(actor)],

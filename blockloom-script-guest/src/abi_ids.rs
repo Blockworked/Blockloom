@@ -302,3 +302,4 @@ pub const EVENT_CUTSCENE_ENDED: u32 = 19;
 pub const EVENT_PLUGIN: u32 = 20;
 pub const EVENT_CONTACT: u32 = 21;
 pub const EVENT_MOTOR: u32 = 22;
+pub const EVENT_GRAB: u32 = 23;

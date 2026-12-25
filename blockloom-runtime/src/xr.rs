@@ -21,6 +21,12 @@ mod eyes;
     not(target_os = "android")
 ))]
 mod hands;
+#[cfg(all(
+    feature = "xr",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+mod held;
 
 /// Present while this world draws to a headset as well as its window.
 #[derive(Resource, Clone, Copy, Debug, Default)]
@@ -54,6 +60,8 @@ pub struct HandPose {
     pub aim: Transform,
     /// How far its trigger is pulled, 0 to 1.
     pub trigger: f32,
+    /// How far its grip is squeezed, 0 to 1.
+    pub squeeze: f32,
 }
 
 /// The headset player's space, and them in it. Only with a headset.
@@ -85,12 +93,21 @@ impl PlayerSpace {
 
     /// What blocks and scripts read of it.
     pub fn sense(&self) -> VrSense {
-        let pose = |tracked, at: Transform, along: Transform| VrPoseSense {
-            tracked,
-            position: (self.root * at).translation.to_array(),
-            forward: (self.root * along).forward().to_array(),
+        let pose = |tracked, at: Transform, along: Transform| {
+            let at = self.root * at;
+            VrPoseSense {
+                tracked,
+                position: at.translation.to_array(),
+                forward: (self.root * along).forward().to_array(),
+                rotation: at.rotation.normalize().to_array(),
+                ..default()
+            }
         };
-        let hand = |hand: &HandPose| pose(hand.tracked, hand.grip, hand.aim);
+        let hand = |hand: &HandPose| VrPoseSense {
+            grip: hand.squeeze,
+            trigger: hand.trigger,
+            ..pose(hand.tracked, hand.grip, hand.aim)
+        };
         VrSense {
             on: true,
             head: pose(true, self.head, self.head),

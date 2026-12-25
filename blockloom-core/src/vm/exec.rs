@@ -507,6 +507,12 @@ pub enum Event {
         actor: String,
         event: crate::physics::motor::MotorEvent,
     },
+    /// A VR hand picked `actor` up, or let it go.
+    Grab {
+        actor: String,
+        hand: crate::grab::Hand,
+        phase: crate::grab::GrabPhase,
+    },
     /// The weather blend landed on the named preset.
     Weather {
         weather: String,
@@ -582,7 +588,8 @@ impl Event {
             | Event::Particles { actor, .. }
             | Event::AnimationMarker { actor, .. }
             | Event::EnteredRoom { actor, .. }
-            | Event::Motor { actor, .. } => Some(actor),
+            | Event::Motor { actor, .. }
+            | Event::Grab { actor, .. } => Some(actor),
             Event::Plugin { actor, .. } => actor.as_deref(),
             _ => None,
         }
@@ -1096,6 +1103,12 @@ impl Vm {
             (Trigger::Motor(want), Event::Motor { actor: from, event }) => {
                 from == actor && want == event
             }
+            (
+                Trigger::Grab(want),
+                Event::Grab {
+                    actor: held, phase, ..
+                },
+            ) => held == actor && want == phase,
             (Trigger::Weather { weather: want }, Event::Weather { weather }) => {
                 want.is_empty() || want.eq_ignore_ascii_case(weather)
             }

@@ -38,6 +38,7 @@ QtObject {
         .concat("abcdefghijklmnopqrstuvwxyz".split("")).concat("0123456789".split("")))
     // The atmosphere slot's readings, spelled as `AtmosphereSense::field` takes them.
     readonly property var atmosphereOptions: opts(["sun x","sun y","sun z","sun brightness","wind x","wind y","wind z","wind speed","wind gust","wind direction","storm","fog density","cloud cover","rain","snow","wetness","temperature","exposure","luminance","hdr","peak brightness","ray tracing","ray tracing available","aurora","lightning","time of day","sun elevation"])
+    readonly property var grabPhaseOptions: [{value:"Grabbed",label:"grabbed"},{value:"Released",label:"let go"}]
     readonly property var motorEventOptions: [{value:"Jump",label:"jump"},{value:"Land",label:"land"},{value:"LeftGround",label:"leave the ground"},{value:"HeadHit",label:"hit my head"},{value:"StanceChanged",label:"change stance"}]
     readonly property var particleEventOptions: [{value:"Spawn",label:"spawn"},{value:"Die",label:"die"},{value:"Collide",label:"collide"}]
     readonly property var playerKeyOptions: opts(["left arrow","right arrow","up arrow","down arrow","space"])
@@ -159,7 +160,7 @@ QtObject {
     readonly property var icons: ({
         Fracture:"hammer", Splash:"droplets", PuffSmoke:"cloud", SpawnDecal:"stamp", FadeDecals:"eraser",
         WhenStarted:"flag", WhenKeyPressed:"keyboard", WhenActionPressed:"gamepad-2", WhenTouched:"pointer", WhenClicked:"mouse-pointer-click",
-        WhenQualityDrops:"gauge", SetRenderSetting:"gauge", SetLook2d:"lamp", WhenCollision:"crosshair", WhenMessage:"radio", WhenTestRuns:"flask-conical", WhenPlayerJoins:"user-plus", WhenPlayerLeaves:"user-minus", WhenCloned:"copy", WhenParticles:"sparkles", WhenMotor:"footprints", WhenAnimationMarker:"flag", WhenEnterRoom:"square-dashed", WhenUiEvent:"square-mouse-pointer", WhenWeather:"cloud", WhenSprouts:"sprout", WhenUiClicked:"square-mouse-pointer", WhenUiChanged:"sliders-horizontal",
+        WhenQualityDrops:"gauge", SetRenderSetting:"gauge", SetLook2d:"lamp", WhenCollision:"crosshair", WhenMessage:"radio", WhenTestRuns:"flask-conical", WhenPlayerJoins:"user-plus", WhenPlayerLeaves:"user-minus", WhenCloned:"copy", WhenParticles:"sparkles", WhenMotor:"footprints", WhenGrabbed:"hand", WhenAnimationMarker:"flag", WhenEnterRoom:"square-dashed", WhenUiEvent:"square-mouse-pointer", WhenWeather:"cloud", WhenSprouts:"sprout", WhenUiClicked:"square-mouse-pointer", WhenUiChanged:"sliders-horizontal",
         BlockHeader:"blocks", Move:"arrow-right", GoTo:"move", NavigateTo:"navigation", ChangePosition:"move-3d", Glide:"wind", TweenScale:"maximize", TweenRotation:"rotate-cw", TweenColor:"palette", StopTweens:"square", PlayAnimation:"play", StopAnimation:"square", SetAnimationSpeed:"gauge", FireAnimationTrigger:"zap", SetRigSlot:"git-branch", SetSlotTint:"palette", SetIkTarget:"crosshair", SetSpriteDial:"sliders-horizontal", Turn:"rotate-cw",
         SetRotation:"rotate-cw", PointTowards:"target", SetScale:"maximize", SetBody:"boxes", SetTrigger:"ghost", SetCollisionLayer:"layers",
         SetCollisionMask:"filter", ApplyImpulse:"zap", AddForce:"arrow-right", AddTorque:"rotate-cw", ControllerMove:"footprints", SetController:"sliders-horizontal", MotorAct:"person-standing", SetMotor:"gauge", JointAct:"link", CastRay:"crosshair", CastBall:"circle-dot", OverlapBall:"search", FindClosest:"target", SetVelocity:"trending-up", SetGravity:"cloud", SetDensity:"weight", SetMass:"weight",
@@ -199,6 +200,7 @@ QtObject {
             WhenPlayerLeaves: header([lb("when player"), field("player", "any"), lb("leaves")]),
             WhenCloned: header([lb("when I start as a clone")]),
             WhenMotor: header([lb("when I"), dd("event", () => motorEventOptions)]),
+            WhenGrabbed: header([lb("when I'm"), dd("phase", () => grabPhaseOptions), lb("in VR")]),
             WhenParticles: header([lb("when my particles"), dd("event", () => particleEventOptions)]),
             WhenUiEvent: header([lb("when"), field("element", "element id"), dd("event", () => opts(["press", "release", "hover", "leave", "drag", "scroll", "focus"]))]),
             WhenUiClicked: header([lb("when"), field("element", "element id"), lb("clicked")]),
@@ -697,6 +699,7 @@ QtObject {
         case "SetTrailEnabled": return { enabled: true };
         case "SetEmitterPlaying": return { playing: true };
         case "WhenMotor": return { event: "Land" };
+        case "WhenGrabbed": return { phase: "Grabbed" };
         case "WhenParticles": return { event: "Spawn" };
         case "SwitchScene": return { scene: txt("Scene 2"), transition: txt("none") };
         case "PlayCutscene": return { cutscene: txt("Opener") };
@@ -1034,6 +1037,10 @@ QtObject {
         {"category":"events","icon":"vibrate","kind":"statement","label":"rumble VR {hand} at {strength} for {seconds} seconds","purpose":"Rumbles one VR controller at strength 0-100. Does nothing without a headset.","section":"VR","slots":[{"default":"right hand","name":"hand","options":["left hand","right hand"],"type":"choice"},{"default":50.0,"name":"strength","type":"number"},{"default":0.2,"name":"seconds","type":"number"}],"type_id":"vr_rumble"},
         {"category":"events","icon":"rotate-ccw","kind":"statement","label":"turn VR player {degrees} degrees","purpose":"Turns a headset player on the spot, positive to the left. Turning in steps of 30 or so is easier on the stomach than turning smoothly.","section":"VR","slots":[{"default":30.0,"name":"degrees","type":"number"}],"type_id":"vr_turn"},
         {"category":"events","icon":"crosshair","kind":"statement","label":"recenter VR player","purpose":"Puts a headset player back at the game's camera, facing its way, wherever they have moved in their room.","section":"VR","slots":[],"type_id":"vr_recenter"},
+        {"category":"events","icon":"hand","kind":"reporter","label":"actor in VR {hand}","purpose":"The id of the Grabbable actor a VR hand is holding, or empty for none.","returns":{"type":"text"},"section":"VR","slots":[{"default":"right hand","name":"hand","options":["left hand","right hand"],"type":"choice"}],"type_id":"vr_holding"},
+        {"category":"events","icon":"hand","kind":"reporter","label":"is {actor} held in VR?","purpose":"Whether either VR hand is holding the actor.","returns":{"type":"bool"},"section":"VR","slots":[{"default":"myself","name":"actor","type":"actor"}],"type_id":"vr_held"},
+        {"category":"events","icon":"hand","kind":"statement","label":"make VR {hand} grab {actor}","purpose":"Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens. Does nothing without a headset.","section":"VR","slots":[{"default":"right hand","name":"hand","options":["left hand","right hand"],"type":"choice"},{"default":"myself","name":"actor","type":"actor"}],"type_id":"vr_grab"},
+        {"category":"events","icon":"hand","kind":"statement","label":"make VR {hand} let go","purpose":"Makes a VR hand drop what it holds, moving at the hand's speed. It can't pick anything up again until its grip opens.","section":"VR","slots":[{"default":"right hand","name":"hand","options":["left hand","right hand"],"type":"choice"}],"type_id":"vr_drop"},
         {"category":"events","icon":"wifi","kind":"statement","label":"open game to LAN","purpose":"Opens this run to LAN guests on the port in Project settings, up to its guest limit; each guest plays the next player. Needs multiplayer on in Project settings.","section":"Players","slots":[],"type_id":"host_lan"},
         {"category":"events","icon":"wifi-off","kind":"statement","label":"close LAN game","purpose":"Closes this run to LAN guests. They go back to their own game; the run carries on.","section":"Players","slots":[],"type_id":"close_lan"},
         {"category":"events","icon":"log-in","kind":"statement","label":"join LAN game {game}","purpose":"Leaves this run and joins a LAN game of the same build as the next player: a number from the games found (1 is the first), a game's name, or an invite.","section":"Players","slots":[{"default":"1","name":"game","type":"text"}],"type_id":"join_lan"},
@@ -1059,7 +1066,7 @@ QtObject {
         { category: "events", title: "Starting", items: ["WhenStarted", "WhenSceneStarts", "WhenSceneEnds", "WhenCloned"] },
         { category: "events", title: "Input", items: ["WhenKeyPressed", "WhenActionPressed", "WhenTouched", "WhenClicked"] },
         { category: "events", title: "Messages", items: ["WhenMessage", "Broadcast"] },
-        { category: "events", title: "In the world", items: ["WhenCollision", "WhenEnterRoom", "WhenWeather", "WhenSprouts", "WhenQualityDrops", "WhenParticles", "WhenMotor", "WhenAnimationEnds", "WhenAnimationMarker"] },
+        { category: "events", title: "In the world", items: ["WhenCollision", "WhenEnterRoom", "WhenWeather", "WhenSprouts", "WhenQualityDrops", "WhenParticles", "WhenMotor", "WhenGrabbed", "WhenAnimationEnds", "WhenAnimationMarker"] },
         { category: "events", title: "Cutscenes", items: ["WhenCutsceneSignal", "WhenCutsceneEnds"] },
         { category: "events", title: "Testing", items: ["WhenTestRuns"] },
         { category: "events", title: "Players", items: ["WhenPlayerJoins", "WhenPlayerLeaves", "PlayerCount", "PlayerConnected", "PlayerKeyDown"] },
@@ -1194,7 +1201,7 @@ QtObject {
         Fracture:"fracture an actor into debris", Splash:"make a water ripple", PuffSmoke:"puff advected smoke", SpawnDecal:"spawn a transient surface decal", FadeDecals:"fade decals in a radius",
         WhenStarted:"when the project starts", WhenKeyPressed:"when a key is pressed", WhenActionPressed:"when an input action is pressed",
         WhenTouched:"when the screen is touched", WhenClicked:"when I am clicked", WhenCollision:"when I touch", WhenMessage:"when I get a message", WhenTestRuns:"when a test runs", WhenPlayerJoins:"when a player joins", WhenPlayerLeaves:"when a player leaves", WhenAnimationEnds:"when an animation ends", WhenAnimationMarker:"when an animation reaches a marker", WhenEnterRoom:"when I enter a room",
-        WhenQualityDrops:"when quality drops", SetRenderSetting:"set rendering quality", SetLook2d:"set a 2D look, camera or screen dial (ambient, post, zoom, shake, flash, cover)", WhenUiEvent:"when an interface event occurs", WhenCloned:"when I start as a clone", WhenParticles:"when my particles spawn, die or collide", WhenMotor:"when my character jumps, lands or leaves the ground", WhenUiClicked:"when an element is clicked", WhenUiChanged:"when an input is changed",
+        WhenQualityDrops:"when quality drops", SetRenderSetting:"set rendering quality", SetLook2d:"set a 2D look, camera or screen dial (ambient, post, zoom, shake, flash, cover)", WhenUiEvent:"when an interface event occurs", WhenCloned:"when I start as a clone", WhenParticles:"when my particles spawn, die or collide", WhenMotor:"when my character jumps, lands or leaves the ground", WhenGrabbed:"when a VR hand grabs or lets go of me", WhenUiClicked:"when an element is clicked", WhenUiChanged:"when an input is changed",
         WhenSceneStarts:"when scene starts", WhenSceneEnds:"when scene ends", WhenWeather:"when weather becomes", WhenSprouts:"when an actor sprouts", WhenCutsceneSignal:"when cutscene signal", WhenCutsceneEnds:"when cutscene ends", SwitchScene:"switch scene to", PlayCutscene:"play cutscene", SkipCutscene:"skip cutscene", CameraShake:"shake camera", SetTimeScale:"set time scale", Hitstop:"hitstop frames", SetLetterbox:"set letterbox", FadeScreen:"fade screen",
         BlockHeader:"block definition", Move:"move forward", GoTo:"go to", NavigateTo:"navigate to", ChangePosition:"change position",
         Glide:"glide to", TweenScale:"tween size", TweenRotation:"tween rotation", TweenColor:"tween color", StopTweens:"stop my tweens", PlayAnimation:"play animation", StopAnimation:"stop my animation", SetAnimationSpeed:"set animation speed", FireAnimationTrigger:"fire an animation trigger", SetRigSlot:"swap a rig slot", SetSlotTint:"tint a rig slot", SetIkTarget:"point a rig IK chain", SetSpriteDial:"set a sprite dial", Turn:"turn", SetRotation:"point in direction", PointTowards:"point towards", SetScale:"set size", SetBody:"set body",

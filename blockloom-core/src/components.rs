@@ -68,6 +68,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Fracture",
     "Water",
     "Buoyancy",
+    "Grabbable",
     "Parallax",
     "Room",
     "Persist",
@@ -488,6 +489,10 @@ pub enum ActorComponent {
     Water { water: WaterSpec },
     /// Floats a body on whatever water it is in.
     Buoyancy { buoyancy: BuoyancySpec },
+    /// Lets a VR hand pick it up, hold it and throw it. 3D only.
+    Grabbable {
+        grabbable: crate::grab::GrabbableSpec,
+    },
     /// Holds water and passes it to the moist bodies it touches: cloth
     /// wicks, soil soaks, a seed sprouts.
     Moisture {
@@ -549,6 +554,7 @@ impl ActorComponent {
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
             ActorComponent::Buoyancy { .. } => "Buoyancy",
+            ActorComponent::Grabbable { .. } => "Grabbable",
             ActorComponent::Moisture { .. } => "Moisture",
             ActorComponent::Parallax { .. } => "Parallax",
             ActorComponent::Room { .. } => "Room",
@@ -1055,6 +1061,14 @@ impl Components {
     pub fn buoyancy(&self) -> Option<&BuoyancySpec> {
         match first!(self, Buoyancy) {
             Some(ActorComponent::Buoyancy { buoyancy }) => Some(buoyancy),
+            _ => None,
+        }
+    }
+
+    /// How a VR hand holds the actor, if one can.
+    pub fn grabbable(&self) -> Option<&crate::grab::GrabbableSpec> {
+        match first!(self, Grabbable) {
+            Some(ActorComponent::Grabbable { grabbable }) => Some(grabbable),
             _ => None,
         }
     }

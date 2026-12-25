@@ -85,6 +85,45 @@ clickable a beam shows, and pulling the trigger clicks it. That pull belongs to
 the interface until it lets go (`Aimed.claimed`), so the gamepad's trigger stays
 up and nothing fires; its stick scrolls the list it points at. Off the interface, a pull also clicks the actor pointed at.
 
+## Holding things
+
+A `Grabbable` component (`blockloom-core/src/grab.rs`, 3D only) lets a hand
+pick the actor up. It says whether it can be held now, how it follows the hand
+(`Physics`: pulled by its velocity, so it still collides and a wall stops it;
+`Exact`: made kinematic while held and moved to the hand), how close the hand
+must come to its surface (`reach`), whether it snaps to a grip point and turn
+(tools, handles: at 0 its -Z points out of the front of the fist, as OpenXR's
+grip pose does) and how much of the hand's speed a throw keeps.
+
+The hands are players' input, so holding runs where the simulation runs:
+`blockloom-runtime/src/grab.rs` is a `SimStep::ApplyEffects` system on the
+authority, after forces. It reads each hand from `Sensors.vr`, which the
+client sends like any other input: position, grip rotation, and how far the
+grip and trigger are squeezed. A grip past 0.7 closes the hand and below 0.35
+opens it. Closing picks up the nearest enabled grabbable within its reach,
+measured to its colliders (or its look's box with none); the other hand drops
+it first if it held it. Opening throws it with the hand's velocity over the
+last 0.1 s, fitted by least squares (`HandPath`), and the hand's spin, which
+also swings the body's centre around the wrist (`throw_velocity`). Losing
+tracking, a disabled or detached component, or a deleted actor drops it
+without a throw. A held child of another actor is placed in its parent's
+frame.
+
+`HeldNow` says what each hand holds and where it sits in the grip. The
+server sends it in `ServerTick.held` when it changes. A headset's drawing
+world draws a held actor in the hand from the hand's newest pose
+(`xr/held.rs`), so it never trails by the tick and the server's
+interpolation; where the simulation's body is held back by more than 5 cm
+(against a wall), the drawing slides to the body, wholly at 25 cm.
+
+Games hear `when I'm [grabbed / let go] in VR` (`Event::Grab`, scripts'
+`EVENT_GRAB`, subject `grabbed`/`let go`, detail the hand) and read `actor in
+VR [hand]` and `is [actor] held in VR?` (`grab::held`, `grab::holder`, kept
+per thread on the authority). `make VR [hand] grab [actor]` puts one in a hand
+from anywhere; `make VR [hand] let go` drops it, and that hand picks nothing
+up until its grip opens. What a held thing does (fire, swing, open) is the
+game's: the hand's trigger still reaches it as `righttrigger2`.
+
 ## Checking it without a headset
 
 `BLOCKLOOM_XR_SHOT=<folder>` saves what each eye and the window saw after 240
@@ -101,7 +140,8 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
 - Typing: a text input takes a real keyboard only.
 - Flashes, fades and speech bubbles are flat, so they are on the flat panel
   rather than over the whole view or over their actor.
-- Hand tracking, and grabbing things as a ready-made behavior.
+- Hand tracking. Two hands on one held actor (the second takes it).
+- Only the local player's hands: a LAN guest in VR sends none yet.
 - The editor's Play doesn't use the headset.
 - The window draws the scene a third time instead of showing one eye.
 - Shadow cascades are drawn for each eye, and the software occlusion buffer only

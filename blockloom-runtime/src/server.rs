@@ -108,6 +108,10 @@ pub struct ServerTick {
     /// Authoritative Workbench runtime status mirrored to the drawing world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<blockloom_protocol::WorkbenchRuntimeStatus>,
+    /// What the VR hands hold, when that changed, so the drawing world draws
+    /// it in the hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<crate::grab::HeldNow>,
 }
 
 /// The newest of this world's input ticks a host applied, and the motor
@@ -604,6 +608,7 @@ fn send_tick(
     engine: NonSendMut<Engine>,
     encounters: Option<Res<crate::encounters::EncounterRuntime>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    held: Option<Res<crate::grab::HeldNow>>,
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
     // Whether the last tick was sent by a running world.
@@ -657,6 +662,9 @@ fn send_tick(
         transition,
         encounter_trace,
         workbench: workbench.and_then(|w| w.status(engine.save_branch.as_deref())),
+        held: held
+            .filter(|held| held.is_changed() || !partial)
+            .map(|held| held.clone()),
     };
     if link.outbox.send(tick).is_err() {
         link.closed = true;
@@ -1086,6 +1094,7 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
+    mut held: Option<ResMut<crate::grab::HeldNow>>,
     transforms: Query<&Transform, With<ActorId>>,
     time: Res<Time>,
 ) {
@@ -1141,6 +1150,9 @@ fn take_ticks(
         }
         if let Some(seat) = tick.seat {
             following.prediction.acknowledge(seat);
+        }
+        if let (Some(now), Some(held)) = (tick.held, held.as_deref_mut()) {
+            *held = now;
         }
         if let Some(mirror) = mirror.as_deref_mut() {
             if let Some(trace) = tick.encounter_trace {

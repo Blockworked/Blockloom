@@ -219,6 +219,15 @@ fn effect_rows(registry: &mut Registry) {
         ],
     );
     register(
+        "WhenGrabbed",
+        "hand",
+        vec![
+            label("WHEN I'M"),
+            dropdown("phase", &["Grabbed", "Released"]),
+            label("IN VR"),
+        ],
+    );
+    register(
         "SetRenderSetting",
         "gauge",
         vec![

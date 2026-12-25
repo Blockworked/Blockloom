@@ -90,7 +90,8 @@ pub fn register(app: &mut App) {
         .add_systems(
             PostUpdate,
             (
-                put_on
+                (put_on, super::held::hold_in_hand)
+                    .chain()
                     .after(update_views)
                     .before(TransformSystems::Propagate),
                 hide_far

@@ -129,6 +129,12 @@ const VR_PART: VerbArg = VerbArg {
     default: "right hand",
 };
 
+const VR_HAND: VerbArg = VerbArg {
+    name: "hand",
+    ty: ArgType::Choice(&["left hand", "right hand"]),
+    default: "right hand",
+};
+
 const fn number(name: &'static str, default: &'static str) -> VerbArg {
     VerbArg {
         name,
@@ -602,6 +608,52 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "vr_holding",
+        label: "actor in VR {hand}",
+        category: "events",
+        section: "VR",
+        purpose: "The id of the Grabbable actor a VR hand is holding, or empty for none.",
+        icon: "hand",
+        args: &[VR_HAND],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_vr_holding,
+        },
+    },
+    VerbSpec {
+        name: "vr_held",
+        label: "is {actor} held in VR?",
+        category: "events",
+        section: "VR",
+        purpose: "Whether either VR hand is holding the actor.",
+        icon: "hand",
+        args: &[ACTOR],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_vr_held,
+        },
+    },
+    VerbSpec {
+        name: "vr_grab",
+        label: "make VR {hand} grab {actor}",
+        category: "events",
+        section: "VR",
+        purpose: "Puts a Grabbable actor in a VR hand, wherever it is, as if the hand had closed on it: at its grip point when it snaps, otherwise where it stands. The hand holds it until the grip opens. Does nothing without a headset.",
+        icon: "hand",
+        args: &[VR_HAND, ACTOR],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "vr_drop",
+        label: "make VR {hand} let go",
+        category: "events",
+        section: "VR",
+        purpose: "Makes a VR hand drop what it holds, moving at the hand's speed. It can't pick anything up again until its grip opens.",
+        icon: "hand",
+        args: &[VR_HAND],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "host_lan",
         label: "open game to LAN",
         category: "events",
@@ -865,6 +917,17 @@ fn read_vr_direction(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String>
     Ok(along(&args[0], vr_part(&args[1]).forward))
 }
 
+fn read_vr_holding(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let hand = crate::grab::Hand::parse(&args[0].as_text());
+    Ok(Evaluated::Text(crate::grab::held(hand)))
+}
+
+fn read_vr_held(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Bool(
+        crate::grab::holder(&args[0].as_text()).is_some(),
+    ))
+}
+
 fn read_lan_game_count(_me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
     Ok(Evaluated::Number(
         sense::read(|sensors| sensors.lan_games.len()) as f64,
@@ -1067,6 +1130,7 @@ mod tests {
                     tracked: true,
                     position: [1.0, 2.0, 3.0],
                     forward: [0.0, 0.0, -1.0],
+                    ..Default::default()
                 },
                 ..Default::default()
             },

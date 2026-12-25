@@ -55,6 +55,8 @@ pub enum Trigger {
     Weather {
         weather: String,
     },
+    /// A VR hand picked this actor up, or let it go.
+    Grab(crate::grab::GrabPhase),
     /// An actor with a Moisture component sprouted, by id or name. Empty is
     /// the strand's own actor.
     Sprouted {
@@ -697,6 +699,7 @@ fn compile_graph(graph: &ActorGraph) -> Program {
                 room: room.trim().to_string(),
             }),
             InstructionKind::WhenMotor { event } => Some(Trigger::Motor(*event)),
+            InstructionKind::WhenGrabbed { phase } => Some(Trigger::Grab(*phase)),
             InstructionKind::WhenSceneStarts => Some(Trigger::SceneStarted),
             InstructionKind::WhenWeather { weather } => Some(Trigger::Weather {
                 weather: weather.trim().to_string(),
@@ -1914,6 +1917,7 @@ fn emit_kind(steps: &mut Vec<Step>, kind: &InstructionKind) {
         | K::WhenSceneStarts
         | K::WhenWeather { .. }
         | K::WhenSprouts { .. }
+        | K::WhenGrabbed { .. }
         | K::WhenSceneEnds
         | K::WhenTestRuns { .. }
         | K::WhenPlayerJoins { .. }

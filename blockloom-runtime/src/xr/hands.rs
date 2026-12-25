@@ -445,8 +445,14 @@ fn feel(
     mut player: ResMut<PlayerSpace>,
 ) {
     feel.0 = controls.hands.map(|hand| controls.held(&session, hand));
-    player.left.trigger = feel.0[0].trigger;
-    player.right.trigger = feel.0[1].trigger;
+    let player = &mut *player;
+    for (pose, held) in [&mut player.left, &mut player.right]
+        .into_iter()
+        .zip(feel.0)
+    {
+        pose.trigger = held.trigger;
+        pose.squeeze = held.squeeze;
+    }
 }
 
 /// Presses the gamepad's buttons for the controllers'.
