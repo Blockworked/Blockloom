@@ -156,7 +156,11 @@ pub fn asked() -> bool {
 }
 
 /// What a player hears when they ask for a headset and none is there.
-pub const NO_ANSWER: &str = "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again";
+pub const NO_ANSWER: &str = if cfg!(target_os = "linux") {
+    "No VR headset answered, so the game runs flat: install the OpenXR loader (libopenxr-loader1 or openxr), start SteamVR, WiVRn or another OpenXR runtime, connect the headset, then run it again"
+} else {
+    "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again"
+};
 
 /// Why a headset can't show this world, before asking for one.
 pub fn refusal(mode: Mode) -> Option<&'static str> {

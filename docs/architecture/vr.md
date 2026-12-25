@@ -13,7 +13,8 @@ just vr <built game folder>
 That starts the player with `--play <folder> --xr`. `BLOCKLOOM_XR=1` asks the
 same way. The OpenXR runtime (SteamVR, WiVRn, Monado) must be running with the
 headset connected first. The loader finds it through its active runtime file, or
-`XR_RUNTIME_JSON`.
+`XR_RUNTIME_JSON`. The Windows player has the loader built in; Linux takes the
+system's (`libopenxr-loader1` or `openxr`).
 
 With no headset, a 2D game or a player without the feature, the game runs flat
 and says why once.
