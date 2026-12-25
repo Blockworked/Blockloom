@@ -222,17 +222,45 @@ function mouseCapture(canvas) {
   const request = canvas.requestPointerLock?.bind(canvas);
   const hint = document.getElementById("mouse-hint");
   let timer;
+  let wanted = false;
+  let raw = true;
   function released() {
     clearTimeout(timer);
-    hint.hidden = !!document.pointerLockElement || !matchMedia("(any-pointer: fine)").matches;
+    hint.hidden = !wanted || !!document.pointerLockElement || !matchMedia("(any-pointer: fine)").matches;
     if (!hint.hidden) timer = setTimeout(() => { hint.hidden = true; }, 4000);
+  }
+  // Raw input skips the pointer warping that can make movement jump.
+  async function lock() {
+    if (!raw) return request();
+    try {
+      await request({ unadjustedMovement: true });
+    } catch (error) {
+      if (error?.name !== "NotSupportedError") throw error;
+      raw = false;
+      await request();
+    }
   }
   document.addEventListener("pointerlockchange", released);
   document.addEventListener("pointerlockerror", released);
+  canvas.addEventListener("blockloom-unlock", () => {
+    wanted = false;
+    released();
+  });
+  // A free cursor must not turn the view. The runtime reads movement on the window.
+  canvas.addEventListener("pointermove", (event) => {
+    if (!wanted || !event.isTrusted || event.pointerType !== "mouse" || document.pointerLockElement) return;
+    event.stopPropagation();
+    if (hint.hidden) released();
+  });
+  // Browsers keep Ctrl+W for themselves, and games use both keys.
+  window.addEventListener("beforeunload", (event) => {
+    if (document.pointerLockElement) event.preventDefault();
+  });
   canvas.requestPointerLock = async () => {
     if (!request || !matchMedia("(any-pointer: fine)").matches) return;
+    wanted = true;
     try {
-      await request();
+      await lock();
     } catch {
       // Escape can block immediate recapture. The runtime retries on the next click.
       released();
