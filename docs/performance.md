@@ -54,6 +54,9 @@ the shares mean anything:
 - **One cloud shadow map for both eyes**: half of what it took.
 - **One pass over the meshes for both eyes** gains nothing here, since lavapipe
   draws the layers one after the other. It has to be timed on a real GPU.
+- **The processor's side** has nothing left to win. In an optimized player,
+  readying the frame for the GPU takes about 5 ms for both eyes, and 6 to 7
+  without a headset.
 
 Resolution scaling had stopped working, with or without a headset:
 `scale_views` ran before the frame's cameras had reached the render world, which
