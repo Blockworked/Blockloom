@@ -715,6 +715,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "create-style",
     "write-screen",
     "add-screen-layer",
+    "select-screen",
+    "place-screen",
     "remove-screen-layer",
     "set-interface",
     "set-sound-mixer",

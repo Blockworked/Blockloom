@@ -1,7 +1,8 @@
 # VR
 
-Playing a 3D game on a headset through OpenXR. Desktop only, and off unless the
-player is built with the `xr` feature.
+Playing a 3D game on a headset through OpenXR. Windows and Linux players have it
+(the runtime's `xr` feature, on by default); it does nothing until a game asks
+for a headset.
 
 ## Running a game on a headset
 
@@ -9,13 +10,22 @@ player is built with the `xr` feature.
 just vr <built game folder>
 ```
 
-That builds the runtime with `--features xr` and starts it with
-`--play <folder> --xr`. `BLOCKLOOM_XR=1` asks the same way. The OpenXR runtime
-(SteamVR, WiVRn, Monado) must be running with the headset connected first. The
-loader finds it through its active runtime file, or `XR_RUNTIME_JSON`.
+That starts the player with `--play <folder> --xr`. `BLOCKLOOM_XR=1` asks the
+same way. The OpenXR runtime (SteamVR, WiVRn, Monado) must be running with the
+headset connected first. The loader finds it through its active runtime file, or
+`XR_RUNTIME_JSON`.
 
 With no headset, a 2D game or a player without the feature, the game runs flat
 and says why once.
+
+**From the editor**, Play on the headset (`run_in_vr`, or `run-project
+headset=true`) plays the open project with nothing built first. OpenXR makes the
+graphics device, so a world that is already running can't move to a headset:
+`RuntimeHandle::spawn` starts a child with `--xr` in its own window, which
+mirrors what the player sees, and Stop drops it and brings the editor's own world
+back. The child says how it went (`RuntimeMessage::Headset`, `xr::Answer`), which
+the state's `headset` and the Game view show. Status, the run log, pause and step
+are the ordinary editor link.
 
 ## How it draws
 
@@ -46,6 +56,11 @@ vendored in `third-party/bevy_oxr`.
   window: no motion blur, depth of field, vignette, chromatic aberration, grain,
   screen-space reflections or ambient occlusion. Temporal anti-aliasing, DLSS,
   ray tracing and planar water reflections are off too.
+- **The window shows the left eye** (`xr/mirror.rs`). While the headset draws,
+  the world camera is switched off (`is_active`) and a 2D camera copies that
+  eye's finished picture to the window, cut to its shape, so the scene is drawn
+  twice and not three times. The world camera keeps its place: read it from
+  there, and count what is drawn from the camera marked `Mirrored`.
 - **The headset sets the pace.** The window's vsync is off and it keeps drawing
   without focus. The simulation stays on its fixed step.
 
@@ -164,9 +179,10 @@ steer it. `simulation/tests/vr_player.rs` makes three of these from blocks only:
   controller by the kept place less the hand's. When the grip opens, switch the
   motor back on and push it by the hand's speed backwards.
 - *Solid hands (Gorilla Tag)*: every tick, `cast ball` from where the hand was to
-  where it is. A hit stops the hand there: move the controller by where it
-  stopped less where it is, with the motor off, and keep the hand's speed. No
-  hit after one: motor on, and push by the kept speed backwards.
+  where it is. A hit stops the hand there, a hair off the surface: move the
+  controller by where it stopped less where it is, with the motor off, and keep
+  the hand's speed. No hit after one: motor on, and push by the kept speed
+  backwards.
 - *A joystick*: steer the motor from the stick's axes.
 
 The teleport is made of pieces as well: `aim VR teleport from _ up to _` shows
@@ -244,8 +260,6 @@ SIMULATED_ENABLE=1 BLOCKLOOM_XR_SHOT=/tmp/eyes just vr <built game folder>
   rather than over the whole view or over their actor.
 - Hand tracking. Two hands on one held actor (the second takes it).
 - Only the local player's hands: a LAN guest in VR sends none yet.
-- The editor's Play doesn't use the headset.
-- The window draws the scene a third time instead of showing one eye.
 - Shadow cascades are drawn for each eye, and the software occlusion buffer only
   helps the window.
 - Standalone headsets (Quest without a PC) and browsers.

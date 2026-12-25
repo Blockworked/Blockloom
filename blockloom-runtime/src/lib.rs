@@ -366,6 +366,10 @@ fn run_launch(launch: Launch) {
         })
         .set(asset_plugin());
     let headset = xr::add_plugins(&mut app, plugins, &title, wants_xr);
+    if let Some(refused) = refused {
+        let problem = refused.or((!headset).then_some(xr::NO_ANSWER));
+        app.insert_resource(xr::Answer(problem.map(str::to_owned)));
+    }
     // A headset takes SDR, so its window doesn't switch to HDR either.
     let hdr = hdr::HdrPolicy {
         allow: launch.allows_hdr(),
@@ -547,7 +551,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     // none: no corner status, no handshake.
     app.add_systems(
         Startup,
-        (overlay::spawn, announce_ready).run_if(bridge::editor_attached),
+        (overlay::spawn, announce_ready, xr::announce).run_if(bridge::editor_attached),
     );
     // Split each frame into fixed-step sim versus the rest, for the profiler.
     app.init_resource::<performance::SimSplit>()

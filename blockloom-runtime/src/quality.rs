@@ -846,7 +846,8 @@ pub(crate) fn measure_draws(
     indirect: Option<ResMut<crate::indirect::IndirectDrawCounters>>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<StandardMaterial>>,
-    cameras: Query<(&Camera, &VisibleEntities), With<WorldCamera>>,
+    // With a headset an eye draws in the world camera's place.
+    cameras: Query<(&Camera, &VisibleEntities), Or<(With<WorldCamera>, With<crate::xr::Mirrored>)>>,
     query: Query<(
         Entity,
         &Mesh3d,

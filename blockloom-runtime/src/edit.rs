@@ -10,13 +10,16 @@
 
 use crate::engine::{ActorId, Dimension, Engine, PhysicsPose, PrevPose};
 use crate::world::{WorldCamera, half_extents, half_extents3};
+use bevy::math::Vec3Swizzles;
 use bevy::prelude::*;
 use bevy::ui::UiScale;
 use bevy::window::PrimaryWindow;
 use blockloom_core::scene::{Mode, Visual};
+use blockloom_core::ui_space::UiSpace;
 use blockloom_core::volume::{VolumeShape, VolumeSpec};
 use blockloom_protocol::{
-    PluginOverlayView, PreviewInput, RuntimeMessage, SceneTool, SceneView, VolumeBounds,
+    PluginOverlayView, PreviewInput, RuntimeMessage, SCREEN_SELECTION, SceneTool, SceneView,
+    VolumeBounds,
 };
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -141,11 +144,34 @@ enum Nav {
     Orbit,
 }
 
+/// A screen that stands in the scene, as `panels::place` last put it.
+#[derive(Clone, Debug)]
+pub struct ScreenAt {
+    /// Its panel, which is dragged by its pose as an actor is.
+    pub entity: Entity,
+    /// What it stands on, which its place is measured from.
+    pub base: Transform,
+    pub space: UiSpace,
+}
+
+/// The selection that names a screen.
+pub fn screen_id(path: &str) -> String {
+    format!("{SCREEN_SELECTION}{path}")
+}
+
 /// Everything the scene view knows.
 #[derive(Resource)]
 pub struct SceneEditor {
     pub view: SceneView,
+    /// An actor's id, or a screen's [`screen_id`].
     pub selected: Option<String>,
+    /// The screens standing in the scene, by [`screen_id`].
+    pub screens: HashMap<String, ScreenAt>,
+    /// A screen let go of, its place, and for how many more frames it is
+    /// believed over the project, which has yet to hear.
+    landed: Option<(String, UiSpace, u32)>,
+    /// Somebody to wear the screens on a head or a hand, who isn't playing.
+    pub mannequin: Option<crate::xr::PlayerSpace>,
     /// Set by `FrameSelected`; the next frame points the camera.
     pub frame: bool,
     /// Whether a project has been loaded, which the camera starts from.
@@ -202,6 +228,9 @@ impl Default for SceneEditor {
         Self {
             view: SceneView::default(),
             selected: None,
+            screens: HashMap::new(),
+            landed: None,
+            mannequin: None,
             frame: false,
             loaded: false,
             seeded: false,
@@ -251,12 +280,39 @@ impl SceneEditor {
         self.view.snap != self.held(&["ControlLeft", "ControlRight"])
     }
 
-    /// Drops everything half done, for a world that started running.
+    /// Where a screen being dragged has got to; its panel stays there until
+    /// it is let go.
+    pub fn dragged_screen(&self, id: &str) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|drag| drag.moved && drag.actor == id)
+    }
+
+    /// Where a screen was just let go, until the project has it there.
+    pub fn landed_screen(&self, path: &str) -> Option<&UiSpace> {
+        let (landed, space, _) = self.landed.as_ref()?;
+        (landed == path).then_some(space)
+    }
+
+    /// Goes by the project's place for a screen again once it is the new
+    /// one, or it has had long enough to be.
+    pub fn settle_screen(&mut self, path: &str, project: &UiSpace) {
+        if let Some((landed, space, frames)) = &mut self.landed
+            && landed == path
+        {
+            *frames = frames.saturating_sub(1);
+            if *frames == 0 || space == project {
+                self.landed = None;
+            }
+        }
+    }
+
     /// Queues a message for the editor, sent with the scene view's own.
     pub fn tell(&mut self, message: RuntimeMessage) {
         self.outbox.push(message);
     }
 
+    /// Drops everything half done, for a world that started running.
     fn let_go(&mut self) {
         self.nav = None;
         self.drag = None;
@@ -759,13 +815,29 @@ fn press(
                 start_drag(engine, editor, lens, handle, at, posed);
                 return;
             }
-            let Some(actor) = pick(engine, lens, at, actors, posed, terrains, &editor.parallax)
-            else {
+            let picked = pick(
+                engine,
+                lens,
+                at,
+                actors,
+                posed,
+                terrains,
+                &editor.parallax,
+                &editor.screens,
+            );
+            let Some(actor) = picked else {
                 return;
             };
             if editor.selected.as_deref() != Some(actor.as_str()) {
                 editor.selected = Some(actor.clone());
-                editor.outbox.push(RuntimeMessage::Picked { actor });
+                editor
+                    .outbox
+                    .push(match actor.strip_prefix(SCREEN_SELECTION) {
+                        Some(screen) => RuntimeMessage::ScreenPicked {
+                            screen: screen.to_owned(),
+                        },
+                        None => RuntimeMessage::Picked { actor },
+                    });
             }
             // A press on an actor with the move tool out drags it straight away.
             if editor.view.tool == SceneTool::Move {
@@ -881,7 +953,7 @@ fn frame_selected(
         Mode::ThreeD => {
             let radius = visual
                 .map(|visual| (half_extents3(visual) * transform.scale.abs()).length())
-                .unwrap_or(0.5)
+                .unwrap_or(transform.scale.max_element() * 0.5)
                 .max(0.5);
             let fly = &mut editor.fly;
             fly.focus = radius * 3.0;
@@ -902,8 +974,14 @@ fn selected_transform(
     editor: &SceneEditor,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) -> Option<Transform> {
-    let entity = engine.entities.get(editor.selected.as_deref()?)?;
-    posed.get(*entity).ok().map(|(_, pose, _)| pose.0)
+    let entity = entity_of(engine, &editor.screens, editor.selected.as_deref()?)?;
+    posed.get(entity).ok().map(|(_, pose, _)| pose.0)
+}
+
+/// What a selection is in the world: an actor, or a screen's panel.
+fn entity_of(engine: &Engine, screens: &HashMap<String, ScreenAt>, id: &str) -> Option<Entity> {
+    let actor = engine.entities.get(id).copied();
+    actor.or_else(|| screens.get(id).map(|screen| screen.entity))
 }
 
 // ─── Picking ───────────────────────────────────────────────────────────────
@@ -918,6 +996,7 @@ fn pick(
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     terrains: Option<&crate::terrain::TerrainIndex>,
     parallax: &HashMap<String, Vec3>,
+    screens: &HashMap<String, ScreenAt>,
 ) -> Option<String> {
     let ray = lens.ray(at)?;
     let mut best: Option<(f32, String)> = None;
@@ -967,7 +1046,28 @@ fn pick(
             best = Some((distance, id.0.clone()));
         }
     }
+    if matches!(lens, Lens::Deep { .. }) {
+        for (id, screen) in screens {
+            let Ok((_, pose, _)) = posed.get(screen.entity) else {
+                continue;
+            };
+            if let Some(distance) = hit_panel(ray, &pose.0)
+                && best.as_ref().is_none_or(|(nearest, _)| distance < *nearest)
+            {
+                best = Some((distance, id.clone()));
+            }
+        }
+    }
     best.map(|(_, id)| id)
+}
+
+/// How far along `ray` a panel is, from its front or its back.
+fn hit_panel(ray: Ray3d, at: &Transform) -> Option<f32> {
+    let facing = InfinitePlane3d::new(at.rotation * Vec3::Z);
+    let distance = ray.intersect_plane(at.translation, facing)?;
+    let spot = at.rotation.inverse() * (ray.get_point(distance) - at.translation);
+    let on = (spot.xy() / at.scale.xy()).abs().max_element() <= 0.5;
+    on.then_some(distance)
 }
 
 fn hit_2d(visual: Option<&Visual>, transform: &Transform, point: Vec2, scale: f32) -> Option<()> {
@@ -1463,7 +1563,7 @@ fn update_drag(
         }
         drag.moved = true;
     }
-    let Some(entity) = engine.entities.get(&drag.actor).copied() else {
+    let Some(entity) = entity_of(engine, &editor.screens, &drag.actor) else {
         editor.drag = None;
         return;
     };
@@ -1641,6 +1741,31 @@ fn carry_children(
     }
 }
 
+/// A screen's place, moved so that its panel stands at `pose`. Its height
+/// follows its width, so a stretch either way sizes it.
+fn placed(space: &UiSpace, base: &Transform, pose: &Transform) -> UiSpace {
+    let back = base.rotation.inverse();
+    let mut space = space.clone();
+    let tidy = |value: f32, step: f32| (value / step).round() * step;
+    space.position = (back * (pose.translation - base.translation))
+        .to_array()
+        .map(|v| tidy(v, 1e-3));
+    // One that turns to the viewer has no turn of its own to change.
+    if !space.face_player {
+        let (x, y, z) = (back * pose.rotation).to_euler(EulerRot::XYZ);
+        space.rotation = [x, y, z].map(|v| tidy(v.to_degrees(), 0.1));
+    }
+    let [width, height] = space.size();
+    let (wider, taller) = (pose.scale.x / width, pose.scale.y / height);
+    let sized = if (taller - 1.0).abs() > (wider - 1.0).abs() {
+        taller
+    } else {
+        wider
+    };
+    space.width = tidy(width * sized, 1e-3).clamp(0.01, 100.0);
+    space
+}
+
 /// Tells the editor where the dragged actor ended up.
 fn finish_drag(
     engine: &Engine,
@@ -1653,14 +1778,24 @@ fn finish_drag(
     if !drag.moved {
         return;
     }
-    let Some(pose) = engine
-        .entities
-        .get(&drag.actor)
-        .and_then(|entity| posed.get(*entity).ok())
+    let Some(pose) = entity_of(engine, &editor.screens, &drag.actor)
+        .and_then(|entity| posed.get(entity).ok())
         .map(|(_, pose, _)| pose.0)
     else {
         return;
     };
+    if let Some(screen) = editor.screens.get(&drag.actor) {
+        if pose != drag.start {
+            let space = placed(&screen.space, &screen.base, &pose);
+            let path = drag.actor[SCREEN_SELECTION.len()..].to_owned();
+            editor.landed = Some((path.clone(), space.clone(), 60));
+            editor.outbox.push(RuntimeMessage::ScreenPlaced {
+                screen: path,
+                space,
+            });
+        }
+        return;
+    }
     let actor = engine.actor(&drag.actor);
     let volume = drag.grip.as_ref().and_then(|grip| {
         let now = actor?.components.volume()?;
@@ -1695,7 +1830,7 @@ fn cancel_drag(
     if let Some(grip) = drag.grip {
         set_volume(engine, &drag.actor, grip.start);
     }
-    if let Some(entity) = engine.entities.get(&drag.actor).copied() {
+    if let Some(entity) = entity_of(engine, &editor.screens, &drag.actor) {
         set_pose(posed, entity, drag.start);
         carry_children(engine, &drag.actor, posed);
     }
@@ -1819,6 +1954,22 @@ pub fn draw(
 
     if mode == Mode::ThreeD {
         draw_cloud_layers(&mut lines, &engine.project.world.cloud_layers, &editor);
+    }
+
+    for (id, screen) in &editor.screens {
+        let Ok((_, pose, _)) = posed.get(screen.entity) else {
+            continue;
+        };
+        let selected = editor.selected.as_deref() == Some(id.as_str());
+        let edge = Isometry3d::new(pose.0.translation, pose.0.rotation);
+        if selected {
+            handles.rect(edge, pose.0.scale.xy(), SELECTED);
+        } else {
+            lines.rect(edge, pose.0.scale.xy(), GRIP.with_alpha(0.5));
+        }
+    }
+    if let Some(wearer) = &editor.mannequin {
+        draw_mannequin(&mut lines, wearer);
     }
 
     // Actors with nothing to draw still get a marker, so they can be found.
@@ -2273,6 +2424,27 @@ fn draw_cloud_layers(
                 color.with_alpha(0.7),
             );
         }
+    }
+}
+
+/// The head and hands that the screens on them are placed around.
+fn draw_mannequin(lines: &mut Gizmos, wearer: &crate::xr::PlayerSpace) {
+    let ink = Color::srgba(0.75, 0.85, 1.0, 0.5);
+    let at = |pose: Transform| {
+        let pose = wearer.root * pose;
+        Isometry3d::new(pose.translation, pose.rotation)
+    };
+    let head = at(wearer.head);
+    lines.sphere(head, 0.11, ink);
+    // Which way it looks.
+    let nose = Vec3::from(head.translation) + head.rotation * Vec3::NEG_Z * 0.2;
+    lines.arrow(head.translation.into(), nose, ink);
+    for hand in [&wearer.left, &wearer.right] {
+        let grip = at(hand.grip);
+        // A closed hand is round the grip, whose length is its Z.
+        let along = Quat::from_rotation_x(FRAC_PI_2);
+        let held = Isometry3d::new(grip.translation, grip.rotation * along);
+        lines.primitive_3d(&Capsule3d::new(0.025, 0.08), held, ink);
     }
 }
 

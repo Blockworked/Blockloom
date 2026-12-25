@@ -180,6 +180,18 @@ what they are on has got to, after transforms propagate. A screen on a head or a
 hand moves back to the window without a headset, and one on an actor goes when
 the actor does.
 
+The scene view picks, moves, turns and sizes screens as it does actors
+(`edit.rs`). `hold_for_editing` gives every panel the pose drags work on and
+lists them in `SceneEditor.screens` with what each stands on, so a drag becomes a
+place from there (`placed`). A screen is selected by `SCREEN_SELECTION` and its
+file where an actor's id goes. Letting go sends `ScreenPlaced`, which
+`commands/screens.rs` writes as one undo step. One on a head or a hand stands on
+a stand-in player there (`stand_in`, `SceneEditor.mannequin`): the scene's
+`VrPlayer` actor, or its camera, drawn as a head and two hands. The editor lists
+the scene's screens under its actors, the inspector shows a picked one's
+`UiSpace` fields, and Place in scene on a `.blockui` asset adds one. The shell
+has `select-screen` and `place-screen`.
+
 Every pointer goes through `panels::UiPointer`, which answers which panel is
 pointed at and where on it. The mouse reaches a panel only where the flat
 interface has nothing under it, and a locked mouse points with the middle of the

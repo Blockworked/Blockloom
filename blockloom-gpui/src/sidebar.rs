@@ -2,6 +2,8 @@
 mod inspector;
 
 use crate::backend::Command;
+#[cfg(not(target_arch = "wasm32"))]
+use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_gpui::{
     color,
     controls::{ControlEvent, Kit, StitchControl},
@@ -309,6 +311,40 @@ fn destination(
     Some((parent.to_owned(), before.to_owned()))
 }
 
+/// A `.blockui` screen the scene draws.
+#[derive(Debug, Clone, PartialEq)]
+struct Screen {
+    path: String,
+    place: &'static str,
+}
+
+impl Screen {
+    fn list(state: &Value) -> Vec<Self> {
+        let project = &state["project"];
+        [
+            &project["world"]["screens"],
+            &project["settings"]["screens"],
+        ]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|layer| {
+            Some(Self {
+                path: layer["screen"].as_str()?.to_owned(),
+                place: match layer["space"]["on"].as_str() {
+                    Some("World") => "In the world",
+                    Some("Actor") => "On an actor",
+                    Some("Head") => "On the head",
+                    Some("LeftHand") => "Left hand",
+                    Some("RightHand") => "Right hand",
+                    _ => "Flat",
+                },
+            })
+        })
+        .collect()
+    }
+}
+
 pub struct Actors {
     kit: Rc<Kit>,
     actors: Vec<Actor>,
@@ -316,6 +352,9 @@ pub struct Actors {
     visible: Vec<Row>,
     selected: Option<String>,
     selected_row: Option<usize>,
+    /// The screens this scene draws, and where each is.
+    screens: Vec<Screen>,
+    selected_screen: Option<String>,
     query: String,
     search: Entity<StitchControl>,
     add: Entity<StitchControl>,
@@ -424,6 +463,8 @@ impl Actors {
             visible: vec![],
             selected: None,
             selected_row: None,
+            screens: Vec::new(),
+            selected_screen: None,
             query: String::new(),
             search,
             add,
@@ -457,6 +498,13 @@ impl Actors {
         let running = state["running"] == true || state["paused"] == true;
         let playback_changed = self.running != running;
         self.running = running;
+        let screens = Screen::list(state);
+        let screen = state["selected_screen"].as_str();
+        if self.screens != screens || self.selected_screen.as_deref() != screen {
+            self.screens = screens;
+            self.selected_screen = screen.map(str::to_owned);
+            cx.notify();
+        }
         let selection = state["selected_actor"].as_str();
         let selection_changed = self.selected.as_deref() != selection;
         if selection_changed {
@@ -766,7 +814,74 @@ impl Render for Actors {
                     ),
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.screens.is_empty() {
+            panel = panel.child(self.screen_list(window, cx));
+        }
         panel.children(self.menu.clone())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Actors {
+    /// The scene's screens under its actors: picking one places it.
+    fn screen_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kit = &self.kit;
+        let hover = kit.c("hover");
+        let mut list = div()
+            .id("scene-screens")
+            .flex()
+            .flex_none()
+            .flex_col()
+            .max_h(px(168.))
+            .list_scroll_y(window, cx);
+        for (i, screen) in self.screens.iter().enumerate() {
+            let selected = self.selected_screen.as_deref() == Some(screen.path.as_str());
+            let path = screen.path.clone();
+            let name = inspector::screen::name(&screen.path).to_owned();
+            list = list.child(
+                div()
+                    .id(("screen", i))
+                    .role(Role::Button)
+                    .aria_label(format!("Screen {name}, {}", screen.place))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .px_2()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(selected, |row| {
+                        row.bg(kit.c("hover")).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |row| row.hover(move |s| s.bg(hover)))
+                    .child(icon(kit, "app-window"))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(kit.c("textDim"))
+                            .child(screen.place),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(("select_screen", json!({"path": path})));
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .pl_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Screens"),
+            )
+            .child(list)
     }
 }
 

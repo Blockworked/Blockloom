@@ -59,7 +59,7 @@ pub(super) fn title(tag: &str) -> &'static str {
         .1
 }
 
-pub(super) struct Spec {
+pub(in super::super) struct Spec {
     pub key: String,
     multi: bool,
     fields: Vec<Value>,
@@ -101,6 +101,20 @@ impl Spec {
         fields.retain(|f| !(tag == "Room" && !three && f["name"] == "depth"));
         Self {
             key,
+            multi: false,
+            fields,
+            axes,
+        }
+    }
+
+    /// A form about a struct that isn't a component, held under `key`.
+    pub fn of<T: registry::Schema + serde::Serialize + Default>(key: &str) -> Self {
+        let (fields, default) = registry::struct_type::<T>();
+        let mut fields: Vec<Value> = fields.iter().map(|f| json!(f)).collect();
+        let mut axes = vec![];
+        adapt(&mut fields, &default, "", &mut axes);
+        Self {
+            key: key.into(),
             multi: false,
             fields,
             axes,

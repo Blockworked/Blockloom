@@ -142,6 +142,9 @@ pub(crate) struct AppState {
     pub(crate) pointer_locked: bool,
     /// What ray tracing can do in the open world, and is doing.
     pub(crate) ray_tracing: Option<blockloom_protocol::RayTracingStatus>,
+    /// Whether a headset shows the world that was started to play on one,
+    /// once it has said.
+    pub(crate) headset: Option<bool>,
     /// The plugins' diagnostics the world last reported.
     pub(crate) plugin_diagnostics: serde_json::Value,
     /// The `choices` lists each previewed plugin last answered.
@@ -187,10 +190,25 @@ impl AppState {
     pub(crate) fn actor_id(&self) -> Option<String> {
         let project = self.project()?;
         match &self.selected_actor {
-            Some(id) if id.is_empty() => None,
+            Some(id) if id.is_empty() || self.screen_selected().is_some() => None,
             Some(id) if project.actor(id).is_some() => Some(id.clone()),
             _ => project.actors.first().map(|actor| actor.id.clone()),
         }
+    }
+
+    /// The file of the screen that is selected instead of an actor.
+    pub(crate) fn screen_selected(&self) -> Option<&str> {
+        let path = self
+            .selected_actor
+            .as_deref()?
+            .strip_prefix(blockloom_protocol::SCREEN_SELECTION)?;
+        let project = self.project()?;
+        let mut drawn = project
+            .world
+            .screens
+            .iter()
+            .chain(&project.settings.screens);
+        drawn.any(|layer| layer.screen == path).then_some(path)
     }
 
     /// Ends the run of keystrokes undo is coalescing, if any.
@@ -378,6 +396,8 @@ pub(crate) struct StateDto {
     /// blockstitch's canvas reads (see `blockloom_core::wire`).
     pub(crate) project: Option<serde_json::Value>,
     pub(crate) selected_actor: Option<String>,
+    /// The screen selected instead of an actor, by its file.
+    pub(crate) selected_screen: Option<String>,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
     pub(crate) invalid_field_buffers: Vec<InvalidFieldDto>,
@@ -416,6 +436,9 @@ pub(crate) struct StateDto {
     /// What ray tracing can do in the open world, and is doing. Absent until
     /// a 3D world has come up.
     pub(crate) ray_tracing: Option<blockloom_protocol::RayTracingStatus>,
+    /// The world was started to play on a VR headset: `looking`, `on`, or
+    /// `flat` when none answered.
+    pub(crate) headset: Option<&'static str>,
     /// How this copy relates to the project folder on disk, for agents and
     /// the editor to tell a stale copy from a live one.
     pub(crate) sync: SyncDto,
@@ -527,6 +550,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
             .map(|dir| dir.to_string_lossy().into_owned()),
         project,
         selected_actor: s.actor_id(),
+        selected_screen: s.screen_selected().map(str::to_owned),
         can_undo: s.can_undo(),
         can_redo: s.can_redo(),
         invalid_field_buffers: s
@@ -553,6 +577,15 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
             && s.runtime.as_ref().is_none_or(|runtime| runtime.in_view),
         pointer_locked: s.pointer_locked && s.running && s.runtime.is_some(),
         ray_tracing: s.runtime.as_ref().and(s.ray_tracing.clone()),
+        headset: s
+            .runtime
+            .as_ref()
+            .filter(|runtime| runtime.headset)
+            .map(|_| match s.headset {
+                None => "looking",
+                Some(true) => "on",
+                Some(false) => "flat",
+            }),
         lan_session: s.runtime.as_ref().and(s.lan_session.clone()),
         workbench_status: s.runtime.as_ref().and(s.workbench_status.clone()),
         workbench_rehearsal: s.workbench_rehearsal.clone(),

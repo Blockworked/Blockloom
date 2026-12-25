@@ -582,6 +582,13 @@ impl Editor {
                 })),
             );
         }
+        if crate::commands::enabled("run_in_vr", &self.state, self.game.is_some()) {
+            row = row.child(
+                tool(kit, "Play on the headset", "glasses", false, false).on_click(
+                    cx.listener(|this, _, window, cx| this.run_action("run_in_vr", window, cx)),
+                ),
+            );
+        }
         let label = if running { "Stop" } else { "Play" };
         let hover = if running {
             kit.c("dangerBorder")

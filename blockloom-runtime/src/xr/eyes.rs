@@ -80,7 +80,7 @@ pub fn register(app: &mut App) {
             unfocused_mode: UpdateMode::Continuous,
         })
         .add_systems(XrSessionCreated, find_floor)
-        .add_systems(First, take_off)
+        .add_systems(First, (take_off, show_on_window))
         .add_systems(Update, say_state)
         .add_systems(
             FixedUpdate,
@@ -282,6 +282,23 @@ fn apply_verbs(
     }
 }
 
+/// The left eye's picture is the window's too, while the headset draws.
+fn show_on_window(
+    mut commands: Commands,
+    state: Res<XrState>,
+    eyes: Query<(Entity, &XrCamera, Has<super::mirror::Mirrored>)>,
+) {
+    let running = *state == XrState::Running;
+    for (entity, eye, shown) in &eyes {
+        let show = running && eye.0 == 0;
+        if show && !shown {
+            commands.entity(entity).insert(super::mirror::Mirrored);
+        } else if !show && shown {
+            commands.entity(entity).remove::<super::mirror::Mirrored>();
+        }
+    }
+}
+
 /// Keeps one of the world camera's looks on both eyes.
 fn copy<C: Component + Clone>(
     mut commands: Commands,
@@ -435,7 +452,7 @@ mod tests {
             .init_resource::<Seen>()
             .insert_resource(state)
             .insert_resource(OxrViews(vec![openxr::View::default(); 2]))
-            .add_systems(First, take_off)
+            .add_systems(First, (take_off, show_on_window))
             .add_systems(Update, (ease, note).chain())
             .add_systems(PostUpdate, (see, put_on).chain());
         app.world_mut().spawn((WorldCamera, Transform::default()));

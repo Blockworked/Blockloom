@@ -2961,17 +2961,21 @@ fn shape_label(shape: &str) -> &str {
 // ─── Running ───────────────────────────────────────────────────────────────
 
 /// Play: brings up a runtime for this project's dimension if there isn't one,
-/// hands it the project, and starts it.
+/// hands it the project, and starts it. `headset` plays it in VR.
 pub(crate) fn run_project(
     backend: &Backend,
     state: &SharedState,
     app: &AppHandle,
+    headset: bool,
 ) -> Result<(), String> {
     plugins::refresh_imports(state, app);
     let mut s = lock(state)?;
     let Some(project) = s.project().cloned() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
+    if headset && !project.world.mode.is_3d() {
+        return Err("VR plays 3D scenes: switch the project to 3D, or press Play".to_string());
+    }
     // Missing plugin data is a report, not a game that quietly does less.
     plugins::preflight_run(&s)?;
     physics::preflight(&project, s.project_dir(), "Play")?;
@@ -2985,12 +2989,13 @@ pub(crate) fn run_project(
     // The plugin code this run hosts in its world.
     let loadout = plugins::loadout(&s);
 
-    let wrong_dimension = s
+    let wrong_kind = s
         .runtime
         .as_ref()
-        .is_some_and(|runtime| runtime.mode != project.world.mode);
-    if wrong_dimension {
+        .is_some_and(|runtime| runtime.mode != project.world.mode || runtime.headset != headset);
+    if wrong_kind {
         s.runtime = None;
+        s.headset = None;
     }
     if s.runtime.is_none() {
         s.runtime = Some(RuntimeHandle::spawn(
@@ -2999,6 +3004,7 @@ pub(crate) fn run_project(
             s.embedded.clone(),
             project_runtime_for(&s)?,
             isolate_runtime(&s),
+            headset,
         )?);
         greet(&mut s);
     }
@@ -3039,7 +3045,11 @@ pub(crate) fn run_project(
     Ok(())
 }
 
-pub(crate) fn stop_project(state: &SharedState, app: &AppHandle) -> Result<(), String> {
+pub(crate) fn stop_project(
+    backend: &Backend,
+    state: &SharedState,
+    app: &AppHandle,
+) -> Result<(), String> {
     let mut s = lock(state)?;
     s.interface_design = None;
     s.interface_layout = None;
@@ -3050,7 +3060,17 @@ pub(crate) fn stop_project(state: &SharedState, app: &AppHandle) -> Result<(), S
     }
     s.running = false;
     s.paused = false;
+    // Taking the headset off again brings back the world the editor edits.
+    let headset = s.runtime.as_ref().is_some_and(|runtime| runtime.headset);
+    if headset {
+        s.runtime = None;
+        s.headset = None;
+    }
     emit(app, &mut s);
+    drop(s);
+    if headset {
+        open_world(backend, state, app)?;
+    }
     Ok(())
 }
 
@@ -3127,6 +3147,7 @@ pub(crate) fn open_world(
         s.embedded.clone(),
         project_runtime_for(&s)?,
         isolate_runtime(&s),
+        false,
     )?);
     let dir = s
         .project_dir()
@@ -5830,9 +5851,15 @@ fn runtime_stale(s: &mut AppState) {
     }
 }
 
-/// Tells the world which actor the scene view should outline.
+/// What the scene view should outline: an actor, or a screen.
+fn selection(s: &AppState) -> Option<String> {
+    s.actor_id()
+        .or_else(|| s.screen_selected().map(screens::selection))
+}
+
+/// Tells the world what the scene view should outline.
 fn send_selection(s: &mut AppState) {
-    let actor = s.actor_id();
+    let actor = selection(s);
     if let Some(runtime) = s.runtime.as_mut()
         && !runtime.send(&blockloom_protocol::EditorMessage::Select { actor })
     {
@@ -5846,7 +5873,7 @@ fn greet(s: &mut AppState) -> bool {
     runtime_stale(s);
     let view = blockloom_protocol::EditorMessage::SceneView(s.scene_view.clone());
     let select = blockloom_protocol::EditorMessage::Select {
-        actor: s.actor_id(),
+        actor: selection(s),
     };
     match s.runtime.as_mut() {
         Some(runtime) => runtime.send(&view) && runtime.send(&select),

@@ -3,7 +3,8 @@
 //! drawn by the same systems as the flat interface, onto a texture the panel
 //! shows. With a headset, what is flat goes on a panel too.
 
-use crate::engine::{ActorId, Dimension, Engine, PendingEffects};
+use crate::edit::{self, SceneEditor, ScreenAt};
+use crate::engine::{ActorId, Dimension, Engine, PendingEffects, PhysicsPose, PrevPose};
 use crate::ui::{UiManager, UiRoot};
 use crate::world::WorldCamera;
 use crate::xr::{Hand, Headset, PlayerSpace};
@@ -58,6 +59,8 @@ pub struct Panel {
     /// interface's own.
     root: Option<Entity>,
     rest: Option<Rest>,
+    /// What it stood on when last placed.
+    base: Transform,
 }
 
 /// A panel's interface root, sized by its own texture.
@@ -77,12 +80,13 @@ fn flat_space(window: Vec2) -> UiSpace {
     }
 }
 
-/// Whether a screen gets a panel. One that doesn't draws flat.
-fn on_panel(space: &UiSpace, headset: bool) -> bool {
+/// Whether a screen gets a panel. One that doesn't draws flat. `worn` says
+/// there is a head and hands: a headset's, or the scene view's stand-in.
+fn on_panel(space: &UiSpace, worn: bool) -> bool {
     match space.on {
         UiPlace::Window => false,
         UiPlace::World | UiPlace::Actor => true,
-        UiPlace::Head | UiPlace::LeftHand | UiPlace::RightHand => headset,
+        UiPlace::Head | UiPlace::LeftHand | UiPlace::RightHand => worn,
     }
 }
 
@@ -97,7 +101,8 @@ pub fn register(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            place
+            (stand_in, place, hold_for_editing)
+                .chain()
                 .after(TransformSystems::Propagate)
                 .before(VisibilitySystems::CheckVisibility),
         );
@@ -110,7 +115,7 @@ pub fn sync(
     mut commands: Commands,
     mut manager: ResMut<UiManager>,
     dimension: Res<Dimension>,
-    headset: Option<Res<Headset>>,
+    (headset, editor): (Option<Res<Headset>>, Res<SceneEditor>),
     cameras: Query<&Camera, With<WorldCamera>>,
     actors: Query<&ActorId>,
     mut panels: Query<(Entity, &mut Panel, &mut Visibility)>,
@@ -127,7 +132,7 @@ pub fn sync(
         wanted.extend(
             manager
                 .spaces()
-                .filter(|(_, space)| on_panel(space, headset))
+                .filter(|(_, space)| on_panel(space, headset || editor.mannequin.is_some()))
                 .map(|(path, space)| (path.to_string(), space.clone(), 1.0)),
         );
         if headset
@@ -296,6 +301,7 @@ fn spawn(
             camera,
             root,
             rest: None,
+            base: Transform::IDENTITY,
         },
     ));
     root
@@ -335,16 +341,134 @@ fn follow(rest: Option<Rest>, head: &Transform, dt: f32) -> Rest {
     rest
 }
 
+/// Somebody to wear what is on a head or a hand while the scene is edited:
+/// the game's player as a headset would play them, or whoever looks through
+/// its camera.
+fn stand_in(
+    engine: NonSend<Engine>,
+    mut editor: ResMut<SceneEditor>,
+    dimension: Res<Dimension>,
+    headset: Option<Res<Headset>>,
+    poses: Query<&PhysicsPose>,
+) {
+    let wearer = (dimension.0.is_3d() && headset.is_none() && edit::editing(&engine, &editor))
+        .then(|| {
+            let world = &engine.project.world;
+            let worn = |space: &UiSpace| space.on.worn();
+            if !world.screens.iter().any(|layer| worn(&layer.space)) {
+                return None;
+            }
+            let player = engine.project.actors.iter().find_map(|actor| {
+                let spec = actor.components.vr_player().filter(|spec| spec.enabled)?;
+                let body = actor.components.character_controller();
+                let pose = poses.get(*engine.entities.get(&actor.id)?).ok()?.0;
+                let down = body.map_or(0.0, |b| b.height * 0.5 - b.center[1] + b.skin_width);
+                let eyes = if spec.seated {
+                    spec.eye_height
+                } else {
+                    body.map_or(spec.eye_height, |b| b.height * 0.93)
+                };
+                let feet = pose.translation - Vec3::Y * down;
+                let mut root = crate::xr::level(&pose);
+                root.translation = feet;
+                Some((root, eyes))
+            });
+            Some(match player {
+                Some((root, eyes)) => mannequin(root, eyes),
+                None => {
+                    let looks = Transform::from_translation(world.camera.position.into())
+                        .looking_at(world.camera.look_at.into(), Vec3::Y);
+                    mannequin(crate::xr::level(&looks), 0.0)
+                }
+            })
+        })
+        .flatten();
+    if editor.mannequin != wearer {
+        editor.mannequin = wearer;
+    }
+}
+
+/// A player at rest: hands in front of the waist, thumbs up.
+fn mannequin(root: Transform, eyes: f32) -> PlayerSpace {
+    let hand = |side: f32| crate::xr::HandPose {
+        tracked: true,
+        // A grip's -Z leaves the top of the fist, and its +Y is the wrist's.
+        grip: Transform::from_xyz(side * 0.2, eyes - 0.45, -0.35)
+            .with_rotation(Quat::from_rotation_x(70f32.to_radians())),
+        ..default()
+    };
+    PlayerSpace {
+        root,
+        head: Transform::from_xyz(0.0, eyes, 0.0),
+        left: hand(-1.0),
+        right: hand(1.0),
+        ..default()
+    }
+}
+
+/// Gives every screen's panel the pose the scene view drags things by, and
+/// tells it what each stands on.
+fn hold_for_editing(
+    mut commands: Commands,
+    engine: NonSend<Engine>,
+    mut editor: ResMut<SceneEditor>,
+    mut panels: Query<(
+        Entity,
+        &Panel,
+        &Transform,
+        Option<(&mut PhysicsPose, &mut PrevPose)>,
+    )>,
+) {
+    let editing = edit::editing(&engine, &editor);
+    let mut screens = HashMap::new();
+    for (entity, panel, at, pose) in &mut panels {
+        match pose {
+            Some((mut pose, mut last)) if editing => {
+                pose.0 = *at;
+                last.0 = *at;
+            }
+            Some(_) => {
+                commands.entity(entity).remove::<(PhysicsPose, PrevPose)>();
+            }
+            None if editing => {
+                commands
+                    .entity(entity)
+                    .insert((PhysicsPose(*at), PrevPose(*at)));
+            }
+            None => {}
+        }
+        if editing && panel.key != FLAT {
+            editor.settle_screen(&panel.key, &panel.space);
+            let screen = ScreenAt {
+                entity,
+                base: panel.base,
+                space: panel.space.clone(),
+            };
+            screens.insert(edit::screen_id(&panel.key), screen);
+        }
+    }
+    if !(screens.is_empty() && editor.screens.is_empty()) {
+        editor.screens = screens;
+    }
+}
+
 /// Puts every panel where what it is on has got to.
 fn place(
     time: Res<Time<Real>>,
     player: Option<Res<PlayerSpace>>,
+    editor: Res<SceneEditor>,
     actors: Query<(&ActorId, &GlobalTransform), Without<Panel>>,
     viewer: Query<&GlobalTransform, (With<WorldCamera>, Without<Panel>)>,
     mut panels: Query<(&mut Panel, &mut Transform, &mut GlobalTransform)>,
 ) {
+    let player = player.as_deref().or(editor.mannequin.as_ref());
     for (mut panel, mut transform, mut global) in &mut panels {
-        let base = match (panel.space.on, player.as_deref()) {
+        if editor.dragged_screen(&edit::screen_id(&panel.key)) {
+            // The pointer has it.
+            *global = GlobalTransform::from(*transform);
+            continue;
+        }
+        let base = match (panel.space.on, player) {
             (UiPlace::World, _) => Some(Transform::IDENTITY),
             (UiPlace::Actor, _) => {
                 actors
@@ -372,8 +496,11 @@ fn place(
         let Some(base) = base else {
             continue;
         };
+        panel.base = base;
         let viewer = viewer.iter().next().map(GlobalTransform::translation);
-        let at = stand(&panel.space, &base, viewer);
+        // Let go of a moment ago, it waits where it is for the project to say so.
+        let space = editor.landed_screen(&panel.key).unwrap_or(&panel.space);
+        let at = stand(space, &base, viewer);
         if *transform != at {
             *transform = at;
             // Propagation is done for this frame, and nothing hangs off it.
@@ -427,7 +554,10 @@ pub struct PointAt {
 /// What a controller or the mouse points at on a panel, and the controller's
 /// trigger. The flat mouse isn't in here.
 #[derive(Resource, Default)]
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 pub struct Aimed {
     pub at: Option<PointAt>,
     /// The hand that points: the last to pull its trigger.
@@ -540,7 +670,10 @@ pub fn aim_mouse(
 
 /// Points at panels with a controller. Runs before the controllers become a
 /// gamepad, so a trigger pulled on a button doesn't fire the gun too.
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 pub fn aim_hands(
     mut aimed: ResMut<Aimed>,
     player: Res<PlayerSpace>,

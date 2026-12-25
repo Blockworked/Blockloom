@@ -978,6 +978,7 @@ impl Render for Editor {
                     self.state["project"]["world"]["mode"] == "ThreeD",
                     cx,
                 );
+                g.set_headset(self.state["headset"].as_str(), cx);
                 g.connect(port, window, cx);
             });
         }

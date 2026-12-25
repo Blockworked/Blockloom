@@ -1294,6 +1294,35 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "select-screen",
+        cmd: "select_screen",
+        aliases: &["select_screen"],
+        summary: "Select a screen the open scene draws, to move, turn and size it in the scene view as an actor is. One on a head or a hand stands on a stand-in player there.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "place-screen",
+        cmd: "place_screen",
+        aliases: &["place_screen"],
+        summary: "Set where a screen the open scene draws stands in a 3D world, leaving whether it is open and its inputs alone: the same space as add-screen-layer's.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "space",
+                ty: "object",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "remove-screen-layer",
         cmd: "remove_screen_layer",
         aliases: &["remove_screen_layer"],
@@ -3121,8 +3150,12 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "run-project",
         cmd: "run_project",
         aliases: &["run_project"],
-        summary: "Press Play: open the game window and run the project.",
-        args: &[],
+        summary: "Press Play: open the game window and run the project. headset=true plays a 3D project on the VR headset connected to this computer, in a window of its own that shows what it draws; without a headset it plays flat and the log says why.",
+        args: &[ArgSpec {
+            name: "headset",
+            ty: "bool",
+            required: false,
+        }],
     },
     CommandSpec {
         name: "run-tests",

@@ -36,6 +36,8 @@ impl Capture {
 
 pub struct Game {
     pub parked: bool,
+    /// What a run on a VR headset is up to, which draws in its own window.
+    headset: Option<&'static str>,
     idle_refresh: Option<Task<()>>,
     pub hint: Option<&'static str>,
     escape_consumed: bool,
@@ -83,6 +85,7 @@ impl Game {
         .detach();
         Self {
             parked: false,
+            headset: None,
             idle_refresh: None,
             hint: None,
             escape_consumed: false,
@@ -207,6 +210,22 @@ impl Game {
             && !self.parked
             && !self.capture.running
             && !(self.capture.editing_3d && self.held[1])
+    }
+
+    /// Follows a run on a headset: `looking`, `on` or `flat` (see the
+    /// editor state's `headset`), or none.
+    pub fn set_headset(&mut self, state: Option<&str>, cx: &mut Context<Self>) {
+        let says = state.map(|state| match state {
+            "looking" => "Looking for your VR headset…",
+            "on" => "Playing on your VR headset. Its own window shows it here.",
+            _ => {
+                "No VR headset answered, so the game plays in its own window. The run log says why."
+            }
+        });
+        if self.headset != says {
+            self.headset = says;
+            cx.notify();
+        }
     }
 
     pub fn park(&mut self, parked: bool, cx: &mut Context<Self>) {
@@ -468,7 +487,8 @@ impl Render for Game {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Some(native) = &mut self.native
+        if self.headset.is_none()
+            && let Some(native) = &mut self.native
             && native.direct()
         {
             if self.idle_refresh.is_none() {
@@ -509,6 +529,16 @@ impl Render for Game {
         }
         if self.parked {
             return div().size_full();
+        }
+        if let Some(says) = self.headset {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x101014))
+                .text_color(rgb(0xdddddf))
+                .child(says);
         }
         let mut view = div()
             .relative()

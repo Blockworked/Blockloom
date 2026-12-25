@@ -123,6 +123,7 @@ fn track_texture_distances(
     variants: Res<TextureVariants>,
     mut distances: ResMut<TextureDistances>,
     cameras: Query<(&Camera, &GlobalTransform), With<crate::world::WorldCamera>>,
+    headset: Option<Res<crate::xr::Headset>>,
     standards: Query<(&GlobalTransform, &MeshMaterial3d<StandardMaterial>)>,
     boxes: Query<(&GlobalTransform, &MeshMaterial3d<BoxMaterial>)>,
     standard_materials: Res<Assets<StandardMaterial>>,
@@ -131,7 +132,7 @@ fn track_texture_distances(
     distances.nearest.clear();
     let Some(camera_at) = cameras
         .iter()
-        .find(|(camera, _)| camera.is_active)
+        .find(|(camera, _)| camera.is_active || headset.is_some())
         .map(|(_, at)| at.translation())
     else {
         return;

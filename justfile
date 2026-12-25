@@ -142,7 +142,7 @@ player: prepare-patched-deps
 # Plays a built 3D game on a VR headset. Start SteamVR (or another OpenXR
 # runtime) and connect the headset first. See docs/architecture/vr.md.
 vr game: prepare-patched-deps
-    cargo run --release -p blockloom-runtime --features xr -- --play "{{game}}" --xr
+    cargo run --release -p blockloom-runtime -- --play "{{game}}" --xr
 
 # The DLSS SDK, fetched once per clone: a sparse checkout (headers, link
 # stubs, redistributable DLLs, programming guides - about 260MB, not the full

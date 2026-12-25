@@ -10,6 +10,8 @@ mod player;
 #[cfg(not(target_arch = "wasm32"))]
 mod prefab;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod screen;
+#[cfg(not(target_arch = "wasm32"))]
 mod tiles;
 
 use super::{Command, Control, ControlEvent, Field, Kit, StitchControl, icon};
@@ -204,6 +206,8 @@ pub struct Inspector {
     components: Option<components::Panel>,
     #[cfg(not(target_arch = "wasm32"))]
     prefab: Option<prefab::Panel>,
+    #[cfg(not(target_arch = "wasm32"))]
+    screen: Option<screen::Panel>,
 }
 
 const CAPTION: f64 = 84.;
@@ -307,6 +311,8 @@ impl Inspector {
             components: None,
             #[cfg(not(target_arch = "wasm32"))]
             prefab: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            screen: None,
             focus: cx.focus_handle(),
             selected: None,
             rows: inputs,
@@ -367,6 +373,9 @@ impl Inspector {
             if let Some(panel) = &self.tiles {
                 panel.set_width(width, cx);
             }
+            if let Some(panel) = &self.screen {
+                panel.set_width(width, cx);
+            }
         }
     }
 
@@ -377,6 +386,7 @@ impl Inspector {
             self.sync_tilemap(state, cx);
             self.sync_appearance(state, cx);
             self.sync_components(state, cx);
+            self.sync_screen(state, cx);
         }
         let next = Selection::read(state);
         if next == self.selected {
@@ -429,6 +439,10 @@ impl Render for Inspector {
             .py_2()
             .gap_2()
             .text_size(px(13.));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(screen) = &self.screen {
+            return screen.view(panel, self, window, cx);
+        }
         let Some(actor) = &self.selected else {
             return panel.child("Inspector").child(
                 div()

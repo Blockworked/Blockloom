@@ -463,6 +463,17 @@ impl Backend {
                 arg(&args, "inputs")?,
                 arg(&args, "space")?,
             )?),
+            "select_screen" => to_json(commands::screens::select_screen(
+                state,
+                app,
+                arg(&args, "path")?,
+            )?),
+            "place_screen" => to_json(commands::screens::place_screen(
+                state,
+                app,
+                arg(&args, "path")?,
+                arg(&args, "space")?,
+            )?),
             "remove_screen_layer" => to_json(commands::screens::remove_screen_layer(
                 state,
                 app,
@@ -1268,8 +1279,13 @@ impl Backend {
             )?),
 
             // ── Running ────────────────────────────────────────────────────
-            "run_project" => to_json(commands::run_project(self, state, app)?),
-            "stop_project" => to_json(commands::stop_project(state, app)?),
+            "run_project" => to_json(commands::run_project(
+                self,
+                state,
+                app,
+                arg::<Option<bool>>(&args, "headset")?.unwrap_or(false),
+            )?),
+            "stop_project" => to_json(commands::stop_project(self, state, app)?),
             "open_lan" => {
                 let bind: String = arg(&args, "bind")?;
                 let max_guests: usize = arg(&args, "max_guests")?;

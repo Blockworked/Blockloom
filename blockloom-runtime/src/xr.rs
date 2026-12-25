@@ -9,25 +9,15 @@ use bevy::prelude::*;
 use blockloom_core::scene::Mode;
 use blockloom_core::sense::{VrPoseSense, VrSense};
 
-#[cfg(all(
-    feature = "xr",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod eyes;
-#[cfg(all(
-    feature = "xr",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod hands;
-#[cfg(all(
-    feature = "xr",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
-))]
+#[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
 mod held;
 
+mod mirror;
+pub use mirror::Mirrored;
 pub mod stand;
 mod veil;
 
@@ -36,7 +26,10 @@ mod veil;
 pub struct Headset;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 pub enum Hand {
     Left,
     #[default]
@@ -44,7 +37,10 @@ pub enum Hand {
 }
 
 impl Hand {
-    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
     pub fn other(self) -> Self {
         match self {
             Hand::Left => Hand::Right,
@@ -93,7 +89,10 @@ pub struct PlayerSpace {
 pub struct Stood;
 
 impl PlayerSpace {
-    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
     pub fn hand(&self, hand: Hand) -> &HandPose {
         match hand {
             Hand::Left => &self.left,
@@ -101,7 +100,10 @@ impl PlayerSpace {
         }
     }
 
-    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(feature = "xr", any(windows, target_os = "linux"))),
+        allow(dead_code)
+    )]
     pub fn hand_mut(&mut self, hand: Hand) -> &mut HandPose {
         match hand {
             Hand::Left => &mut self.left,
@@ -141,12 +143,18 @@ impl PlayerSpace {
 
 /// The gamepad the headset's controllers make together.
 #[derive(Component)]
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 pub struct HandPad;
 
 /// Rumbles one controller, or both: `strength` 0 to 1, and 0 stops it.
 #[derive(Event, Clone, Copy, Debug)]
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 pub struct Buzz {
     pub hand: Option<Hand>,
     pub strength: f32,
@@ -159,10 +167,13 @@ pub fn asked() -> bool {
         || std::env::var("BLOCKLOOM_XR").is_ok_and(|value| value == "1")
 }
 
+/// What a player hears when they ask for a headset and none is there.
+pub const NO_ANSWER: &str = "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again";
+
 /// Why a headset can't show this world, before asking for one.
 pub fn refusal(mode: Mode) -> Option<&'static str> {
-    if cfg!(any(target_arch = "wasm32", target_os = "android")) {
-        Some("VR needs a desktop player: run this game on a PC with the headset connected")
+    if cfg!(not(any(windows, target_os = "linux"))) {
+        Some("VR needs a Windows or Linux player: run this game on a PC with the headset connected")
     } else if cfg!(not(feature = "xr")) {
         Some("This player was built without VR: build it with `--features xr`")
     } else if !mode.is_3d() {
@@ -172,22 +183,30 @@ pub fn refusal(mode: Mode) -> Option<&'static str> {
     }
 }
 
+/// How asking for a headset went: why this world plays flat after all, or
+/// nothing when the headset shows it.
+#[derive(Resource, Clone, Debug)]
+pub struct Answer(pub Option<String>);
+
+/// Tells the editor that started this world for a headset.
+pub fn announce(answer: Option<Res<Answer>>) {
+    if let Some(answer) = answer {
+        crate::bridge::send(&blockloom_protocol::RuntimeMessage::Headset {
+            problem: answer.0.clone(),
+        });
+    }
+}
+
 /// Adds Bevy's plugins, drawing through OpenXR when `on`. Says whether a
 /// headset answered.
 pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: bool) -> bool {
-    #[cfg(all(
-        feature = "xr",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
-    ))]
+    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
     if on {
         let found = eyes::add_plugins(app, plugins, title);
         if found {
             app.insert_resource(Headset);
         } else {
-            warn!(
-                "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again"
-            );
+            warn!("{NO_ANSWER}");
         }
         return found;
     }
@@ -202,12 +221,9 @@ pub fn register(app: &mut App) {
         app.init_resource::<PlayerSpace>();
         stand::register(app);
         veil::register(app);
+        mirror::register(app);
     }
-    #[cfg(all(
-        feature = "xr",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
-    ))]
+    #[cfg(all(feature = "xr", any(windows, target_os = "linux")))]
     if app.world().contains_resource::<Headset>() {
         eyes::register(app);
         hands::register(app);
@@ -244,7 +260,10 @@ pub fn level(camera: &Transform) -> Transform {
 }
 
 /// The head, midway between two eyes.
-#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "xr", any(windows, target_os = "linux"))),
+    allow(dead_code)
+)]
 fn between(left: &Transform, right: &Transform) -> Transform {
     Transform::from_translation(left.translation.midpoint(right.translation))
         .with_rotation(left.rotation.slerp(right.rotation, 0.5))

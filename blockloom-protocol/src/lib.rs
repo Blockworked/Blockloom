@@ -18,7 +18,11 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 43;
+
+/// How a screen standing in the scene is selected where an actor's id goes:
+/// this, then its file.
+pub const SCREEN_SELECTION: &str = "screen:";
 
 /// Initial window and preview size until the editor measures the Game pane.
 pub const GAME_SIZE: (u32, u32) = (960, 720);
@@ -453,6 +457,15 @@ pub enum RuntimeMessage {
     Picked {
         actor: String,
     },
+    /// A screen standing in the scene was clicked in the scene view.
+    ScreenPicked {
+        screen: String,
+    },
+    /// A scene view drag moved a screen: its place in its layer now.
+    ScreenPlaced {
+        screen: String,
+        space: blockloom_core::ui_space::UiSpace,
+    },
     /// A scene view drag ended: where the actor now stands. `offset` is set
     /// for a child placed in its parent's frame, whose `Place` position the
     /// world ignores. `volume` is set when a volume's handles resized it.
@@ -463,6 +476,12 @@ pub enum RuntimeMessage {
         offset: Option<[f32; 3]>,
         #[serde(default)]
         volume: Option<VolumeBounds>,
+    },
+    /// Whether a headset shows this world, once: only from a world that was
+    /// started to play on one. `problem` says why it plays flat instead.
+    Headset {
+        #[serde(default)]
+        problem: Option<String>,
     },
     /// What ray tracing can do and is doing, whenever that changes, and a
     /// few times a second while the path tracer converges.

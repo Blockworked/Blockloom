@@ -1302,6 +1302,7 @@ pub fn stage(
     Option<Res<LodBridge>>,
     crate::queries::QueryAccess,
     Query<(&GlobalTransform, &Projection, &Camera), With<crate::world::WorldCamera>>,
+    Option<Res<crate::xr::Headset>>,
 ) {
     move |mut engine: NonSendMut<Engine>,
           time: Res<Time>,
@@ -1310,7 +1311,8 @@ pub fn stage(
           cameras: Query<
         (&GlobalTransform, &Projection, &Camera),
         With<crate::world::WorldCamera>,
-    >| {
+    >,
+          headset: Option<Res<crate::xr::Headset>>| {
         #[cfg(feature = "plugins")]
         {
             if engine.plugins.previewing.is_some() {
@@ -1348,7 +1350,10 @@ pub fn stage(
                             return None;
                         };
                         let size = camera.logical_viewport_size()?;
-                        if !camera.is_active || size.x <= 0.0 || size.y <= 0.0 {
+                        if !(camera.is_active || headset.is_some())
+                            || size.x <= 0.0
+                            || size.y <= 0.0
+                        {
                             return None;
                         }
                         Some(perspective_view(pose, projection, size))

@@ -251,6 +251,7 @@ mod tests {
                 preview_port: None,
                 pointer_locked: false,
                 ray_tracing: None,
+                headset: None,
                 lan_session: None,
                 workbench_status: None,
                 workbench_rehearsal: None,

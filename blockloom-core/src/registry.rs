@@ -9,7 +9,8 @@ use crate::physics::controller::CharacterControllerSpec;
 use crate::physics::motor::CharacterMotorSpec;
 use crate::scene::{Mode, World};
 use crate::settings::GameSettings;
-use blockloom_plugin_api::schema::{FieldSchema, FieldType, Schema, fill_field_defaults};
+pub use blockloom_plugin_api::schema::Schema;
+use blockloom_plugin_api::schema::{FieldSchema, FieldType, fill_field_defaults};
 use serde_json::{Value, json};
 
 /// One kind of actor component.
@@ -235,6 +236,18 @@ pub fn component_type(name: &str, mode: Mode) -> Option<ComponentType> {
         fields,
         default,
     })
+}
+
+/// A struct's own fields with their defaults, for a form about something that
+/// isn't a component.
+pub fn struct_type<T: Schema + serde::Serialize + Default>() -> (Vec<FieldSchema>, Value) {
+    let default = serde_json::to_value(T::default()).unwrap_or(Value::Null);
+    let mut fields = match T::field_type() {
+        FieldType::Struct { fields } => fields,
+        _ => Vec::new(),
+    };
+    fill_field_defaults(&mut fields, &default);
+    (fields, default)
 }
 
 /// Every built-in component kind for a `mode` world.

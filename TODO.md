@@ -2039,19 +2039,11 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       Screens in the world in `docs/architecture/interface.md`). Works without a
       headset too.
 - [ ] VR typing, and full-view fades and washes. Walls that
-      stop clicks on a panel behind them. A picker for a screen's place in the
-      Interface designer.
-- [ ] Editor live preview (headset mirror, not a second Game view):
-      a "Preview on headset" toggle beside Play opens the XR session on
-      the editor machine and mirrors one eye (or side-by-side) into the
-      Game view ring on Linux or the MJPEG preview on the child-process
-      path, at mirror resolution rather than headset resolution so the
-      editor stays interactive. Status reports session state
-      (idle/searching/running) plus headset presence; a missing runtime or
-      headset logs once and plays flat. Pause/step, run log and status
-      keep working; keyboard/mouse still drive flat input while controllers
-      drive XR input. Document the Linux SteamVR setup (active runtime
-      json or `XR_RUNTIME_JSON`) next to `just player`.
+      stop clicks on a panel behind them.
+- [x] Place a screen by dragging it in the scene view (see Screens in the world
+      in `docs/architecture/interface.md`).
+- [x] Play on the headset from the editor, in a window that mirrors one eye
+      (see Running a game on a headset in `docs/architecture/vr.md`).
 - [ ] Camera rig and input (builds on the Phase 2 input actions, not a
       second input stack): the `Camera` component gains a VR mode
       (head-tracked, seated/standing/room-scale with configurable eye
