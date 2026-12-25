@@ -1,9 +1,6 @@
 //! Suspended terrain uses sparse vertical runs. The valley and the air gap never
 //! have to be sampled to visit a sky block.
-use super::{
-    hash,
-    watershed::{field, ramp},
-};
+use super::{field, hash, ramp};
 use crate::grid::Block;
 
 pub const HEIGHT: i32 = 3072;
@@ -661,6 +658,7 @@ mod tests {
         let seed = 15679;
         let wg = Worldgen::parse(
             &["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+            &[],
             &[],
             &[],
         )

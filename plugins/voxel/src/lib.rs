@@ -135,6 +135,9 @@ pub struct Settings {
     /// Modular features, one `feature <tree|rock|pond> ...` line each.
     #[serde(default)]
     pub features: Vec<String>,
+    /// Places fixed on Highlands land, one line each (see landmarks.rs).
+    #[serde(default)]
+    pub landmarks: Vec<String>,
     /// Near render distance in blocks; steps by 32, one chunk.
     #[serde(default = "default_render_distance")]
     pub render_distance: i32,
@@ -222,6 +225,7 @@ impl Default for Settings {
             noise: Vec::new(),
             biomes: Vec::new(),
             features: Vec::new(),
+            landmarks: Vec::new(),
             render_distance: default_render_distance(),
             distant_chunks: default_distant_chunks(),
             pregen_distant: false,
@@ -682,10 +686,20 @@ impl World {
         if settings.random_tick_speed > 64 || !(1..=65536).contains(&settings.tick_budget) {
             return Err("random_tick_speed is 0 to 64 and tick_budget 1 to 65536".into());
         }
-        let mut worldgen =
-            worldgen::Worldgen::parse(&settings.noise, &settings.biomes, &settings.features)?;
+        let mut worldgen = worldgen::Worldgen::parse(
+            &settings.noise,
+            &settings.biomes,
+            &settings.features,
+            &settings.landmarks,
+        )?;
         // Existing projects can use "foothills" as an ordinary noise layer name.
         worldgen.allow_highlands = settings.packed_terrain;
+        if !settings.landmarks.is_empty() && !worldgen.highlands() {
+            return Err(
+                "landmarks need Highlands land: turn packed_terrain on and name the first noise layer foothills"
+                    .into(),
+            );
+        }
         for biome in &worldgen.biomes {
             for name in [&biome.surface, &biome.subsurface] {
                 if registry.id_of(name).is_none() {
@@ -5054,6 +5068,16 @@ mod graph_tests {
         world.load_graph(GEN, settings.seed).unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    #[test]
+    fn landmarks_ask_for_highlands_land() {
+        let settings = Settings {
+            landmarks: vec!["pad 0 0".into()],
+            ..Settings::default()
+        };
+        let why = World::new(&settings).err().unwrap();
+        assert!(why.contains("turn packed_terrain on"), "{why}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Cave networks: a jittered graph of chambers joined by tunnels and ramps on three levels.
-use super::{HOME, blend, field, hash, ramp, unit};
+use super::{HOME, Keep, Landmarks, blend, field, hash, ramp, unit};
 
 // Nearly every test misses. Keep the original distance calculation inside the box.
 #[inline]
@@ -80,17 +80,17 @@ type Neighborhood = Option<(u32, i32, i32, [Node; 9])>;
 thread_local! { static LOCAL:std::cell::RefCell<Neighborhood>=const{std::cell::RefCell::new(None)}; }
 
 /// Air bits `1 << y` to drill out of a solid column whose surface is `ground`.
-pub(super) fn carve(seed: u32, x: i32, z: i32, ground: i32) -> u128 {
+pub(super) fn carve(marks: &Landmarks, seed: u32, x: i32, z: i32, ground: i32) -> u128 {
     // Low land and lake beds stay sealed.
     if ground < WATER + 6 {
         return 0;
     }
     let (rx, rz) = (x - HOME, z - HOME);
-    if (-178..=178).contains(&rx) && (-320..=150).contains(&rz) {
+    let (fx, fz) = (rx as f32, rz as f32);
+    if marks.clears(Keep::Caves, fx, fz, 0.) {
         return 0;
     }
     let s = seed ^ 0xCA7E_0B1D;
-    let (fx, fz) = (rx as f32, rz as f32);
     let wx = fx + 9. * field(s ^ 1, fx, fz, 37.);
     let wz = fz + 9. * field(s ^ 2, fx, fz, 41.);
     let wob = field(s ^ 3, fx, fz, 13.);
@@ -179,14 +179,23 @@ mod tests {
 
     const FAR: i32 = HOME + 3000;
 
+    fn carve(seed: u32, x: i32, z: i32, ground: i32) -> u128 {
+        super::carve(&Landmarks::default(), seed, x, z, ground)
+    }
+
     #[test]
-    fn spawn_roads_and_low_ground_stay_solid() {
+    fn cleared_boxes_and_low_ground_stay_solid() {
+        let marks = Landmarks::parse(&["clear caves -178 -320 178 150".into()]).unwrap();
         for seed in [15679, 23598, 12345] {
-            for rx in (-178..=178).step_by(7) {
-                for rz in (-320..=150).step_by(5) {
-                    assert_eq!(carve(seed, HOME + rx, HOME + rz, 90), 0);
+            let mut open = 0;
+            for rx in (-177..=177).step_by(7) {
+                for rz in (-319..150).step_by(5) {
+                    let (x, z) = (HOME + rx, HOME + rz);
+                    assert_eq!(super::carve(&marks, seed, x, z, 90), 0);
+                    open += u32::from(carve(seed, x, z, 90) != 0);
                 }
             }
+            assert!(open > 0, "caves without the box");
             for x in 0..200 {
                 for z in 0..50 {
                     assert_eq!(carve(seed, FAR + x, FAR + z * 3, WATER + 5), 0);

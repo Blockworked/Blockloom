@@ -1,8 +1,5 @@
 //! Mountain belts and coastal basins. Drainage and per-block relief share a seed and elevation field.
-use super::{
-    Column, LAKE, hash, unit,
-    watershed::{blend, field, ramp, trail_height},
-};
+use super::{Column, LAKE, Landmarks, Worldgen, blend, field, hash, landmarks::Keep, ramp, unit};
 use std::{
     cell::RefCell,
     sync::{Arc, Mutex, Weak},
@@ -16,7 +13,7 @@ use rivers::Rivers;
 mod biomes;
 #[path = "massifs.rs"]
 mod massifs;
-pub(crate) use biomes::Region;
+pub use biomes::Region;
 use biomes::climate;
 #[path = "caverns.rs"]
 mod caverns;
@@ -24,7 +21,7 @@ mod caverns;
 const HOME: i32 = 8208;
 
 // Smoothly bend several kilometres of coastline and fault lines together.
-fn relief(s: u32, x: f32, z: f32) -> (f32, f32) {
+fn relief(marks: &Landmarks, s: u32, x: f32, z: f32) -> (f32, f32) {
     let a = x + 204. * field(s ^ 3227, x, z, 528.) + 49. * field(s ^ 73, x, z, 162.);
     let b = z + 194. * field(s ^ 893, x, z, 557.) + 42. * field(s ^ 710, x, z, 178.);
     let continent = 0.43
@@ -42,18 +39,28 @@ fn relief(s: u32, x: f32, z: f32) -> (f32, f32) {
     let spine = 0.21 + 0.79 * ramp(-0.21, 0.57, upland);
     let ranges = (0.14 * ramp(-0.15, 0.85, upland) + spine * (0.51 * belt + 0.36 * crest))
         * ramp(-0.08, 0.34, land);
-    // The watch road runs out of one broken ridge into open country.
-    let divide = z + 405. + x * 0.29 + 75. * field(s ^ 185, x, z, 215.);
-    let divide = 1. - ramp(0., 203., divide.abs());
-    let spur = 1. - ramp(0., 190., (x - 237. + z * 0.28).abs());
-    let valley = (0.9 * divide + 0.38 * spur * ramp(40., 235., -z)).min(1.);
-    let local = 1. - ramp(225., 555., x.hypot(z + 125.));
-    (land, blend(ranges, valley, local))
+    (land, marks.mass(s, x, z, ranges))
+}
+
+/// What the generator reads from a world's config.
+#[derive(Clone, Copy)]
+struct Land<'a> {
+    foothills: bool,
+    marks: &'a Arc<Landmarks>,
+}
+impl<'a> Land<'a> {
+    fn of(wg: &'a Worldgen) -> Self {
+        Self {
+            foothills: wg.foothills(),
+            marks: &wg.landmarks,
+        }
+    }
 }
 
 struct Atlas {
     foothills: bool,
     seed: u32,
+    marks: Arc<Landmarks>,
     rivers: Rivers,
     massifs: massifs::Massifs,
 }
@@ -62,14 +69,14 @@ impl Atlas {
         let s = self.seed;
         let n = |k, d| field(s ^ k, x, z, d);
         let fine = n(501, 8.) * 1.12 + n(211, 3.6) * 0.58;
-        let bend = ramp(8., 65., (z + 110.).abs().max((x - 10.).abs()));
+        let bend = self.marks.wander(x, z);
         let a = x + bend * (n(47, 24.) * 4.4 + fine * 0.65);
         let b = z + bend * (n(87, 29.) * 4.7 + n(51, 9.));
         let foothills = self.foothills;
         let (land, mass) = if foothills {
             self.massifs.relief(a, b)
         } else {
-            relief(s, a, b)
+            relief(&self.marks, s, a, b)
         };
         let shore = land * 88. + n(52, 45.) * 3.4 + fine;
         let (river, high, rise) = self.rivers.channel(a, b);
@@ -144,12 +151,8 @@ impl Atlas {
                 h = h.min((level - 1) as f32);
             }
         }
-        let ground = if h > 122. {
-            h.round().min(506.) as i32
-        } else {
-            trail_height(x, z, h, bank, fine)
-        };
-        (ground, water)
+        let ground = self.marks.ground(x, z, h, bank, fine);
+        (ground.round().clamp(12., 506.) as i32, water)
     }
 }
 
@@ -159,19 +162,21 @@ struct Cache {
     heights: Vec<(i32, i32, (i32, i32))>,
 }
 impl Cache {
-    fn new(seed: u32, foothills: bool) -> Self {
+    fn new(seed: u32, land: Land) -> Self {
+        let Land { foothills, marks } = land;
         static MAPS: Mutex<Vec<Weak<Atlas>>> = Mutex::new(Vec::new());
         let mut list = MAPS.lock().unwrap();
         list.retain(|m| m.strong_count() > 0);
         let map = list
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|m| m.seed == seed && m.foothills == foothills)
+            .find(|m| m.seed == seed && m.foothills == foothills && m.marks.id == marks.id)
             .unwrap_or_else(|| {
-                let (massifs, rivers) = massifs::Massifs::new(seed, foothills);
+                let (massifs, rivers) = massifs::Massifs::new(seed, foothills, marks);
                 let m = Arc::new(Atlas {
                     seed,
                     foothills,
+                    marks: marks.clone(),
                     massifs,
                     rivers,
                 });
@@ -185,13 +190,14 @@ impl Cache {
     }
 }
 thread_local! {static CACHE:RefCell<Option<Cache>>=const{RefCell::new(None)};}
-fn profile(seed: u32, x: i32, z: i32, foothills: bool) -> (i32, i32) {
+fn profile(seed: u32, x: i32, z: i32, land: Land) -> (i32, i32) {
     CACHE.with_borrow_mut(|slot| {
-        if slot
-            .as_ref()
-            .is_none_or(|c| c.map.seed != seed || c.map.foothills != foothills)
-        {
-            *slot = Some(Cache::new(seed, foothills));
+        if slot.as_ref().is_none_or(|c| {
+            c.map.seed != seed
+                || c.map.foothills != land.foothills
+                || c.map.marks.id != land.marks.id
+        }) {
+            *slot = Some(Cache::new(seed, land));
         }
         let cache = slot.as_mut().unwrap();
         let h = &mut cache.heights[((z & 127) * 128 + (x & 127)) as usize];
@@ -218,12 +224,14 @@ fn profile(seed: u32, x: i32, z: i32, foothills: bool) -> (i32, i32) {
     })
 }
 
-pub(super) fn height(seed: u32, x: i32, z: i32, foothills: bool) -> i32 {
-    profile(seed, x, z, foothills).0
+pub(super) fn height(wg: &Worldgen, seed: u32, x: i32, z: i32) -> i32 {
+    profile(seed, x, z, Land::of(wg)).0
 }
 #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-pub fn biome(seed: u32, x: i32, z: i32, foothills: bool) -> &'static str {
-    let (h, water) = profile(seed, x, z, foothills);
+pub fn biome(wg: &Worldgen, seed: u32, x: i32, z: i32) -> &'static str {
+    let land = Land::of(wg);
+    let foothills = land.foothills;
+    let (h, water) = profile(seed, x, z, land);
     if water > LAKE && h < water {
         return "Upland spring";
     }
@@ -231,13 +239,15 @@ pub fn biome(seed: u32, x: i32, z: i32, foothills: bool) -> &'static str {
 }
 
 type Tree = Option<(i32, [i32; 7], u16)>;
-type Root = Option<(u32, i32, i32, bool, Tree)>;
+type Root = Option<(u32, i32, i32, (bool, u64), Tree)>;
 thread_local! {static ROOTS:RefCell<Vec<Root>>=RefCell::new(vec![None;256]);}
-fn root(s: u32, u: i32, v: i32, h: u32, at: &dyn Fn(i32, i32) -> i32, foothills: bool) -> Tree {
+fn root(s: u32, u: i32, v: i32, h: u32, at: &dyn Fn(i32, i32) -> i32, land: Land) -> Tree {
+    let foothills = land.foothills;
+    let key = (foothills, land.marks.id);
     ROOTS.with_borrow_mut(|roots| {
         let slot = &mut roots[(((u >> 2) & 15) + 16 * ((v >> 2) & 15)) as usize];
         if let Some((seed, x, z, mode, result)) = *slot
-            && (seed, x, z, mode) == (s, u, v, foothills)
+            && (seed, x, z, mode) == (s, u, v, key)
         {
             return result;
         }
@@ -257,8 +267,8 @@ fn root(s: u32, u: i32, v: i32, h: u32, at: &dyn Fn(i32, i32) -> i32, foothills:
             let min = if biome.herb == 5 { 40 } else { 41 };
             if !(min..if foothills { 168 } else { 87 }).contains(&y)
                 || steep(u, v)
-                || profile(s, u, v, foothills).1 > LAKE
-                || (y < 128 && caverns::carve(s, u, v, y) & (1 << y) != 0)
+                || profile(s, u, v, land).1 > LAKE
+                || (y < 128 && caverns::carve(land.marks, s, u, v, y) & (1 << y) != 0)
             {
                 return None;
             }
@@ -266,19 +276,21 @@ fn root(s: u32, u: i32, v: i32, h: u32, at: &dyn Fn(i32, i32) -> i32, foothills:
             let crown = y + size;
             Some((crown, layers, biome.leaf))
         })();
-        *slot = Some((s, u, v, foothills, tree));
+        *slot = Some((s, u, v, key, tree));
         tree
     })
 }
 
 pub(super) fn column(
+    wg: &Worldgen,
     s: u32,
     x: i32,
     z: i32,
     id: &dyn Fn(&str) -> u16,
     at: &dyn Fn(i32, i32) -> i32,
-    foothills: bool,
 ) -> Column {
+    let land = Land::of(wg);
+    let foothills = land.foothills;
     let top = at(x, z);
     let n = |k, d| field(s ^ k, x as f32, z as f32, d);
     let steep = |x, z| {
@@ -288,13 +300,13 @@ pub(super) fn column(
             >= 4
     };
     let grit = n(97, 9.) + n(20, 3.) * 0.4;
-    let waterline = profile(s, x, z, foothills).1;
+    let waterline = profile(s, x, z, land).1;
     let cl = climate(s, x, z, foothills);
     let region = cl.region(top, foothills);
     let caves = if waterline > LAKE {
         0
     } else {
-        caverns::carve(s, x, z, top)
+        caverns::carve(land.marks, s, x, z, top)
     };
     let mouth = top < 128 && (caves >> top) & 1 != 0;
     let wet = region.herb == 5 && top <= 45;
@@ -370,10 +382,14 @@ pub(super) fn column(
             let u = a * 4 + (h & 3) as i32;
             let v = b * 4 + ((h >> 2) & 3) as i32;
             let d = (x - u).pow(2) + (z - v).pow(2);
-            if d > 10 || ((u - HOME).abs() < 25 && (v - HOME + 16).abs() < 39) {
+            let bare = || {
+                let (u, v) = ((u - HOME) as f32, (v - HOME) as f32);
+                land.marks.clears(Keep::Trees, u, v, 0.)
+            };
+            if d > 10 || bare() {
                 continue;
             }
-            let Some((crown, layers, leaf)) = root(s, u, v, h, at, foothills) else {
+            let Some((crown, layers, leaf)) = root(s, u, v, h, at, land) else {
                 continue;
             };
             if foothills && d < nearest && layers.iter().any(|&r| d <= r) {
@@ -420,7 +436,7 @@ pub(crate) fn plant(s: u32, x: i32, z: i32, herb: u8) -> Option<(u16, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Worldgen, builtin_id, fill_infinite_page_cached, sample_infinite};
+    use super::super::{builtin_id, fill_infinite_page_cached, sample_infinite};
     use super::*;
 
     fn block(name: &str) -> u16 {
@@ -434,10 +450,17 @@ mod tests {
         }
     }
 
+    fn world(terrain: &str, landmarks: &[&str]) -> Worldgen {
+        let noise = format!("noise {terrain} scale 112 octaves 3 amplitude 44 seed 11");
+        let landmarks: Vec<String> = landmarks.iter().map(|l| l.to_string()).collect();
+        Worldgen::parse(&[noise], &[], &[], &landmarks).unwrap()
+    }
+
     #[test]
     fn forested_slopes_and_canopies_above_the_first_slab() {
         let seed = 15679;
-        let at = |x, z| height(seed, x, z, true);
+        let wg = world("foothills", &[]);
+        let at = |x, z| height(&wg, seed, x, z);
         let (mut hills, mut bare, mut steep, mut upper) = (0, 0, 0, 0);
         for x in (HOME - 2500..HOME + 2500).step_by(16) {
             for z in (HOME - 2500..HOME + 2500).step_by(16) {
@@ -445,7 +468,7 @@ mod tests {
                 if !(80..=190).contains(&y) {
                     continue;
                 }
-                let c = column(seed, x, z, &block, &at, true);
+                let c = column(&wg, seed, x, z, &block, &at);
                 hills += 1;
                 bare += i32::from(matches!(c.sample(y), 1 | 18));
                 steep += i32::from((at(x + 8, z) - y).abs().max((at(x, z + 8) - y).abs()) >= 8);
@@ -470,40 +493,72 @@ mod tests {
     }
 
     #[test]
-    fn open_bridge_and_shore_at_camp() {
+    fn landmarks_shape_the_land_around_them() {
+        let wild = world("foothills", &[]);
+        let marked = world(
+            "foothills",
+            &[
+                "pad 0 0 height 46 radius 16",
+                "pad 90 -70 height 54 radius 12",
+                "path 0 0 90 -70 height 48",
+                "river -60 -200 4 40 -30 9 -20 120 9 join -20 200",
+                "crossing 40 -30",
+                "clear rivers -150 -200 150 150",
+                "clear peaks -80 -120 128 40",
+                "clear trees -40 -40 40 40",
+            ],
+        );
         for seed in [15679, 23598, 772951, 12345] {
-            for z in -122..=-45 {
-                assert!(
-                    (-17..=55).any(|x| height(seed, HOME + x, HOME + z, true) < LAKE),
-                    "seed {seed}, z {z}"
-                );
+            let at = |wg: &Worldgen, x, z| height(wg, seed, HOME + x, HOME + z);
+            assert_eq!((at(&marked, 0, 0), at(&marked, 90, -70)), (46, 54));
+            // The path stops at the banks and the river runs through.
+            assert!(at(&marked, 40, -31) < LAKE, "seed {seed}");
+            for (x, z) in [(20, -15), (70, -54)] {
+                let h = at(&marked, x, z);
+                assert!((LAKE + 1..=56).contains(&h), "seed {seed}, {h} at {x},{z}");
             }
-            for (x, z, y) in [(0, -12, 44), (-48, -85, 44), (68, -136, 52), (-6, -205, 53)] {
-                assert_eq!(
-                    height(seed, HOME + x, HOME + z, true),
-                    y,
-                    "seed {seed}, at {x},{z}"
-                );
+            let top = |a, b| height(&marked, seed, a, b);
+            for x in (-36..36).step_by(3) {
+                for z in (-36..36).step_by(3) {
+                    let c = column(&marked, seed, HOME + x, HOME + z, &block, &top);
+                    assert_eq!(c.trunk_end, c.top, "a tree at {x},{z}");
+                }
             }
+            // Both sets share the thread's caches, and far land is the same.
+            let far = |wg| [3000, 5000, 7000].map(|d| at(wg, d, -d));
+            assert_eq!(far(&wild), far(&marked));
+            assert_eq!(at(&marked, 0, 0), 46);
         }
+        assert!((-8..8).any(|x| height(&wild, 15679, HOME + 12 * x, HOME) != 46));
     }
 
     #[test]
-    fn spring_falls_into_the_lower_channel() {
+    fn a_spring_falls_into_its_river() {
+        let wg = world(
+            "foothills",
+            &[
+                "river -67 -322 3 -25 -148 6 17 -81 12 56 145 10 join 56 236",
+                "spring -95 -403 16 bend -81 -359 5 lift 43",
+                "clear rivers -165 -318 165 125",
+                "mountains 0 -125 225 555",
+                "ridge x 0.29 z 1 at -405 width 203 height 0.9 wave 75",
+            ],
+        );
         let seed = 15679;
+        let land = Land::of(&wg);
         let mut curtain = false;
         for dz in -331..-310 {
             for dx in -78..-56 {
                 let (x, z) = (HOME + dx, HOME + dz);
-                let (ground, water) = profile(seed, x, z, true);
+                let (ground, water) = profile(seed, x, z, land);
                 if ground >= LAKE || water < LAKE + 20 {
                     continue;
                 }
-                let c = column(seed, x, z, &block, &|x, z| height(seed, x, z, true), true);
+                let c = column(&wg, seed, x, z, &block, &|x, z| height(&wg, seed, x, z));
                 assert!((LAKE..=water).all(|y| c.sample(y) == 28));
                 assert_eq!(c.sample(water + 1), 0);
                 curtain |= [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(a, b)| {
-                    let (h, w) = profile(seed, x + a, z + b, true);
+                    let (h, w) = profile(seed, x + a, z + b, land);
                     h < LAKE && w == LAKE
                 });
             }
@@ -513,12 +568,7 @@ mod tests {
 
     #[test]
     fn ridges_trees_and_banks_match_queries_and_cubic_pages() {
-        let wg = Worldgen::parse(
-            &["noise ranges scale 112 octaves 3 amplitude 44 seed 11".into()],
-            &[],
-            &[],
-        )
-        .unwrap();
+        let wg = world("ranges", &[]);
         for (cx, cz) in [(256, 252), (214, 258), (299, 302)] {
             let mut cache = std::collections::BTreeMap::new();
             for cy in (0..16).rev() {
@@ -528,14 +578,8 @@ mod tests {
                     for dz in [0, 7, 15, 25, 31] {
                         let x = cx * 32 + dx;
                         let z = cz * 32 + dz;
-                        let c = column(
-                            15679,
-                            x,
-                            z,
-                            &block,
-                            &|a, b| height(15679, a, b, false),
-                            false,
-                        );
+                        let at = |a, b| height(&wg, 15679, a, b);
+                        let c = column(&wg, 15679, x, z, &block, &at);
                         for dy in 0..32 {
                             let y = cy * 32 + dy;
                             let id = page[((dz * 32 + dy) * 32 + dx) as usize];

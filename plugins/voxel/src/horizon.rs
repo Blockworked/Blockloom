@@ -1525,7 +1525,8 @@ mod tests {
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
-                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
                 &[],
                 &[],
             )
@@ -1615,7 +1616,7 @@ mod tests {
     #[test]
     fn a_turn_does_not_submit_another_job_or_drop_coverage() {
         let settings = crate::Settings {
-            noise: vec!["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
+            noise: vec!["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
             size: SIZE.map(f64::from),
             preset: "infinite".into(),
             streamed: true,
@@ -1663,7 +1664,8 @@ mod tests {
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
-                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
                 &[],
                 &[],
             )
@@ -1709,7 +1711,8 @@ mod tests {
             texels: 16,
             packed: false,
             terrain: Worldgen::parse(
-                &["noise highlands scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
                 &[],
                 &[],
             )

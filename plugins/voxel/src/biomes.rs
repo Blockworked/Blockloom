@@ -19,7 +19,7 @@ pub(super) enum Crown {
 use Crown::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Region {
+pub struct Region {
     pub name: &'static str,
     pub soil: &'static str,
     pub(super) tree: Crown,

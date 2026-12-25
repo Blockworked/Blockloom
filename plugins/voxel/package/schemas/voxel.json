@@ -408,6 +408,17 @@
           "description": "Modular features, one `feature <tree|rock|pond> biome <name|any> density <n> size <n> material <m>` line each."
         },
         {
+          "name": "landmarks",
+          "type": "list",
+          "item": {
+            "type": "text",
+            "max_len": 300
+          },
+          "max_len": 64,
+          "default": [],
+          "description": "Places fixed on Highlands land, one line each, in blocks from the middle of the map. `pad`, `path`, `river`, `spring`, `crossing`, `clear`, `mountains` and `ridge` lines are described in docs/voxel-landmarks.md."
+        },
+        {
           "name": "water_seeks_drops",
           "type": "bool",
           "default": false,
@@ -698,6 +709,17 @@
           "max_len": 64,
           "default": [],
           "description": "Modular features, one `feature <tree|rock|pond> biome <name|any> density <n> size <n> material <m>` line each."
+        },
+        {
+          "name": "landmarks",
+          "type": "list",
+          "item": {
+            "type": "text",
+            "max_len": 300
+          },
+          "max_len": 64,
+          "default": [],
+          "description": "Places fixed on Highlands land, one line each, in blocks from the middle of the map. `pad`, `path`, `river`, `spring`, `crossing`, `clear`, `mountains` and `ridge` lines are described in docs/voxel-landmarks.md."
         }
       ],
       "action": {
@@ -794,6 +816,24 @@
         "do": "set_resource_field",
         "resource": "world",
         "field": "features",
+        "append": true
+      }
+    },
+    {
+      "name": "add_landmark",
+      "summary": "Fix one place on Highlands land (`pad`, `path`, `river`, `spring`, `crossing`, `clear`, `mountains` or `ridge` line).",
+      "args": [
+        {
+          "name": "value",
+          "type": "text",
+          "max_len": 300,
+          "default": "pad 0 0 height 46 radius 16"
+        }
+      ],
+      "action": {
+        "do": "set_resource_field",
+        "resource": "world",
+        "field": "landmarks",
         "append": true
       }
     },

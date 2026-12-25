@@ -1,6 +1,6 @@
 //! River network: branching tributaries routed over the coarse relief,
 //! meandering reaches, lakes in real hollows and estuaries at the sea.
-use super::{blend, field, hash, ramp, relief, unit};
+use super::{Keep, Landmarks, blend, field, hash, ramp, relief, unit};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 // Routing sites, one per jittered cell over the whole map.
@@ -13,25 +13,6 @@ const ORIGIN: f32 = -(NB as f32) * SPAN / 2.;
 const FAR: f32 = 72.;
 const LAKE: u32 = 1 << 31;
 
-// A spring above the watch road runs under the bridge at (10, -110), through
-// the starting lake and out to the network's outlet.
-const SPRING: [(f32, f32, f32); 11] = [
-    (-67., -322., 3.),
-    (-46., -254., 5.),
-    (-47., -186., 5.),
-    (-25., -148., 6.),
-    (10., -110., 7.),
-    (17., -81., 20.),
-    (23., -63., 27.),
-    (47., -39., 10.),
-    (64., 12., 8.),
-    (43., 77., 9.),
-    (56., 145., 10.),
-];
-
-fn home(x: f32, z: f32, pad: f32) -> bool {
-    x.abs() < 165. + pad && z > -318. - pad && z < 125. + pad
-}
 fn slot(v: f32) -> usize {
     (((v - ORIGIN) / SPAN) as usize).min(NB - 1)
 }
@@ -155,10 +136,12 @@ struct Net {
     area: Vec<f32>,
     river: Vec<bool>,
     hollow: Vec<f32>,
-    outlet: usize,
+    /// Where each authored river joins.
+    outlets: Vec<usize>,
 }
 impl Net {
-    fn route(seed: u32, hills: Option<&super::massifs::Massifs>) -> Self {
+    fn route(marks: &Landmarks, seed: u32, hills: Option<&super::massifs::Massifs>) -> Self {
+        let home = |x, z, pad| marks.clears(Keep::Rivers, x, z, pad);
         let mut site = Vec::with_capacity(N * N);
         let (mut land, mut mass) = (Vec::with_capacity(N * N), Vec::with_capacity(N * N));
         let (mut ground, mut key) = (Vec::with_capacity(N * N), Vec::with_capacity(N * N));
@@ -168,7 +151,7 @@ impl Net {
             let (a, b) = ((i % N) as i32 - 128, (i / N) as i32 - 128);
             let jitter = |k| (unit(hash(seed, a, k, b)) - 0.5) * CELL * 0.8;
             let (x, z) = (a as f32 * CELL + jitter(71), b as f32 * CELL + jitter(72));
-            let (l, m) = relief(seed, x, z);
+            let (l, m) = relief(marks, seed, x, z);
             // Broad swells make basins. Per-site grit lets routes branch
             // instead of running down a smooth slope side by side.
             let swell = field(seed ^ 0x5a1, x, z, 870.) * 7. + field(seed ^ 0x5a2, x, z, 290.) * 3.;
@@ -212,12 +195,18 @@ impl Net {
         let mut area: Vec<f32> = (0..N * N)
             .map(|i| f32::from(land[i] > 0. && !home(site[i].0, site[i].1, 40.)))
             .collect();
-        let near = |i: usize| (site[i].0 - 56.).hypot(site[i].1 - 236.);
-        let outlet = (0..N * N)
-            .filter(|&i| land[i] > 0.05 && down[i].is_some() && !home(site[i].0, site[i].1, 60.))
-            .min_by(|&a, &b| near(a).total_cmp(&near(b)))
-            .unwrap_or(N * N / 2);
-        area[outlet] += 56.;
+        let mut outlets = Vec::new();
+        for river in &marks.rivers {
+            let near = |i: usize| (site[i].0 - river.join.0).hypot(site[i].1 - river.join.1);
+            let outlet = (0..N * N)
+                .filter(|&i| {
+                    land[i] > 0.05 && down[i].is_some() && !home(site[i].0, site[i].1, 60.)
+                })
+                .min_by(|&a, &b| near(a).total_cmp(&near(b)))
+                .unwrap_or(N * N / 2);
+            area[outlet] += 56.;
+            outlets.push(outlet);
+        }
         for &i in order.iter().rev() {
             if let Some(j) = down[i] {
                 area[j] += area[i];
@@ -232,7 +221,7 @@ impl Net {
             // Headwaters start below the snowfields. Keep every downstream connection.
             river[i] |= area[i] >= need
                 && !home(x, z, 40.)
-                && hills.is_none_or(|map| map.at(x, z) < 32. || i == outlet);
+                && hills.is_none_or(|map| map.at(x, z) < 32. || outlets.contains(&i));
             if river[i]
                 && let Some(j) = down[i]
             {
@@ -276,11 +265,11 @@ impl Net {
             area,
             river,
             hollow,
-            outlet,
+            outlets,
         }
     }
 
-    fn trace(&self, seed: u32, reaches: &mut Vec<Reach>, lakes: &mut Vec<Lake>) {
+    fn trace(&self, marks: &Landmarks, seed: u32, reaches: &mut Vec<Reach>, lakes: &mut Vec<Lake>) {
         let n = self.site.len();
         let mut edge = vec![Bend::default(); n];
         let mut main: Vec<Option<usize>> = vec![None; n];
@@ -309,18 +298,19 @@ impl Net {
                 continue;
             };
             let (a, e) = (mid(i, j), edge[i]);
-            if main[i].is_none() || i == self.outlet {
+            let joined = self.outlets.contains(&i);
+            if main[i].is_none() || joined {
                 let s = self.site[i];
-                let w = if i == self.outlet { e.width } else { 0.8 };
+                let w = if joined { e.width } else { 0.8 };
                 let c = ((s.0 + a.0) * 0.5, (s.1 + a.1) * 0.5);
                 let start = reaches.len();
                 sweep(seed, reaches, [s, c, a], [e, e], [w, e.width], [0., 1.]);
                 // Upland springs widen into hanging pools, then spill over a bedrock lip.
                 let lift = (self.mass[i] * 54. + self.land[i] * 9.).min(63.) as u8;
-                if i != self.outlet
+                if !joined
                     && self.land[i] > 0.28
                     && lift >= 17
-                    && !home(s.0, s.1, 130.)
+                    && !marks.clears(Keep::Rivers, s.0, s.1, 130.)
                     && reaches.len() - start >= 2
                 {
                     let end = reaches.len() - 1;
@@ -380,30 +370,36 @@ impl Net {
                 });
             }
         }
-        // The bridge stream begins in a hanging lake on the divide.
-        let drift = unit(hash(seed, 17, 61, 79)) * 37. - 19.;
-        let source = (-95. + drift, -403. + drift);
-        let bend = (-81. + drift * 0.6, -359.);
-        let lip = (-67., -322.);
-        let lift = 43 + (hash(seed, 45, 73, 99) % 17) as u8;
-        for mut r in [
-            Reach::new(source, bend, 16., 5.),
-            Reach::new(bend, lip, 5., 3.5),
-        ] {
-            r.rise = lift;
-            reaches.push(r);
-        }
-        let o = self.site[self.outlet];
-        let stream = SPRING
-            .iter()
-            .copied()
-            .chain([(o.0, o.1, edge[self.outlet].width)]);
-        let mut last = None;
-        for (x, z, w) in stream {
-            if let Some((a, b, r)) = last {
-                reaches.push(Reach::new((a, b), (x, z), r, w));
+        for (river, &outlet) in marks.rivers.iter().zip(&self.outlets) {
+            if let Some(spring) = &river.spring {
+                // Each seed shifts the pool and changes how far it falls.
+                let drift = unit(hash(seed, 17, 61, 79)) * 37. - 19.;
+                let (x, z, pool) = spring.pool;
+                let source = (x + drift, z + drift);
+                let (x, z, neck) = spring.bend;
+                let bend = (x + drift * 0.6, z);
+                let lip = river.points[0];
+                for mut r in [
+                    Reach::new(source, bend, pool, neck),
+                    Reach::new(bend, (lip.0, lip.1), neck, lip.2 + 0.5),
+                ] {
+                    r.rise = spring.lift + (hash(seed, 45, 73, 99) % 17) as u8;
+                    reaches.push(r);
+                }
             }
-            last = Some((x, z, w));
+            let o = self.site[outlet];
+            let stream = river
+                .points
+                .iter()
+                .copied()
+                .chain([(o.0, o.1, edge[outlet].width)]);
+            let mut last = None;
+            for (x, z, w) in stream {
+                if let Some((a, b, r)) = last {
+                    reaches.push(Reach::new((a, b), (x, z), r, w));
+                }
+                last = Some((x, z, w));
+            }
         }
     }
 }
@@ -417,9 +413,13 @@ pub(super) struct Rivers {
     index: Vec<u32>,
 }
 impl Rivers {
-    pub(super) fn new(seed: u32, hills: Option<&super::massifs::Massifs>) -> Self {
+    pub(super) fn new(
+        marks: &Landmarks,
+        seed: u32,
+        hills: Option<&super::massifs::Massifs>,
+    ) -> Self {
         let (mut reaches, mut lakes) = (Vec::new(), Vec::new());
-        Net::route(seed, hills).trace(seed, &mut reaches, &mut lakes);
+        Net::route(marks, seed, hills).trace(marks, seed, &mut reaches, &mut lakes);
         let mut map = Self {
             seed,
             reaches,
@@ -523,19 +523,26 @@ mod tests {
     const SEEDS: [u32; 3] = [15679, 772951, 4242];
 
     #[test]
-    fn spring_runs_under_the_bridge_and_drains_to_the_sea() {
+    fn an_authored_river_drains_to_the_sea() {
+        let marks = Landmarks::parse(&[
+            "river -40 -300 4 30 -120 8 -10 90 9 join -10 180".into(),
+            "clear rivers -160 -300 160 100".into(),
+        ])
+        .unwrap();
+        let points = &marks.rivers[0].points;
         for seed in SEEDS {
-            let rivers = Rivers::new(seed, None);
-            assert!(rivers.bank(10., -110.) < -3.);
-            for p in SPRING.windows(2) {
+            let rivers = Rivers::new(&marks, seed, None);
+            assert!(rivers.bank(30., -120.) < -3.);
+            assert!(rivers.bank(-140., -120.) > 20., "the box stays dry");
+            for p in points.windows(2) {
                 for s in 0..=8 {
                     let t = s as f32 / 8.;
                     let (x, z) = (blend(p[0].0, p[1].0, t), blend(p[0].1, p[1].1, t));
                     assert!(rivers.bank(x, z) < 0., "dry at {x},{z}");
                 }
             }
-            let net = Net::route(seed, None);
-            let (mut i, mut steps) = (net.outlet, 0);
+            let net = Net::route(&marks, seed, None);
+            let (mut i, mut steps) = (net.outlets[0], 0);
             while let Some(j) = net.down[i] {
                 assert!(net.river[j] && steps < N * N);
                 (i, steps) = (j, steps + 1);
@@ -547,8 +554,9 @@ mod tests {
 
     #[test]
     fn rivers_branch_and_leave_most_land_dry() {
+        let marks = Landmarks::default();
         for seed in SEEDS {
-            let net = Net::route(seed, None);
+            let net = Net::route(&marks, seed, None);
             let mut joins = vec![0u8; N * N];
             let mut length = 0;
             for i in 0..N * N {
@@ -565,12 +573,12 @@ mod tests {
                 confluences * 12 > length,
                 "{confluences} joins over {length} reaches"
             );
-            let rivers = Rivers::new(seed, None);
+            let rivers = Rivers::new(&marks, seed, None);
             let (mut land, mut wet, mut dry) = (0, 0, 0);
             for z in (-8150..8150).step_by(61) {
                 for x in (-8150..8150).step_by(67) {
                     let (x, z) = (x as f32, z as f32);
-                    if relief(seed, x, z).0 <= 0. {
+                    if relief(&marks, seed, x, z).0 <= 0. {
                         continue;
                     }
                     let b = rivers.bank(x, z);
@@ -586,7 +594,8 @@ mod tests {
 
     #[test]
     fn same_seed_same_rivers() {
-        let (a, b) = (Rivers::new(91, None), Rivers::new(91, None));
+        let marks = Landmarks::default();
+        let (a, b) = (Rivers::new(&marks, 91, None), Rivers::new(&marks, 91, None));
         for k in 0..2000 {
             let (x, z) = (
                 (k * 7919 % 16000) as f32 - 8000.,

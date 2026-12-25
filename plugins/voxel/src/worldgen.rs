@@ -67,6 +67,9 @@ pub struct Worldgen {
     pub features: Vec<Feature>,
     pub base_height: i32,
     pub sea_level: i32,
+    /// Places the project fixes on Highlands land.
+    pub landmarks: std::sync::Arc<Landmarks>,
+    custom: Option<&'static Terrain>,
 }
 
 impl Default for Worldgen {
@@ -145,28 +148,77 @@ impl Default for Worldgen {
             features: Vec::new(),
             base_height: 20,
             sea_level: 8,
+            landmarks: Default::default(),
+            custom: None,
         }
     }
 }
 
-include!("highlands.rs");
+#[path = "landmarks.rs"]
+mod landmarks;
 #[path = "ranges.rs"]
 pub mod ranges;
 #[path = "sky.rs"]
 pub mod sky;
-#[path = "watershed.rs"]
-mod watershed;
+pub use landmarks::Landmarks;
+
+/// Water level of Highlands land.
+pub const LAKE: i32 = 40;
+
+/// Highlands land another engine plugin generates. A world picks it by naming
+/// its first noise layer after it.
+pub struct Terrain {
+    pub name: &'static str,
+    /// Ground height of the column at x, z.
+    pub height: fn(&Worldgen, u32, i32, i32) -> i32,
+    pub column: MakeColumn,
+}
+/// Fills one column. The last two arguments map a block name to its id and
+/// give the ground height of nearby columns.
+pub type MakeColumn = fn(
+    &Worldgen,
+    u32,
+    i32,
+    i32,
+    &dyn Fn(&str) -> crate::grid::Block,
+    &dyn Fn(i32, i32) -> i32,
+) -> Column;
+
+impl PartialEq for Terrain {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+impl std::fmt::Debug for Terrain {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+static TERRAINS: std::sync::Mutex<Vec<&'static Terrain>> = std::sync::Mutex::new(Vec::new());
+
+/// Offers a plugin's terrain to every world this process makes.
+pub fn register_terrain(terrain: &'static Terrain) {
+    if let Ok(mut list) = TERRAINS.lock() {
+        list.retain(|t| t.name != terrain.name);
+        list.push(terrain);
+    }
+}
+
 impl Worldgen {
-    pub fn highlands(&self) -> bool {
-        if !self.allow_highlands {
-            return false;
+    /// Switches the generator, keeping the rest of the config.
+    pub fn set_terrain(&mut self, name: &str) {
+        if let Some(first) = self.layers.first_mut() {
+            first.name = name.to_string();
         }
-        self.layers.first().is_some_and(|n| {
-            matches!(
-                n.name.as_str(),
-                "foothills" | "ranges" | "watershed" | "highlands"
-            )
-        })
+        self.custom = TERRAINS
+            .lock()
+            .ok()
+            .and_then(|list| list.iter().copied().find(|t| t.name == name));
+    }
+
+    pub fn highlands(&self) -> bool {
+        self.allow_highlands && (self.custom.is_some() || self.ranges())
     }
     pub fn ranges(&self) -> bool {
         if !self.allow_highlands {
@@ -182,17 +234,12 @@ impl Worldgen {
         }
         self.layers.first().is_some_and(|n| n.name == "foothills")
     }
-    fn watershed(&self) -> bool {
-        if !self.allow_highlands {
-            return false;
-        }
-        self.layers.first().is_some_and(|n| n.name == "watershed")
-    }
-    /// Parse `noise`, `biome` and `feature` lines. Empty means defaults.
+    /// Parse `noise`, `biome`, `feature` and landmark lines. Empty means defaults.
     pub fn parse(
         noise: &[String],
         biomes: &[String],
         features: &[String],
+        landmarks: &[String],
     ) -> Result<Worldgen, String> {
         let mut wg = Worldgen::default();
         if !noise.is_empty() {
@@ -225,6 +272,9 @@ impl Worldgen {
         if wg.features.len() > 64 {
             return Err("a world holds at most 64 features".into());
         }
+        wg.landmarks = std::sync::Arc::new(Landmarks::parse(landmarks)?);
+        let terrain = wg.layers[0].name.clone();
+        wg.set_terrain(&terrain);
         Ok(wg)
     }
 
@@ -243,16 +293,20 @@ impl Worldgen {
         &self.biomes[0]
     }
 
+    fn highlands_height(&self, seed: u32, x: i32, z: i32) -> Option<i32> {
+        if !self.allow_highlands {
+            None
+        } else if let Some(custom) = self.custom {
+            Some((custom.height)(self, seed, x, z))
+        } else {
+            self.ranges().then(|| ranges::height(self, seed, x, z))
+        }
+    }
+
     /// Surface height for a column, before trees and features.
     pub fn column_height(&self, seed: u32, x: i32, z: i32) -> i32 {
-        if self.highlands() {
-            return if self.ranges() {
-                ranges::height(seed, x, z, self.foothills())
-            } else if self.watershed() {
-                watershed::height(seed, x, z)
-            } else {
-                highlands(seed, x, z)
-            };
+        if let Some(height) = self.highlands_height(seed, x, z) {
+            return height;
         }
         let biome = self.biome_at(seed, x, z);
         self.height_for(biome, seed, x, z)
@@ -260,14 +314,8 @@ impl Worldgen {
 
     /// The same height with the biome already looked up.
     pub fn height_for(&self, biome: &Biome, seed: u32, x: i32, z: i32) -> i32 {
-        if self.highlands() {
-            return if self.ranges() {
-                ranges::height(seed, x, z, self.foothills())
-            } else if self.watershed() {
-                watershed::height(seed, x, z)
-            } else {
-                highlands(seed, x, z)
-            };
+        if let Some(height) = self.highlands_height(seed, x, z) {
+            return height;
         }
         let mut height = self.base_height as f64;
         for layer in &self.layers {
@@ -376,14 +424,11 @@ pub fn height_bound_infinite(wg: &Worldgen, seed: i64, x: i32, z: i32) -> i32 {
     {
         return top;
     }
-    let biome = wg.biome_at(seed, x, z);
-    if wg.ranges() || wg.watershed() {
+    if wg.highlands() {
         return column(wg, seed, x, z, &|_| 1, &|a, b| wg.column_height(seed, a, b)).highest();
     }
+    let biome = wg.biome_at(seed, x, z);
     let mut top = wg.height_for(biome, seed, x, z);
-    if wg.highlands() {
-        top = top.max(LAKE);
-    }
     let tree_density = wg.tree_density_for(&biome.name);
     if tree_density != 0 {
         for dx in -2..=2 {
@@ -568,22 +613,28 @@ pub fn fill_infinite_page_cached(
 pub const COLUMN_CACHE: usize = 65536;
 
 /// Procedural strata and features for one column, reused at every height.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Column {
-    top: i32,
-    pub(crate) ground: i32,
-    trunk_end: i32,
-    surface: crate::grid::Block,
-    subsurface: crate::grid::Block,
-    stone: crate::grid::Block,
-    wood: crate::grid::Block,
-    leaves: crate::grid::Block,
-    water: crate::grid::Block,
-    rock: bool,
-    crowns: [u64; 3],
-    pub(crate) waterline: i32,
-    pub(crate) caves: u128,
-    pub(crate) region: ranges::Region,
+    /// The generated height, and the ground once a pond lowers it.
+    pub top: i32,
+    pub ground: i32,
+    /// The highest trunk cell, or `top` without a tree.
+    pub trunk_end: i32,
+    pub surface: crate::grid::Block,
+    pub subsurface: crate::grid::Block,
+    pub stone: crate::grid::Block,
+    pub wood: crate::grid::Block,
+    pub leaves: crate::grid::Block,
+    /// The water block, or 0 for a dry column.
+    pub water: crate::grid::Block,
+    /// A loose stone on the ground.
+    pub rock: bool,
+    /// One bit for each leaf cell from height 0 to 191.
+    pub crowns: [u64; 3],
+    pub waterline: i32,
+    /// One bit for each cave cell below height 128.
+    pub caves: u128,
+    pub region: ranges::Region,
 }
 impl Column {
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
@@ -675,11 +726,11 @@ pub fn column(
     id_of: &dyn Fn(&str) -> crate::grid::Block,
     height: &dyn Fn(i32, i32) -> i32,
 ) -> Column {
-    if wg.ranges() {
-        return ranges::column(seed, x, z, id_of, height, wg.foothills());
-    }
-    if wg.watershed() {
-        return watershed::column(seed, x, z, id_of, height);
+    if wg.highlands() {
+        return match wg.custom {
+            Some(custom) => (custom.column)(wg, seed, x, z, id_of, height),
+            None => ranges::column(wg, seed, x, z, id_of, height),
+        };
     }
     let biome = wg.biome_at(seed, x, z);
     let top = height(x, z);
@@ -714,22 +765,6 @@ pub fn column(
         caves: 0,
         region: Default::default(),
     };
-    if wg.highlands() {
-        let snow = 84 + (hash(seed, x / 3, 9, z / 3) % 6) as i32;
-        if top <= LAKE + 1 {
-            result.surface = id_of("sand");
-            result.subsurface = id_of("sand");
-            result.water = id_of("water");
-            result.rock = false;
-            return result;
-        }
-        if top >= 69 {
-            result.surface = id_of(if top >= snow { "snow" } else { "granite" });
-            result.subsurface = id_of("granite");
-            result.rock = false;
-            return result;
-        }
-    }
     if tree_density != 0 {
         if top > wg.sea_level + 1 && hash(seed ^ 0x77, x, 0, z).is_multiple_of(tree_density) {
             result.trunk_end = top + 4 + (hash(seed, x, 1, z) % 2) as i32;
@@ -741,9 +776,6 @@ pub fn column(
                     continue;
                 }
                 let neighbor = height(nx, nz);
-                if wg.highlands() && !(42..69).contains(&neighbor) {
-                    continue;
-                }
                 let crown = neighbor + 4 + (hash(seed, nx, 1, nz) % 2) as i32;
                 for dy in -1..=2 {
                     let y = crown + dy;
@@ -951,7 +983,7 @@ fn pair_num(w: &[&str], i: &mut usize, lo: f64, hi: f64) -> Result<f64, String> 
     Ok(v)
 }
 
-fn hash(seed: u32, x: i32, y: i32, z: i32) -> u32 {
+pub fn hash(seed: u32, x: i32, y: i32, z: i32) -> u32 {
     let mut h = seed
         ^ (x as u32).wrapping_mul(0x9E37_79B1)
         ^ (y as u32).wrapping_mul(0x85EB_CA77)
@@ -963,15 +995,38 @@ fn hash(seed: u32, x: i32, y: i32, z: i32) -> u32 {
     h ^ (h >> 15)
 }
 
-fn unit(h: u32) -> f32 {
+pub fn unit(h: u32) -> f32 {
     (h >> 8) as f32 / 16_777_216.0
 }
 
 fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
+pub fn blend(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+/// 0 at `a`, 1 at `b`, eased between them.
+pub fn ramp(a: f32, b: f32, v: f32) -> f32 {
+    smooth(((v - a) / (b - a)).clamp(0., 1.))
+}
+/// Value noise from -1 to 1, one lattice cell per `scale` blocks.
+#[inline]
+pub fn field(seed: u32, x: f32, z: f32, scale: f32) -> f32 {
+    // Rotate the lattice so long crests do not follow the grid.
+    let u = (x * 0.8 + z * 0.6) / scale + 31.27;
+    let v = (z * 0.8 - x * 0.6) / scale - 17.86;
+    let a = u.floor() as i32;
+    let b = v.floor() as i32;
+    let at = |a, b| unit(hash(seed, a, 0, b)) * 2. - 1.;
+    let f = smooth(u - a as f32);
+    blend(
+        blend(at(a, b), at(a + 1, b), f),
+        blend(at(a, b + 1), at(a + 1, b + 1), f),
+        smooth(v - b as f32),
+    )
+}
 
-fn noise3(seed: u32, x: f64, y: f64, z: f64) -> f64 {
+pub fn noise3(seed: u32, x: f64, y: f64, z: f64) -> f64 {
     let (fx, fy, fz) = (x.floor(), y.floor(), z.floor());
     let (tx, ty, tz) = (
         smooth(fx as f32 - x as f32 + (x - fx.floor()) as f32),
@@ -1049,18 +1104,19 @@ mod tests {
 
     #[test]
     fn lines_parse_and_defaults_fill_in() {
-        let wg = Worldgen::parse(&[], &[], &[]).unwrap();
+        let wg = Worldgen::parse(&[], &[], &[], &[]).unwrap();
         assert_eq!(wg.layers.len(), 3);
         assert_eq!(wg.biomes.len(), 4);
         let wg = Worldgen::parse(
             &["noise continent scale 220 octaves 4 amplitude 22 seed 11".to_string()],
             &["biome plains temp 0.25 0.75 hum 0.25 0.75 surface grass sub dirt hills 1 trees 170 rocks 320 ponds 500".to_string()],
             &["feature tree biome forest density 60 size 5 material wood".to_string()],
+            &[],
         )
         .unwrap();
         assert_eq!(wg.layers[0].name, "continent");
         assert_eq!(wg.features[0].kind, "tree");
-        assert!(Worldgen::parse(&["bogus".to_string()], &[], &[]).is_err());
+        assert!(Worldgen::parse(&["bogus".to_string()], &[], &[], &[]).is_err());
     }
 
     #[test]

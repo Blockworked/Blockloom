@@ -1,5 +1,5 @@
 //! Spread summit uplift along spurs, then cut the valleys back from their channels.
-use super::{Rivers, blend, field, ramp, relief};
+use super::{Keep, Landmarks, Rivers, blend, field, ramp, relief};
 
 const N: usize = 513;
 const GAP: f32 = 32.;
@@ -10,7 +10,7 @@ pub(super) struct Massifs {
 }
 
 impl Massifs {
-    pub(super) fn new(seed: u32, foothills: bool) -> (Self, Rivers) {
+    pub(super) fn new(seed: u32, foothills: bool, marks: &Landmarks) -> (Self, Rivers) {
         let mut coast = Vec::new();
         let mut fault = Vec::new();
         let mut lift = vec![0.; N * N];
@@ -18,7 +18,7 @@ impl Massifs {
         for (i, h) in lift.iter_mut().enumerate() {
             let x = ((i % N) as f32 - 256.) * GAP;
             let z = ((i / N) as f32 - 256.) * GAP;
-            let (land, m) = relief(seed, x, z);
+            let (land, m) = relief(marks, seed, x, z);
             if foothills {
                 coast.push(land);
                 fault.push(m);
@@ -49,21 +49,21 @@ impl Massifs {
             land: coast,
             fault,
         };
-        let rivers = Rivers::new(seed, foothills.then_some(&hills));
+        let rivers = Rivers::new(marks, seed, foothills.then_some(&hills));
         for (i, cell) in drain.iter_mut().enumerate() {
             let x = ((i % N) as f32 - 256.) * GAP;
             let z = ((i / N) as f32 - 256.) * GAP;
             let land = if foothills {
                 hills.land[i]
             } else {
-                relief(seed, x, z).0
+                relief(marks, seed, x, z).0
             };
             let (river, high, rise) = rivers.channel(x, z);
             *cell = if land < 0. || river < 18. {
                 0.
             } else if high < 18. {
                 f32::from(rise)
-            } else if x.abs() < 96. && (-234. ..32.).contains(&z) {
+            } else if marks.clears(Keep::Peaks, x, z, 0.) {
                 4.
             } else {
                 600.
