@@ -17,6 +17,7 @@ use blockloom_core::ui::{
     TextCaret, UiAccess, UiAllow, UiAnchor, UiBinding, UiDocument, UiElement, UiFx, UiKind,
     UiLayout, UiPaint, UiProp, UiSource, UiStyles, UiTheme, UiTouch, UiTouchControl, UiWidget,
 };
+use blockloom_core::ui_space::UiSpace;
 use blockloom_core::value::Evaluated;
 use std::collections::HashMap;
 
@@ -186,6 +187,10 @@ pub struct UiManager {
     palette: Palette,
     /// The scene's screens: file path and root widgets.
     screens: Vec<(String, Vec<String>)>,
+    /// Where each of those is drawn, in the same order.
+    spaces: Vec<UiSpace>,
+    /// The node each screen on a panel hangs its widgets off.
+    homes: HashMap<String, Entity>,
     order: Vec<String>,
     nodes: HashMap<String, UiNode>,
     /// The text input holding the keyboard, if any. While one does, game
@@ -486,12 +491,111 @@ impl UiManager {
         }
     }
 
+    /// Which screen `name` is, by its file name or path.
+    fn screen(&self, name: &str) -> Option<usize> {
+        self.screens.iter().position(|(path, _)| {
+            path == name || blockloom_core::ui_layers::screen_name(path).eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// Takes where the scene's screens are drawn, in `set_screens`' order.
+    pub fn set_spaces(&mut self, spaces: Vec<UiSpace>) {
+        self.spaces = spaces;
+        self.homes.clear();
+    }
+
+    /// Each screen and where it is drawn.
+    pub fn spaces(&self) -> impl Iterator<Item = (&str, &UiSpace)> {
+        self.screens
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .zip(&self.spaces)
+    }
+
+    /// Changes where a screen is drawn. False when the scene draws no such
+    /// screen.
+    pub fn set_space(&mut self, name: &str, change: impl FnOnce(&mut UiSpace)) -> bool {
+        match self.screen(name.trim()) {
+            Some(at) if at < self.spaces.len() => {
+                change(&mut self.spaces[at]);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether any of a screen's roots is visible, which is what `open
+    /// screen` sets.
+    pub fn screen_shown(&self, path: &str) -> bool {
+        self.screens
+            .iter()
+            .find(|(other, _)| other == path)
+            .is_some_and(|(_, roots)| {
+                roots
+                    .iter()
+                    .any(|id| self.nodes.get(id).is_some_and(|node| node.visible))
+            })
+    }
+
+    /// Every drawn root widget of every screen, with its screen.
+    pub fn screen_widgets(&self) -> Vec<(String, Entity)> {
+        self.screens
+            .iter()
+            .flat_map(|(path, roots)| roots.iter().map(move |id| (path, id)))
+            .filter_map(|(path, id)| {
+                let entity = self.nodes.get(id)?.entity;
+                (entity != Entity::PLACEHOLDER).then(|| (path.clone(), entity))
+            })
+            .collect()
+    }
+
+    pub fn set_homes(&mut self, homes: HashMap<String, Entity>) {
+        if self.homes != homes {
+            self.homes = homes;
+        }
+    }
+
+    /// The panel an element is on, and the node a root one hangs off there.
+    /// `None` for one on the flat interface.
+    pub fn home(&self, id: &str) -> Option<(&str, Entity)> {
+        if self.homes.is_empty() {
+            return None;
+        }
+        let mut top = id;
+        for _ in 0..=self.nodes.len() {
+            match self.nodes.get(top) {
+                Some(node) if !node.parent.is_empty() => top = &node.parent,
+                _ => break,
+            }
+        }
+        let (path, _) = self
+            .screens
+            .iter()
+            .find(|(_, roots)| roots.iter().any(|root| root == top))?;
+        let home = self.homes.get(path)?;
+        Some((path, *home))
+    }
+
+    /// [`UiManager::hit`] among the elements on one panel, whose boxes are
+    /// in that panel's own pixels.
+    pub fn hit_on(
+        &self,
+        panel: &str,
+        point: Vec2,
+        rect_of: impl Fn(&UiNode) -> Option<Rect>,
+    ) -> Option<&UiNode> {
+        self.hit(point, |node| {
+            let on = self
+                .home(&node.spec.id)
+                .map_or(crate::panels::FLAT, |(path, _)| path);
+            (on == panel).then(|| rect_of(node)).flatten()
+        })
+    }
+
     /// Shows or hides a screen named by its file name or path. False when
     /// the scene draws no such screen.
     pub fn open_screen(&mut self, name: &str, open: bool) -> bool {
-        let Some((_, roots)) = self.screens.iter().find(|(path, _)| {
-            path == name || blockloom_core::ui_layers::screen_name(path).eq_ignore_ascii_case(name)
-        }) else {
+        let Some((_, roots)) = self.screen(name).map(|at| &self.screens[at]) else {
             return false;
         };
         for id in roots.clone() {

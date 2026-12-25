@@ -455,37 +455,32 @@ pub fn hover(
     mut captured: Local<Option<(String, Vec2)>>,
     mut manager: ResMut<UiManager>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    pointer: Option<Res<crate::preview::PreviewPointer>>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    pointer: crate::panels::UiPointer,
     boxes: Query<(&ComputedNode, &UiGlobalTransform)>,
     thumbs: Option<Res<crate::touch_controls::TouchControls>>,
 ) {
     if workbench.is_some_and(|w| w.is_fenced()) {
         return;
     }
-    let window = windows.iter().next();
-    let point = pointer
-        .as_ref()
-        .filter(|p| crate::preview::pointer_live(p))
-        .and_then(|p| p.pos)
-        .or_else(|| window.and_then(Window::cursor_position));
+    let at = pointer.at();
     if !engine.running {
         return;
     }
-    let hit = point
-        .and_then(|point| {
-            manager.hit(point * window.map_or(1., Window::scale_factor), |n| {
+    let hit = at
+        .as_ref()
+        .and_then(|at| {
+            manager.hit_on(&at.panel, at.physical, |n| {
                 crate::world::screen_rect(&boxes, n.entity)
             })
         })
         .map(|n| n.spec.id.clone());
+    let point = at.as_ref().map(|at| at.logical);
     let ids = manager.ids().to_vec();
     for id in ids {
         let n = manager.get_mut(&id).unwrap();
         let hovered = hit.as_ref() == Some(&id);
-        let pressed = (hovered && buttons.pressed(MouseButton::Left))
-            || thumbs.as_ref().is_some_and(|t| t.presses(&id));
+        let pressed =
+            (hovered && pointer.pressed()) || thumbs.as_ref().is_some_and(|t| t.presses(&id));
         let entered = n.hovered != hovered;
         if entered || n.pressed != pressed {
             n.hovered = hovered;
@@ -507,18 +502,18 @@ pub fn hover(
             );
         }
     }
-    if buttons.just_pressed(MouseButton::Left)
+    if pointer.just_pressed()
         && let (Some(id), Some(point)) = (hit.clone(), point)
     {
         emit_event(&manager, &mut engine, &id, "press");
         *captured = Some((id, point));
     }
-    if buttons.just_released(MouseButton::Left)
+    if pointer.just_released()
         && let Some((id, _)) = captured.take()
     {
         emit_event(&manager, &mut engine, &id, "release");
     }
-    if buttons.pressed(MouseButton::Left)
+    if pointer.pressed()
         && let (Some((id, previous)), Some(point)) = (captured.as_mut(), point)
         && *previous != point
     {
@@ -527,7 +522,7 @@ pub fn hover(
             && matches!(n.kind, UiKind::Slider | UiKind::Scrollbar)
             && let Some(rect) = crate::world::screen_rect(&boxes, n.entity)
         {
-            let physical = point * window.map_or(1., Window::scale_factor);
+            let physical = at.as_ref().map_or(point, |at| at.physical);
             let fraction = (physical.x - rect.min.x) / rect.width().max(1.);
             let value = crate::ui::slider_at(n.range, n.step(), fraction);
             if let Some(value) = manager.changed(id, Evaluated::Number(value)) {
@@ -544,7 +539,11 @@ pub fn hover(
         .and_then(|id| manager.get(id))
         .filter(|n| !n.tooltip.is_empty())
         .map(|n| n.tooltip.clone());
-    if let (Some(text), Some(point)) = (tooltip, point) {
+    // A tooltip is drawn on the flat interface only.
+    let flat = at
+        .as_ref()
+        .is_some_and(|at| at.panel == crate::panels::FLAT);
+    if let (Some(text), Some(point)) = (tooltip.filter(|_| flat), point) {
         let point = (point - manager.canvas_origin) / manager.canvas_scale.max(0.01);
         manager.show(UiElement {
             id: "__tooltip".into(),
@@ -577,7 +576,25 @@ pub fn canvas(
     ui_scale: Res<bevy::ui::UiScale>,
     insets: Option<Res<crate::ui::DeviceInsets>>,
     mut roots: Query<(&mut Node, &mut UiTransform), With<crate::ui::UiRoot>>,
+    mut panels: Query<
+        (&mut Node, &mut UiTransform, &crate::panels::PanelRoot),
+        Without<crate::ui::UiRoot>,
+    >,
 ) {
+    let place = |node: &mut Mut<Node>, transform: &mut Mut<UiTransform>, wanted, scale| {
+        node.set_if_neq(wanted);
+        if transform.scale != Vec2::splat(scale) {
+            transform.scale = Vec2::splat(scale);
+        }
+    };
+    // A panel has no notch to keep clear of.
+    for (mut node, mut transform, panel) in &mut panels {
+        let (wanted, scale, _) = {
+            let size = panel.0.as_vec2() / ui_scale.0.max(0.01);
+            crate::panels::fit(&manager, size, [0.; 4])
+        };
+        place(&mut node, &mut transform, wanted, scale);
+    }
     let Some(size) = cameras
         .iter()
         .next()
@@ -587,34 +604,14 @@ pub fn canvas(
     };
     let size = size / ui_scale.0.max(0.01);
     let insets = insets.map(|insets| insets.0).unwrap_or([0.; 4]);
-    let [left, top, right, bottom] =
+    let [left, top, ..] =
         blockloom_core::ui::effective_safe_area(manager.document.safe_area, insets);
-    let available = (size - Vec2::new(left + right, top + bottom)).max(Vec2::ONE);
-    let reference = Vec2::from_array(manager.document.reference_size).max(Vec2::ONE);
-    let scale = if manager.document.scale == blockloom_core::ui::UiScale::ScaleWithSize {
-        (available / reference).min_element().max(0.01)
-    } else {
-        1.
-    };
+    let (wanted, scale, logical) = crate::panels::fit(&manager, size, insets);
     manager.canvas_scale = scale * ui_scale.0.max(0.01);
     manager.canvas_origin = Vec2::new(left, top) * ui_scale.0.max(0.01);
-    let logical = available / scale;
     manager.apply_variants(logical.x, logical.y);
     for (mut node, mut transform) in &mut roots {
-        let wanted = Node {
-            position_type: PositionType::Absolute,
-            width: Val::Px(logical.x),
-            height: Val::Px(logical.y),
-            left: Val::Px(left + (scale - 1.) * logical.x * 0.5),
-            top: Val::Px(top + (scale - 1.) * logical.y * 0.5),
-            ..default()
-        };
-        if *node != wanted {
-            *node = wanted;
-        }
-        if transform.scale != Vec2::splat(scale) {
-            transform.scale = Vec2::splat(scale);
-        }
+        place(&mut node, &mut transform, wanted.clone(), scale);
     }
 }
 
@@ -715,7 +712,9 @@ pub fn touch(
         match touch.phase {
             TouchPhase::Started => {
                 let hit = manager
-                    .hit(point, |n| crate::world::screen_rect(&boxes, n.entity))
+                    .hit_on(crate::panels::FLAT, point, |n| {
+                        crate::world::screen_rect(&boxes, n.entity)
+                    })
                     .map(|n| n.spec.id.clone());
                 if let Some(id) = hit {
                     emit_event(&manager, &mut engine, &id, "press");

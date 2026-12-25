@@ -137,7 +137,9 @@ pub fn register(app: &mut App) {
                 configure_cameras.after(crate::environment::apply_environment),
                 probe_dlss.after(configure_cameras),
                 cap_msaa.after(configure_cameras),
-                configure_ui_camera.before(CameraUpdateSystems),
+                configure_ui_camera
+                    .run_if(not(resource_exists::<crate::xr::Headset>))
+                    .before(CameraUpdateSystems),
             ),
         )
         .add_systems(Last, measure_draws);
@@ -615,6 +617,7 @@ fn configure_cameras(
     mut commands: Commands,
     document: Res<crate::engine::SceneDocument>,
     scaling: Res<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
     tracing: Option<Res<crate::ray_tracing::RayTracingState>>,
     rr_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
     environment: Res<crate::environment::Environment>,
@@ -633,6 +636,12 @@ fn configure_cameras(
         (With<WorldCamera>, With<Camera3d>),
     >,
 ) {
+    // Smearing over frames is what a turning head notices first.
+    let upscaler = if headset.is_some() {
+        Upscaler::Spatial
+    } else {
+        scaling.settings.upscaler
+    };
     use bevy::anti_alias::dlss::{Dlss, DlssRayReconstructionFeature, DlssSuperResolutionFeature};
     let hybrid = tracing.as_ref().is_some_and(|state| state.active)
         && document.world.lighting.ray_tracing.enabled
@@ -645,20 +654,15 @@ fn configure_cameras(
     for (entity, taa, sr, reconstruction, mut msaa, hdr, projection) in cameras {
         let perspective = projection.is_none_or(|p| matches!(p, Projection::Perspective(_)));
         let reconstruct = wants_dlss_rr(
-            scaling.settings.upscaler,
+            upscaler,
             scaling.dlss_available,
             rr,
             hybrid,
             hdr,
             perspective,
         );
-        let upscale = !reconstruct
-            && wants_dlss(
-                scaling.settings.upscaler,
-                scaling.dlss_available,
-                hdr,
-                perspective,
-            );
+        let upscale =
+            !reconstruct && wants_dlss(upscaler, scaling.dlss_available, hdr, perspective);
         if reconstruct || upscale {
             *msaa = Msaa::Off;
             // `Dlss` requires jitter, mip bias, depth and motion-vector
@@ -711,7 +715,7 @@ fn configure_cameras(
                 .entity(entity)
                 .remove::<Dlss<DlssRayReconstructionFeature>>();
         }
-        let temporal = temporal_for(scaling.settings.upscaler, dlss_spatial_only());
+        let temporal = temporal_for(upscaler, dlss_spatial_only());
         if temporal {
             *msaa = Msaa::Off;
             if taa.is_none() {
@@ -737,13 +741,20 @@ fn configure_cameras(
 fn configure_cameras(
     mut commands: Commands,
     scaling: Res<Scaling>,
+    headset: Option<Res<crate::xr::Headset>>,
     environment: Res<crate::environment::Environment>,
     cameras: Query<
         (Entity, Option<&TemporalAntiAliasing>, &mut Msaa),
         (With<WorldCamera>, With<Camera3d>),
     >,
 ) {
-    let temporal = temporal_for(scaling.settings.upscaler, dlss_spatial_only());
+    // Smearing over frames is what a turning head notices first.
+    let upscaler = if headset.is_some() {
+        Upscaler::Spatial
+    } else {
+        scaling.settings.upscaler
+    };
+    let temporal = temporal_for(upscaler, dlss_spatial_only());
     for (entity, taa, mut msaa) in cameras {
         if temporal {
             *msaa = Msaa::Off;

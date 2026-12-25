@@ -208,7 +208,10 @@ pub struct Surfaces(HashMap<String, Surface>);
 /// Keeps a mirror camera for every body that reflects with one.
 #[allow(clippy::type_complexity)]
 fn drive_mirrors(
-    scaling: Option<Res<crate::quality::Scaling>>,
+    (scaling, headset): (
+        Option<Res<crate::quality::Scaling>>,
+        Option<Res<crate::xr::Headset>>,
+    ),
     mut commands: Commands,
     state: Res<WaterState>,
     surfaces: Res<Surfaces>,
@@ -238,7 +241,8 @@ fn drive_mirrors(
     let wants = state
         .bodies
         .iter()
-        .filter(|live| live.spec.reflections.mode.planar())
+        // A mirror is one camera's picture, wrong for either eye.
+        .filter(|live| headset.is_none() && live.spec.reflections.mode.planar())
         .filter_map(|live| {
             Some(Want {
                 id: live.body.id.clone(),

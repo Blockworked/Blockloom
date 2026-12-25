@@ -131,8 +131,16 @@ windows = { version = "0.62", default-features = false, features = ["Win32_Graph
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 blockloom-net = { path = "../blockloom-net", optional = true }
 
+# VR through OpenXR. The headset's own runtime is found when a game starts.
+bevy_mod_openxr = { path = "../third-party/bevy_oxr/bevy_mod_openxr", optional = true }
+bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
+openxr = { version = "0.22", optional = true }
+
 [features]
 default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench"]
+# Plays 3D games on a VR headset with `--xr` (see `xr`). Desktop only: on wasm32
+# and Android it does nothing.
+xr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr"]
 # Opt-in in-game Workbench runtime (Create shelf, input fence, cosmetic brushes,
 # and Encounter Zone rehearsal). Leaving this feature out produces a sealed
 # player binary that refuses Workbench-enabled packs.

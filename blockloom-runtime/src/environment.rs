@@ -768,6 +768,7 @@ pub fn blend_environment(
     scaling: Option<Res<crate::quality::Scaling>>,
     sky_run: Option<Res<crate::space::SkyRun>>,
     surface: Option<Res<SurfaceRun>>,
+    headset: Option<Res<crate::xr::Headset>>,
 ) {
     let mut blended = Environment::from_world(&engine.project.world);
     for (weight, over) in &volumes.0 {
@@ -881,6 +882,9 @@ pub fn blend_environment(
         }
         blended.sun.shadow_map_size = blended.sun.shadow_map_size.min(scaling.budget().shadow);
         blended.post.sharpen = blended.post.sharpen.max(scaling.settings.sharpness);
+    }
+    if headset.is_some() {
+        crate::xr::comfort(&mut blended);
     }
     environment.set_if_neq(blended);
 }

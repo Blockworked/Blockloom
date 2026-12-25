@@ -1829,6 +1829,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bff34eb29ff4b8a8688bc7299f14fb6b597461ca80fec03ed7d22939ab33e48f"
 
 [[package]]
+name = "bevy_mod_openxr"
+version = "0.6.0"
+dependencies = [
+ "android_system_properties",
+ "ash",
+ "bevy_android",
+ "bevy_app",
+ "bevy_camera",
+ "bevy_derive",
+ "bevy_ecs",
+ "bevy_extract",
+ "bevy_log",
+ "bevy_math",
+ "bevy_mod_xr",
+ "bevy_platform 0.20.1",
+ "bevy_render",
+ "bevy_transform",
+ "jni 0.22.4",
+ "openxr",
+ "thiserror 2.0.20",
+ "wgpu 30.0.1",
+ "wgpu-hal 30.0.1",
+]
+
+[[package]]
+name = "bevy_mod_xr"
+version = "0.6.0"
+dependencies = [
+ "bevy_app",
+ "bevy_camera",
+ "bevy_derive",
+ "bevy_ecs",
+ "bevy_extract",
+ "bevy_log",
+ "bevy_math",
+ "bevy_render",
+ "bevy_transform",
+]
+
+[[package]]
 name = "bevy_pbr"
 version = "0.20.1"
 dependencies = [
@@ -2653,7 +2693,7 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "log",
- "prettyplease 0.2.37",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -3165,6 +3205,8 @@ dependencies = [
  "ash",
  "bevy",
  "bevy_android",
+ "bevy_mod_openxr",
+ "bevy_mod_xr",
  "bevy_rapier2d",
  "bevy_rapier3d",
  "blockloom-core",
@@ -3187,6 +3229,7 @@ dependencies = [
  "libc",
  "libloading 0.9.0",
  "naga 30.0.1",
+ "openxr",
  "parley",
  "polyanya",
  "serde",
@@ -3327,7 +3370,7 @@ checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
 dependencies = [
  "darling 0.24.1",
  "ident_case",
- "prettyplease 0.3.0",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "syn 3.0.6",
@@ -8214,6 +8257,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mint"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e53debba6bda7a793e5f99b8dacf19e626084f525f7829104ba9898f367d85ff"
+
+[[package]]
 name = "mio"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9289,6 +9338,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "openxr"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53770c8f7d3f185bcb577b78f2ed8e33bbf7cdf5cd57fb68b5ec0b4117b79de6"
+dependencies = [
+ "libc",
+ "libloading 0.9.0",
+ "openxr-sys",
+]
+
+[[package]]
+name = "openxr-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "febb5d50cee7b964b69d5b7a810ed9620fc64f41382ffefe05434754c7a48877"
+dependencies = [
+ "cmake",
+ "libc",
+ "mint",
+]
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9763,16 +9834,6 @@ name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
-
-[[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "prettyplease"

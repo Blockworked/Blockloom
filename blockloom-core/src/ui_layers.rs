@@ -7,6 +7,7 @@
 use crate::scene::World;
 use crate::settings::GameSettings;
 use crate::ui::UiDocument;
+use crate::ui_space::UiSpace;
 use crate::ui_tree::{UI_TREE_VERSION, UiScreen};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,9 @@ pub struct UiLayer {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(opaque)]
     pub inputs: BTreeMap<String, serde_json::Value>,
+    /// Where it is drawn: flat on the window unless this says otherwise.
+    #[serde(default, skip_serializing_if = "UiSpace::is_window")]
+    pub space: UiSpace,
 }
 
 fn yes() -> bool {
@@ -44,6 +48,7 @@ impl UiLayer {
             screen: screen.into(),
             open: true,
             inputs: BTreeMap::new(),
+            space: UiSpace::default(),
         }
     }
 }
@@ -119,6 +124,8 @@ pub struct Composed {
     pub closed: Vec<String>,
     /// Each screen drawn and its root widgets, for opening and closing.
     pub screens: Vec<(String, Vec<String>)>,
+    /// Where each of those is drawn, in the same order.
+    pub spaces: Vec<UiSpace>,
     /// Layers that couldn't be drawn, each with why. The rest still are.
     pub errors: Vec<String>,
 }
@@ -204,6 +211,7 @@ pub fn scene_interface_from(
                     out.closed.extend(roots.iter().cloned());
                 }
                 out.screens.push((layer.screen.clone(), roots));
+                out.spaces.push(layer.space.clone());
             }
             Err(message) => out.errors.push(message),
         }

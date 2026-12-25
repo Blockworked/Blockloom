@@ -97,6 +97,61 @@ impl Actor {
         self.verb_number("screen_open", &[PluginArg::from(screen)]).map(|n| n != 0.0)
     }
 
+    /// Moves a screen onto a panel in a 3D world: at a world position, or that many metres from a headset player's head or hand (z -1 is a metre ahead). window puts it back flat over the game. Without a headset, head and hand screens show flat.
+    pub fn place_screen(&self, screen: &str, place: &str, x: f64, y: f64, z: f64) {
+        self.verb("place_screen", &[PluginArg::from(screen), PluginArg::from(place), PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// Moves a screen onto a panel that rides an actor, that many metres from its middle, moving and turning with it.
+    pub fn attach_screen(&self, screen: &str, actor: &str, x: f64, y: f64, z: f64) {
+        self.verb("attach_screen", &[PluginArg::from(screen), PluginArg::from(actor), PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// Turns a screen that is on a panel, in degrees from what it is on. At 0 it reads from its +Z side.
+    pub fn turn_screen(&self, screen: &str, x: f64, y: f64, z: f64) {
+        self.verb("turn_screen", &[PluginArg::from(screen), PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// Sets how wide a screen's panel is in a 3D world. Its height follows its resolution.
+    pub fn size_screen(&self, screen: &str, width: f64) {
+        self.verb("size_screen", &[PluginArg::from(screen), PluginArg::from(width)]);
+    }
+
+    /// Whether a VR headset is showing the game.
+    pub fn vr_on(&self) -> Option<bool> {
+        self.verb_number("vr_on", &[]).map(|n| n != 0.0)
+    }
+
+    /// Whether the headset knows where the player's head or a controller is right now.
+    pub fn vr_tracked(&self, part: &str) -> Option<bool> {
+        self.verb_number("vr_tracked", &[PluginArg::from(part)]).map(|n| n != 0.0)
+    }
+
+    /// Where the player's head or a controller is in the world; its last known place while it isn't tracked, and 0 without a headset.
+    pub fn vr_position(&self, axis: &str, part: &str) -> Option<f64> {
+        self.verb_number("vr_position", &[PluginArg::from(axis), PluginArg::from(part)])
+    }
+
+    /// Which way the player's head looks or a controller points, as a direction one long.
+    pub fn vr_direction(&self, axis: &str, part: &str) -> Option<f64> {
+        self.verb_number("vr_direction", &[PluginArg::from(axis), PluginArg::from(part)])
+    }
+
+    /// Rumbles one VR controller at strength 0-100. Does nothing without a headset.
+    pub fn vr_rumble(&self, hand: &str, strength: f64, seconds: f64) {
+        self.verb("vr_rumble", &[PluginArg::from(hand), PluginArg::from(strength), PluginArg::from(seconds)]);
+    }
+
+    /// Turns a headset player on the spot, positive to the left. Turning in steps of 30 or so is easier on the stomach than turning smoothly.
+    pub fn vr_turn(&self, degrees: f64) {
+        self.verb("vr_turn", &[PluginArg::from(degrees)]);
+    }
+
+    /// Puts a headset player back at the game's camera, facing its way, wherever they have moved in their room.
+    pub fn vr_recenter(&self) {
+        self.verb("vr_recenter", &[]);
+    }
+
     /// Opens this run to LAN guests on the port in Project settings, up to its guest limit; each guest plays the next player. Needs multiplayer on in Project settings.
     pub fn host_lan(&self) {
         self.verb("host_lan", &[]);

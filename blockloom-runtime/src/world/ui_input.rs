@@ -193,9 +193,8 @@ pub fn type_into_focused_input(
 pub fn detect_clicks(
     mut engine: NonSendMut<Engine>,
     mut manager: ResMut<crate::ui::UiManager>,
-    buttons: Res<ButtonInput<MouseButton>>,
+    pointer: crate::panels::UiPointer,
     dimension: Res<Dimension>,
-    windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     actors: Query<(&ActorId, &Transform)>,
     laid_out: Query<(&ComputedNode, &UiGlobalTransform)>,
@@ -206,43 +205,39 @@ pub fn detect_clicks(
         &UiGlobalTransform,
     )>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
     if workbench.is_some_and(|w| w.is_fenced() || w.is_mouse_fenced("left"))
         || !engine.running
-        || !buttons.just_pressed(MouseButton::Left)
+        || !pointer.just_pressed()
     {
         return;
     }
-    // Embedded in the editor there is no window, only the preview pointer.
-    let window = windows.iter().next();
     // Clicks land in the focused window, so a click in the editor beside a
     // running game must never start its click strands. Event truth, same as
     // the motion gate above: the component defaults to focused. A live
-    // preview pointer counts as attention for the same reason.
-    let preview_live = preview_pointer
-        .as_ref()
-        .is_some_and(|pointer| crate::preview::pointer_live(pointer));
-    if !engine.window_focused && !preview_live {
+    // preview pointer or a headset counts as attention for the same reason.
+    if !engine.window_focused && !pointer.attended() {
         return;
     }
-    let Some(cursor) = preview_pointer
-        .as_ref()
-        .and_then(|pointer| pointer.pos.filter(|_| preview_live))
-        .or_else(|| window.and_then(Window::cursor_position))
-    else {
+    let at = pointer.at();
+    let hand = pointer.hand_ray();
+    if at.is_none() && hand.is_none() {
         return;
-    };
-    // Boxes are laid out in physical pixels while the cursor reads logical:
-    // scale it up the way Bevy's own picking does, or every click falls
-    // through on a scaled display.
-    let cursor = cursor * window.map_or(1.0, Window::scale_factor);
+    }
+    let cursor = at.as_ref().map_or(Vec2::ZERO, |at| at.physical);
+    // Cameras read the pointer in logical pixels, unlike boxes.
+    let spot = at.as_ref().map_or(Vec2::ZERO, |at| at.logical);
 
     // The interface first, topmost-first, over the rectangles Bevy laid out
     // this frame - so a panel and a label are as clickable as a button.
-    let hit = manager
-        .hit(cursor, |node| screen_rect(&laid_out, node.entity))
+    let hit = at
+        .as_ref()
+        .and_then(|at| {
+            manager.hit_on(&at.panel, cursor, |node| {
+                screen_rect(&laid_out, node.entity)
+            })
+        })
         .map(|node| {
             (
                 node.spec.id.clone(),
@@ -311,7 +306,7 @@ pub fn detect_clicks(
     let mut hits: Vec<String> = Vec::new();
     match dimension.0 {
         Mode::TwoD => {
-            let Ok(point) = camera.viewport_to_world_2d(camera_transform, cursor) else {
+            let Ok(point) = camera.viewport_to_world_2d(camera_transform, spot) else {
                 return;
             };
             for (id, transform) in &actors {
@@ -335,8 +330,12 @@ pub fn detect_clicks(
             }
         }
         Mode::ThreeD => {
-            let Ok(ray) = camera.viewport_to_world(camera_transform, cursor) else {
-                return;
+            let ray = match hand {
+                Some(ray) => ray,
+                None => match camera.viewport_to_world(camera_transform, spot) {
+                    Ok(ray) => ray,
+                    Err(_) => return,
+                },
             };
             for (id, transform) in &actors {
                 let Some(visual) = engine.actor(&id.0).and_then(|a| a.visual()).cloned() else {
@@ -368,11 +367,10 @@ pub fn detect_clicks(
 pub fn scroll_ui_lists(
     mut engine: NonSendMut<Engine>,
     mut wheels: MessageReader<MouseWheel>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    pointer: crate::panels::UiPointer,
     manager: Res<crate::ui::UiManager>,
     laid_out: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut scrolls: Query<(&mut ScrollPosition, &Node, &ComputedNode)>,
-    preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
     // Drained whatever happens, so a wheel over nothing never lands later.
@@ -380,19 +378,12 @@ pub fn scroll_ui_lists(
     if wheels.is_empty() || workbench.is_some_and(|w| w.is_fenced()) {
         return;
     }
-    // Embedded there is no window, only the preview pointer, as for clicks.
-    let window = windows.iter().next();
-    let Some(point) = preview_pointer
-        .as_ref()
-        .filter(|pointer| crate::preview::pointer_live(pointer))
-        .and_then(|pointer| pointer.pos)
-        .or_else(|| window.and_then(Window::cursor_position))
-    else {
+    let Some(at) = pointer.at() else {
         return;
     };
-    // Physical boxes, logical cursor: scaled up like a click is.
-    let point = point * window.map_or(1.0, Window::scale_factor);
-    let Some(hit) = manager.hit(point, |node| screen_rect(&laid_out, node.entity)) else {
+    let Some(hit) = manager.hit_on(&at.panel, at.physical, |node| {
+        screen_rect(&laid_out, node.entity)
+    }) else {
         return;
     };
     let Some(list) = manager.scroll_owner(&hit.spec.id) else {
@@ -429,40 +420,28 @@ pub(crate) fn world_takes_clicks(engine: &Engine, manager: &crate::ui::UiManager
 pub fn drag_input_selection(
     engine: NonSend<Engine>,
     mut manager: ResMut<crate::ui::UiManager>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    pointer: crate::panels::UiPointer,
     words: Query<(
         &crate::ui::UiElementText,
         &bevy::text::ComputedTextBlock,
         &ComputedNode,
         &UiGlobalTransform,
     )>,
-    preview_pointer: Option<Res<crate::preview::PreviewPointer>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
 ) {
     if workbench.is_some_and(|w| w.is_fenced())
         || !engine.running
-        || !buttons.pressed(MouseButton::Left)
-        || buttons.just_pressed(MouseButton::Left)
+        || !pointer.pressed()
+        || pointer.just_pressed()
     {
         return;
     }
     let Some(id) = manager.focus().map(str::to_string) else {
         return;
     };
-    let window = windows.iter().next();
-    let Some(cursor) = preview_pointer
-        .as_ref()
-        .and_then(|pointer| {
-            pointer
-                .pos
-                .filter(|_| crate::preview::pointer_live(pointer))
-        })
-        .or_else(|| window.and_then(Window::cursor_position))
-    else {
+    let Some(cursor) = pointer.at().map(|at| at.physical) else {
         return;
     };
-    let cursor = cursor * window.map_or(1.0, Window::scale_factor);
     if let Some((_, block, node, at)) = words.iter().find(|(owner, ..)| owner.0 == id)
         && let Some(byte) = crate::input_caret::byte_at(block, node, at, cursor)
     {

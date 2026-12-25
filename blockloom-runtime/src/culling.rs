@@ -224,6 +224,14 @@ impl CaveCulling {
     }
 }
 
+impl Culling {
+    /// Meshes too far off to draw at any level.
+    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    pub fn lod_hidden(&self) -> &EntityHashSet {
+        &self.lod_hidden
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct Culling {
     hiz: HiZ,

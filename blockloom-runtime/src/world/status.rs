@@ -537,7 +537,9 @@ pub fn apply_input_effects(
 pub fn apply_rumble(
     engine: NonSend<Engine>,
     effects: Res<PendingEffects>,
-    pads: Query<Entity, With<Gamepad>>,
+    pads: Query<Entity, (With<Gamepad>, Without<crate::xr::HandPad>)>,
+    hands: Query<(), (With<Gamepad>, With<crate::xr::HandPad>)>,
+    mut commands: Commands,
     mut rumbles: MessageWriter<GamepadRumbleRequest>,
 ) {
     if !engine.running || engine.paused {
@@ -545,6 +547,13 @@ pub fn apply_rumble(
     }
     for effect in &effects.0 {
         if let Effect::RumbleGamepad { strength, duration } = effect {
+            if !hands.is_empty() {
+                commands.trigger(crate::xr::Buzz {
+                    hand: None,
+                    strength: strength / 100.0,
+                    seconds: *duration,
+                });
+            }
             for entity in &pads {
                 if *strength <= 0.0 || *duration <= 0.0 {
                     rumbles.write(GamepadRumbleRequest::Stop { gamepad: entity });

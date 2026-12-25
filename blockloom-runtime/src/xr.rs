@@ -1,0 +1,267 @@
+//! A 3D game on a VR headset.
+//!
+//! The world camera stays the one camera the game knows. With a headset on it
+//! is the player's head, and two eye cameras follow it and copy how it draws.
+//! Without one the game runs flat.
+
+use bevy::app::PluginGroupBuilder;
+use bevy::prelude::*;
+use blockloom_core::scene::Mode;
+use blockloom_core::sense::{VrPoseSense, VrSense};
+
+#[cfg(all(
+    feature = "xr",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+mod eyes;
+#[cfg(all(
+    feature = "xr",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+mod hands;
+
+/// Present while this world draws to a headset as well as its window.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct Headset;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+pub enum Hand {
+    Left,
+    #[default]
+    Right,
+}
+
+impl Hand {
+    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    pub fn other(self) -> Self {
+        match self {
+            Hand::Left => Hand::Right,
+            Hand::Right => Hand::Left,
+        }
+    }
+}
+
+/// One controller, in the player's space. Its last known place while lost.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HandPose {
+    pub tracked: bool,
+    /// Where it is held.
+    pub grip: Transform,
+    /// Where it points, along -Z.
+    pub aim: Transform,
+    /// How far its trigger is pulled, 0 to 1.
+    pub trigger: f32,
+}
+
+/// The headset player's space, and them in it. Only with a headset.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayerSpace {
+    /// Where the space stands in the world.
+    pub root: Transform,
+    pub head: Transform,
+    pub left: HandPose,
+    pub right: HandPose,
+}
+
+impl PlayerSpace {
+    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    pub fn hand(&self, hand: Hand) -> &HandPose {
+        match hand {
+            Hand::Left => &self.left,
+            Hand::Right => &self.right,
+        }
+    }
+
+    #[cfg_attr(not(feature = "xr"), allow(dead_code))]
+    pub fn hand_mut(&mut self, hand: Hand) -> &mut HandPose {
+        match hand {
+            Hand::Left => &mut self.left,
+            Hand::Right => &mut self.right,
+        }
+    }
+
+    /// What blocks and scripts read of it.
+    pub fn sense(&self) -> VrSense {
+        let pose = |tracked, at: Transform, along: Transform| VrPoseSense {
+            tracked,
+            position: (self.root * at).translation.to_array(),
+            forward: (self.root * along).forward().to_array(),
+        };
+        let hand = |hand: &HandPose| pose(hand.tracked, hand.grip, hand.aim);
+        VrSense {
+            on: true,
+            head: pose(true, self.head, self.head),
+            left: hand(&self.left),
+            right: hand(&self.right),
+        }
+    }
+}
+
+/// The gamepad the headset's controllers make together.
+#[derive(Component)]
+#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+pub struct HandPad;
+
+/// Rumbles one controller, or both: `strength` 0 to 1, and 0 stops it.
+#[derive(Event, Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+pub struct Buzz {
+    pub hand: Option<Hand>,
+    pub strength: f32,
+    pub seconds: f32,
+}
+
+/// Whether this launch asks for a headset: `--xr`, or `BLOCKLOOM_XR=1`.
+pub fn asked() -> bool {
+    std::env::args().skip(1).any(|arg| arg == "--xr")
+        || std::env::var("BLOCKLOOM_XR").is_ok_and(|value| value == "1")
+}
+
+/// Why a headset can't show this world, before asking for one.
+pub fn refusal(mode: Mode) -> Option<&'static str> {
+    if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+        Some("VR needs a desktop player: run this game on a PC with the headset connected")
+    } else if cfg!(not(feature = "xr")) {
+        Some("This player was built without VR: build it with `--features xr`")
+    } else if !mode.is_3d() {
+        Some("VR needs a 3D scene: switch the project to 3D")
+    } else {
+        None
+    }
+}
+
+/// Adds Bevy's plugins, drawing through OpenXR when `on`. Says whether a
+/// headset answered.
+pub fn add_plugins(app: &mut App, plugins: PluginGroupBuilder, title: &str, on: bool) -> bool {
+    #[cfg(all(
+        feature = "xr",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
+    if on {
+        let found = eyes::add_plugins(app, plugins, title);
+        if found {
+            app.insert_resource(Headset);
+        } else {
+            warn!(
+                "No VR headset answered, so the game runs flat: start SteamVR or another OpenXR runtime, connect the headset, then run it again"
+            );
+        }
+        return found;
+    }
+    let _ = (title, on);
+    app.add_plugins(plugins);
+    false
+}
+
+/// The systems that keep the eyes on the world camera. After the world's own.
+pub fn register(app: &mut App) {
+    #[cfg(all(
+        feature = "xr",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
+    if app.world().contains_resource::<Headset>() {
+        eyes::register(app);
+        hands::register(app);
+    }
+    let _ = app;
+}
+
+/// Takes out what is uncomfortable in a headset, and what is worked out from
+/// one flat picture and so differs between the eyes.
+pub fn comfort(environment: &mut crate::environment::Environment) {
+    environment.ao = false;
+    let post = &mut environment.post;
+    post.motion_blur.enabled = false;
+    post.depth_of_field.enabled = false;
+    post.ssr.enabled = false;
+    post.vignette_strength = 0.0;
+    post.chromatic_aberration = 0.0;
+    post.grain.intensity = 0.0;
+}
+
+/// Where the player's space stands in the world: at the game's camera, turned
+/// its way, but always level. A tilted horizon makes people sick.
+pub fn level(camera: &Transform) -> Transform {
+    let forward = camera.rotation * Vec3::NEG_Z;
+    let up = camera.rotation * Vec3::Y;
+    // Looking straight up or down, the top of the view still points somewhere.
+    let ahead = if forward.xz().length_squared() > 1e-4 {
+        forward
+    } else {
+        up * -forward.y.signum()
+    };
+    let yaw = f32::atan2(-ahead.x, -ahead.z);
+    Transform::from_translation(camera.translation).with_rotation(Quat::from_rotation_y(yaw))
+}
+
+/// The head, midway between two eyes.
+#[cfg_attr(not(feature = "xr"), allow(dead_code))]
+fn between(left: &Transform, right: &Transform) -> Transform {
+    Transform::from_translation(left.translation.midpoint(right.translation))
+        .with_rotation(left.rotation.slerp(right.rotation, 0.5))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn looking(at: Vec3) -> Transform {
+        Transform::from_xyz(1.0, 2.0, 3.0)
+            .looking_at(Vec3::new(1.0, 2.0, 3.0) + at, at.any_orthogonal_vector())
+    }
+
+    #[test]
+    fn the_players_space_is_level_and_faces_the_cameras_way() {
+        let camera =
+            Transform::from_xyz(1.0, 2.0, 3.0).looking_to(Vec3::new(1.0, -2.0, 0.0), Vec3::Y);
+        let space = level(&camera);
+        assert_eq!(space.translation, camera.translation);
+        assert!(space.up().abs_diff_eq(Vec3::Y, 1e-5));
+        assert!(space.forward().abs_diff_eq(Vec3::X, 1e-5));
+    }
+
+    #[test]
+    fn a_camera_looking_straight_down_still_gives_a_level_space() {
+        for at in [Vec3::NEG_Y, Vec3::Y] {
+            let space = level(&looking(at));
+            assert!(space.is_finite());
+            assert!(space.up().abs_diff_eq(Vec3::Y, 1e-5));
+        }
+        // A top-down view faces the way the top of its picture points.
+        let down = Transform::default().looking_to(Vec3::NEG_Y, Vec3::X);
+        assert!(level(&down).forward().abs_diff_eq(Vec3::X, 1e-4));
+    }
+
+    #[test]
+    fn blocks_read_the_hands_in_the_world() {
+        let player = PlayerSpace {
+            root: Transform::from_xyz(10.0, 0.0, 0.0)
+                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
+            left: HandPose {
+                tracked: true,
+                grip: Transform::from_xyz(0.0, 1.0, -0.5),
+                ..default()
+            },
+            ..default()
+        };
+        let sense = player.sense();
+        assert!(sense.on && sense.left.tracked && !sense.right.tracked);
+        assert!(Vec3::from_array(sense.left.position).abs_diff_eq(Vec3::new(10.0, 1.0, 0.5), 1e-5));
+        assert!(Vec3::from_array(sense.left.forward).abs_diff_eq(Vec3::Z, 1e-5));
+    }
+
+    #[test]
+    fn the_head_is_between_the_eyes() {
+        let head = between(
+            &Transform::from_xyz(-0.03, 1.6, 0.0),
+            &Transform::from_xyz(0.03, 1.6, 0.0),
+        );
+        assert!(head.translation.abs_diff_eq(Vec3::new(0.0, 1.6, 0.0), 1e-6));
+        assert_eq!(head.rotation, Quat::IDENTITY);
+    }
+}

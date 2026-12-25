@@ -489,8 +489,9 @@ pub fn publish_sensors(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     actors: Sensed,
-    (sound, cine, input_run, mut workbench, thumbs): (
+    (sound, player, cine, input_run, mut workbench, thumbs): (
         Res<crate::sound::SoundState>,
+        Option<Res<crate::xr::PlayerSpace>>,
         Option<Res<crate::cinematic::CinePlayer>>,
         Option<Res<InputRun>>,
         Option<ResMut<crate::workbench::WorkbenchHost>>,
@@ -914,6 +915,7 @@ pub fn publish_sensors(
         gamepad_buttons: pad_buttons,
         actors: senses,
         camera: camera.unwrap_or_default(),
+        vr: player.map(|player| player.sense()).unwrap_or_default(),
         ui: manager.senses(),
         ui_focus: manager.focus().unwrap_or_default().to_string(),
         screens: manager.screen_states(),

@@ -1264,7 +1264,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "add-screen-layer",
         cmd: "add_screen_layer",
         aliases: &["add_screen_layer"],
-        summary: "Draw a .blockui screen over the open scene (scope=scene) or every scene (scope=game). open=false starts it hidden; inputs sets the screen's inputs by name.",
+        summary: "Draw a .blockui screen over the open scene (scope=scene) or every scene (scope=game). open=false starts it hidden; inputs sets the screen's inputs by name. space puts it on a panel in a 3D world: on (Window, World, Actor, Head, LeftHand, RightHand), actor, position and rotation from that, width in metres, resolution, follow, face_player, on_top, clickable.",
         args: &[
             ArgSpec {
                 name: "path",
@@ -1283,6 +1283,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "inputs",
+                ty: "object",
+                required: false,
+            },
+            ArgSpec {
+                name: "space",
                 ty: "object",
                 required: false,
             },

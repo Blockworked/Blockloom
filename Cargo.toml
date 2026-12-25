@@ -28,6 +28,8 @@ members = [
     "plugins/voxel",
     "experiments/024-materials",
 ]
+# Vendored crates keep their own manifests and lints.
+exclude = ["third-party"]
 resolver = "2"
 
 default-members = [

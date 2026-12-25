@@ -114,6 +114,7 @@ pub mod touch_controls;
 pub mod trash;
 pub mod ui;
 pub mod ui_layers;
+pub mod ui_space;
 pub mod ui_tree;
 pub mod value;
 pub mod verbs;

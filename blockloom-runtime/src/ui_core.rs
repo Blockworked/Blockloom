@@ -60,7 +60,8 @@ pub struct CoreLayout {
     placed: Vec<(String, [f32; 4])>,
 }
 
-/// Lays the screen out in the core and places every widget node there.
+/// Lays each panel's widgets out in the core, and the flat interface's, and
+/// places every widget node there.
 /// Runs after the systems that write widget state and before `bevy_ui`'s
 /// layout. A widget mid-transition keeps the size its tween is writing, as
 /// the core doesn't tween sizes.
@@ -70,8 +71,32 @@ pub fn place_from_core(
     ui_scale: Res<bevy::ui::UiScale>,
     insets: Option<Res<crate::ui::DeviceInsets>>,
     mut nodes: Query<(&mut Node, Has<crate::ui_systems::UiTween>)>,
-    mut layout: Local<CoreLayout>,
+    panels: Query<(Entity, &crate::panels::PanelRoot)>,
+    mut layouts: Local<std::collections::HashMap<Option<Entity>, CoreLayout>>,
 ) {
+    let mut on: std::collections::HashMap<Option<Entity>, Vec<Widget>> = Default::default();
+    for widget in widgets(&manager) {
+        let home = manager.home(&widget.id).map(|(_, home)| home);
+        on.entry(home).or_default().push(widget);
+    }
+    layouts.retain(|home, _| home.is_none() || on.contains_key(home));
+    // A panel's texture is drawn pixel for pixel, with no notch to clear.
+    for (panel, size) in &panels {
+        if let Some(widgets) = on.remove(&Some(panel)) {
+            let viewport = Viewport {
+                physical: size.0.to_array(),
+                scale_factor: ui_scale.0.max(0.01),
+            };
+            let layout = layouts.entry(Some(panel)).or_default();
+            layout.place(
+                widgets,
+                frame(&manager, [0.; 4]),
+                viewport,
+                &manager,
+                &mut nodes,
+            );
+        }
+    }
     let Some(target) = cameras
         .iter()
         .next()
@@ -83,55 +108,72 @@ pub fn place_from_core(
         physical: target.physical_size.to_array(),
         scale_factor: target.scale_factor * ui_scale.0.max(0.01),
     };
-    let frame = frame(&manager, insets.map_or([0.; 4], |i| i.0));
-    let widgets = widgets(&manager);
-    let key = (widgets, frame, viewport);
-    if layout.made_from.as_ref() != Some(&key) {
-        let mut interface = Interface::new(key.0.clone(), frame, viewport);
-        interface.compute();
-        let sf = viewport.scale_factor;
-        layout.placed = interface
-            .locals()
-            .into_iter()
-            .map(|l| {
-                (
-                    l.id,
-                    [
-                        l.location[0] / sf,
-                        l.location[1] / sf,
-                        l.size[0] / sf,
-                        l.size[1] / sf,
-                    ],
-                )
-            })
-            .collect();
-        layout.made_from = Some(key);
-    }
-    for (id, [x, y, w, h]) in &layout.placed {
-        let Some(element) = manager.get(id) else {
-            continue;
-        };
-        let Ok((mut node, tweening)) = nodes.get_mut(element.entity) else {
-            continue;
-        };
-        let mut wanted = node.clone();
-        wanted.position_type = PositionType::Absolute;
-        wanted.left = Val::Px(*x);
-        wanted.top = Val::Px(*y);
-        wanted.right = Val::Auto;
-        wanted.bottom = Val::Auto;
-        wanted.margin = UiRect::ZERO;
-        if !tweening {
-            wanted.width = Val::Px(*w);
-            wanted.height = Val::Px(*h);
-            wanted.min_width = Val::Auto;
-            wanted.min_height = Val::Auto;
-            wanted.max_width = Val::Auto;
-            wanted.max_height = Val::Auto;
-            wanted.aspect_ratio = None;
+    layouts.entry(None).or_default().place(
+        on.remove(&None).unwrap_or_default(),
+        frame(&manager, insets.map_or([0.; 4], |i| i.0)),
+        viewport,
+        &manager,
+        &mut nodes,
+    );
+}
+
+impl CoreLayout {
+    fn place(
+        &mut self,
+        widgets: Vec<Widget>,
+        frame: Frame,
+        viewport: Viewport,
+        manager: &UiManager,
+        nodes: &mut Query<(&mut Node, Has<crate::ui_systems::UiTween>)>,
+    ) {
+        let key = (widgets, frame, viewport);
+        if self.made_from.as_ref() != Some(&key) {
+            let mut interface = Interface::new(key.0.clone(), frame, viewport);
+            interface.compute();
+            let sf = viewport.scale_factor;
+            self.placed = interface
+                .locals()
+                .into_iter()
+                .map(|l| {
+                    (
+                        l.id,
+                        [
+                            l.location[0] / sf,
+                            l.location[1] / sf,
+                            l.size[0] / sf,
+                            l.size[1] / sf,
+                        ],
+                    )
+                })
+                .collect();
+            self.made_from = Some(key);
         }
-        if *node != wanted {
-            *node = wanted;
+        for (id, [x, y, w, h]) in &self.placed {
+            let Some(element) = manager.get(id) else {
+                continue;
+            };
+            let Ok((mut node, tweening)) = nodes.get_mut(element.entity) else {
+                continue;
+            };
+            let mut wanted = node.clone();
+            wanted.position_type = PositionType::Absolute;
+            wanted.left = Val::Px(*x);
+            wanted.top = Val::Px(*y);
+            wanted.right = Val::Auto;
+            wanted.bottom = Val::Auto;
+            wanted.margin = UiRect::ZERO;
+            if !tweening {
+                wanted.width = Val::Px(*w);
+                wanted.height = Val::Px(*h);
+                wanted.min_width = Val::Auto;
+                wanted.min_height = Val::Auto;
+                wanted.max_width = Val::Auto;
+                wanted.max_height = Val::Auto;
+                wanted.aspect_ratio = None;
+            }
+            if *node != wanted {
+                *node = wanted;
+            }
         }
     }
 }

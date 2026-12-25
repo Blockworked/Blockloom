@@ -279,6 +279,7 @@ pub(crate) fn load_scene_interface(
         engine.interface_stale = false;
         manager.load(&composed.document);
         manager.set_screens(composed.screens, &composed.closed);
+        manager.set_spaces(composed.spaces);
     } else {
         engine.interface_stale = true;
     }

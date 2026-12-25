@@ -251,7 +251,7 @@ impl ExtractResource<RenderApp> for CloudRender {
 }
 #[derive(Component, Clone, Copy, ExtractComponent)]
 #[extract_app(RenderApp)]
-struct CloudView;
+pub struct CloudView;
 #[derive(Resource, Default)]
 struct CloudBuffer(DynamicUniformBuffer<CloudUniforms>);
 

@@ -337,6 +337,25 @@ pub fn despawn_dropped(commands: &mut Commands, manager: &mut UiManager) {
     }
 }
 
+/// The node the flat interface hangs off.
+pub(crate) fn spawn_root(commands: &mut Commands) -> Entity {
+    commands
+        .spawn((
+            Name::new("interface"),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            // Over the world and the speech bubbles both.
+            GlobalZIndex(40),
+            UiRoot,
+            UiTransform::default(),
+        ))
+        .id()
+}
+
 /// Builds the entity for every element that has just been made, drops the
 /// ones that have gone, and writes each changed element's own properties.
 pub fn draw_ui(
@@ -384,23 +403,10 @@ pub fn draw_ui(
         // hangs off the screen root, which is made once and remembered -
         // a command is deferred, so the query can't see it this frame.
         let under = if parent.is_empty() {
-            *screen.get_or_insert_with(|| {
-                commands
-                    .spawn((
-                        Name::new("interface"),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0),
-                            ..default()
-                        },
-                        // Over the world and the speech bubbles both.
-                        GlobalZIndex(40),
-                        UiRoot,
-                        UiTransform::default(),
-                    ))
-                    .id()
-            })
+            match manager.home(&id) {
+                Some((_, panel)) => panel,
+                None => *screen.get_or_insert_with(|| spawn_root(&mut commands)),
+            }
         } else {
             match manager.get(&parent).map(|above| above.entity) {
                 Some(entity) if entity != Entity::PLACEHOLDER => entity,

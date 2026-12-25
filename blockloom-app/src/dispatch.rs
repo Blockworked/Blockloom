@@ -461,6 +461,7 @@ impl Backend {
                 arg::<Option<String>>(&args, "scope")?,
                 arg::<Option<bool>>(&args, "open")?,
                 arg(&args, "inputs")?,
+                arg(&args, "space")?,
             )?),
             "remove_screen_layer" => to_json(commands::screens::remove_screen_layer(
                 state,

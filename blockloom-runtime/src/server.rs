@@ -1817,6 +1817,7 @@ mod tests {
                 screen: "assets/ui/pause.blockui".into(),
                 open: false,
                 inputs: Default::default(),
+                space: Default::default(),
             }];
             let title_id = project
                 .scenes

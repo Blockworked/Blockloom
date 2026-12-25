@@ -85,6 +85,7 @@ mod wind;
 mod floaters;
 mod onion;
 mod overlay;
+mod panels;
 #[allow(dead_code)]
 mod passes;
 mod pbr_patch;
@@ -170,6 +171,7 @@ mod web_server;
 pub use wasm_bindgen;
 mod workbench;
 mod world;
+mod xr;
 
 use bevy::asset::{AssetPlugin, UnapprovedPathMode};
 use bevy::prelude::*;
@@ -331,10 +333,11 @@ fn run_launch(launch: Launch) {
         return;
     }
     let title = launch.title();
-    let hdr = hdr::HdrPolicy {
-        allow: launch.allows_hdr(),
-        windowed: true,
-    };
+    let refused = xr::asked().then(|| xr::refusal(mode));
+    if let Some(Some(why)) = refused {
+        eprintln!("blockloom: {why}");
+    }
+    let wants_xr = refused == Some(None);
 
     let mut app = App::new();
     // DLSS needs its project id before `DefaultPlugins` (which holds
@@ -350,25 +353,30 @@ fn run_launch(launch: Launch) {
         display::add_vulkan_extensions(&mut vulkan);
         app.insert_resource(vulkan);
     }
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title,
-                    resolution: WindowResolution::new(GAME_SIZE.0, GAME_SIZE.1),
-                    ..default()
-                }),
+    let plugins = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: Some(Window {
+                title: title.clone(),
+                resolution: WindowResolution::new(GAME_SIZE.0, GAME_SIZE.1),
                 ..default()
-            })
-            .set(asset_plugin()),
-    );
+            }),
+            ..default()
+        })
+        .set(asset_plugin());
+    let headset = xr::add_plugins(&mut app, plugins, &title, wants_xr);
+    // A headset takes SDR, so its window doesn't switch to HDR either.
+    let hdr = hdr::HdrPolicy {
+        allow: launch.allows_hdr(),
+        windowed: !headset,
+    };
     // Before the world, so `hdr::register` keeps it; the display half takes
     // the window's surface over when it offers HDR.
     app.insert_resource(hdr);
     add_world(&mut app, mode, launch.into_engine());
-    if hdr.allow {
+    if hdr.allow && hdr.windowed {
         display::register(&mut app);
     }
+    xr::register(&mut app);
     #[cfg(target_os = "android")]
     crate::android::register(&mut app);
     app.run();
@@ -468,6 +476,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     gpu::register(app);
     indirect::register(app);
     quality::register(app);
+    panels::register(app);
     // Custom shader materials plus the tilemap material. Every dimension
     // registers all three, so systems can take their asset stores
     // unconditionally; an unused plugin costs nothing at runtime.
@@ -836,8 +845,10 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 )
                     .chain(),
                 (
+                    panels::sync,
                     ui_systems::canvas,
                     ui_systems::collections,
+                    panels::aim_mouse,
                     ui_systems::hover,
                     ui_systems::navigation,
                     ui_systems::touch,

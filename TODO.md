@@ -2030,6 +2030,17 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       swapchain, and per-eye views fed by the existing world camera and
       blended `Environment`. No XR session means the flat renderer carries
       on and the editor hears why once. 2D worlds stay flat; XR is 3D only.
+      Started: `just vr <game>` plays a built 3D game in both eyes with head
+      tracking, seated, through a vendored Bevy 0.20 port of `bevy_oxr` (see
+      `docs/architecture/vr.md`). Open: Windows runs, standing and room-scale
+      spaces, telling the editor why, Android.
+- [x] Menus and the HUD in the headset: a screen's `space` puts it anywhere in a
+      3D world, on an actor, the head or a hand, with a controller pointer (see
+      Screens in the world in `docs/architecture/interface.md`). Works without a
+      headset too.
+- [ ] VR typing, and full-view fades and washes. Walls that
+      stop clicks on a panel behind them. A picker for a screen's place in the
+      Interface designer.
 - [ ] Editor live preview (headset mirror, not a second Game view):
       a "Preview on headset" toggle beside Play opens the XR session on
       the editor machine and mirrors one eye (or side-by-side) into the
@@ -2051,6 +2062,8 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       (remappable like gamepad), plus haptics through the Phase 2 rumble
       path. v1 is controllers only; hand tracking, eye tracking and
       passthrough/mixed-reality are later items, not v1.
+      Started: both controllers are tracked, rumble and act as one gamepad.
+      Open: standing and room-scale spaces, the `Camera` component's VR mode.
 - [ ] Blocks and scripts (sampled on the fixed tick so VM and codegen
       agree, same rule as other reporters): `is headset connected?`,
       `headset x/y/z`, `controller _ pressed?`, `controller _ position`,
@@ -2059,6 +2072,10 @@ Phased by dependency and value per cost. Each phase unblocks the next.
       recipe (raycast from Phase 1 physics queries plus rig move), not a
       built-in locomotion system. Comfort defaults ship in the template:
       snap turn on, smooth turn opt-in, optional vignette while moving.
+      Started: `playing in VR?`, `is VR _ tracked?`, `_ of VR _`,
+      `_ direction of VR _`, `rumble VR _`, `turn VR player _ degrees` and
+      `recenter VR player`. Buttons come through input actions. Open: a VR
+      template with teleport and snap turn.
 - [ ] Performance and comfort (numbers on existing machinery, no new
       pipeline): the XR runtime owns frame pacing (72/90/120 Hz by
       headset), sim stays on the fixed tick and renders interpolate as

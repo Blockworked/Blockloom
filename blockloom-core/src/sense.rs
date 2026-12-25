@@ -127,6 +127,26 @@ pub struct CameraSense {
     pub forward: [f32; 3],
 }
 
+/// A headset player's head or one of their controllers, in world units.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct VrPoseSense {
+    /// Whether the headset knows where it is. The rest is its last known.
+    pub tracked: bool,
+    pub position: [f32; 3],
+    /// Where it points, unit length.
+    pub forward: [f32; 3],
+}
+
+/// What a VR headset says this frame. All untracked in a flat game.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct VrSense {
+    /// A headset is showing the game.
+    pub on: bool,
+    pub head: VrPoseSense,
+    pub left: VrPoseSense,
+    pub right: VrPoseSense,
+}
+
 /// The 2D camera's live finishing state.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Camera2dSense {
@@ -215,6 +235,9 @@ pub struct Sensors {
     /// `camera direction` read, so aim blocks can use the live view itself
     /// instead of tracking one by hand.
     pub camera: CameraSense,
+    /// The VR headset and its controllers.
+    #[serde(default)]
+    pub vr: VrSense,
     /// Every interface element the blocks have made, by id.
     pub ui: HashMap<String, UiSense>,
     /// The text input holding the keyboard, by id, or empty for none.
