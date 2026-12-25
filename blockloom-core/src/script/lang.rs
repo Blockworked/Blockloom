@@ -476,6 +476,10 @@ fn run_guest_build(
             shell
         }
     };
+    // npx fills one shared cache, which two first builds at once would break.
+    static NPX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _npx = matches!(language, Language::TypeScript | Language::JavaScript)
+        .then(|| NPX.lock().unwrap_or_else(|p| p.into_inner()));
     let output = command
         .output()
         .map_err(|e| format!("couldn't start the {} toolchain: {e}", language.name()))?;
@@ -563,10 +567,7 @@ mod tests {
             assert!(!language.name().is_empty());
             assert!(!language.extension().is_empty());
             assert!(!language.install_hint().is_empty());
-            assert_eq!(
-                Language::of(&format!("a.{}", language.extension())).is_some(),
-                true
-            );
+            assert!(Language::of(&format!("a.{}", language.extension())).is_some());
             if !language.is_rust() {
                 assert!(!language.programs().is_empty(), "{}", language.name());
             }

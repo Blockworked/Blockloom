@@ -183,7 +183,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
-            mesa-vulkan-drivers libvulkan1 xvfb
+            libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1 xvfb
       - run: bash scripts/prepare-patched-deps.sh
       - uses: Swatinem/rust-cache@v2
         with:
@@ -229,7 +229,7 @@ jobs:
         run: cargo test -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
 
   # The Android player (Phase 6.5): the runtime has to keep checking for both
-  # Android triples, built the way the APK builds it (no default features).
+  # Android triples, built the way the APK builds it (plugins, no other default).
   # No SDK install: a standalone NDK feeds the C build scripts, and the Rust
   # std comes from rustup. Installs and emulator runs stay manual
   # (`just android-smoke`).

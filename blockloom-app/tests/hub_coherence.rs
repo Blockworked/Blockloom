@@ -285,14 +285,12 @@ fn a_failed_save_blocks_navigation_until_discard() {
         .dispatch("open_project", json!({"path": dir.to_string_lossy()}))
         .unwrap();
 
-    // A read-only project file is what an unwritable folder looks like to a save.
-    let file = dir.join("project.blockloom");
-    let set =
-        |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-    set(0o444);
+    // Saves replace the file, so it's the folder that has to refuse them.
+    let set = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    set(0o555);
     // Root ignores permissions; nothing to prove there.
-    if std::fs::OpenOptions::new().append(true).open(&file).is_ok() {
-        set(0o644);
+    if std::fs::write(dir.join("probe"), "").is_ok() {
+        set(0o755);
         return;
     }
     // Something unsaved: the edit's own save fails quietly and leaves it dirty.
@@ -319,7 +317,7 @@ fn a_failed_save_blocks_navigation_until_discard() {
         .expect("explicit discard");
     let state = backend.dispatch("get_state", json!({})).unwrap();
     assert!(state["project"].is_null());
-    set(0o644);
+    set(0o755);
 }
 
 #[cfg(unix)]

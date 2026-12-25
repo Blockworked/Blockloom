@@ -348,9 +348,9 @@ android-runtime-check ndk="": prepare-patched-deps
       export "CXX_$stem"="$BIN/${triple}29-clang++"
       export "AR_$stem"="$BIN/llvm-ar"
       export "CARGO_TARGET_${upper}_LINKER"="$BIN/${triple}29-clang"
-      # The shipped .so builds with no default features (SDR-only, no Solari
-      # or texture compression), so the check builds the same shape.
-      cargo check -p blockloom-runtime --no-default-features --target "$triple"
+      # The shipped .so has plugins but no other default feature (SDR-only, no
+      # Solari or texture compression), so the check builds the same shape.
+      cargo check -p blockloom-runtime --no-default-features --features plugins --target "$triple"
     done
 
 # Headless check of an APK beside `web-smoke`: installs on a connected device
