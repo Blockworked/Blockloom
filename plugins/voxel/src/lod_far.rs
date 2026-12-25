@@ -742,6 +742,7 @@ mod tests {
             "terrain":{"type":"less","inputs":[{"type":"y"},56]},
             "materials":{"type":"solidity","solid":"stone"}}]}]}"#,
                     7,
+                    &Default::default(),
                 )
                 .unwrap();
         }

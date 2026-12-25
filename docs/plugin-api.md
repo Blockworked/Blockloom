@@ -350,7 +350,7 @@ An engine plugin can build on another one. List it under `dependencies` in
 ```
 
 ```toml
-blockloom-voxel = "0.8.0"
+blockloom-voxel = "0.9.0"
 ```
 
 The project's runtime links both. With VOXEL, implement `WorldDriver` and call

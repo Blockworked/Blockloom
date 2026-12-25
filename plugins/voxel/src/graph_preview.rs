@@ -60,7 +60,12 @@ fn scale(color: [u8; 3], by: f32) -> [u8; 3] {
 /// cells of `x0..x1` by `y0..y1` at `z`). The answer carries the draft's
 /// generator id and the caller's `token`, so a late answer to an older
 /// draft can be told apart.
-pub fn answer(world: &World, text: &str, args: &Value) -> Result<Value, String> {
+pub fn answer(
+    world: &World,
+    text: &str,
+    prefabs: &graphgen::prefab::Prefabs,
+    args: &Value,
+) -> Result<Value, String> {
     // A preview seed changes only this answer, never the world.
     let seed = match &args["seed"] {
         Value::Null => world.seed,
@@ -73,8 +78,7 @@ pub fn answer(world: &World, text: &str, args: &Value) -> Result<Value, String> 
             .as_i64()
             .ok_or("the preview seed is a whole number, or empty for the world's")?,
     };
-    let registry = &world.registry;
-    let graph = graphgen::parse(text, seed, &|name| registry.state_id(name))?;
+    let graph = world.compile_graph(text, seed, prefabs)?;
     let (min, max) = (world.grid.min(), world.grid.max());
     graph
         .page(worldgen::seed32(seed), min.map(|m| m.div_euclid(SECTION)))
@@ -178,7 +182,8 @@ pub fn answer(world: &World, text: &str, args: &Value) -> Result<Value, String> 
         if let Some(material) = world.palette.get(id) {
             colors.insert(id.to_string(), hex(material.color).into());
         }
-        let name = registry
+        let name = world
+            .registry
             .get(id)
             .map(|def| def.name.clone())
             .or_else(|| world.palette.get(id).map(|m| m.name.clone()));

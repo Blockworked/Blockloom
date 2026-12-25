@@ -19,6 +19,8 @@ pub enum Kind {
     Triple,
     /// `[[in, out], ...]`; bounds count the points.
     Points,
+    /// `[[x, z], ...]` or `[[x, y, z], ...]` in whole cells.
+    Places,
     /// A block name, or `air`.
     Block,
     /// The name of an entry in `constants`.
@@ -37,6 +39,7 @@ impl Kind {
             Kind::Choice(_) => "choice",
             Kind::Triple => "triple",
             Kind::Points => "points",
+            Kind::Places => "places",
             Kind::Block => "block",
             Kind::Constant => "constant",
             Kind::Export => "export",
@@ -134,6 +137,9 @@ const fn port(name: &'static str, family: &'static str, arity: Arity) -> Port {
 const D: &str = "density";
 const M: &str = "material";
 const PART: &str = "part";
+const Q: &str = "positions";
+const POINTS: Port = port("positions", Q, Arity::One);
+const FIELD: Port = port("density", D, Arity::One);
 const ONE: &[Port] = &[port("inputs", D, Arity::One)];
 const MANY: &[Port] = &[port("inputs", D, Arity::Ordered)];
 const SEED: Param = p("seed", Kind::Seed, Some("\"default\""));
@@ -142,6 +148,12 @@ const FBM: &[Param] = &[
     bounded("octaves", Kind::Number, Some("1"), 1.0, Some(8.0), true),
     p("persistence", Kind::Number, Some("0.5")),
     p("lacunarity", Kind::Number, Some("2")),
+    SEED,
+];
+
+const LATTICE: &[Param] = &[
+    bounded("spacing", Kind::Number, Some("16"), 1.0, Some(4096.0), true),
+    bounded("jitter", Kind::Number, Some("0"), 0.0, Some(1.0), false),
     SEED,
 ];
 
@@ -159,7 +171,8 @@ const fn node(
     }
 }
 
-/// Every density node, material provider and part, as graphgen reads them.
+/// Every density node, material provider, positions provider and part, as
+/// graphgen reads them.
 pub const NODES: &[Node] = &[
     node(D, "constant", &[], &[p("value", Kind::Number, Some("0"))]),
     node(D, "x", &[], &[]),
@@ -241,7 +254,79 @@ pub const NODES: &[Node] = &[
         ];
         WARP
     }),
+    node(D, "white_noise", &[], &[SEED]),
+    node(D, "distance", &[], &[]),
+    node(
+        D,
+        "anchor",
+        ONE,
+        &[p("reversed", Kind::Switch, Some("false"))],
+    ),
+    node(
+        D,
+        "positions_cell",
+        &[POINTS, port("density", D, Arity::Optional)],
+        &[
+            Param {
+                max: Some(4096.0),
+                ..above("max_distance", "64", true)
+            },
+            p(
+                "returns",
+                Kind::Choice(&[
+                    "distance",
+                    "distance2",
+                    "distance2_sub",
+                    "cell_value",
+                    "density",
+                ]),
+                Some("\"distance\""),
+            ),
+            p("default", Kind::Number, None),
+            p("flat", Kind::Switch, Some("false")),
+        ],
+    ),
     node(D, "import", &[], &[p("name", Kind::Export, None)]),
+    node(Q, "grid", &[], LATTICE),
+    node(Q, "triangular", &[], LATTICE),
+    node(Q, "list", &[], &[p("points", Kind::Places, None)]),
+    node(
+        Q,
+        "jitter",
+        &[POINTS],
+        &[p("magnitude", Kind::Triple, Some("0")), SEED],
+    ),
+    node(
+        Q,
+        "offset",
+        &[POINTS],
+        &[p("offset", Kind::Triple, Some("0"))],
+    ),
+    node(
+        Q,
+        "clusters",
+        &[
+            port("around", Q, Arity::One),
+            port("cluster", Q, Arity::One),
+        ],
+        &[bounded(
+            "reach",
+            Kind::Number,
+            Some("64"),
+            1.0,
+            Some(4096.0),
+            true,
+        )],
+    ),
+    node(
+        Q,
+        "field",
+        &[POINTS, FIELD],
+        &[p("min", Kind::Number, None), p("max", Kind::Number, None)],
+    ),
+    node(Q, "occurrence", &[POINTS, FIELD], &[SEED]),
+    node(Q, "union", &[port("positions", Q, Arity::Ordered)], &[]),
+    node(Q, "import", &[], &[p("name", Kind::Export, None)]),
     node(M, "constant", &[], &[p("material", Kind::Block, None)]),
     node(M, "queue", &[port("queue", M, Arity::Ordered)], &[]),
     node(
@@ -387,6 +472,7 @@ fn node_of(card: &Value) -> Option<(&'static str, &str)> {
         let fam = match fam {
             "density" => D,
             "material" => M,
+            "positions" => Q,
             _ => return None,
         };
         return Some((fam, kind));
@@ -404,6 +490,7 @@ fn family_name(fam: &str) -> &str {
     match fam {
         "density" => "density node",
         "material" => "material provider",
+        "positions" => "positions provider",
         _ => "part",
     }
 }
@@ -422,6 +509,13 @@ fn mistyped(kind: Kind, value: &Value) -> Option<String> {
                     .as_array()
                     .is_some_and(|a| a.len() == 3 && a.iter().all(Value::is_number))
         }
+        Kind::Places => value.as_array().is_some_and(|a| {
+            a.iter().all(|p| {
+                p.as_array().is_some_and(|p| {
+                    matches!(p.len(), 2 | 3) && p.iter().all(|c| c.as_i64().is_some())
+                })
+            })
+        }),
         Kind::Points => value.as_array().is_some_and(|a| {
             a.iter().all(|p| {
                 p.as_array()
@@ -437,6 +531,7 @@ fn mistyped(kind: Kind, value: &Value) -> Option<String> {
         Kind::Choice(words) => format!("one of {}", words.join(", ")),
         Kind::Triple => "a number or [x, y, z]".into(),
         Kind::Points => "a list of [in, out] points".into(),
+        Kind::Places => "a list of [x, z] or [x, y, z] in whole cells".into(),
         Kind::Block => "a block name".into(),
         Kind::Constant => "the name of a constant".into(),
         Kind::Export => "the name of an export".into(),
@@ -750,7 +845,7 @@ mod tests {
     fn doc(density: &Value, material: &Value) -> String {
         json!({
             "constants": {"base": 10},
-            "exports": {"e": 1},
+            "exports": {"e": 1, "q": {"type": "grid"}},
             "biomes": [{"name": "a", "terrain": density, "materials": material}]
         })
         .to_string()
@@ -763,9 +858,10 @@ mod tests {
             v[p.name] = match (p.default, p.kind) {
                 (Some(d), _) => blockloom_plugin_sdk::serde_json::from_str(d).unwrap(),
                 (None, Kind::Block) => json!("stone"),
+                (None, Kind::Export) if n.family == Q => json!("q"),
                 (None, Kind::Export) => json!("e"),
                 (None, Kind::Constant) => json!("base"),
-                (None, Kind::Points) => json!([[0, 0], [1, 1]]),
+                (None, Kind::Points | Kind::Places) => json!([[0, 0], [1, 1]]),
                 (None, Kind::Whole) => json!(p.min.unwrap_or(1.0) as i64),
                 (None, _) => json!(1),
             };
@@ -777,6 +873,7 @@ mod tests {
             };
             let item = match port.family {
                 "density" => json!(1),
+                "positions" => json!({"type": "grid"}),
                 "material" => json!("stone"),
                 part => instance(find(PART, part).unwrap()),
             };
@@ -794,6 +891,10 @@ mod tests {
     fn placed(n: &Node, v: &Value) -> String {
         match n.family {
             "density" => doc(v, &json!("stone")),
+            "positions" => doc(
+                &json!({"type": "positions_cell", "positions": v}),
+                &json!("stone"),
+            ),
             _ => doc(&json!(1), v),
         }
     }
@@ -810,7 +911,13 @@ mod tests {
 
     /// The node names graphgen matches on, read from its own source.
     fn arms(from: &str, to: &str) -> Vec<String> {
-        let src = include_str!("graphgen.rs");
+        let src = [
+            include_str!("graphgen.rs"),
+            include_str!("graphgen/positions.rs"),
+        ]
+        .into_iter()
+        .find(|src| src.contains(from))
+        .unwrap();
         let start = src.find(from).unwrap();
         let body = &src[start..start + src[start..].find(to).unwrap()];
         let mut out = Vec::new();
@@ -835,6 +942,11 @@ mod tests {
         for (fam, from, to) in [
             ("density", "fn density(&mut self", "fn block(&self"),
             ("material", "fn material(&mut self", "fn prop(&mut self"),
+            (
+                "positions",
+                "fn positions(&mut self",
+                "fn cell_node(&mut self",
+            ),
         ] {
             let mut ours: Vec<String> = NODES
                 .iter()

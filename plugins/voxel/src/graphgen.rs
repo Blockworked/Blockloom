@@ -26,10 +26,15 @@ mod cubic;
 mod bounds;
 mod caves;
 mod network;
+mod positions;
+pub mod prefab;
 mod regions;
 mod rivers;
+pub mod runs;
 mod structures;
 use caves::{Carve, Caves, Piece};
+use positions::{Cell, Cells, Q};
+use prefab::Prefabs;
 use rivers::{Cut, Rivers, Stretch};
 pub use structures::Chest;
 use structures::Structures;
@@ -92,6 +97,14 @@ enum D {
     YOverride(Id, f64),
     /// Moves x and z by 2D noise before asking the input.
     Warp(Id, Fbm, f64),
+    /// A value for every cell, unlike its neighbours'.
+    WhiteNoise(u32),
+    /// Cells from the origin.
+    Distance,
+    /// Moves the origin to the enclosing cell's or structure's point, or back.
+    Anchor(Id, bool),
+    /// Cells around a positions tree's points.
+    Cells(positions::Cells),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +146,7 @@ enum P {
     },
     Column(Block, (i32, i32)),
     Weighted(Vec<(f64, usize)>),
+    Prefab(prefab::Pick),
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +158,8 @@ enum Positions {
         triangular: bool,
     },
     List(Vec<[i32; 2]>),
+    /// A positions tree, for anything past a plain grid or list.
+    Tree(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +184,8 @@ struct Biome {
     terrain: Id,
     material: usize,
     props: Vec<PropRule>,
+    /// The look its leaves take in packed terrain, 0 for their own.
+    foliage: Block,
 }
 
 /// Seed, x, z and height.
@@ -253,6 +271,14 @@ pub struct Graph {
     depends_y: Vec<bool>,
     m: Vec<M>,
     p: Vec<P>,
+    q: Vec<Q>,
+    /// Exported positions trees that something imports.
+    named: BTreeMap<String, usize>,
+    /// Tells this graph's cached points from another's.
+    uid: u64,
+    /// The document without members that change no cell, and its prefabs.
+    kept: Value,
+    prefabs: Prefabs,
     biomes: Vec<Biome>,
     /// Highest priority first, then by name.
     domains: Vec<Domain>,
@@ -305,6 +331,7 @@ impl Graph {
                 &self.d,
                 &self.m,
                 &self.p,
+                &self.q,
                 &self.biomes,
                 &self.domains,
                 &self.caves,
@@ -431,25 +458,35 @@ impl Fbm {
 }
 
 /// Per-column values of nodes that don't depend on y.
-struct Cache(Vec<f64>);
+struct Cache {
+    values: Vec<f64>,
+    /// The point `anchor` nodes measure from.
+    anchor: Option<[f64; 3]>,
+    /// Flat cell nodes' points, by node and column.
+    cells: Vec<(Id, f64, f64, Option<[f64; 3]>)>,
+}
 
 impl Cache {
     fn new(n: usize) -> Cache {
-        Cache(vec![f64::NAN; n])
+        Cache {
+            values: vec![f64::NAN; n],
+            anchor: None,
+            cells: Vec::new(),
+        }
     }
 }
 
 impl Graph {
     fn eval(&self, id: Id, p: [f64; 3], cache: &mut Cache) -> f64 {
         if !self.depends_y[id] {
-            let v = cache.0[id];
+            let v = cache.values[id];
             if !v.is_nan() {
                 return v;
             }
         }
         let v = self.eval_raw(id, p, cache);
         if !self.depends_y[id] {
-            cache.0[id] = v;
+            cache.values[id] = v;
         }
         v
     }
@@ -542,6 +579,17 @@ impl Graph {
                 let dz = f.sample(x + 517.0, None, z - 211.0) * strength;
                 self.eval(*i, [x + dx, y, z + dz], c)
             }
+            D::WhiteNoise(seed) => {
+                let [a, b, c] = p.map(|v| v.floor() as i32);
+                unit(hash(*seed, a, b, c)) * 2.0 - 1.0
+            }
+            D::Distance => (x * x + y * y + z * z).sqrt(),
+            D::Anchor(i, back) => {
+                let a = c.anchor.unwrap_or_default();
+                let sign = if *back { 1.0 } else { -1.0 };
+                self.eval(*i, [0, 1, 2].map(|k| p[k] + a[k] * sign), c)
+            }
+            D::Cells(cells) => self.cell(id, cells, p, c),
         }
     }
 
@@ -603,11 +651,15 @@ impl Graph {
 
     /// The biome of domain `d` at `x`, `z`.
     fn pick(&self, d: usize, x: f64, z: f64) -> usize {
+        self.pick_in(d, x, z, &mut Cache::new(self.d.len()))
+    }
+
+    /// `pick` with the values already read for that column.
+    fn pick_in(&self, d: usize, x: f64, z: f64, cache: &mut Cache) -> usize {
         let domain = &self.domains[d];
-        let mut cache = Cache::new(self.d.len());
         match domain.selector {
             Selector::Ranges { map, default } => {
-                let v = self.eval(map, [x, 0.0, z], &mut cache);
+                let v = self.eval(map, [x, 0.0, z], cache);
                 domain
                     .biomes
                     .clone()
@@ -616,23 +668,25 @@ impl Graph {
             }
             Selector::Chart { .. } => match &domain.regions {
                 Some(r) => self.region_pick(d, r, x, z),
-                None => self.climate_pick(d, x, z),
+                None => self.climate_pick(d, x, z, cache),
             },
         }
     }
 
     /// The nearest climate rectangle at `(x, z)` in a version 2 domain.
-    fn climate_pick(&self, d: usize, x: f64, z: f64) -> usize {
+    fn climate_pick(&self, d: usize, x: f64, z: f64, cache: &mut Cache) -> usize {
         let domain = &self.domains[d];
-        let mut cache = Cache::new(self.d.len());
+        if domain.biomes.len() == 1 {
+            return domain.biomes.start;
+        }
         match domain.selector {
             Selector::Ranges { .. } => unreachable!("climate is version 2"),
             Selector::Chart {
                 temperature,
                 moisture,
             } => {
-                let t = self.eval(temperature, [x, 0.0, z], &mut cache);
-                let m = self.eval(moisture, [x, 0.0, z], &mut cache);
+                let t = self.eval(temperature, [x, 0.0, z], cache);
+                let m = self.eval(moisture, [x, 0.0, z], cache);
                 // Lowest score, then highest priority, then name, so list order never matters.
                 domain
                     .biomes
@@ -652,9 +706,19 @@ impl Graph {
 
     /// Domain `d`'s biome weights at a column: the centre's biome plus blending.
     fn biome_weights(&self, d: usize, x: i32, z: i32) -> (usize, Vec<(usize, f64)>) {
+        self.biome_weights_in(d, x, z, &mut Cache::new(self.d.len()))
+    }
+
+    fn biome_weights_in(
+        &self,
+        d: usize,
+        x: i32,
+        z: i32,
+        cache: &mut Cache,
+    ) -> (usize, Vec<(usize, f64)>) {
         let at = |x: f64, z: f64| self.pick(d, x, z);
         let (fx, fz) = (f64::from(x), f64::from(z));
-        let centre = at(fx, fz);
+        let centre = self.pick_in(d, fx, fz, cache);
         let domain = &self.domains[d];
         if domain.transition == 0 || domain.biomes.len() < 2 {
             return (centre, vec![(centre, 1.0)]);
@@ -678,8 +742,13 @@ impl Graph {
 
     /// Every domain's biomes at a column, read once per XZ.
     fn plan(&self, x: i32, z: i32) -> Plan {
+        self.plan_in(x, z, &mut Cache::new(self.d.len()))
+    }
+
+    /// `plan`, keeping what it reads for the rest of the column.
+    fn plan_in(&self, x: i32, z: i32, cache: &mut Cache) -> Plan {
         (0..self.domains.len())
-            .map(|d| self.biome_weights(d, x, z))
+            .map(|d| self.biome_weights_in(d, x, z, cache))
             .collect()
     }
 
@@ -864,7 +933,12 @@ impl Graph {
             .collect::<Vec<_>>();
         for (n, (rule, extent)) in reach.into_iter().enumerate() {
             let rule_seed = name_seed(seed, &format!("prop{n}"));
-            for anchor in rule.anchors(rule_seed, x - extent, z - extent, x + extent, z + extent) {
+            for anchor in rule.anchors(
+                self,
+                rule_seed,
+                [x - extent, z - extent],
+                [x + extent, z + extent],
+            ) {
                 self.place(seed, rule, n, anchor, height, &mut write);
             }
         }
@@ -994,6 +1068,11 @@ impl Graph {
                     }
                 }
             }
+            P::Prefab(pick) => {
+                for ([x, y, z], b) in &pick.choose(h).cells {
+                    write([a[0] + x, a[1] + y, a[2] + z], *b);
+                }
+            }
             P::Column(b, height) => {
                 for y in 0..span(*height, h) {
                     write([a[0], a[1] + y, a[2]], *b);
@@ -1046,8 +1125,23 @@ fn curve(points: &[(f64, f64)], v: f64) -> f64 {
 }
 
 impl PropRule {
-    fn anchors(&self, seed: u32, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<[i32; 2]> {
+    fn anchors(
+        &self,
+        g: &Graph,
+        seed: u32,
+        [x0, z0]: [i32; 2],
+        [x1, z1]: [i32; 2],
+    ) -> Vec<[i32; 2]> {
         match &self.positions {
+            Positions::Tree(q) => {
+                let mut out: Vec<_> = g
+                    .positions(*q, [x0, z0], [x1, z1])
+                    .into_iter()
+                    .map(|[x, _, z]| [x, z])
+                    .collect();
+                out.dedup();
+                out
+            }
             Positions::List(points) => points
                 .iter()
                 .copied()
@@ -1058,47 +1152,58 @@ impl PropRule {
                 jitter,
                 seed: own,
                 triangular,
-            } => {
-                let s = *spacing;
-                let seed = seed ^ own;
-                let mut out = Vec::new();
-                for j in (z0.div_euclid(s) - 1)..=(z1.div_euclid(s) + 1) {
-                    let shift = if *triangular && j % 2 != 0 { s / 2 } else { 0 };
-                    for i in ((x0 - shift).div_euclid(s) - 1)..=((x1 - shift).div_euclid(s) + 1) {
-                        let h = hash(seed, i, j, 7);
-                        let wobble =
-                            |h: u32| ((unit(h) - 0.5) * jitter * f64::from(s)).round() as i32;
-                        let x = i * s + shift + wobble(h);
-                        let z = j * s + wobble(h.rotate_left(16));
-                        if (x0..=x1).contains(&x) && (z0..=z1).contains(&z) {
-                            out.push([x, z]);
-                        }
-                    }
-                }
-                out.sort();
-                out.dedup();
-                out
-            }
+            } => positions::lattice(
+                (*spacing, *jitter, seed ^ own, *triangular),
+                [x0, z0],
+                [x1, z1],
+            ),
         }
     }
 }
 
 /// Reads a `.blockgen` document, resolving block names through `block`.
+#[cfg(test)]
 pub fn parse(
     text: &str,
     seed: i64,
     block: &dyn Fn(&str) -> Result<Block, String>,
 ) -> Result<Graph, String> {
+    parse_with(text, seed, block, &Prefabs::default())
+}
+
+/// `parse` for a graph that places `prefabs`, read beforehand by path.
+pub fn parse_with(
+    text: &str,
+    seed: i64,
+    block: &dyn Fn(&str) -> Result<Block, String>,
+    prefabs: &Prefabs,
+) -> Result<Graph, String> {
     let doc: Value = blockloom_plugin_sdk::serde_json::from_str(text)
         .map_err(|e| format!("not a worldgen graph ({e})"))?;
     let doc = parameters::resolve(doc)?;
-    let (mut graph, used) = compile(&doc, seed, block)?;
+    let (mut graph, used) = compile(&doc, seed, block, prefabs)?;
     // Members that change nothing (notes, unknown fields, unused exports)
     // stay out of the id, so editing them keeps saved worlds loading.
-    let (kept, ignored) = effective(&doc, &graph.shape(), seed, block);
+    let (kept, ignored) = effective(&doc, &graph.shape(), seed, block, prefabs);
     graph.id = preview::digest(&kept, seed, &used);
     graph.ignored = ignored;
+    graph.kept = kept;
     Ok(graph)
+}
+
+impl Graph {
+    /// The same graph grown from another world seed.
+    pub fn reseeded(
+        &self,
+        seed: i64,
+        block: &dyn Fn(&str) -> Result<Block, String>,
+    ) -> Result<Graph, String> {
+        let (mut graph, used) = compile(&self.kept, seed, block, &self.prefabs)?;
+        graph.id = preview::digest(&self.kept, seed, &used);
+        graph.ignored = self.ignored.clone();
+        graph.kept = self.kept.clone();
+        Ok(graph)
+    }
 }
 
 /// `doc` without the object members whose removal leaves the compiled
@@ -1109,6 +1214,7 @@ fn effective(
     shape: &str,
     seed: i64,
     block: &dyn Fn(&str) -> Result<Block, String>,
+    prefabs: &Prefabs,
 ) -> (Value, Vec<String>) {
     fn prune(
         root: &mut Value,
@@ -1153,7 +1259,7 @@ fn effective(
     let same = |trial: &Value| {
         tried.set(tried.get() + 1);
         tried.get() <= MAX_TRIALS
-            && compile(trial, seed, block).is_ok_and(|(g, _)| g.shape() == shape)
+            && compile(trial, seed, block, prefabs).is_ok_and(|(g, _)| g.shape() == shape)
     };
     let mut kept = doc.clone();
     let mut gone = Vec::new();
@@ -1189,6 +1295,7 @@ fn compile(
     doc: &Value,
     seed: i64,
     block: &dyn Fn(&str) -> Result<Block, String>,
+    prefabs: &Prefabs,
 ) -> Result<(Graph, BTreeMap<String, Block>), String> {
     let version = doc["version"].as_u64().unwrap_or(1);
     if !(1..=2).contains(&version) {
@@ -1204,6 +1311,9 @@ fn compile(
         d: Vec::new(),
         m: Vec::new(),
         p: Vec::new(),
+        q: Vec::new(),
+        named: BTreeMap::new(),
+        prefabs,
         block,
         used: Default::default(),
     };
@@ -1308,14 +1418,31 @@ fn compile(
     let structures = match doc.get("structures") {
         None | Some(Value::Null) => Structures::default(),
         Some(_) if !chart => return Err("structures are version 2: set version to 2".into()),
-        Some(list) => Structures::parse(list, &|v| b.seed_of(v), &|v| b.block(v))?,
+        Some(list) => Structures::parse(list, &mut b)?,
     };
-    let depends_y = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
+    let mut depends_y: Vec<bool> = (0..b.d.len()).map(|i| depends_y(&b.d, i)).collect();
+    // Up a column a cell that isn't flat changes its point, so what it
+    // anchors can't be kept.
+    for i in 0..b.d.len() {
+        if let D::Cells(Cells {
+            returns: Cell::Density(inner),
+            flat: false,
+            ..
+        }) = &b.d[i]
+        {
+            let mut under = vec![*inner];
+            while let Some(i) = under.pop() {
+                depends_y[i] = true;
+                under.extend(children(&b.d[i]));
+            }
+        }
+    }
     let used = b.used.take();
     let mut fanout = b.fanout;
     for name in b.exports.keys() {
         fanout.entry(name.clone()).or_default();
     }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let graph = Graph {
         depends_y,
         id: 0,
@@ -1324,6 +1451,11 @@ fn compile(
         d: b.d,
         m: b.m,
         p: b.p,
+        q: b.q,
+        named: b.named,
+        uid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        kept: Value::Null,
+        prefabs: prefabs.clone(),
         biomes,
         domains,
         caves,
@@ -1431,6 +1563,7 @@ fn domain(
         for rule in v["props"].as_array().into_iter().flatten() {
             props.push(b.prop_rule(rule).map_err(at)?);
         }
+        let foliage = foliage(v).map_err(at)?;
         biomes.push(Biome {
             min: v["min"].as_f64().unwrap_or(f64::MIN),
             max: v["max"].as_f64().unwrap_or(f64::MAX),
@@ -1439,6 +1572,7 @@ fn domain(
             terrain,
             material,
             props,
+            foliage,
         });
     }
     let selector = match selector {
@@ -1519,6 +1653,7 @@ fn domain(
                 for rule in v["props"].as_array().into_iter().flatten() {
                     props.push(b.prop_rule(rule).map_err(at)?);
                 }
+                let foliage = foliage(v).map_err(at)?;
                 overlays.push(Overlay {
                     biome: biomes.len(),
                     altitude: band(v, "altitude").map_err(at)?,
@@ -1538,6 +1673,7 @@ fn domain(
                     terrain: b.push(D::Constant(0.0))?,
                     material,
                     props,
+                    foliage,
                 });
             }
         }
@@ -1698,11 +1834,29 @@ fn climate_range(v: &Value, key: &str) -> Result<(f64, f64), String> {
 
 fn depends_y(d: &[D], i: Id) -> bool {
     match &d[i] {
-        D::Y | D::Noise3(_) => true,
+        D::Y | D::Noise3(_) | D::WhiteNoise(_) | D::Distance => true,
         D::BaseHeight(_, distance) => *distance,
         D::YOverride(..) => false,
-        D::Constant(_) | D::X | D::Z | D::Noise2(_) | D::Cell2 { .. } => false,
-        D::Sum(v) | D::Multiply(v) | D::Min(v) | D::Max(v) => v.iter().any(|c| depends_y(d, *c)),
+        // A flat cell's point holds for the column; its own value may not.
+        D::Cells(c) => !c.flat || matches!(c.returns, Cell::Density(i) if depends_y(d, i)),
+        other => children(other).iter().any(|c| depends_y(d, *c)),
+    }
+}
+
+/// The density nodes a node reads where it is read itself.
+fn children(d: &D) -> Vec<Id> {
+    match d {
+        D::Constant(_)
+        | D::X
+        | D::Y
+        | D::Z
+        | D::BaseHeight(..)
+        | D::Noise2(_)
+        | D::Noise3(_)
+        | D::Cell2 { .. }
+        | D::WhiteNoise(_)
+        | D::Distance => Vec::new(),
+        D::Sum(v) | D::Multiply(v) | D::Min(v) | D::Max(v) => v.clone(),
         D::Abs(c)
         | D::Pow(c, _)
         | D::Clamp(c, ..)
@@ -1710,9 +1864,29 @@ fn depends_y(d: &[D], i: Id) -> bool {
         | D::Curve(c, _)
         | D::Scale(c, _)
         | D::Offset(c, _)
-        | D::Warp(c, ..) => depends_y(d, *c),
-        D::Select(a, b, c) | D::Mix(a, b, c) => [a, b, c].iter().any(|c| depends_y(d, **c)),
-        D::Less(a, b) | D::Greater(a, b) => depends_y(d, *a) || depends_y(d, *b),
+        | D::YOverride(c, _)
+        | D::Anchor(c, _)
+        | D::Warp(c, ..) => vec![*c],
+        D::Select(a, b, c) | D::Mix(a, b, c) => vec![*a, *b, *c],
+        D::Less(a, b) | D::Greater(a, b) => vec![*a, *b],
+        D::Cells(c) => match c.returns {
+            Cell::Density(i) => vec![i],
+            _ => Vec::new(),
+        },
+    }
+}
+
+/// How packed terrain can tint a biome's leaves, from style 33 up.
+pub const FOLIAGE: [&str; 6] = ["autumn", "jungle", "dry", "boreal", "frost", "birch"];
+
+fn foliage(v: &Value) -> Result<Block, String> {
+    match v.get("foliage") {
+        None | Some(Value::Null) => Ok(0),
+        Some(f) => FOLIAGE
+            .iter()
+            .position(|name| f == name)
+            .map(|n| 33 + n as Block)
+            .ok_or_else(|| format!("foliage is one of {}", FOLIAGE.join(", "))),
     }
 }
 
@@ -1725,6 +1899,9 @@ struct Builder<'a> {
     d: Vec<D>,
     m: Vec<M>,
     p: Vec<P>,
+    q: Vec<Q>,
+    named: BTreeMap<String, usize>,
+    prefabs: &'a Prefabs,
     block: &'a dyn Fn(&str) -> Result<Block, String>,
     /// Every block name resolved, for the generator id.
     used: std::cell::RefCell<BTreeMap<String, Block>>,
@@ -1925,6 +2102,10 @@ impl Builder<'_> {
                 let f = self.fbm(v)?;
                 D::Warp(one(self)?, f, num(v, "strength", 8.0)?)
             }
+            "white_noise" => D::WhiteNoise(self.seed_of(v)),
+            "distance" => D::Distance,
+            "anchor" => D::Anchor(one(self)?, v["reversed"].as_bool().unwrap_or(false)),
+            "positions_cell" => self.cell_node(v)?,
             "import" => {
                 let name = v["name"].as_str().unwrap_or("").to_string();
                 if self.importing.contains(&name) {
@@ -2092,6 +2273,12 @@ impl Builder<'_> {
                 P::Column(self.block(&v["material"])?, range(v, "height", (1, 3))?),
                 0,
             ),
+            "prefab" => {
+                let pick = self.prefab(v)?;
+                let (lo, hi) = pick.bounds();
+                let reach = [lo[0], hi[0], lo[2], hi[2]].map(i32::abs);
+                (P::Prefab(pick), reach.into_iter().max().unwrap_or(0))
+            }
             "weighted" => {
                 let mut entries = Vec::new();
                 let mut reach = 0;
@@ -2124,8 +2311,8 @@ impl Builder<'_> {
         let positions = match pos["type"].as_str().unwrap_or("grid") {
             kind @ ("grid" | "triangular") => {
                 let spacing = num(pos, "spacing", 16.0)? as i32;
-                if !(1..=512).contains(&spacing) {
-                    return Err("positions are 1 to 512 cells apart".into());
+                if !(1..=4096).contains(&spacing) {
+                    return Err("positions are 1 to 4096 cells apart".into());
                 }
                 Positions::Grid {
                     spacing,
@@ -2134,7 +2321,7 @@ impl Builder<'_> {
                     triangular: kind == "triangular",
                 }
             }
-            "list" => Positions::List(
+            "list" if pos["points"][0].as_array().is_none_or(|p| p.len() != 3) => Positions::List(
                 pos["points"]
                     .as_array()
                     .ok_or("a list names its points")?
@@ -2150,7 +2337,7 @@ impl Builder<'_> {
                     })
                     .collect::<Result<_, _>>()?,
             ),
-            other => return Err(format!("no positions called {other}")),
+            _ => Positions::Tree(self.positions(pos)?),
         };
         let on = v["on"]
             .as_array()

@@ -6,7 +6,7 @@
 //! seed and region, and the last pass reads only the neighbours' first
 //! pass, so pages agree in any order.
 
-use super::{Fbm, Graph, hash, unit};
+use super::{Cache, Fbm, Graph, hash, unit};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -181,7 +181,7 @@ impl Graph {
                 .map(|k| {
                     let [x, z] = r.site(key.0 * n + k / n, key.1 * n + k % n);
                     Site {
-                        biome: self.climate_pick(d, x, z),
+                        biome: self.climate_pick(d, x, z, &mut Cache::new(self.d.len())),
                         kept: false,
                     }
                 })

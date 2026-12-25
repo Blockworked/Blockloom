@@ -5,13 +5,17 @@
 //! cube plus the reach its depth providers and props need. Props stand on
 //! every floor (a solid cell under air), not just a column's highest one.
 
+use super::bounds::Proof;
 use super::{Cache, Chest, Graph, Here, M, P, hash, name_seed, unit};
-use crate::grid::{Block, SECTION, SECTION_CELLS};
+use crate::grid::{Block, SECTION};
 
 /// The farthest a page may read past its own cells, in cells.
 pub const MAX_REACH: i32 = 1024;
 /// The farthest a prop may reach above or below its anchor in a cubic world.
 pub const MAX_PROP_HEIGHT: i32 = 64;
+
+/// Stretches of a column this short are read cell by cell.
+const PROVEN: i32 = 10;
 
 /// How far past a page its material providers read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +93,110 @@ pub(super) struct Bounds {
     pub with_props: bool,
 }
 
+/// Cells being filled: a page, or a box read every `stride` cells across.
+pub(super) struct Canvas {
+    lo: [i32; 3],
+    /// Samples on each axis.
+    n: [i32; 3],
+    stride: i32,
+    pub blocks: Vec<Block>,
+    /// Cells a structure wrote, air included.
+    claimed: Vec<bool>,
+}
+
+impl Canvas {
+    pub fn new(lo: [i32; 3], n: [i32; 3], stride: i32) -> Canvas {
+        let cells = n.iter().map(|n| *n as usize).product();
+        Canvas {
+            lo,
+            n,
+            stride,
+            blocks: vec![0; cells],
+            claimed: vec![false; cells],
+        }
+    }
+
+    /// The lowest and highest cell it samples.
+    pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let step = [self.stride, 1, self.stride];
+        (
+            self.lo,
+            [0, 1, 2].map(|a| self.lo[a] + (self.n[a] - 1) * step[a]),
+        )
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> usize {
+        ((z * self.n[1] + y) * self.n[0] + x) as usize
+    }
+
+    /// Where a cell is kept, if it is sampled.
+    fn at(&self, cell: [i32; 3]) -> Option<usize> {
+        let [mut x, y, mut z] = [0, 1, 2].map(|a| cell[a].wrapping_sub(self.lo[a]));
+        if self.stride > 1 {
+            if x % self.stride != 0 || z % self.stride != 0 {
+                return None;
+            }
+            x /= self.stride;
+            z /= self.stride;
+        }
+        ((0..self.n[0]).contains(&x) && (0..self.n[1]).contains(&y) && (0..self.n[2]).contains(&z))
+            .then(|| self.index(x, y, z))
+    }
+
+    /// A cell's block, or air when it isn't sampled.
+    pub fn get(&self, cell: [i32; 3]) -> Block {
+        self.at(cell).map_or(0, |i| self.blocks[i])
+    }
+
+    /// Runs `write` for every sampled cell of the box `lo..=hi`.
+    pub fn each(
+        &mut self,
+        lo: [i64; 3],
+        hi: [i64; 3],
+        mut write: impl FnMut(&mut Canvas, [i32; 3]),
+    ) {
+        let (first, last) = self.bounds();
+        let step = [self.stride, 1, self.stride];
+        let from = [0, 1, 2].map(|a| {
+            let o = i64::from(first[a]);
+            let past = (lo[a].max(o) - o) as i32;
+            first[a] + (past + step[a] - 1) / step[a] * step[a]
+        });
+        let to = [0, 1, 2].map(|a| hi[a].min(i64::from(last[a])));
+        for x in (i64::from(from[0])..=to[0]).step_by(step[0] as usize) {
+            for z in (i64::from(from[2])..=to[2]).step_by(step[2] as usize) {
+                for y in i64::from(from[1])..=to[1] {
+                    write(self, [x as i32, y as i32, z as i32]);
+                }
+            }
+        }
+    }
+
+    /// Writes a structure's cell unless another has it, or it would replace
+    /// terrain that must stay.
+    pub fn claim(&mut self, cell: [i32; 3], block: Block, replace: bool) -> bool {
+        let Some(i) = self.at(cell) else {
+            return false;
+        };
+        if self.claimed[i] || (!replace && self.blocks[i] != 0) {
+            return false;
+        }
+        self.blocks[i] = block;
+        self.claimed[i] = true;
+        true
+    }
+
+    /// Writes a prop's cell into open air.
+    fn grow(&mut self, cell: [i32; 3], block: Block) {
+        if let Some(i) = self.at(cell)
+            && self.blocks[i] == 0
+            && !self.claimed[i]
+        {
+            self.blocks[i] = block;
+        }
+    }
+}
+
 /// One column's terrain over a window of cells.
 struct Strip {
     from: i32,
@@ -145,6 +253,10 @@ impl Graph {
                 (w(offset[1]) - r, w(offset[1]) + r)
             }
             P::Tree { height, .. } => ((w(height.0) - 2).min(0), (w(height.1) + 1).max(0)),
+            P::Prefab(pick) => {
+                let (lo, hi) = pick.bounds();
+                (w(lo[1]), w(hi[1]))
+            }
             P::Column(_, height) => (0, (w(height.1) - 1).max(0)),
             P::Weighted(entries) => entries
                 .iter()
@@ -201,38 +313,46 @@ impl Graph {
             ));
         }
         let [ox, oy, oz] = origin.map(|o| o as i32);
-        let mut blocks = vec![0 as Block; SECTION_CELLS];
         let mut samples = 0u64;
-        for lz in 0..SECTION {
-            for lx in 0..SECTION {
-                let strip = self.strip(ox + lx, oz + lz, oy, oy + SECTION, reach, &mut samples);
-                for ly in 0..SECTION {
-                    blocks[index(lx, ly, lz)] = strip.block(oy + ly);
-                }
-            }
-        }
-        // Structures stamp over terrain; props then keep out of their cells.
-        let mut claimed = vec![false; SECTION_CELLS];
-        let chests = if self.structures.is_empty() {
-            Vec::new()
-        } else {
-            self.stamp_structures(
-                [ox, oy, oz],
-                SECTION,
-                &mut blocks,
-                &mut claimed,
-                &|[x, y, z]| index(x, y, z),
-            )
-        };
-        if b.with_props {
-            self.page_props(seed, [ox, oy, oz], b, &mut blocks, &claimed, &mut samples);
-        }
+        let mut canvas = Canvas::new([ox, oy, oz], [SECTION; 3], 1);
+        let chests = self.fill(seed, &mut canvas, b, &mut samples);
         Ok(Page {
             page,
-            blocks,
+            blocks: canvas.blocks,
             samples,
             chests,
         })
+    }
+
+    /// Terrain, then structures over it, then props around both. Returns the
+    /// chests the structures placed.
+    pub(super) fn fill(
+        &self,
+        seed: u32,
+        canvas: &mut Canvas,
+        b: Bounds,
+        samples: &mut u64,
+    ) -> Vec<Chest> {
+        let ([ox, oy, oz], [nx, ny, nz], s) = (canvas.lo, canvas.n, canvas.stride);
+        for lz in 0..nz {
+            for lx in 0..nx {
+                let strip = self.strip(ox + lx * s, oz + lz * s, oy, oy + ny, b.reach, samples);
+                for ly in 0..ny {
+                    let i = canvas.index(lx, ly, lz);
+                    canvas.blocks[i] = strip.block(oy + ly);
+                }
+            }
+        }
+        // Props keep out of the cells structures claim.
+        let chests = if self.structures.is_empty() {
+            Vec::new()
+        } else {
+            self.stamp_structures(canvas)
+        };
+        if b.with_props {
+            self.grow_props(seed, canvas, b, samples);
+        }
+        chests
     }
 
     /// Terrain for cells `from..to` of one column, with solidity one cell
@@ -240,23 +360,40 @@ impl Graph {
     fn strip(&self, x: i32, z: i32, from: i32, to: i32, reach: Reach, samples: &mut u64) -> Strip {
         let below = reach.below().max(1);
         let above = reach.above().max(1);
-        let plan = self.plan(x, z);
         let mut cache = Cache::new(self.d.len());
+        let plan = self.plan_in(x, z, &mut cache);
         let near = self.near(x, z);
-        let (owner, wet): (Vec<Option<usize>>, Vec<Option<Block>>) = (from - below..to + above)
-            .map(|y| {
-                self.owner(
-                    &plan,
-                    &near,
-                    [f64::from(x), f64::from(y), f64::from(z)],
-                    &mut cache,
-                )
-            })
-            .unzip();
-        *samples += owner.len() as u64;
+        let first = from - below;
+        let n = (to + above - first) as usize;
+        let (mut owner, mut wet) = (vec![None; n], vec![None; n]);
+        // Cells no material can fill.
+        let mut bare = vec![false; n];
+        let mut open = vec![[first, to + above]];
+        while let Some([a, b]) = open.pop() {
+            let cells = (a - first) as usize..(b - first) as usize;
+            match self.prove(&plan, &near, [x, z], [a, b], &mut cache) {
+                Some(Proof::Air { bare: true }) => bare[cells].fill(true),
+                Some(Proof::Air { .. }) => {}
+                Some(Proof::Solid(d)) => owner[cells].fill(Some(d)),
+                None if b - a > PROVEN => {
+                    let mid = a + (b - a) / 2;
+                    open.extend([[a, mid], [mid, b]]);
+                }
+                None => {
+                    for (y, i) in (a..b).zip(cells) {
+                        let p = [f64::from(x), f64::from(y), f64::from(z)];
+                        (owner[i], wet[i]) = self.owner(&plan, &near, p, &mut cache);
+                    }
+                }
+            }
+        }
+        *samples += n as u64;
         let blocks = (from..to)
             .map(|y| {
                 let i = (y - from + below) as usize;
+                if bare[i] {
+                    return 0;
+                }
                 let here = classify(&owner, i, reach, [x, y, z]);
                 // Air takes the lowest domain's materials, such as its sea.
                 let o = owner[i].unwrap_or(plan.len() - 1);
@@ -275,45 +412,48 @@ impl Graph {
         }
     }
 
-    /// Props from every anchor that can reach this page, written into air.
+    /// Props from every anchor that can reach the canvas, written into air.
     /// Rules go in order, anchors sorted, floors top down: first write wins.
-    fn page_props(
-        &self,
-        seed: u32,
-        [ox, oy, oz]: [i32; 3],
-        b: Bounds,
-        blocks: &mut [Block],
-        claimed: &[bool],
-        samples: &mut u64,
-    ) {
+    fn grow_props(&self, seed: u32, canvas: &mut Canvas, b: Bounds, samples: &mut u64) {
         let rules: Vec<_> = self.biomes.iter().flat_map(|b| &b.props).collect();
         if rules.is_empty() {
             return;
         }
         let (lo, hi) = (b.props.0 - b.pad, b.props.1 + b.pad);
         // Anchors sit one above a floor; floors between these heights can reach.
-        let (floor_lo, floor_hi) = (oy - hi.max(0) - 1, oy + SECTION - lo.min(0));
+        let (first, last) = canvas.bounds();
+        let (floor_lo, floor_hi) = (first[1] - hi.max(0) - 1, last[1] + 1 - lo.min(0));
         let mut strips = std::collections::BTreeMap::new();
-        let mut write = |cell: [i32; 3], block: Block| {
-            let l = [cell[0] - ox, cell[1] - oy, cell[2] - oz];
-            if l.iter().all(|c| (0..SECTION).contains(c)) {
-                let at = index(l[0], l[1], l[2]);
-                if blocks[at] == 0 && !claimed[at] {
-                    blocks[at] = block;
-                }
-            }
-        };
+        // The biomes a column could have, which rule most props out.
+        let mut may = std::collections::BTreeMap::new();
+        let mut write = |cell: [i32; 3], block: Block| canvas.grow(cell, block);
         let props_seed = name_seed(seed, "props");
         for (n, rule) in rules.into_iter().enumerate() {
             let rule_seed = name_seed(seed, &format!("prop{n}"));
             let e = rule.extent + b.pad;
             for [ax, az] in rule.anchors(
+                self,
                 rule_seed,
-                ox - e,
-                oz - e,
-                ox + SECTION - 1 + e,
-                oz + SECTION - 1 + e,
+                [first[0] - e, first[2] - e],
+                [last[0] + e, last[2] + e],
             ) {
+                if !may
+                    .entry([ax, az])
+                    .or_insert_with(|| {
+                        self.plan(ax, az)
+                            .iter()
+                            .enumerate()
+                            .flat_map(|(d, (_, weights))| {
+                                let over = self.domains[d].overlays.iter().map(|o| o.biome);
+                                weights.iter().map(|(b, _)| *b).chain(over)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .iter()
+                    .any(|b| self.biomes[*b].props.iter().any(|r| std::ptr::eq(r, rule)))
+                {
+                    continue;
+                }
                 let strip = strips
                     .entry([ax, az])
                     .or_insert_with(|| self.strip(ax, az, floor_lo, floor_hi, b.reach, samples));

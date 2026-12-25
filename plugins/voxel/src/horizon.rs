@@ -61,6 +61,8 @@ struct Source {
     /// Texture slots with a see-through texel, tops then sides.
     cutouts: u64,
     terrain: Worldgen,
+    /// Fills the cells above the land.
+    above: Option<Arc<crate::graphgen::Graph>>,
     texels: u16,
     packed: bool,
     ids: BTreeMap<String, Block>,
@@ -112,6 +114,7 @@ pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
                 cutouts: 0,
                 seed: worldgen::seed32(w.seed),
                 terrain: w.worldgen.clone(),
+                above: w.grid.graph().cloned(),
                 texels: w.settings.lighting_texels,
                 packed: w.packed_terrain(),
                 ids: w.registry.defs().map(|d| (d.name.clone(), d.id)).collect(),
@@ -225,7 +228,7 @@ fn sides(t: Tile, centre: Tile, stride: i32, margin: i32) -> Sides {
 fn plan(centre: Tile, radius: i32, size: [i32; 3]) -> BTreeMap<Tile, i32> {
     let mut wanted = BTreeMap::new();
     let range = |a: usize, limit: i32| {
-        if size[1] == crate::worldgen::sky::HEIGHT {
+        if size[1] == worldgen::TALL {
             return (centre[a] - radius).div_euclid(SPAN)..=(centre[a] + radius).div_euclid(SPAN);
         }
         (centre[a] - radius).div_euclid(SPAN).max(0)
@@ -1037,7 +1040,7 @@ impl Source {
                                 .checked_shl((col.ground - 10).max(0) as u32)
                                 .unwrap_or(0);
                         }
-                        let solid = if self.size[1] == crate::worldgen::sky::HEIGHT
+                        let solid = if self.size[1] == worldgen::TALL
                             || px >= 0 && pz >= 0 && px < self.size[0] && pz < self.size[2]
                         {
                             col.occupancy()
@@ -1522,6 +1525,7 @@ mod tests {
         let mut source = Source {
             cutouts: 0,
             seed: worldgen::seed32(15679),
+            above: None,
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
@@ -1566,9 +1570,63 @@ mod tests {
     }
 
     #[test]
+    fn a_graph_above_the_land_is_drawn_and_takes_edits() {
+        let graph = Arc::new(crate::graphgen::runs::tests::rocks());
+        let [x, _, z] = graph
+            .positions_named("rocks", [8192; 2], [9000; 2])
+            .unwrap()[0];
+        let source = Source {
+            cutouts: 0,
+            seed: 1,
+            above: Some(graph.clone()),
+            texels: 16,
+            packed: true,
+            terrain: Worldgen::parse(
+                &["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap(),
+            ids: BTreeMap::new(),
+            pack: default(),
+            palette: Palette::new(&[], &[]).unwrap(),
+            size: [16384, worldgen::TALL, 16384],
+            origin: [0.; 3],
+        };
+        let t = [x, z].map(|v| v.div_euclid(WIDTH));
+        let up = |edits: &Edits, level| {
+            let mut found = BTreeSet::new();
+            for piece in source.build(t, level, ALL_SIDES, edits) {
+                assert!(piece.base < worldgen::LAND || piece.base % 128 == 0);
+                if piece.base < worldgen::LAND {
+                    continue;
+                }
+                let bounds = piece.bounds;
+                found.insert(piece.base + (bounds.center.y + bounds.half_extents.y) as i32);
+            }
+            found
+        };
+        let near = up(&vec![], 1);
+        assert!(!near.is_empty());
+        assert!(!up(&vec![], 8).is_empty());
+        // The highest drawn face is the top of the highest generated block.
+        let at = t.map(|v| v * WIDTH);
+        let top = graph
+            .columns(1, at, WIDTH, 1, [worldgen::LAND, worldgen::TALL - 1])
+            .iter()
+            .filter_map(|c| c.top())
+            .max()
+            .unwrap();
+        assert_eq!(near.last(), Some(&(top + 1)));
+        let built = vec![([at[0] + 3, top + 200, at[1] + 3], 1)];
+        assert_eq!(up(&built, 1).last(), Some(&(top + 201)));
+    }
+
+    #[test]
     fn distant_limit_covers_signed_chunks() {
         let centre = [-31000, 75000];
-        let tiles = plan(centre, MAX_RADIUS, [16384, worldgen::sky::HEIGHT, 16384]);
+        let tiles = plan(centre, MAX_RADIUS, [16384, worldgen::TALL, 16384]);
         assert_eq!(tiles.len(), 101 * 101);
         assert_eq!(tiles[&tile([centre[0], 0, centre[1]])], 0);
         assert_eq!(tiles[&tile([centre[0] - 200, 0, centre[1] + 200])], 32);
@@ -1661,6 +1719,7 @@ mod tests {
         let source = Source {
             cutouts: 1 << 6 | 1 << 38,
             seed: worldgen::seed32(15679),
+            above: None,
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
@@ -1708,6 +1767,7 @@ mod tests {
         let mut source = Source {
             cutouts: 1 << 6 | 1 << 38,
             seed: worldgen::seed32(15679),
+            above: None,
             texels: 16,
             packed: false,
             terrain: Worldgen::parse(

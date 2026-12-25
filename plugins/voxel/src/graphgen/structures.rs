@@ -9,7 +9,9 @@
 //! or worker came first. Each chest a plan places has one owner: the plan
 //! and the chest's place in its list.
 
-use super::{Cache, Graph, hash, unit};
+use super::cubic::Canvas;
+use super::prefab::Pick;
+use super::{Builder, Cache, Graph, hash, unit};
 use crate::grid::Block;
 use blockloom_plugin_sdk::serde_json::Value;
 use std::collections::BTreeMap;
@@ -26,6 +28,7 @@ const MAX_COORD: i64 = 1 << 24;
 /// Floors found for `floor` structures, kept so pages don't search again.
 const CACHED_FLOORS: usize = 4096;
 
+/// Ranges counted from the anchor's own height: 0, or its position's y.
 #[derive(Debug, Clone, Copy)]
 enum Height {
     /// Somewhere from low to high, by the plan's own roll.
@@ -40,6 +43,8 @@ enum Places {
     /// One try in each square region this many cells across.
     Spacing(i64),
     Points(Vec<[i64; 2]>),
+    /// A positions tree, each point at its own height.
+    Tree(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +58,11 @@ enum Piece {
     Chest {
         at: [i64; 3],
         block: Block,
+    },
+    /// Hand-built blocks, their bottom centre at `at`.
+    Prefab {
+        at: [i64; 3],
+        pick: Pick,
     },
 }
 
@@ -91,10 +101,13 @@ pub struct Chest {
     pub index: u16,
 }
 
+/// The floor found under each plan of a structure, if it has one.
+type Floors = BTreeMap<(usize, [i64; 3]), Option<i64>>;
+
 #[derive(Debug, Default)]
 pub struct Structures {
     rules: Vec<Rule>,
-    floors: Mutex<BTreeMap<(usize, i64, i64), Option<i64>>>,
+    floors: Mutex<Floors>,
 }
 
 fn cells(v: &Value, key: &str) -> Result<[i64; 3], String> {
@@ -159,12 +172,14 @@ fn meets(a: ([i64; 3], [i64; 3]), b: ([i64; 3], [i64; 3])) -> bool {
 }
 
 impl Rule {
-    fn parse(
-        v: &Value,
-        seed: u32,
-        block: &dyn Fn(&Value) -> Result<Block, String>,
-    ) -> Result<Rule, String> {
+    fn parse(v: &Value, b: &mut Builder) -> Result<Rule, String> {
+        let seed = b.seed_of(v);
+        let tree = v.get("positions").filter(|p| !p.is_null());
         let places = match (v.get("spacing"), v.get("points")) {
+            (None, None) if tree.is_some() => Places::Tree(b.positions(&v["positions"])?),
+            _ if tree.is_some() => {
+                return Err("give it positions, a spacing or a list of points, only one".into());
+            }
             (Some(s), None) if !s.is_null() => {
                 let s = s
                     .as_i64()
@@ -198,6 +213,8 @@ impl Rule {
                 }
                 Height::Floor(lo, hi)
             }
+            // A position already has a height.
+            (None, None) if tree.is_some() => Height::Fixed(0, 0),
             _ => return Err("give it a y range or a floor range, not both".into()),
         };
         let chance = match v.get("chance") {
@@ -220,17 +237,24 @@ impl Rule {
         for (n, p) in list.iter().enumerate() {
             let piece = match p["type"].as_str() {
                 Some("box") => {
-                    let (a, b) = (cells(p, "from")?, cells(p, "to")?);
+                    let (from, to) = (cells(p, "from")?, cells(p, "to")?);
                     Piece::Box {
-                        lo: [0, 1, 2].map(|i| a[i].min(b[i])),
-                        hi: [0, 1, 2].map(|i| a[i].max(b[i])),
-                        block: block(&p["material"])?,
+                        lo: [0, 1, 2].map(|i| from[i].min(to[i])),
+                        hi: [0, 1, 2].map(|i| from[i].max(to[i])),
+                        block: b.block(&p["material"])?,
                         hollow: p["hollow"].as_bool().unwrap_or(false),
                     }
                 }
                 Some("chest") => Piece::Chest {
                     at: cells(p, "at")?,
-                    block: block(&p["material"])?,
+                    block: b.block(&p["material"])?,
+                },
+                Some("prefab") => Piece::Prefab {
+                    at: match p.get("at") {
+                        None | Some(Value::Null) => [0; 3],
+                        Some(_) => cells(p, "at")?,
+                    },
+                    pick: b.prefab(p)?,
                 },
                 Some(other) => return Err(format!("piece {}: no piece called {other}", n + 1)),
                 None => return Err(format!("piece {}: a piece has a type", n + 1)),
@@ -243,6 +267,13 @@ impl Rule {
             let (a, b) = match p {
                 Piece::Box { lo, hi, .. } => (*lo, *hi),
                 Piece::Chest { at, .. } => (*at, *at),
+                Piece::Prefab { at, pick } => {
+                    let (lo, hi) = pick.bounds();
+                    (
+                        [0, 1, 2].map(|i| at[i] + i64::from(lo[i])),
+                        [0, 1, 2].map(|i| at[i] + i64::from(hi[i])),
+                    )
+                }
             };
             for i in 0..3 {
                 lo[i] = lo[i].min(a[i]);
@@ -277,7 +308,8 @@ impl Rule {
             .unwrap_or(0)
     }
 
-    /// The lowest and highest cell its plans can cover.
+    /// The lowest and highest cell a plan can cover, from its anchor's
+    /// own height.
     fn span_y(&self) -> (i64, i64) {
         let (lo, hi) = match self.height {
             Height::Fixed(lo, hi) | Height::Floor(lo, hi) => (lo, hi),
@@ -287,41 +319,81 @@ impl Rule {
         (lo + up + self.lo[1], hi + up + self.hi[1])
     }
 
-    /// Anchors in x and z with a box that can meet `lo..=hi`, and each
-    /// one's roll.
-    fn candidates(&self, lo: [i64; 2], hi: [i64; 2]) -> Vec<([i64; 2], u32)> {
+    fn turn(&self, roll: u32) -> u8 {
+        if self.rotate {
+            (roll >> 8) as u8 % 4
+        } else {
+            0
+        }
+    }
+
+    /// Anchors with a plan that can meet `lo..=hi`, and each one's roll.
+    /// A `floor` plan counts over its whole range.
+    fn candidates(&self, g: &Graph, lo: [i64; 3], hi: [i64; 3]) -> Vec<([i64; 3], u32)> {
         let r = self.radius();
+        let (ylo, yhi) = self.span_y();
+        let (ground, sky) = match &self.places {
+            Places::Tree(q) => g.positions_y(*q),
+            _ => (0, 0),
+        };
+        if sky + yhi < lo[1] || hi[1] < ground + ylo {
+            return Vec::new();
+        }
         let roll = |x: i64, z: i64| hash(self.seed, x as i32, z as i32, 7);
-        match &self.places {
+        let mut out: Vec<([i64; 3], u32)> = match &self.places {
             Places::Points(points) => points
                 .iter()
                 .filter(|[x, z]| {
-                    lo[0] - r <= *x && *x <= hi[0] + r && lo[1] - r <= *z && *z <= hi[1] + r
+                    lo[0] - r <= *x && *x <= hi[0] + r && lo[2] - r <= *z && *z <= hi[2] + r
                 })
-                .map(|[x, z]| ([*x, *z], roll(*x, *z)))
+                .map(|[x, z]| ([*x, 0, *z], roll(*x, *z)))
                 .collect(),
             Places::Spacing(s) => {
                 let mut out = Vec::new();
                 for rx in (lo[0] - r).div_euclid(*s)..=(hi[0] + r).div_euclid(*s) {
-                    for rz in (lo[1] - r).div_euclid(*s)..=(hi[1] + r).div_euclid(*s) {
+                    for rz in (lo[2] - r).div_euclid(*s)..=(hi[2] + r).div_euclid(*s) {
                         let h = hash(self.seed, rx as i32, rz as i32, 3);
                         let x = rx * s + i64::from(h) % s;
                         let z = rz * s + i64::from(h.rotate_left(16)) % s;
-                        out.push(([x, z], roll(x, z)));
+                        out.push(([x, 0, z], roll(x, z)));
                     }
                 }
                 out
             }
-        }
+            Places::Tree(q) => {
+                let edge = |v: i64| v.clamp(-MAX_COORD, MAX_COORD) as i32;
+                g.positions(
+                    *q,
+                    [edge(lo[0] - r), edge(lo[2] - r)],
+                    [edge(hi[0] + r), edge(hi[2] + r)],
+                )
+                .into_iter()
+                .map(|p| {
+                    let p = p.map(i64::from);
+                    (
+                        p,
+                        roll(p[0], p[2]) ^ (p[1] as u32).wrapping_mul(0x9e37_79b9),
+                    )
+                })
+                .collect()
+            }
+        };
+        out.retain(|(at, roll)| {
+            if unit(*roll) >= self.chance {
+                return false;
+            }
+            let (a, b) = placed(*at, self.turn(*roll), self.lo, self.hi);
+            meets(
+                ([a[0], at[1] + ylo, a[2]], [b[0], at[1] + yhi, b[2]]),
+                (lo, hi),
+            )
+        });
+        out
     }
 }
 
 impl Structures {
-    pub fn parse(
-        list: &Value,
-        seed: &dyn Fn(&Value) -> u32,
-        block: &dyn Fn(&Value) -> Result<Block, String>,
-    ) -> Result<Structures, String> {
+    pub(super) fn parse(list: &Value, b: &mut Builder) -> Result<Structures, String> {
         let list = list
             .as_array()
             .filter(|l| (1..=MAX_STRUCTURES).contains(&l.len()))
@@ -333,7 +405,7 @@ impl Structures {
                 let name = v["name"]
                     .as_str()
                     .map_or_else(|| format!("{}", n + 1), str::to_string);
-                Rule::parse(v, seed(v), block).map_err(|e| format!("structure {name}: {e}"))
+                Rule::parse(v, b).map_err(|e| format!("structure {name}: {e}"))
             })
             .collect::<Result<_, _>>()?;
         Ok(Structures {
@@ -350,7 +422,7 @@ impl Structures {
 impl Graph {
     /// One above the highest floor from `lo` to `hi` in a column, if any.
     fn floor_in(&self, rule: usize, x: i64, z: i64, lo: i64, hi: i64) -> Option<i64> {
-        let key = (rule, x, z);
+        let key = (rule, [x, lo, z]);
         if let Some(f) = self.structures.floors.lock().unwrap().get(&key) {
             return *f;
         }
@@ -384,28 +456,11 @@ impl Graph {
     pub(super) fn plans_in(&self, lo: [i64; 3], hi: [i64; 3]) -> Vec<Plan> {
         let mut plans = Vec::new();
         for (n, rule) in self.structures.rules.iter().enumerate() {
-            let (ylo, yhi) = rule.span_y();
-            if yhi < lo[1] || hi[1] < ylo {
-                continue;
-            }
-            for ([x, z], roll) in rule.candidates([lo[0], lo[2]], [hi[0], hi[2]]) {
-                if unit(roll) >= rule.chance {
-                    continue;
-                }
-                let t = if rule.rotate {
-                    (roll >> 8) as u8 % 4
-                } else {
-                    0
-                };
-                // The box across x and z first: it costs no terrain.
-                let flat = placed([x, 0, z], t, rule.lo, rule.hi);
-                if flat.1[0] < lo[0] || hi[0] < flat.0[0] || flat.1[2] < lo[2] || hi[2] < flat.0[2]
-                {
-                    continue;
-                }
+            for ([x, base, z], roll) in rule.candidates(self, lo, hi) {
+                let t = rule.turn(roll);
                 let y = match rule.height {
-                    Height::Fixed(a, b) => a + i64::from(roll >> 12) % (b - a + 1),
-                    Height::Floor(a, b) => match self.floor_in(n, x, z, a, b) {
+                    Height::Fixed(a, b) => base + a + i64::from(roll >> 12) % (b - a + 1),
+                    Height::Floor(a, b) => match self.floor_in(n, x, z, base + a, base + b) {
                         Some(y) => y,
                         None => continue,
                     },
@@ -441,52 +496,35 @@ impl Graph {
         plans
     }
 
-    /// Whether any structure could put a cell in `lo..=hi`, without
-    /// searching for floors: a `floor` structure counts over its whole range.
-    pub(super) fn structures_may_reach(&self, lo: [i64; 3], hi: [i64; 3]) -> bool {
-        self.structures.rules.iter().any(|rule| {
-            let (ylo, yhi) = rule.span_y();
-            if yhi < lo[1] || hi[1] < ylo {
-                return false;
-            }
-            rule.candidates([lo[0], lo[2]], [hi[0], hi[2]])
-                .into_iter()
-                .any(|([x, z], roll)| {
-                    if unit(roll) >= rule.chance {
-                        return false;
-                    }
-                    let t = if rule.rotate {
-                        (roll >> 8) as u8 % 4
-                    } else {
-                        0
-                    };
-                    let flat = placed([x, 0, z], t, rule.lo, rule.hi);
-                    let flat = ([flat.0[0], ylo, flat.0[2]], [flat.1[0], yhi, flat.1[2]]);
-                    meets(flat, (lo, hi))
-                })
-        })
+    /// The heights structures could fill in `lo..=hi`, without searching
+    /// for floors: a `floor` structure counts over its whole range.
+    pub(super) fn structure_spans(&self, lo: [i64; 3], hi: [i64; 3]) -> Vec<(i64, i64)> {
+        let mut out = Vec::new();
+        for rule in &self.structures.rules {
+            let (from, to) = rule.span_y();
+            let at = rule.candidates(self, lo, hi).into_iter();
+            out.extend(at.map(|([_, y, _], _)| (y + from, y + to)));
+        }
+        out
     }
 
-    /// Stamps every plan that meets the page at `origin` into `blocks`:
-    /// one winner a cell, marked in `claimed`. Returns the chests it placed.
-    pub(super) fn stamp_structures(
-        &self,
-        origin: [i32; 3],
-        size: i32,
-        blocks: &mut [Block],
-        claimed: &mut [bool],
-        index: &dyn Fn([i32; 3]) -> usize,
-    ) -> Vec<Chest> {
-        let lo = origin.map(i64::from);
-        let hi = lo.map(|c| c + i64::from(size) - 1);
+    /// Stamps every plan that meets the canvas: one winner a cell, claimed
+    /// so props keep out. Returns the chests it placed.
+    pub(super) fn stamp_structures(&self, canvas: &mut Canvas) -> Vec<Chest> {
+        let (lo, hi) = canvas.bounds();
+        let (lo, hi) = (lo.map(i64::from), hi.map(i64::from));
         let mut chests = Vec::new();
         for plan in self.plans_in(lo, hi) {
             let rule = &self.structures.rules[plan.rule];
+            let mut mine = Vec::new();
+            let mut chest_no = rule
+                .pieces
+                .iter()
+                .filter(|p| matches!(p, Piece::Chest { .. }))
+                .count() as u16;
             // Later pieces of one plan write over earlier ones, so a door
-            // can open a wall.
-            let mut mine: BTreeMap<[i64; 3], (Block, Option<u16>)> = BTreeMap::new();
-            let mut chest_no = 0u16;
-            for piece in &rule.pieces {
+            // can open a wall: last first, and a cell takes its first write.
+            for piece in rule.pieces.iter().rev() {
                 match piece {
                     Piece::Box {
                         lo: a,
@@ -495,44 +533,36 @@ impl Graph {
                         hollow,
                     } => {
                         let (p0, p1) = placed(plan.anchor, plan.turn, *a, *b);
-                        let c0 = [0, 1, 2].map(|i| p0[i].max(lo[i]));
-                        let c1 = [0, 1, 2].map(|i| p1[i].min(hi[i]));
-                        for x in c0[0]..=c1[0] {
-                            for y in c0[1]..=c1[1] {
-                                for z in c0[2]..=c1[2] {
-                                    let c = [x, y, z];
-                                    let wall = (0..3).any(|i| c[i] == p0[i] || c[i] == p1[i]);
-                                    let b = if *hollow && !wall { 0 } else { *block };
-                                    mine.insert(c, (b, None));
-                                }
-                            }
-                        }
+                        canvas.each(p0, p1, |canvas, cell| {
+                            let c = cell.map(i64::from);
+                            let wall = (0..3).any(|i| c[i] == p0[i] || c[i] == p1[i]);
+                            let block = if *hollow && !wall { 0 } else { *block };
+                            canvas.claim(cell, block, rule.replace);
+                        });
                     }
                     Piece::Chest { at, block } => {
+                        chest_no -= 1;
                         let (c, _) = placed(plan.anchor, plan.turn, *at, *at);
-                        if (0..3).all(|i| lo[i] <= c[i] && c[i] <= hi[i]) {
-                            mine.insert(c, (*block, Some(chest_no)));
+                        let cell = c.map(|v| v as i32);
+                        if canvas.claim(cell, *block, rule.replace) && *block != 0 {
+                            mine.push(Chest {
+                                cell,
+                                plan: plan.id,
+                                index: chest_no,
+                            });
                         }
-                        chest_no += 1;
+                    }
+                    Piece::Prefab { at, pick } => {
+                        for (c, block) in &pick.choose(plan.id as u32).cells {
+                            let c = [0, 1, 2].map(|i| at[i] + i64::from(c[i]));
+                            let (c, _) = placed(plan.anchor, plan.turn, c, c);
+                            canvas.claim(c.map(|v| v as i32), *block, rule.replace);
+                        }
                     }
                 }
             }
-            for (c, (block, chest)) in mine {
-                let cell = c.map(|v| v as i32);
-                let i = index([0, 1, 2].map(|a| cell[a] - origin[a]));
-                if claimed[i] || (!rule.replace && blocks[i] != 0) {
-                    continue;
-                }
-                blocks[i] = block;
-                claimed[i] = true;
-                if let Some(index) = chest.filter(|_| block != 0) {
-                    chests.push(Chest {
-                        cell,
-                        plan: plan.id,
-                        index,
-                    });
-                }
-            }
+            mine.sort_by_key(|c| c.cell);
+            chests.extend(mine);
         }
         chests
     }

@@ -26,6 +26,7 @@ mod pilot;
 /// How many `blocks` definition lines a world may hold.
 const MAX_BLOCK_LINES: usize = 4096;
 pub mod fracture;
+pub use graphgen::prefab;
 mod gpu_mesh;
 mod graph_catalog;
 mod graph_preview;
@@ -431,10 +432,20 @@ impl World {
 
     /// The generator id of the world's `.blockgen` graph, if it has one: a
     /// save or a LAN host made with another graph would not match its land.
+    /// Over Highlands land only a LAN guest has to match, as a save there
+    /// keeps edits alone.
     fn worldgen_id(&self) -> Value {
         self.graph.as_ref().map_or(Value::Null, |graph| {
             format!("{:016x}", graph.generator_id()).into()
         })
+    }
+
+    /// The generator id a checkpoint is held to: none over Highlands land.
+    fn saved_worldgen(&self) -> Value {
+        if self.settings.preset == "infinite" {
+            return Value::Null;
+        }
+        self.worldgen_id()
     }
 
     pub fn checkpoint(&self) -> Value {
@@ -443,7 +454,7 @@ impl World {
         } else {
             CHECKPOINT_VERSION
         };
-        json!({"version":version,"settings":self.settings,"worldgen":self.worldgen_id(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
+        json!({"version":version,"settings":self.settings,"worldgen":self.saved_worldgen(),"active_seed":self.seed,"grid":self.grid.snapshot(),"fragments":self.fragments.values().collect::<Vec<_>>(),
             "assemblies":self.assemblies.values().collect::<Vec<_>>(),
             "joints":self.joints.values().collect::<Vec<_>>(),
             "ticks":self.ticks,"entities":self.entities})
@@ -486,7 +497,7 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
             "voxel checkpoint belongs to different world settings",
         ));
     }
-    if value["worldgen"] != world.worldgen_id() {
+    if value["worldgen"] != world.saved_worldgen() {
         return Err(Error::new(
             "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
         ));
@@ -970,7 +981,10 @@ impl World {
     /// Hands a streamed grid what its preset samples from.
     pub fn attach_generator(&mut self) {
         match self.settings.preset.as_str() {
-            "infinite" => self.attach_worldgen(),
+            "infinite" => {
+                self.attach_worldgen();
+                self.attach_graph_above();
+            }
             "graph" => {
                 if let Some(graph) = &self.graph {
                     self.grid.set_graph(graph.clone());
@@ -980,10 +994,59 @@ impl World {
         }
     }
 
-    /// Compiles a `.blockgen` against this world's blocks.
-    fn load_graph(&mut self, text: &str, seed: i64) -> Result<(), String> {
+    /// Hands the grid the graph above Highlands land, grown from the seed
+    /// the grid generates with.
+    fn attach_graph_above(&mut self) {
+        let (Some(graph), Some(seed)) = (&self.graph, self.grid.seed()) else {
+            return;
+        };
         let registry = &self.registry;
-        let graph = graphgen::parse(text, seed, &|name| registry.state_id(name))?;
+        let grown = if seed == self.settings.seed {
+            Ok(graph.clone())
+        } else {
+            graph
+                .reseeded(seed, &|name| registry.state_id(name))
+                .map(std::sync::Arc::new)
+        };
+        // Another seed can't break a graph that compiled.
+        if let Ok(grown) = grown {
+            self.grid.set_graph(grown);
+        }
+    }
+
+    /// Compiles a `.blockgen` against this world's blocks.
+    fn compile_graph(
+        &self,
+        text: &str,
+        seed: i64,
+        prefabs: &graphgen::prefab::Prefabs,
+    ) -> Result<graphgen::Graph, String> {
+        let registry = &self.registry;
+        for (path, prefab) in prefabs {
+            if prefab.highest() >= self.palette.len() {
+                return Err(format!(
+                    "prefab {path} holds block {}, which this world doesn't have: add the block or save the prefab again",
+                    prefab.highest()
+                ));
+            }
+        }
+        graphgen::parse_with(text, seed, &|name| registry.state_id(name), prefabs)
+    }
+
+    /// Loads the graph the world generates from, with the prefabs it names.
+    pub fn load_graph(
+        &mut self,
+        text: &str,
+        seed: i64,
+        prefabs: &graphgen::prefab::Prefabs,
+    ) -> Result<(), String> {
+        if self.settings.preset == "infinite" && !self.worldgen.highlands() {
+            return Err(
+                "an infinite world takes a graph only above Highlands land: use the graph preset"
+                    .into(),
+            );
+        }
+        let graph = self.compile_graph(text, seed, prefabs)?;
         // Say now what would stop a page, not as a hole in the world later.
         let (lo, _) = self.grid.section_bounds();
         graph
@@ -1020,6 +1083,7 @@ impl World {
             self.grid.stream(preset, seed);
             if preset == "infinite" {
                 self.attach_worldgen();
+                self.attach_graph_above();
             } else if let Some(graph) = self.graph.clone().filter(|_| preset == "graph") {
                 self.grid.set_graph(graph);
             }
@@ -1723,7 +1787,7 @@ impl World {
             && self.worldgen.highlands()
             && self.grid.procedural_infinite()
             && self.voxel == 1.
-            && matches!(self.grid.max()[1], 128 | 512 | worldgen::sky::HEIGHT)
+            && matches!(self.grid.max()[1], 128 | 512 | worldgen::TALL)
             && self.grid.plain_cubes()
     }
 
@@ -2620,7 +2684,10 @@ impl Voxel {
         world.lod_generation = self.lod_generation;
         if !settings.worldgen_file.is_empty() {
             read_asset(host, &settings.worldgen_file)
-                .and_then(|text| world.load_graph(&text, settings.seed))
+                .and_then(|text| {
+                    let prefabs = load_prefabs(host, &text)?;
+                    world.load_graph(&text, settings.seed, &prefabs)
+                })
                 .map_err(|why| {
                     Error::new(format!(
                         "voxel worldgen file {}: {why}",
@@ -3269,6 +3336,33 @@ fn read_asset(host: &Host, path: &str) -> Result<String, String> {
     Ok(answer["text"].as_str().unwrap_or("").to_string())
 }
 
+/// An asset's bytes.
+fn read_bytes(host: &Host, path: &str) -> Result<Vec<u8>, String> {
+    let answer = host
+        .call_json("assets.read", &json!({"path": path}))
+        .map_err(|e| format!("can't be read ({e})"))?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(error.to_string());
+    }
+    if answer["found"] != json!(true) {
+        return Err("is missing".into());
+    }
+    blockworld::base64(answer["data"].as_str().unwrap_or(""))
+}
+
+/// The prefabs a `.blockgen` names, read from the project's files.
+fn load_prefabs(host: &Host, text: &str) -> Result<graphgen::prefab::Prefabs, String> {
+    graphgen::prefab::paths(text)
+        .into_iter()
+        .map(|path| {
+            let prefab = read_bytes(host, &path)
+                .and_then(|bytes| graphgen::prefab::Prefab::read(&bytes))
+                .map_err(|why| format!("prefab {path}: {why}"))?;
+            Ok((path, std::sync::Arc::new(prefab)))
+        })
+        .collect()
+}
+
 /// A `.blockset` (`{"blocks": [...]}` of `.blockdef` paths or inline
 /// definitions) as `blocks` lines, in order.
 fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
@@ -3299,16 +3393,7 @@ fn load_block_set(host: &Host, path: &str) -> Result<Vec<String>, String> {
 
 /// Lays the settings' `.blockworld` over the freshly generated world.
 fn load_world_file(host: &Host, world: &mut World, settings: &Settings) -> Result<usize, String> {
-    let answer = host
-        .call_json("assets.read", &json!({"path": settings.world_file}))
-        .map_err(|e| format!("can't be read ({e})"))?;
-    if let Some(error) = answer["error"].as_str() {
-        return Err(error.to_string());
-    }
-    if answer["found"] != json!(true) {
-        return Err("is missing".into());
-    }
-    let bytes = blockworld::base64(answer["data"].as_str().unwrap_or(""))?;
+    let bytes = read_bytes(host, &settings.world_file)?;
     let (header, regions) = blockworld::decode(&bytes)?;
     if header["preset"] != json!(settings.preset) || header["seed"] != json!(settings.seed) {
         return Err(format!(
@@ -4389,7 +4474,8 @@ impl Plugin for Voxel {
                     }
                 };
                 let text = worldgen_text(host, &args, &world.settings.worldgen_file)?;
-                graph_preview::answer(world, &text, &args).map_err(Error::bad_argument)
+                let prefabs = load_prefabs(host, &text).map_err(Error::bad_argument)?;
+                graph_preview::answer(world, &text, &prefabs, &args).map_err(Error::bad_argument)
             }
             "worldgen.catalog" => Ok(graph_catalog::to_json()),
             "worldgen.outline" | "worldgen.set" | "worldgen.expose" => {
@@ -4427,7 +4513,9 @@ impl Plugin for Voxel {
                     graph_catalog::check(&text, &|name| registry.state_id(name).is_ok())
                         .unwrap_or_default()
                 );
-                match graphgen::parse(&text, world.seed, &|name| registry.state_id(name)) {
+                let compiled = load_prefabs(host, &text)
+                    .and_then(|prefabs| world.compile_graph(&text, world.seed, &prefabs));
+                match compiled {
                     Ok(graph) => {
                         answer["generator"] = json!(format!("{:016x}", graph.generator_id()));
                         answer["problem"] = Value::Null;
@@ -5065,9 +5153,132 @@ mod graph_tests {
             ..Settings::default()
         };
         let mut world = World::new(&settings).unwrap();
-        world.load_graph(GEN, settings.seed).unwrap();
+        world
+            .load_graph(GEN, settings.seed, &Default::default())
+            .unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
+    }
+
+    fn highlands(graph: bool) -> World {
+        let settings = Settings {
+            size: [16384., f64::from(worldgen::TALL), 16384.],
+            packed_terrain: true,
+            noise: vec!["noise foothills scale 112 octaves 3 amplitude 44 seed 11".into()],
+            palette_colors: vec!["#336699".into(); 32],
+            streamed: true,
+            preset: "infinite".into(),
+            ..Settings::default()
+        };
+        let mut world = World::new(&settings).unwrap();
+        if graph {
+            let (text, prefabs) = graphgen::runs::tests::rocks_text();
+            world.load_graph(&text, settings.seed, &prefabs).unwrap();
+        }
+        world.generate("infinite", settings.seed).unwrap();
+        world
+    }
+
+    #[test]
+    fn a_graph_fills_the_sky_over_highlands_land() {
+        let bare = highlands(false);
+        let mut world = highlands(true);
+        // A game's saves pick their own seed: the graph has to follow it.
+        world.generate("infinite", 77).unwrap();
+        let grown = world
+            .grid
+            .graph_positions("rocks", [8000; 2], [8600; 2])
+            .unwrap();
+        let first = highlands(true)
+            .grid
+            .graph_positions("rocks", [8000; 2], [8600; 2])
+            .unwrap();
+        assert_ne!(grown, first);
+        assert_eq!(world.grid.graph_positions("nothing", [0; 2], [9; 2]), None);
+
+        let mut tops = 0;
+        for at in grown.iter().take(6) {
+            let [x, _, z] = *at;
+            let top = world.grid.height_at(x, z).unwrap();
+            if top < worldgen::LAND {
+                continue;
+            }
+            tops += 1;
+            assert!(["wood", "bare"].contains(&world.grid.graph_biome_above(x, z).unwrap()));
+            assert_ne!(world.grid.get([x, top, z]), 0);
+            assert_eq!(world.grid.get([x, top + 1, z]), 0);
+            assert!(world.grid.generates_air([x, top + 1, z], [x, top + 9, z]));
+            assert!(
+                !world
+                    .grid
+                    .generates_air([x - 3, top - 40, z], [x, top + 9, z])
+            );
+            for cell in [[x, top, z], [x, 30, z], [x, 520, z]] {
+                let before = world.grid.get(cell);
+                world.grid.load_page(cell.map(|c| c.div_euclid(32)));
+                assert_eq!(world.grid.get(cell), before);
+                assert_eq!(world.grid.gather(cell, [1; 3]), [before]);
+            }
+        }
+        assert!(tops > 3, "{tops} of {grown:?}");
+        // The land underneath stays its own.
+        let mut same = highlands(true);
+        for cell in [[8208, 30, 8208], [8300, 44, 8100], [8000, 511, 8000]] {
+            assert_eq!(bare.grid.get(cell), same.grid.get(cell));
+            same.grid.load_page(cell.map(|c| c.div_euclid(32)));
+            assert_eq!(bare.grid.get(cell), same.grid.get(cell));
+        }
+        assert!(bare.grid.generates_air([0, 512, 0], [200, 3000, 200]));
+        assert!(!same.grid.generates_air([0, 500, 0], [0, 520, 0]));
+    }
+
+    #[test]
+    fn edits_over_highlands_land_survive_with_or_without_a_graph() {
+        let mut world = highlands(true);
+        let [x, _, z] = *world
+            .grid
+            .graph_positions("rocks", [8000; 2], [8600; 2])
+            .unwrap()
+            .iter()
+            .find(|p| world.grid.height_at(p[0], p[2]) >= Some(worldgen::LAND))
+            .unwrap();
+        let top = world.grid.height_at(x, z).unwrap();
+        let placed = [x, top + 4, z];
+        assert!(world.grid.set([x, top, z], 0));
+        assert!(world.grid.set(placed, 7));
+        let saved = world.checkpoint();
+        // A save from before the project had a graph opens the same way.
+        let mut old = highlands(false).checkpoint();
+        assert_eq!(old["worldgen"], saved["worldgen"]);
+        old["grid"] = saved["grid"].clone();
+        for value in [saved, old] {
+            world.grid = decode_checkpoint(&world, value).unwrap().0;
+            world.attach_generator();
+            assert_eq!(world.grid.get([x, top, z]), 0);
+            assert_ne!(world.grid.get([x, top - 1, z]), 0);
+            assert_eq!(world.grid.height_at(x, z), Some(top + 4));
+            let hit = ray::cast_shifted(
+                [x, 0, z],
+                &world.grid,
+                [0.5, (top + 8) as f32, 0.5],
+                [0., -1., 0.],
+                9.,
+            )
+            .unwrap();
+            assert_eq!((hit.cell, hit.normal), (placed, [0, 1, 0]));
+        }
+    }
+
+    #[test]
+    fn a_graph_above_land_asks_for_highlands() {
+        let mut world = World::new(&Settings {
+            preset: "infinite".into(),
+            streamed: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        let why = world.load_graph(GEN, 1, &Default::default()).unwrap_err();
+        assert!(why.contains("use the graph preset"), "{why}");
     }
 
     #[test]
@@ -5138,7 +5349,9 @@ mod graph_tests {
             ..Settings::default()
         };
         let mut world = World::new(&settings).unwrap();
-        world.load_graph(GEN, settings.seed).unwrap();
+        world
+            .load_graph(GEN, settings.seed, &Default::default())
+            .unwrap();
         world.generate("graph", settings.seed).unwrap();
         world.invoke(&[[8, 0, 8]]);
         let wanted = world.pending.len();
@@ -5178,7 +5391,9 @@ mod graph_tests {
             ..Settings::default()
         };
         let mut world = World::new(&settings).unwrap();
-        world.load_graph(GEN, settings.seed).unwrap();
+        world
+            .load_graph(GEN, settings.seed, &Default::default())
+            .unwrap();
         world.generate("graph", settings.seed).unwrap();
         world
     }
@@ -5229,7 +5444,11 @@ mod graph_tests {
         assert!(decode_checkpoint(&same, saved.clone()).is_ok());
         let mut other = world(true);
         other
-            .load_graph(&GEN.replace("\"h\"}, 5]", "\"h\"}, 9]"), other.seed)
+            .load_graph(
+                &GEN.replace("\"h\"}, 5]", "\"h\"}, 9]"),
+                other.seed,
+                &Default::default(),
+            )
             .unwrap();
         assert_ne!(other.worldgen_id(), first.worldgen_id());
         let why = decode_checkpoint(&other, saved).err().unwrap().to_string();

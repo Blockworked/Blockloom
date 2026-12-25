@@ -1,7 +1,9 @@
-//! Mesh only occupied intervals. Each tile closes its outer sides so two
-//! different sampling strides can meet without leaving holes underneath.
+//! What a worldgen graph puts above Highlands land. Only occupied intervals
+//! are meshed. Each tile closes its outer sides so two different sampling
+//! strides can meet without leaving holes underneath.
 use super::*;
-use worldgen::sky::{self, Column, Run};
+use crate::graphgen::runs::{Run, Runs};
+use crate::palette::LEAVES;
 
 impl Source {
     pub(super) fn sky_mesh(
@@ -13,25 +15,28 @@ impl Source {
         edits: &Edits,
         parts: &mut Vec<Piece>,
     ) {
-        let changed = edits.iter().any(|(p, _)| p[1] >= 512);
-        if !changed && !sky::intersects(self.seed, x, z, WIDTH) {
+        let span = [worldgen::LAND, self.size[1] - 1];
+        let changed = edits.iter().any(|(p, _)| p[1] >= span[0]);
+        let empty = self.above.as_ref().is_none_or(|graph| {
+            let [lo, hi] = span.map(f64::from);
+            graph.proven_air([x, z], [x + WIDTH - 1, z + WIDTH - 1], lo, hi)
+        });
+        if empty && !changed {
             return;
         }
         let stride = if changed { 1 } else { level.clamp(1, 8) };
         let n = WIDTH / stride;
         let pitch = (n + 2) as usize;
-        let mut grid = Vec::with_capacity(pitch * pitch);
-        for dz in -1..=n {
-            for dx in -1..=n {
-                grid.push(if (0..n).contains(&dx) && (0..n).contains(&dz) {
-                    sky::column(self.seed, x + dx * stride, z + dz * stride)
-                } else {
-                    Column::default()
-                });
+        let mut grid = vec![Runs::default(); pitch * pitch];
+        if let Some(graph) = self.above.as_ref().filter(|_| !empty) {
+            let made = graph.columns(self.seed, [x, z], n, stride, span);
+            for (i, runs) in made.into_iter().enumerate() {
+                let (row, col) = (i / n as usize, i % n as usize);
+                grid[(row + 1) * pitch + col + 1] = runs;
             }
         }
         for &([px, y, pz], id) in edits {
-            if (512..self.size[1]).contains(&y)
+            if (span[0]..=span[1]).contains(&y)
                 && (x..x + WIDTH).contains(&px)
                 && (z..z + WIDTH).contains(&pz)
             {
@@ -49,17 +54,12 @@ impl Source {
                     (4, idx - pitch),
                     (5, idx + pitch),
                 ];
-                for &Run { lo, hi, id } in &col.0 {
-                    let leaf = id == 6;
+                for &Run { lo, hi, id } in &col.runs {
+                    let leaf = id == LEAVES;
                     let wet = (28..=32).contains(&id);
-                    let visible = |other| other == 0 || other == 6 && (!leaf || level == 0);
-                    let style = if leaf {
-                        match sky::name(self.seed, x + dx * stride, z + dz * stride) {
-                            "Sun garden" => 33,
-                            "Rime shelf" => 37,
-                            "Hanging forest" => 36,
-                            _ => 38,
-                        }
+                    let visible = |other| other == 0 || other == LEAVES && (!leaf || level == 0);
+                    let style = if leaf && col.foliage != 0 {
+                        col.foliage
                     } else {
                         id
                     };
@@ -94,7 +94,7 @@ impl Source {
                         }
                         let mut start = lo;
                         let shade = if lo + 8 < hi { 1 } else { 0 };
-                        for r in &grid[j].0 {
+                        for r in &grid[j].runs {
                             if r.hi < start || visible(r.id) {
                                 continue;
                             }

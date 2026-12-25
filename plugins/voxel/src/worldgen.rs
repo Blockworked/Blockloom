@@ -158,12 +158,14 @@ impl Default for Worldgen {
 mod landmarks;
 #[path = "ranges.rs"]
 pub mod ranges;
-#[path = "sky.rs"]
-pub mod sky;
 pub use landmarks::Landmarks;
 
 /// Water level of Highlands land.
 pub const LAKE: i32 = 40;
+/// Highlands land stops below this height; a graph can fill what is above.
+pub const LAND: i32 = 512;
+/// How tall an endless Highlands world is.
+pub const TALL: i32 = 3072;
 
 /// Highlands land another engine plugin generates. A world picks it by naming
 /// its first noise layer after it.
@@ -419,11 +421,6 @@ pub fn builtin_id(name: &str) -> crate::grid::Block {
 #[allow(dead_code)]
 pub fn height_bound_infinite(wg: &Worldgen, seed: i64, x: i32, z: i32) -> i32 {
     let seed = seed32(seed);
-    if wg.highlands()
-        && let Some(top) = sky::column(seed, x, z).top()
-    {
-        return top;
-    }
     if wg.highlands() {
         return column(wg, seed, x, z, &|_| 1, &|a, b| wg.column_height(seed, a, b)).highest();
     }
@@ -455,9 +452,6 @@ pub fn sample_infinite(
 ) -> crate::grid::Block {
     let seed = seed32(seed);
     let [x, y, z] = cell;
-    if y >= 512 && wg.highlands() {
-        return sky::column(seed, x, z).sample(y);
-    }
     if !(0..512).contains(&y) {
         return 0;
     }
@@ -562,22 +556,8 @@ pub fn fill_infinite_page_cached(
 ) {
     let seed = seed32(seed);
     let [cx, cy, cz] = chunk;
-    if cy >= 16 && wg.highlands() {
+    if cy * 32 >= LAND && wg.highlands() {
         cells.fill(0);
-        if !(32..64).contains(&cy)
-            || !sky::overlaps(seed, cx * 32, cz * 32, 32, cy * 32, cy * 32 + 31)
-        {
-            return;
-        }
-        for z in 0..32 {
-            for x in 0..32 {
-                for run in sky::column(seed, cx * 32 + x, cz * 32 + z).0 {
-                    for y in (run.lo - cy * 32).max(0)..=(run.hi - cy * 32).min(31) {
-                        cells[((z * 32 + y) * 32 + x) as usize] = run.id;
-                    }
-                }
-            }
-        }
         return;
     }
     // A crown reaches three cells and root placement checks one more for slope.

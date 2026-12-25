@@ -4,8 +4,9 @@
 //! Every node is over-approximated: a range may be loose but never misses a
 //! value the node can take. A box may run to infinity on y.
 
-use super::{D, Fbm, Graph, Id, M, curve};
-use std::collections::HashMap;
+use super::positions::Core;
+use super::{Cache, Cell, Cells, D, Fbm, Graph, Id, M, Near, Plan, curve};
+use std::sync::Arc;
 
 /// The values a node can take, low to high.
 type Span = (f64, f64);
@@ -16,6 +17,9 @@ type Region = [Span; 3];
 const SLACK: f64 = 1e-6;
 /// Pages a proof may skip at once before it shortens its reach.
 const FIRST_STEP: i64 = 32;
+
+/// The widest box, in cells, a cell node looks for points around.
+const MAX_PROOF: f64 = 4096.0;
 
 const ALL: Span = (f64::NEG_INFINITY, f64::INFINITY);
 
@@ -94,23 +98,79 @@ impl Fbm {
     }
 }
 
-/// Ranges for one proof; boxes repeat through shared nodes.
+/// Ranges for one proof. Every node has one path, so none are kept.
 struct Spans<'a> {
     g: &'a Graph,
-    memo: HashMap<(Id, [u64; 6]), Span>,
+    /// The point `anchor` nodes measure from, as evaluation keeps it.
+    anchor: Option<[f64; 3]>,
+    /// Set for one column: where it is, and its values that don't read y.
+    column: Option<([f64; 3], &'a mut Cache)>,
+    /// Over a box, the last range of each node that doesn't read y, by the
+    /// x and z it was read over and the anchor it was measured from.
+    level: Vec<Option<(Level, Span)>>,
+    /// The points cell nodes found over a box, by node and x and z.
+    cores: Vec<(Id, [Span; 2], Arc<[Core]>)>,
+}
+
+type Level = ([Span; 2], Option<[f64; 3]>);
+
+/// What a stretch of one column is proven to be.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Proof {
+    /// No domain is solid. `bare` when no material fills the air either.
+    Air { bare: bool },
+    /// One domain owns every cell.
+    Solid(usize),
 }
 
 impl Spans<'_> {
     fn of(&mut self, id: Id, r: Region) -> Span {
-        let key = (
-            id,
-            [r[0].0, r[0].1, r[1].0, r[1].1, r[2].0, r[2].1].map(f64::to_bits),
-        );
-        if let Some(s) = self.memo.get(&key) {
-            return *s;
+        if let Some((at, cache)) = &mut self.column {
+            if !self.g.depends_y[id] {
+                let v = self.g.eval(id, *at, cache);
+                return tidy((v, v));
+            }
+            return tidy(self.raw(id, r));
+        }
+        if self.g.depends_y[id] {
+            return tidy(self.raw(id, r));
+        }
+        let level = ([r[0], r[2]], self.anchor);
+        if let Some((_, s)) = self.level[id].filter(|(at, _)| *at == level) {
+            return s;
         }
         let s = tidy(self.raw(id, r));
-        self.memo.insert(key, s);
+        self.level[id] = Some((level, s));
+        s
+    }
+
+    /// `of` for a child read somewhere else: `to` moves the column's point
+    /// just as evaluation does.
+    fn moved(&mut self, id: Id, r: Region, to: impl Fn([f64; 3]) -> [f64; 3]) -> Span {
+        let Some((at, _)) = &mut self.column else {
+            return self.of(id, r);
+        };
+        let from = *at;
+        *at = to(from);
+        let s = self.of(id, r);
+        if let Some((at, _)) = &mut self.column {
+            *at = from;
+        }
+        s
+    }
+
+    /// Measures `anchor` nodes from `at` while reading a child.
+    fn anchored(&mut self, id: Id, r: Region, at: [f64; 3]) -> Span {
+        let outer = self.anchor.replace(at);
+        let kept = self
+            .column
+            .as_mut()
+            .map(|(_, cache)| cache.anchor.replace(at));
+        let s = self.of(id, r);
+        self.anchor = outer;
+        if let (Some((_, cache)), Some(kept)) = (&mut self.column, kept) {
+            cache.anchor = kept;
+        }
         s
     }
 
@@ -248,19 +308,106 @@ impl Spans<'_> {
             }
             D::Scale(i, s) => {
                 let r = [0, 1, 2].map(|a| mul(r[a], (s[a], s[a])));
-                self.of(*i, r)
+                self.moved(*i, r, |[x, y, z]| [x * s[0], y * s[1], z * s[2]])
             }
             D::Offset(i, o) => {
                 let r = [0, 1, 2].map(|a| add(r[a], (o[a], o[a])));
-                self.of(*i, r)
+                self.moved(*i, r, |[x, y, z]| [x + o[0], y + o[1], z + o[2]])
             }
             D::YOverride(i, v) => self.of(*i, [r[0], (*v, *v), r[2]]),
             D::Warp(i, f, strength) => {
                 let w = f.bound() * strength.abs();
                 let wide = |s: Span| add(s, (-w, w));
-                self.of(*i, [wide(r[0]), r[1], wide(r[2])])
+                self.moved(*i, [wide(r[0]), r[1], wide(r[2])], |[x, y, z]| {
+                    let dx = f.sample(x, None, z) * strength;
+                    let dz = f.sample(x + 517.0, None, z - 211.0) * strength;
+                    [x + dx, y, z + dz]
+                })
+            }
+            D::WhiteNoise(_) => (-1.0, 1.0),
+            D::Distance => {
+                let (mut near, mut far) = (0.0, 0.0);
+                for (lo, hi) in r {
+                    near += lo.max(-hi).max(0.0).powi(2);
+                    far += lo.abs().max(hi.abs()).powi(2);
+                }
+                widen((near.sqrt(), far.sqrt()))
+            }
+            D::Anchor(i, back) => {
+                let a = self.anchor.unwrap_or_default();
+                let sign = if *back { 1.0 } else { -1.0 };
+                let r = [0, 1, 2].map(|k| add(r[k], (a[k] * sign, a[k] * sign)));
+                self.moved(*i, r, |p| [0, 1, 2].map(|k| p[k] + a[k] * sign))
+            }
+            D::Cells(cells) => {
+                if cells.flat
+                    && let Cell::Density(inner) = cells.returns
+                    && let Some((at, cache)) = &mut self.column
+                {
+                    let core = g.flat_core(id, cells, *at, cache);
+                    return match core {
+                        Some(core) => self.anchored(inner, r, core),
+                        None => (cells.default, cells.default),
+                    };
+                }
+                self.cells(id, cells, r)
             }
         }
+    }
+
+    /// A cell node over a box: what each point near enough could give, and
+    /// the value outside them all.
+    fn cells(&mut self, id: Id, cells: &Cells, r: Region) -> Span {
+        let reach = cells.reach;
+        let inner = match cells.returns {
+            Cell::Value(_) => None,
+            Cell::Density(i) => Some(i),
+            _ => return union((0.0, reach), (cells.default, cells.default)),
+        };
+        let outside = (cells.default, cells.default);
+        // Past this a box is no use as a proof.
+        if [r[0], r[2]].iter().any(|(lo, hi)| {
+            !(hi - lo <= MAX_PROOF && lo.abs().max(hi.abs()) < f64::from(i32::MAX / 2))
+        }) {
+            return ALL;
+        }
+        let edge = [r[0], r[2]].map(|(lo, hi)| {
+            (
+                (lo - reach).floor() as i32 - 1,
+                (hi + reach).ceil() as i32 + 1,
+            )
+        });
+        let g = self.g;
+        let mut span = outside;
+        let cores = match &self.column {
+            Some((at, _)) => g.cores(id, cells, at[0], at[2]),
+            None => {
+                let over = [r[0], r[2]];
+                let found = self
+                    .cores
+                    .iter()
+                    .find(|(n, at, _)| *n == id && *at == over)
+                    .map(|k| k.2.clone());
+                found.unwrap_or_else(|| {
+                    let made = g.cores_in(cells, edge.map(|e| e.0), edge.map(|e| e.1));
+                    self.cores.push((id, over, made.clone()));
+                    made
+                })
+            }
+        };
+        for core in cores.iter() {
+            let gap = |a: usize| (r[a].0 - core.at[a]).max(core.at[a] - r[a].1).max(0.0);
+            let up = if cells.flat { 0.0 } else { gap(1) };
+            if gap(0).powi(2) + up * up + gap(2).powi(2) > reach * reach * (1.0 + SLACK) {
+                continue;
+            }
+            let v = match inner {
+                None => (core.value, core.value),
+                Some(i) => self.anchored(i, r, core.at),
+            };
+            span = union(span, v);
+        }
+        span
     }
 
     /// Whether a material provider can give anything but air to a cell that
@@ -290,61 +437,82 @@ impl Spans<'_> {
 }
 
 impl Graph {
+    /// What cells `from..to` of one column hold, when ranges can tell.
+    pub(super) fn prove(
+        &self,
+        plan: &Plan,
+        near: &Near,
+        [x, z]: [i32; 2],
+        [from, to]: [i32; 2],
+        cache: &mut Cache,
+    ) -> Option<Proof> {
+        let [x, z, lo, hi] = [x, z, from, to - 1].map(f64::from);
+        let r: Region = [(x, x), (lo, hi), (z, z)];
+        let mut spans = Spans {
+            g: self,
+            anchor: None,
+            column: Some(([x, lo, z], cache)),
+            level: Vec::new(),
+            cores: Vec::new(),
+        };
+        let mut owner = None;
+        for (d, (_, weights)) in plan.iter().enumerate() {
+            let (mut above, mut below) = (true, true);
+            for (b, w) in weights {
+                let s = spans.of(self.biomes[*b].terrain, r);
+                above &= s.0 > 0.0 && *w > 0.0;
+                below &= s.1 <= 0.0;
+            }
+            if above {
+                owner = Some(d);
+                break;
+            }
+            if !below {
+                return None;
+            }
+        }
+        if let Some(d) = owner {
+            return (near.caves.is_empty() && near.rivers.is_empty()).then_some(Proof::Solid(d));
+        }
+        let last = plan.len() - 1;
+        let mut fills = std::iter::once(plan[last].0)
+            .chain(self.domains[last].overlays.iter().map(|o| o.biome));
+        Some(Proof::Air {
+            bare: !fills.any(|b| spans.may_fill(self.biomes[b].material, r)),
+        })
+    }
+
     /// Whether generation leaves every cell of columns `x0..=x1` by
     /// `z0..=z1`, from `y0` up to `y1`, as air: no domain is solid there, no
     /// prop can reach it, and no material fills the air.
-    pub fn proven_air(&self, [x0, z0]: [i32; 2], [x1, z1]: [i32; 2], y0: f64, y1: f64) -> bool {
-        // Structures write wherever their plans stand.
-        let edge = |y: f64| y.clamp(-1e12, 1e12) as i64;
-        let lo = [i64::from(x0), edge(y0), i64::from(z0)];
-        let hi = [i64::from(x1), edge(y1), i64::from(z1)];
-        if self.structures_may_reach(lo, hi) {
-            return false;
-        }
-        let mut spans = Spans {
-            g: self,
-            memo: HashMap::new(),
-        };
-        let column: Region = [
-            (f64::from(x0), f64::from(x1)),
-            (y0, y1),
-            (f64::from(z0), f64::from(z1)),
-        ];
-        // A prop writes from `lo` to `hi` above an anchor one over its floor,
-        // so floors from `y0 - hi - 1` to `y1 - lo - 1` can reach the box.
+    pub fn proven_air(&self, lo: [i32; 2], hi: [i32; 2], y0: f64, y1: f64) -> bool {
+        self.over(lo, hi, [y0, y1]).air(y0, y1)
+    }
+
+    /// Proofs over one box of columns, for heights inside `within`.
+    pub(super) fn over(&self, lo: [i32; 2], hi: [i32; 2], within: [f64; 2]) -> Over<'_> {
+        let [y0, y1] = within.map(|y| y.clamp(-1e12, 1e12) as i64);
         let reach = self
             .biomes
             .iter()
             .flat_map(|b| &b.props)
             .map(|p| p.extent)
             .max();
-        let solid = match reach {
-            Some(e) => {
-                let (lo, hi) = self.props_span();
-                let e = f64::from(e);
-                [
-                    (column[0].0 - e, column[0].1 + e),
-                    (y0 - hi as f64 - 1.0, y1 - lo as f64),
-                    (column[2].0 - e, column[2].1 + e),
-                ]
-            }
-            None => column,
-        };
-        let open = self.domains.iter().all(|d| {
-            d.biomes
-                .clone()
-                .all(|b| spans.of(self.biomes[b].terrain, solid).1 <= 0.0)
-        });
-        // Air takes the lowest domain's materials, such as a sea under its
-        // level, from its own biomes or its overlays.
-        let Some(lowest) = self.domains.last() else {
-            return open;
-        };
-        let mut air = lowest
-            .biomes
-            .clone()
-            .chain(lowest.overlays.iter().map(|o| o.biome));
-        open && air.all(|b| !spans.may_fill(self.biomes[b].material, column))
+        Over {
+            spans: Spans {
+                g: self,
+                anchor: None,
+                column: None,
+                level: vec![None; self.d.len()],
+                cores: Vec::new(),
+            },
+            box_: [0, 1].map(|a| (f64::from(lo[a]), f64::from(hi[a]))),
+            structures: self.structure_spans(
+                [i64::from(lo[0]), y0, i64::from(lo[1])],
+                [i64::from(hi[0]), y1, i64::from(hi[1])],
+            ),
+            props: reach.map(|e| (f64::from(e), self.props_span())),
+        }
     }
 
     /// The first height from `from` to `to` where generation might put a
@@ -353,7 +521,8 @@ impl Graph {
         if from > to {
             return from;
         }
-        let air = |a: i64, b: i64| self.proven_air(lo, hi, a as f64, b as f64);
+        let mut over = self.over(lo, hi, [from as f64, to as f64]);
+        let mut air = |a: i64, b: i64| over.air(a as f64, b as f64);
         if air(from, to) {
             return to + 1;
         }
@@ -373,6 +542,57 @@ impl Graph {
     }
 }
 
+/// Repeated proofs over one box of columns, which share what no height
+/// changes.
+pub(super) struct Over<'a> {
+    spans: Spans<'a>,
+    /// The columns, on x and z.
+    box_: [Span; 2],
+    /// Heights structures could fill.
+    structures: Vec<(i64, i64)>,
+    /// How far props reach across, and below and above an anchor.
+    props: Option<(f64, (i64, i64))>,
+}
+
+impl Over<'_> {
+    /// `proven_air` from `y0` up to `y1`.
+    pub fn air(&mut self, y0: f64, y1: f64) -> bool {
+        // Structures write wherever their plans stand.
+        let met = |(lo, hi): &(i64, i64)| *lo as f64 <= y1 && y0 <= *hi as f64;
+        if self.structures.iter().any(met) {
+            return false;
+        }
+        let g = self.spans.g;
+        let column: Region = [self.box_[0], (y0, y1), self.box_[1]];
+        // A prop writes from `lo` to `hi` above an anchor one over its floor,
+        // so floors from `y0 - hi - 1` to `y1 - lo - 1` can reach the box.
+        let solid = match self.props {
+            Some((e, (lo, hi))) => [
+                (column[0].0 - e, column[0].1 + e),
+                (y0 - hi as f64 - 1.0, y1 - lo as f64),
+                (column[2].0 - e, column[2].1 + e),
+            ],
+            None => column,
+        };
+        let spans = &mut self.spans;
+        let open = g.domains.iter().all(|d| {
+            d.biomes
+                .clone()
+                .all(|b| spans.of(g.biomes[b].terrain, solid).1 <= 0.0)
+        });
+        // Air takes the lowest domain's materials, such as a sea under its
+        // level, from its own biomes or its overlays.
+        let Some(lowest) = g.domains.last() else {
+            return open;
+        };
+        let mut air = lowest
+            .biomes
+            .clone()
+            .chain(lowest.overlays.iter().map(|o| o.biome));
+        open && air.all(|b| !spans.may_fill(g.biomes[b].material, column))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Cache, hash, parse, tests::blocks, unit};
@@ -381,6 +601,7 @@ mod tests {
     /// One terrain that runs through every kind of density node.
     const MIXED: &str = r#"{
       "constants": {"base": 40},
+      "exports": {"dots": {"type": "jitter", "magnitude": [6, 30, 6], "positions": {"type": "grid", "spacing": 37, "jitter": 0.4}}},
       "biome_map": 0, "transition": 0,
       "biomes": [{"name": "all", "materials": "stone",
         "terrain": {"type": "max", "inputs": [
@@ -402,6 +623,13 @@ mod tests {
             {"type": "greater", "inputs": [{"type": "y"}, {"type": "x"}]}]},
           {"type": "curve", "points": [[-30, 4], [0, -2], [25, 6], [60, -9]],
             "input": {"type": "scale", "scale": [0.5, -2, 1], "input": {"type": "sum", "inputs": [{"type": "y"}, {"type": "z"}]}}},
+          {"type": "white_noise", "seed": "s"},
+          {"type": "anchor", "input": {"type": "distance"}},
+          {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 40, "returns": "distance2_sub"},
+          {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 30, "returns": "cell_value", "density": {"type": "x"}},
+          {"type": "positions_cell", "positions": {"type": "import", "name": "dots"}, "max_distance": 25, "flat": true, "returns": "density",
+            "density": {"type": "sum", "inputs": [{"type": "anchor", "input": {"type": "y"}}, {"type": "anchor", "input": {"type": "distance"}},
+              {"type": "positions_cell", "positions": {"type": "grid", "spacing": 50}, "returns": "density", "density": {"type": "anchor", "input": {"type": "z"}}}]}},
           {"type": "y_override", "value": 7, "input": {"type": "multiply", "inputs": [{"type": "y"}, {"type": "x"}]}}]}}]
     }"#;
 
@@ -416,7 +644,10 @@ mod tests {
             let region: Region = [0, 1, 2].map(|a| (lo[a], hi[a]));
             let mut spans = Spans {
                 g: &g,
-                memo: HashMap::new(),
+                anchor: None,
+                column: None,
+                level: vec![None; g.d.len()],
+                cores: Vec::new(),
             };
             let ranges: Vec<Span> = (0..g.d.len()).map(|id| spans.of(id, region)).collect();
             for s in 0..60 {
@@ -467,6 +698,48 @@ mod tests {
                       "prop": {"type": "tree", "trunk": "wood", "leaves": "leaves", "height": [4, 5], "radius": 2}}]}]}
       ]
     }"#;
+
+    #[test]
+    fn what_a_column_is_proven_to_hold_is_what_its_cells_hold() {
+        let rocks = super::super::runs::tests::rocks();
+        let (mut air, mut solid, mut unsure) = (0, 0, 0);
+        for (g, around, middle) in [
+            (parse(MIXED, 3, &blocks).unwrap(), 400, 0),
+            (parse(ISLAND, 3, &blocks).unwrap(), 30, 60),
+            (rocks, 500, 700),
+        ] {
+            for n in 0..400u32 {
+                let r = |k: i32, span: i32| (hash(n, k, 5, 0) % (span as u32 * 2)) as i32 - span;
+                let [x, z] = [r(0, around), r(1, around)];
+                let (plan, near) = (g.plan(x, z), g.near(x, z));
+                let mut cache = Cache::new(g.d.len());
+                let from = middle + r(2, 80);
+                let to = from + 1 + (hash(n, 9, 9, 9) % 24) as i32;
+                let proof = g.prove(&plan, &near, [x, z], [from, to], &mut cache);
+                for y in from..to {
+                    let p = [x, y, z].map(f64::from);
+                    // The proof's cache must also answer like a fresh one.
+                    let kept = g.owner(&plan, &near, p, &mut cache).0;
+                    let owner = g.owner(&plan, &near, p, &mut Cache::new(g.d.len())).0;
+                    assert_eq!(kept, owner);
+                    match proof {
+                        Some(Proof::Air { .. }) => assert_eq!(owner, None, "{x} {y} {z}"),
+                        Some(Proof::Solid(d)) => assert_eq!(owner, Some(d), "{x} {y} {z}"),
+                        None => {}
+                    }
+                }
+                match proof {
+                    Some(Proof::Air { .. }) => air += 1,
+                    Some(Proof::Solid(_)) => solid += 1,
+                    None => unsure += 1,
+                }
+            }
+        }
+        assert!(
+            air > 100 && solid > 100 && unsure > 10,
+            "{air} {solid} {unsure}"
+        );
+    }
 
     #[test]
     fn open_air_is_proven_past_the_land_its_props_and_an_island() {

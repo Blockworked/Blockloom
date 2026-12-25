@@ -132,7 +132,7 @@
           "type": "asset",
           "kind": "blockgen",
           "default": "",
-          "description": "A .blockgen worldgen graph (density nodes, material providers, biomes and props, after Hytale's Worldgen V2) that the graph preset generates from."
+          "description": "A .blockgen worldgen graph (density nodes, material providers, biomes and props, after Hytale's Worldgen V2) that the graph preset generates from. An infinite world on Highlands land uses it for everything from y 512 up."
         },
         {
           "name": "persistent",

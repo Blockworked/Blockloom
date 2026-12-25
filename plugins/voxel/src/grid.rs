@@ -29,6 +29,8 @@ pub type Cells = crate::section::Packed;
 /// Cubic graph pages kept for cells read before their page loads; an air
 /// page is kept as an empty buffer, so a tall sky costs almost nothing.
 const GRAPH_PAGES: usize = 1024;
+/// The highest block of each column of a section, along x then z.
+type Tops = std::sync::Arc<Vec<Option<i32>>>;
 /// How far under a graph world's top `height_at` looks for ground.
 pub const GROUND_SEARCH: i32 = 2048;
 /// How far from zero a world's lowest corner may sit on each axis.
@@ -221,9 +223,12 @@ pub struct Grid {
     /// Infinite config for the `infinite` preset (noise, biomes, features).
     worldgen: Option<crate::worldgen::Worldgen>,
     /// The `.blockgen` a `graph` preset samples, one cubic page per section.
+    /// Over Highlands land it fills the cells from `worldgen::LAND` up.
     graph: Option<std::sync::Arc<crate::graphgen::Graph>>,
     /// Recent cubic pages, for cells read before their page is resident.
     graph_pages: Mutex<BTreeMap<SectionAddress, std::sync::Arc<Vec<Block>>>>,
+    /// Tops of what the graph puts above Highlands land, a section across.
+    graph_tops: Mutex<BTreeMap<[i32; 2], Tops>>,
     /// Registry block names to ids for infinite sampling.
     block_ids: BTreeMap<String, Block>,
     columns: Mutex<BTreeMap<ColumnAddress, crate::worldgen::Column>>,
@@ -307,6 +312,7 @@ impl Grid {
             worldgen: None,
             graph: None,
             graph_pages: Mutex::new(BTreeMap::new()),
+            graph_tops: Mutex::new(BTreeMap::new()),
             block_ids: BTreeMap::new(),
             columns: Mutex::new(BTreeMap::new()),
             edits: BTreeMap::new(),
@@ -349,7 +355,7 @@ impl Grid {
 
     // Snapshot pages are checked before the generator is reattached.
     pub(crate) fn endless(&self) -> bool {
-        self.size == [16384, crate::worldgen::sky::HEIGHT, 16384]
+        self.size == [16384, crate::worldgen::TALL, 16384]
             && self.procedural_infinite()
             && self.worldgen.as_ref().is_none_or(|wg| wg.highlands())
     }
@@ -778,28 +784,21 @@ impl Grid {
                         .as_ref()
                         .is_some_and(|(preset, _)| preset == "infinite");
                     let page = self
-                        .generator
-                        .as_ref()
-                        .is_some_and(|(preset, _)| preset == "graph")
+                        .graph_makes(chunk[1])
                         .then(|| self.graph_page(chunk))
                         .flatten();
                     for z in a[2]..b[2] {
                         for x in a[0]..b[0] {
                             // One column lookup serves every height.
-                            let column = (infinite && a[1] < 512)
+                            let column = (infinite && a[1] < crate::worldgen::LAND)
                                 .then(|| self.infinite_column(x, z))
-                                .flatten();
-                            let sky = (infinite && b[1] > 512)
-                                .then(|| self.sky_column(x, z))
                                 .flatten();
                             for y in a[1]..b[1] {
                                 let cell = [x, y, z];
-                                out[index(cell)] = if y >= 512 && infinite {
-                                    sky.as_ref().map_or(0, |s| s.sample(y))
+                                out[index(cell)] = if let Some(page) = &page {
+                                    page.get(local(cell)).copied().unwrap_or(0)
                                 } else if let Some(column) = &column {
                                     column.sample(y)
-                                } else if let Some(page) = &page {
-                                    page.get(local(cell)).copied().unwrap_or(0)
                                 } else if infinite {
                                     0
                                 } else {
@@ -1748,29 +1747,32 @@ impl Grid {
         Some(column)
     }
 
-    fn sky_column(&self, x: i32, z: i32) -> Option<crate::worldgen::sky::Column> {
-        let (preset, seed) = self.generator.as_ref()?;
-        (preset == "infinite" && self.worldgen.as_ref()?.highlands() && self.max()[1] > 512)
-            .then(|| crate::worldgen::sky::column(crate::worldgen::seed32(*seed), x, z))
+    /// The lowest cell the attached graph generates: all of a graph world,
+    /// or what is above Highlands land.
+    fn graph_from(&self) -> Option<i32> {
+        self.graph.as_ref()?;
+        match self.generator.as_ref()?.0.as_str() {
+            "graph" => Some(i32::MIN),
+            "infinite" if self.worldgen.as_ref()?.highlands() => Some(crate::worldgen::LAND),
+            _ => None,
+        }
+    }
+
+    /// Whether the graph generates the sections at this height.
+    fn graph_makes(&self, section_y: i32) -> bool {
+        self.graph_from()
+            .is_some_and(|from| section_y >= from.div_euclid(SECTION))
     }
 
     fn base(&self, cell: [i32; 3]) -> Block {
         self.generator.as_ref().map_or(0, |(preset, seed)| {
-            if preset == "graph" {
+            if self.graph_makes(cell[1].div_euclid(SECTION)) {
                 return self
                     .graph_page(cell.map(|c| c.div_euclid(SECTION)))
                     .and_then(|page| page.get(local(cell)).copied())
                     .unwrap_or(0);
             }
             if preset == "infinite" {
-                if cell[1] >= 512 {
-                    if !(1024..2048).contains(&cell[1]) {
-                        return 0;
-                    }
-                    return self
-                        .sky_column(cell[0], cell[2])
-                        .map_or(0, |c| c.sample(cell[1]));
-                }
                 return self
                     .infinite_column(cell[0], cell[2])
                     .map_or(0, |column| column.sample(cell[1]));
@@ -1785,9 +1787,20 @@ impl Grid {
         self.columns.get_mut().unwrap().clear();
     }
 
+    /// The seed a streamed world generates with.
+    pub fn seed(&self) -> Option<i64> {
+        self.generator.as_ref().map(|(_, seed)| *seed)
+    }
+
+    /// The graph that generates here, grown from this grid's seed.
+    pub fn graph(&self) -> Option<&std::sync::Arc<crate::graphgen::Graph>> {
+        self.graph.as_ref()
+    }
+
     pub fn set_graph(&mut self, graph: std::sync::Arc<crate::graphgen::Graph>) {
         self.graph = Some(graph);
         self.graph_pages.get_mut().unwrap().clear();
+        self.graph_tops.get_mut().unwrap().clear();
     }
 
     /// Registry names for infinite sampling; built-ins fill the gaps.
@@ -1813,9 +1826,7 @@ impl Grid {
         }
         let mut cells = vec![0 as Block; SECTION_CELLS];
         let cubic = self
-            .generator
-            .as_ref()
-            .is_some_and(|(preset, _)| preset == "graph")
+            .graph_makes(chunk[1])
             .then(|| self.graph_page(chunk))
             .flatten();
         if let Some(page) = cubic {
@@ -2220,6 +2231,7 @@ impl Grid {
         self.worldgen = None;
         self.graph = None;
         self.graph_pages.get_mut().unwrap().clear();
+        self.graph_tops.get_mut().unwrap().clear();
         self.block_ids.clear();
         self.columns.get_mut().unwrap().clear();
         self.shapes.clear();
@@ -2425,12 +2437,10 @@ impl Grid {
             let base = if preset == "infinite" {
                 // The cached column knows its exact top, without the noise
                 // a bound would sample again.
-                self.sky_column(x, z)
-                    .and_then(|c| c.top())
-                    .unwrap_or_else(|| {
-                        self.infinite_column(x, z)
-                            .map_or(-1, |column| column.highest())
-                    })
+                self.graph_top(x, z).unwrap_or_else(|| {
+                    self.infinite_column(x, z)
+                        .map_or(-1, |column| column.highest())
+                })
             } else {
                 crate::terrain::height_bound(self.size, preset, *seed, x, z)
             };
@@ -2450,17 +2460,13 @@ impl Grid {
 }
 
 impl Grid {
-    /// For a graph world, the first height from `from` up to the world's top
-    /// where generation or an edit might put a block into columns `lo..=hi`
-    /// (x and z), or one past the top when nothing can. `None` for any other
-    /// world.
+    /// Where a graph generates, the first height from `from` up to the
+    /// world's top where it or an edit might put a block into columns
+    /// `lo..=hi` (x and z), or one past the top when nothing can. `None`
+    /// where something else generates.
     pub fn graph_air_until(&self, lo: [i32; 2], hi: [i32; 2], from: i32) -> Option<i32> {
         let graph = self.graph.as_ref()?;
-        if self
-            .generator
-            .as_ref()
-            .is_none_or(|(preset, _)| preset != "graph")
-        {
+        if self.graph_from().is_none_or(|lowest| from < lowest) {
             return None;
         }
         let top = self.max()[1] - 1;
@@ -2475,17 +2481,44 @@ impl Grid {
         Some(generated.min(edited).min(i64::from(top) + 1) as i32)
     }
 
+    /// Whether an infinite world generates nothing but air in `lo..=hi`, for
+    /// skipping work in the open sky. Edits are not looked at.
+    pub fn generates_air(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        let Some((preset, _)) = &self.generator else {
+            return false;
+        };
+        match (self.graph_from(), preset.as_str()) {
+            (Some(from), _) if lo[1] >= from => {}
+            (None, "infinite") => return lo[1] >= crate::worldgen::LAND,
+            _ => return false,
+        }
+        let [low, high] = [lo, hi].map(|c| c.map(|c| c.div_euclid(SECTION)));
+        (low[0]..=high[0]).all(|x| {
+            (low[1]..=high[1]).all(|y| {
+                (low[2]..=high[2]).all(|z| {
+                    let base = [x, y, z].map(|c| c * SECTION);
+                    let Some(page) = self.graph_page([x, y, z]).filter(|p| !p.is_empty()) else {
+                        return true;
+                    };
+                    let [a, b] = [
+                        [0, 1, 2].map(|k| (lo[k] - base[k]).max(0)),
+                        [0, 1, 2].map(|k| (hi[k] - base[k]).min(SECTION - 1)),
+                    ];
+                    (a[2]..=b[2]).all(|z| {
+                        (a[1]..=b[1]).all(|y| (a[0]..=b[0]).all(|x| page[local([x, y, z])] == 0))
+                    })
+                })
+            })
+        })
+    }
+
     /// Whether reading `chunk` costs no generating: it is resident, outside
     /// the bounds, not a graph page, already made, or proven to be air.
     pub fn page_ready(&self, chunk: SectionAddress) -> bool {
         if self.slot(chunk).is_none()
             || self.resident.contains(&chunk)
             || self.sections.contains_key(&chunk)
-            || self.graph.is_none()
-            || self
-                .generator
-                .as_ref()
-                .is_none_or(|(preset, _)| preset != "graph")
+            || !self.graph_makes(chunk[1])
             || self.graph_pages.lock().unwrap().contains_key(&chunk)
         {
             return true;
@@ -2501,6 +2534,54 @@ impl Grid {
         if !self.page_ready(chunk) {
             self.graph_page(chunk);
         }
+    }
+
+    /// The graph over Highlands land, with the seed and heights it fills.
+    fn graph_above(&self) -> Option<(&crate::graphgen::Graph, u32, [i32; 2])> {
+        let from = self.graph_from().filter(|from| *from != i32::MIN)?;
+        let (_, seed) = self.generator.as_ref()?;
+        Some((
+            self.graph.as_ref()?,
+            crate::worldgen::seed32(*seed),
+            [from, self.max()[1] - 1],
+        ))
+    }
+
+    /// The highest block the graph over Highlands land puts in a column.
+    fn graph_top(&self, x: i32, z: i32) -> Option<i32> {
+        let (graph, seed, span) = self.graph_above()?;
+        let tile = [x, z].map(|c| c.div_euclid(SECTION));
+        let at = (z.rem_euclid(SECTION) * SECTION + x.rem_euclid(SECTION)) as usize;
+        if let Some(tops) = self.graph_tops.lock().unwrap().get(&tile) {
+            return tops[at];
+        }
+        // Lighting and ships ask for whole tiles, one column at a time.
+        let made: Vec<_> = graph
+            .columns(seed, tile.map(|t| t * SECTION), SECTION, 1, span)
+            .iter()
+            .map(|c| c.top())
+            .collect();
+        let top = made[at];
+        let mut tops = self.graph_tops.lock().unwrap();
+        if tops.len() >= GRAPH_PAGES {
+            tops.pop_first();
+        }
+        tops.insert(tile, std::sync::Arc::new(made));
+        top
+    }
+
+    /// The biome of the highest ground the graph over Highlands land puts in
+    /// a column.
+    pub fn graph_biome_above(&self, x: i32, z: i32) -> Option<&str> {
+        let (graph, _, span) = self.graph_above()?;
+        graph.biome_over([x, z], span)
+    }
+
+    /// The points of a positions tree the world's graph exports, for columns
+    /// `lo..=hi`. `None` when the graph has no such tree, or nothing in it
+    /// imports it.
+    pub fn graph_positions(&self, name: &str, lo: [i32; 2], hi: [i32; 2]) -> Option<Vec<[i32; 3]>> {
+        self.graph.as_ref()?.positions_named(name, lo, hi)
     }
 
     /// Graph pages made and kept so far, for tests that count them.

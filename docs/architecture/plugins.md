@@ -596,6 +596,12 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   a material provider (`solidity`, `queue`, `depth`, `range`, ...) and props
   on the surface; y-independent nodes are cached per column, columns per
   graph, and `Grid::set_graph` samples it for streamed pages.
+  `graphgen/positions.rs` holds the positions trees that densities, props and
+  structures share, `graphgen/prefab.rs` the `.blockworld` prefabs they stamp.
+  Over Highlands land the graph fills the cells from `worldgen::LAND` up
+  (`Grid::graph_from`), reseeded for the world being played, and
+  `horizon/sky_mesh.rs` draws it far away from `graphgen/runs.rs` columns.
+  `graphgen/bounds.rs` proves which boxes stay air so both can skip them.
   `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
   every floor, and graph worlds fill from it, streamed or whole. The

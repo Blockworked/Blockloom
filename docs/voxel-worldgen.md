@@ -6,6 +6,8 @@ density map, and every biome is a terrain density, a material provider
 and a list of props. Set the voxel `world` resource's `preset` to `graph`
 and `worldgen_file` to the asset. Finite and streamed worlds give the same
 cells, since a cell depends only on its coordinates, the seed and the graph.
+An `infinite` world on Highlands land takes a graph too, for what stands
+[above the land](#above-highlands-land).
 
 ```json
 {
@@ -53,6 +55,9 @@ cells, since a cell depends only on its coordinates, the seed and the graph.
 - `biomes`: each has `min`/`max` over the biome map, a `terrain`, `materials`
   and `props`. `default_biome` answers where no range does.
 - `transition`: cells over which neighbouring biomes' terrain densities blend.
+- `foliage` on a biome: the leaf style its trees are drawn with, one of
+  `autumn`, `jungle`, `dry`, `boreal`, `frost` or `birch`. Only distant
+  Highlands terrain reads it, and it changes no cell.
 
 ### Climate charts (version 2)
 
@@ -323,10 +328,64 @@ Positive means solid.
 | `mix` | inputs: a, b, t |
 | `scale`, `offset` | `scale` / `offset` as a number or `[x, y, z]` |
 | `y_override` | `value` |
+| `white_noise` | `seed`: a new value from -1 to 1 for every cell |
+| `positions_cell` | `positions`, `max_distance`, `flat`, `returns`, `density`, `default` |
+| `anchor` | `reversed` |
+| `distance` | how far the cell is from 0, 0, 0 |
 | `warp` | noise fields plus `strength`, moves x and z |
 
 Seeds are text (or numbers) mixed with the world seed. Nodes that don't
 depend on y are worked out once per column.
+
+`positions_cell` splits space into cells around the points of a
+[positions tree](#positions) and answers for the nearest one within
+`max_distance` (up to 4096):
+
+- `returns: "distance"`, `"distance2"` or `"distance2_sub"`: how far that
+  point is, how far the second nearest is, or the gap between the two.
+- `returns: "cell_value"`: its `density` read once at the point, so the whole
+  cell shares one value. Feed it to `climate` to give each cell a biome.
+- `returns: "density"`: its `density` read here, with the point as its anchor.
+
+`flat` measures across x and z only, so a cell runs the full height of its
+columns. Farther than `max_distance` from every point it answers `default`:
+-1 (air) for the last two, `max_distance` for the others.
+
+`anchor` reads its input as if the anchor stood at 0, 0, 0. Without one it
+reads the input as it is. `reversed` inside it goes back to world coordinates.
+Together they give one shape many places. This puts a floating rock 30 cells
+across at every point of the `rocks` tree:
+
+```json
+{"type": "positions_cell", "positions": {"type": "import", "name": "rocks"},
+ "max_distance": 24, "returns": "density",
+ "density": {"type": "sum", "inputs": [
+   15, {"type": "scale", "scale": -1, "input": {"type": "anchor", "input": {"type": "distance"}}},
+   {"type": "multiply", "inputs": [{"type": "noise3d", "scale": 12, "seed": "rough"}, 3]}]}}
+```
+
+## Positions
+
+A positions tree is a field of points. `positions_cell`, prop rules and
+structures all take one, and an export can hold one, so an `import` in each
+of them agrees on every point. A page finds the same points whatever loaded
+before it.
+
+| Type | Fields |
+| --- | --- |
+| `grid`, `triangular` | `spacing` (1 to 4096), `jitter` (0 to 1 of the spacing), `seed`: points at height 0 |
+| `list` | `points` as `[x, z]` or `[x, y, z]` |
+| `jitter` | `positions`, `magnitude` as a number or `[x, y, z]`, `seed`: moves each point at random |
+| `offset` | `positions`, `offset` as `[x, y, z]` |
+| `clusters` | `around`, `cluster`, `reach`: lays `cluster` again around every point of `around`, as far as `reach` |
+| `field` | `positions`, `density`, `min`, `max`: keeps points where the density is from `min` up to `max` |
+| `occurrence` | `positions`, `density`, `seed`: keeps each point with the density as its chance |
+| `union` | `positions` as a list of trees |
+| `import` | `name` of an export |
+
+Inside `cluster`, `anchor` reads from the point the cluster is laid around,
+so a `field` over `{"type": "anchor", "input": {"type": "distance"}}` keeps a
+ring.
 
 ## Material providers
 
@@ -345,8 +404,7 @@ A provider is a block name (`air` and `empty` are air) or typed:
 ## Props
 
 A prop rule is `{positions, prop, on, chance, where}`. `positions` is a
-`grid` or `triangular` lattice (`spacing`, `jitter`, `seed`) or a `list` of
-`[x, z]` points. A prop stands on the column's surface, only where the
+[positions tree](#positions), read for x and z. A prop stands on the column's surface, only where the
 surface block is in `on` (any when empty) and `where` (a density) is
 positive, and belongs to the biome at its anchor. Props fill air only.
 
@@ -365,7 +423,15 @@ the earlier one is written.
 | `sphere` | `radius`, `offset`, `material` |
 | `tree` | `trunk`, `leaves`, `height` (`[min, max]`), `radius` |
 | `column` | `material`, `height` |
+| `prefab` | `file`, or `files` of `{file, weight}` |
 | `weighted` | `entries` of `{weight, prop}` |
+
+A `prefab` stands a `.blockworld` file on the surface, bottom centre on the
+anchor. `files` picks one at random for each anchor. A cell cleared by hand
+in the file is air, and one nobody touched is left alone. Prefabs hold whole
+blocks only. Make one with `blockloom-voxel-convert` or any tool that writes
+a `.blockworld`. Keep them in `assets/prefabs`, which a hosted web build loads
+before the world starts.
 
 A prop reaches at most 16 cells from its anchor, and a graph holds at most
 4096 nodes after imports are expanded.
@@ -446,12 +512,38 @@ page above it. A graph whose terrain is bounded in y, such as
 plus its tallest prop. Other presets still scan down from their own
 height bound.
 
+## Above Highlands land
+
+An `infinite` world on Highlands land (`packed_terrain` with a `foothills` or
+`ranges` noise layer) keeps its own terrain below y 512. Name a graph in
+`worldgen_file` and it fills the world from y 512 to the top, with the seed of
+the world being played. Any other `infinite` world refuses the graph and asks
+for the `graph` preset.
+
+Nothing in VOXEL knows about sky islands. A project makes them from the nodes
+above: a positions tree says where they are, `positions_cell` gives every one
+a biome through `climate` and a shape through `anchor`, and biomes, props,
+structures and prefabs dress them. Cairnlight's `assets/worlds/sky.blockgen`
+is a full example.
+
+Plugins linked into the runtime can ask the grid about the graph:
+
+- `graph_positions(name, lo, hi)`: the points of an exported positions tree,
+  to put a landing spot or a route where the graph put its ground.
+- `graph_biome_above(x, z)`: the biome of a column's highest ground.
+- `generates_air(lo, hi)`: whether nothing is generated in a box.
+
+The distant terrain samples the graph a column at a time. Large open gaps cost
+little, because a tile is skipped once its nodes are proven to be air. Give
+`positions_cell` the smallest `max_distance` that fits its shape.
+
 ## Structures (version 2)
 
 Towers, ruins and dungeons are too big for a prop, so a version 2 graph
 lists up to 8 of them under `structures`. Each is a list of pieces, boxes
-and chests, up to 256 cells a side, placed either at fixed `points` or once
-per square region `spacing` cells across (32 to 4096):
+chests and prefabs, up to 256 cells a side, placed at fixed `points`, at every
+point of a [positions tree](#positions) (`positions`) or once per square
+region `spacing` cells across (32 to 4096):
 
 ```json
 "structures": [
@@ -464,7 +556,12 @@ per square region `spacing` cells across (32 to 4096):
 ]
 ```
 
-`y` puts a structure's anchor anywhere in a range; `floor` puts it one
+A `{"type": "prefab", "file": "assets/prefabs/hut.blockworld", "at": [0, 1, 0]}`
+piece stamps a `.blockworld`, bottom centre on `at`, and turns with the plan.
+It takes `files` with weights the way the prop does.
+
+A structure placed by `positions` stands at each point's own height.
+Otherwise `y` puts its anchor anywhere in a range; `floor` puts it one
 above the highest floor (a solid cell under air) in that range of the
 anchor's column, searching at most 512 cells, and places nothing where
 there is none. `rotate` turns each plan a random number of quarter turns.
@@ -544,6 +641,10 @@ it rather than laying old edits over different land. A LAN host sends the id
 in its identity, and a guest with another graph refuses the host's
 sections. Worlds without a graph record no id.
 
+A graph above Highlands land is not pinned in saves: they hold edits alone,
+and a project can add or change its sky without losing them. LAN guests still
+need the same graph.
+
 ## Cards and one-value edits
 
 The node editor reads a draft through `outline_worldgen` (op
@@ -622,6 +723,19 @@ density plus material provider plus props, `Exported`/`Imported` densities,
 `BaseHeight` with named constants, `SpaceAndDepth` layering, `Queue` and
 `Solidity` providers, and props placed by position providers on a floor
 pattern. Named surface domains stack terrain at one x and z the way study 063
-describes. Not here yet: environments and tints, framework
-positions, scanners and patterns beyond the floor, prefab props, caves made
-from carving densities, and cell noise in 3D.
+describes.
+
+These follow the V2 node of the same job:
+
+| Here | Worldgen V2 |
+| --- | --- |
+| `positions_cell` and its `returns` | `PositionsCellNoise` and its return types |
+| `anchor`, `distance`, `white_noise` | `Anchor`, `Distance`, `WhiteNoise` |
+| `grid`, `triangular` positions | `SquareGrid2d`, `TriangularGrid2d` |
+| `list`, `jitter`, `offset`, `clusters` positions | `List`, `Jitter3d`, `Offset`, `Clusters` |
+| `field`, `occurrence`, `union`, `import` positions | `FieldFunction`, `Occurrence`, `Union`, `Imported` |
+| `prefab` props | `Prefab` |
+
+Not here yet: environments, tints other than `foliage`, framework positions,
+scanners and patterns beyond the floor, saving a selection as a prefab from
+the editor, and caves made from carving densities.

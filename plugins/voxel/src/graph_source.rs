@@ -307,8 +307,7 @@ pub fn expose(text: &str, pointer: &str, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-const PROP: &[&str] = &["cuboid", "sphere", "tree", "column", "weighted"];
-const POSITIONS: &[&str] = &["grid", "triangular", "list"];
+const PROP: &[&str] = &["cuboid", "sphere", "tree", "column", "weighted", "prefab"];
 
 /// Keys whose value is a density: a number there is a constant card.
 const DENSITY_PORTS: &[&str] = &[
@@ -348,7 +347,7 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         "climate" if parent == "graph" || parent == "domain" => return "climate",
         "constants" => return "group",
         "prop" => return "prop",
-        "positions" => return "positions",
+        "positions" | "around" | "cluster" => return "positions",
         "materials" | "solid" | "empty" | "queue" | "material" => return "material",
         k if DENSITY_PORTS.contains(&k) => return "density",
         "entries" if parent == "material" || parent == "prop" => {
@@ -360,13 +359,19 @@ fn family(parent: &str, key: &str, kind: Option<&str>) -> &'static str {
         }
         _ => {}
     }
-    if parent == "exports" || cataloged("density") && !cataloged("material") && !typed(PROP) {
+    if parent == "exports" {
+        if cataloged("positions") && !cataloged("density") {
+            "positions"
+        } else {
+            "density"
+        }
+    } else if cataloged("density") && !cataloged("material") && !typed(PROP) {
         "density"
     } else if cataloged("material") && !typed(PROP) {
         "material"
     } else if typed(PROP) {
         "prop"
-    } else if typed(POSITIONS) {
+    } else if cataloged("positions") {
         "positions"
     } else {
         "group"
@@ -523,7 +528,16 @@ pub fn outline(source: &Source) -> Value {
     for (name, tree) in exports.into_iter().flatten() {
         let at = format!("/exports/{}", token(name));
         match tree {
-            Value::Object(o) => out.card(&at, Some(name), "density", o),
+            Value::Object(o) => {
+                let kind = o.get("type").and_then(Value::as_str);
+                // An offset is in both families: only one moves positions.
+                let fam = if o.contains_key("positions") && kind == Some("offset") {
+                    "positions"
+                } else {
+                    family("exports", name, kind)
+                };
+                out.card(&at, Some(name), fam, o)
+            }
             Value::Number(_) => out.literal(&at),
             _ => {}
         }
