@@ -202,12 +202,17 @@ fn logo_at(pixels: u32) -> Arc<Image> {
         static SIZED: std::cell::RefCell<std::collections::HashMap<u32, Arc<Image>>> =
             Default::default();
     }
-    const SOURCE: &[u8] = include_bytes!("../../res/icons/blockloom.png");
+    // The 20 px art is drawn on the pixel grid, so an unscaled title bar stays crisp.
+    let source: &[u8] = if pixels <= 20 {
+        include_bytes!("../../res/icons/blockloom-20.png")
+    } else {
+        include_bytes!("../../res/icons/blockloom.png")
+    };
     SIZED.with_borrow_mut(|sized| {
         sized
             .entry(pixels)
             .or_insert_with(|| {
-                let bytes = image::load_from_memory(SOURCE)
+                let bytes = image::load_from_memory(source)
                     .ok()
                     .and_then(|icon| {
                         let small = icon.resize_exact(
@@ -219,7 +224,7 @@ fn logo_at(pixels: u32) -> Arc<Image> {
                         small.write_to(&mut png, image::ImageFormat::Png).ok()?;
                         Some(png.into_inner())
                     })
-                    .unwrap_or_else(|| SOURCE.to_vec());
+                    .unwrap_or_else(|| source.to_vec());
                 Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
             })
             .clone()
