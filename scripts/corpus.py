@@ -96,7 +96,7 @@ def compare(name, got, want, tolerance, degrees):
         if moved > tolerance:
             problems.append(f"{id_} is {moved:.4f} from {a['position']} (at {b['position']})")
         if turned > degrees:
-            problems.append(f"{id_} is turned {turned:.2f} degrees from {a['rotation']}")
+            problems.append(f"{id_} is turned {turned:.2f} degrees from {a['rotation']} (at {b['rotation']})")
     if got.get("globals") != want.get("globals"):
         problems.append(f"globals differ: {want.get('globals')} -> {got.get('globals')}")
     if problems:

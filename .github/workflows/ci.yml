@@ -83,7 +83,7 @@ jobs:
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
           BLOCKLOOM_TEST_OPAQUE_FD: 1
         run: >
-          cargo test
+          cargo test --no-fail-fast
           -p blockloom-core -p blockloom-protocol -p blockloom-app -p blockloom-runtime
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
           -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
@@ -142,7 +142,9 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
+      # The guest's global.json picks .NET 10 over the runner's newer SDK.
       - run: dotnet workload install wasi-experimental
+        working-directory: blockloom-script-guest/csharp
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

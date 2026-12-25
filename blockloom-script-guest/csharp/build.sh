@@ -10,7 +10,7 @@ out=$(realpath -m "${2:-minimal.wasm}")
 export WASI_SDK_PATH=${WASI_SDK_PATH:-/opt/wasi-sdk}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp "$here"/guest.csproj "$here"/shim.c "$here"/Blockloom.cs "$work"/
+cp "$here"/global.json "$here"/guest.csproj "$here"/shim.c "$here"/Blockloom.cs "$work"/
 wit-bindgen c "$here/../wit" --world script --out-dir "$work/gen"
 # wasi-sdk 25's clang runs any wasm-opt on PATH over its output when
 # optimizing, and binaryen's can't read the component it just linked, so a

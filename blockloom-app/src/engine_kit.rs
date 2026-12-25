@@ -77,6 +77,8 @@ pub fn capture(root: &Path) -> Result<Kit, String> {
         .arg("--manifest-path")
         .arg(dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)
+        // The log is read below, which colour codes would hide.
+        .env("CARGO_TERM_COLOR", "never")
         .env("CARGO_INCREMENTAL", "0");
     if profile == "release" {
         cargo.arg("--release");
