@@ -224,7 +224,9 @@ fn gradient_radiance(dir: vec3<f32>, sky: SkyParams) -> vec3<f32> {
 }
 
 // Where `dir` falls on a disk of angular radius asin(`radius_sine`) about
-// `centre`: the offset in disk radii, or a length over 1 outside it.
+// `centre`: the offset in disk radii, or a length over 1 outside it. On the far
+// side that is a long way out, since a pixel of a small picture can be wider
+// than the disk.
 fn disk_offset(dir: vec3<f32>, centre: vec3<f32>, radius_sine: f32) -> vec2<f32> {
     var side = cross(centre, vec3<f32>(0.0, 1.0, 0.0));
     if dot(side, side) < 1e-8 {
@@ -233,7 +235,7 @@ fn disk_offset(dir: vec3<f32>, centre: vec3<f32>, radius_sine: f32) -> vec2<f32>
     side = normalize(side);
     let rise = cross(side, centre);
     if dot(dir, centre) <= 0.0 {
-        return vec2<f32>(2.0);
+        return vec2<f32>(1e6);
     }
     return vec2<f32>(dot(dir, side), dot(dir, rise)) / radius_sine;
 }
