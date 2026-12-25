@@ -10,11 +10,12 @@ use blockloom_engine::bevy::{
     camera::primitives::Aabb,
     light::NotShadowCaster,
     mesh::{Indices, MeshTag, PrimitiveTopology},
-    platform::collections::HashMap,
+    platform::{collections::HashMap, time::Instant},
     prelude::*,
-    tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, futures::check_ready},
+    tasks::{AsyncComputeTaskPool, TaskPool, TaskPoolBuilder},
 };
 use blocks::{Blocks, CORNER, Highlands};
+use slice::{Job, pause};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -22,6 +23,7 @@ use std::{
 };
 
 pub mod blocks;
+mod slice;
 
 type Tile = [i32; 2];
 const SPAN: i32 = 4;
@@ -180,7 +182,7 @@ struct Horizon {
     region: Option<(Tile, i32)>,
     wanted: BTreeMap<Tile, i32>,
     waiting: Vec<Tile>,
-    running: BTreeMap<Tile, (i32, Sides, Task<Vec<Piece>>)>,
+    running: BTreeMap<Tile, (i32, Sides, Job)>,
     live: BTreeMap<Tile, Resident>,
     material: Handle<Blocks>,
     /// The same surface for parts without cutouts, once they stop fading.
@@ -188,6 +190,8 @@ struct Horizon {
     fading: BTreeMap<Tile, (Resident, f32)>,
     near: BTreeSet<Page>,
     workers: Workers,
+    /// The view has filled in once, so what is left can come in gradually.
+    settled: bool,
     trace: bool,
     started: Option<std::time::Instant>,
 }
@@ -276,6 +280,11 @@ fn retain_detail(wanted: &mut BTreeMap<Tile, i32>, previous: &BTreeMap<Tile, i32
             *stride = old;
         }
     }
+}
+
+/// Whether an edit has left this tile's mesh out of date.
+fn edited(live: &BTreeMap<Tile, Resident>, t: Tile) -> bool {
+    live.get(&t).is_some_and(|old| old.stride < 0)
 }
 
 fn set_mask(world: &mut World, tile: &Resident, cut: u32) {
@@ -480,13 +489,16 @@ impl Horizon {
                 })
                 .map(|(&t, _)| t)
                 .collect();
-            // A long jump can leave tiles showing no walls: remake those first.
+            // A long jump can leave tiles showing no walls: remake those first,
+            // with the ones an edit left out of date.
             self.waiting.sort_by_key(|&t| {
-                let whole = self
-                    .live
-                    .get(&t)
-                    .is_none_or(|old| sides(t, i.centre, 2, 0) & !old.sides == 0);
+                let whole = self.live.get(&t).is_none_or(|old| {
+                    old.stride >= 0 && sides(t, i.centre, 2, 0) & !old.sides == 0
+                });
                 std::cmp::Reverse((whole, distance(t, i.centre), t))
+            });
+            self.settled &= !self.waiting.iter().any(|t| {
+                !self.live.contains_key(t) && distance(*t, i.centre) * 4 < i.radius * i.radius
             });
             if self.trace {
                 self.started = Some(std::time::Instant::now());
@@ -532,17 +544,19 @@ impl Horizon {
             self.near.clone_from(&i.near);
         }
         let mut ready = Vec::new();
+        let end = Instant::now() + slice::SLICE;
         let mut finished: Vec<_> = self
             .running
             .iter()
-            .filter(|(_, (_, _, task))| task.is_finished())
+            .filter(|(_, (_, _, job))| job.can_poll())
             .map(|(&t, _)| t)
             .collect();
         finished.sort_unstable_by_key(|&t| (distance(t, i.centre), t));
         let mut bytes = 0;
         for t in finished {
-            let (stride, seen, task) = self.running.get_mut(&t).unwrap();
-            if let Some(parts) = check_ready(task) {
+            let (stride, seen, job) = self.running.get_mut(&t).unwrap();
+            let gradual = self.settled && !edited(&self.live, t);
+            if let Some(parts) = job.poll(gradual.then_some(end)) {
                 bytes += parts.iter().map(|piece| piece.bytes).sum::<usize>();
                 ready.push((t, *stride, *seen, parts));
                 if bytes >= UPLOAD_BYTES {
@@ -622,9 +636,10 @@ impl Horizon {
         } else {
             (pool.thread_num() * 3).clamp(8, 48)
         };
-        while self.running.len() < jobs
-            && let Some(t) = self.waiting.pop()
+        while let Some(&t) = self.waiting.last()
+            && (self.running.len() < jobs || slice::HERE && edited(&self.live, t))
         {
+            self.waiting.pop();
             let source = source.clone();
             let edits = self.edits.get(&t).cloned().unwrap_or_default();
             let stride = self.wanted[&t];
@@ -633,10 +648,14 @@ impl Horizon {
             } else {
                 ALL_SIDES
             };
-            let task = pool.spawn(async move { source.build(t, stride, seen, &edits) });
-            self.running.insert(t, (stride, seen, task));
+            let job = Job::new(
+                pool,
+                async move { source.build(t, stride, seen, &edits).await },
+            );
+            self.running.insert(t, (stride, seen, job));
         }
         let counts = (self.live.len(), self.waiting.len() + self.running.len());
+        self.settled |= counts.1 == 0;
         if self.trace && counts.1 == 0 && counts != COUNTS.get() {
             eprintln!(
                 "horizon ready {} tiles, {} meshes in {:?}",
@@ -989,13 +1008,13 @@ impl Source {
             &|x, z| self.terrain.column_height(self.seed, x, z),
         )
     }
-    fn build(&self, t: Tile, level: i32, sides: Sides, edits: &Edits) -> Vec<Piece> {
+    async fn build(&self, t: Tile, level: i32, sides: Sides, edits: &Edits) -> Vec<Piece> {
         let shown = |face: usize| sides >> face & 1 != 0;
         let [x, z] = t.map(|v| v * WIDTH);
         let mut parts = Vec::new();
         let ground;
         let edits = if self.size[1] > 512 {
-            self.sky_mesh(x, z, level, sides, edits, &mut parts);
+            self.sky_mesh(x, z, level, sides, edits, &mut parts).await;
             ground = edits.iter().copied().filter(|(p, _)| p[1] < 512).collect();
             &ground
         } else {
@@ -1030,6 +1049,7 @@ impl Source {
                 let mut grid = Vec::with_capacity(pitch * pitch);
                 let mut highest = 0;
                 for dz in -1..=n {
+                    pause().await;
                     for dx in -1..=n {
                         let px = ax + dx * stride;
                         let pz = az + dz * stride;
@@ -1151,6 +1171,7 @@ impl Source {
                     let last = &mut runs[..(4 + n as usize * 2) * 128];
                     last.fill((0, 0, 0));
                     for dz in 0..n {
+                        pause().await;
                         for dx in 0..n {
                             let index = (dz as usize + 1) * pitch + dx as usize + 1;
                             let here = &grid[index];
@@ -1370,6 +1391,7 @@ impl Source {
                 // A mixed batch counts as tops, which are never hidden by side.
                 let face = if solid { 3 } else { face };
                 for column in batch.split(column_width(self.packed, level)) {
+                    pause().await;
                     column.finish(layer as i32 * 128, None, face, solid, &mut parts);
                 }
             }
@@ -1380,7 +1402,12 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blockloom_engine::bevy::tasks::futures::check_ready;
     const SIZE: [i32; 3] = [16384, 128, 16384];
+
+    fn built(build: impl Future<Output = Vec<Piece>>) -> Vec<Piece> {
+        check_ready(&mut std::pin::pin!(build)).expect("nothing pauses a build outside a slice")
+    }
 
     #[test]
     fn near_tiles_split_into_columns_without_losing_a_face() {
@@ -1560,17 +1587,42 @@ mod tests {
             }
             found
         };
-        let near = source.build([64, 64], 2, ALL_SIDES, &vec![]);
+        let near = built(source.build([64, 64], 2, ALL_SIDES, &vec![]));
         let (solid, cut) = (faces(&near, true), faces(&near, false));
         assert!(near.iter().all(|piece| piece.face == 3));
         assert!(!solid.is_empty() && !solid.contains(&true));
         assert!(!cut.contains(&false));
-        let far = source.build([64, 64], 8, ALL_SIDES, &vec![]);
+        let far = built(source.build([64, 64], 8, ALL_SIDES, &vec![]));
         assert!(faces(&far, true).is_empty());
     }
 
     #[test]
-    fn a_graph_above_the_land_is_drawn_and_takes_edits() {
+    fn slices_build_the_same_tile_a_little_at_a_time() {
+        let (source, t) = rocky();
+        let source = Arc::new(source);
+        let edits = vec![([t[0] * WIDTH + 3, 900, t[1] * WIDTH + 3], 1)];
+        let look = |pieces: Vec<Piece>| -> Vec<_> {
+            let look = |p: Piece| (p.base, p.face, p.solid, p.bytes, format!("{:?}", p.mesh));
+            pieces.into_iter().map(look).collect()
+        };
+        for (level, edits) in [(0, vec![]), (1, vec![]), (8, vec![]), (1, edits)] {
+            let whole = look(built(source.build(t, level, ALL_SIDES, &edits)));
+            let source = source.clone();
+            let mut job = Job::here(async move { source.build(t, level, ALL_SIDES, &edits).await });
+            // A slice that is already over still takes a step.
+            let over = Instant::now();
+            let (mut slices, mut parts) = (0, None);
+            while parts.is_none() {
+                slices += 1;
+                parts = job.poll(Some(over));
+            }
+            assert_eq!(look(parts.unwrap()), whole);
+            assert!(slices > 32, "level {level} took only {slices} slices");
+        }
+    }
+
+    /// A tile with rocks from a graph over its land.
+    fn rocky() -> (Source, Tile) {
         let graph = Arc::new(crate::graphgen::runs::tests::rocks());
         let [x, _, z] = graph
             .positions_named("rocks", [8192; 2], [9000; 2])
@@ -1578,7 +1630,7 @@ mod tests {
         let source = Source {
             cutouts: 0,
             seed: 1,
-            above: Some(graph.clone()),
+            above: Some(graph),
             texels: 16,
             packed: true,
             terrain: Worldgen::parse(
@@ -1594,10 +1646,16 @@ mod tests {
             size: [16384, worldgen::TALL, 16384],
             origin: [0.; 3],
         };
-        let t = [x, z].map(|v| v.div_euclid(WIDTH));
+        (source, [x, z].map(|v| v.div_euclid(WIDTH)))
+    }
+
+    #[test]
+    fn a_graph_above_the_land_is_drawn_and_takes_edits() {
+        let (source, t) = rocky();
+        let graph = source.above.clone().unwrap();
         let up = |edits: &Edits, level| {
             let mut found = BTreeSet::new();
-            for piece in source.build(t, level, ALL_SIDES, edits) {
+            for piece in built(source.build(t, level, ALL_SIDES, edits)) {
                 assert!(piece.base < worldgen::LAND || piece.base % 128 == 0);
                 if piece.base < worldgen::LAND {
                     continue;
@@ -1619,8 +1677,8 @@ mod tests {
             .max()
             .unwrap();
         assert_eq!(near.last(), Some(&(top + 1)));
-        let built = vec![([at[0] + 3, top + 200, at[1] + 3], 1)];
-        assert_eq!(up(&built, 1).last(), Some(&(top + 201)));
+        let placed = vec![([at[0] + 3, top + 200, at[1] + 3], 1)];
+        assert_eq!(up(&placed, 1).last(), Some(&(top + 201)));
     }
 
     #[test]
@@ -1740,7 +1798,7 @@ mod tests {
             ([8200, 256, 8211], 7),
             ([8200, 511, 8211], 7),
         ];
-        let pieces = source.build([64, 64], 8, ALL_SIDES, &edits);
+        let pieces = built(source.build([64, 64], 8, ALL_SIDES, &edits));
         let mut faces = Vec::new();
         for piece in pieces {
             let blockloom_engine::bevy::mesh::VertexAttributeValues::Uint32(vertices) =
@@ -1792,7 +1850,7 @@ mod tests {
         }
         for packed in [false, true] {
             source.packed = packed;
-            let pieces = source.build([64, 64], 8, ALL_SIDES, &edits);
+            let pieces = built(source.build([64, 64], 8, ALL_SIDES, &edits));
             if packed {
                 assert_eq!(pieces.len(), 1);
             }
@@ -1812,8 +1870,7 @@ mod tests {
             }));
         }
         assert!(
-            source
-                .build([64, 64], 8, ALL_SIDES, &vec![])
+            built(source.build([64, 64], 8, ALL_SIDES, &vec![]))
                 .iter()
                 .all(|p| p.page.is_none())
         );

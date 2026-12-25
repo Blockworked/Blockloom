@@ -5,8 +5,11 @@ use super::*;
 use crate::graphgen::runs::{Run, Runs};
 use crate::palette::LEAVES;
 
+/// Blocks across the squares a graph fills on its own.
+const CELL: i32 = 32;
+
 impl Source {
-    pub(super) fn sky_mesh(
+    pub(super) async fn sky_mesh(
         &self,
         x: i32,
         z: i32,
@@ -29,10 +32,19 @@ impl Source {
         let pitch = (n + 2) as usize;
         let mut grid = vec![Runs::default(); pitch * pitch];
         if let Some(graph) = self.above.as_ref().filter(|_| !empty) {
-            let made = graph.columns(self.seed, [x, z], n, stride, span);
-            for (i, runs) in made.into_iter().enumerate() {
-                let (row, col) = (i / n as usize, i % n as usize);
-                grid[(row + 1) * pitch + col + 1] = runs;
+            let across = CELL / stride;
+            for cell in 0..(n / across).pow(2) {
+                pause().await;
+                let [cx, cz] = [cell % (n / across), cell / (n / across)].map(|c| c * across);
+                let from = [x + cx * stride, z + cz * stride];
+                let made = graph.columns(self.seed, from, across, stride, span);
+                for (i, runs) in made.into_iter().enumerate() {
+                    let (row, col) = (
+                        cz as usize + i / across as usize,
+                        cx as usize + i % across as usize,
+                    );
+                    grid[(row + 1) * pitch + col + 1] = runs;
+                }
             }
         }
         for &([px, y, pz], id) in edits {
@@ -45,6 +57,7 @@ impl Source {
         }
         let mut layers = BTreeMap::<i32, Surface>::new();
         for dz in 0..n {
+            pause().await;
             for dx in 0..n {
                 let idx = (dz + 1) as usize * pitch + (dx + 1) as usize;
                 let col = &grid[idx];
@@ -113,6 +126,7 @@ impl Source {
             }
         }
         for (base, mesh) in layers {
+            pause().await;
             mesh.finish(base, None, 3, false, parts);
         }
     }

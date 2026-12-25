@@ -159,3 +159,28 @@ For seed 7 over 64 generated sections, the reference mesher and the full-detail
 row masks each emitted 68,470 triangles. Two-cell and four-cell samples
 emitted 31,244 and 16,746. These counts exclude the renderer and collision.
 The test prints CPU timings for local profiling. Use a release build for timing.
+
+## Distant tiles in the browser
+
+Desktop builds the horizon's tiles on worker threads. A browser gives the
+game one thread, where a tile with sky islands takes 60 to 230 ms, and
+flying over new ground built several at once.
+
+- `horizon/slice.rs` lets a build pause between rows. In the browser, tiles
+  get 4 ms of each frame. Workers never pause.
+- The first fill, a jump into terrain nobody has seen and tiles an edit
+  left out of date still build in one go.
+
+Cairnlight 1.2.2 in Chromium, flying straight for 25 seconds. Lost time is
+what frames over 25 ms took beyond a 60 fps frame. Each run includes two
+slow frames from starting and stopping the profiler.
+
+| flight   |        | over 33 ms | over 100 ms | max    | lost time |
+|----------|--------|------------|-------------|--------|-----------|
+| creative | before | 25         | 11          | 250 ms | 2503 ms   |
+| creative | after  | 3          | 1           | 133 ms | 268 ms    |
+| airship  | before | 26         | 9           | 203 ms | 1972 ms   |
+| airship  | after  | 2          | 1           | 149 ms | 317 ms    |
+
+A test holds sliced tiles to the same meshes as whole ones. A new tile can
+appear a second or two later, at the far edge of the view.
