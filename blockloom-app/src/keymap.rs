@@ -24,7 +24,7 @@ pub const KEYMAP: &[Binding] = &[
     bind("undo", &["Ctrl+Z"]),
     bind("redo", &["Ctrl+Shift+Z", "Ctrl+Y"]),
     bind("run_project", &["F5"]),
-    bind("run_in_vr", &["Alt+F5"]),
+    bind("editor.run_in_vr", &["Alt+F5"]),
     bind("stop_project", &["Shift+F5"]),
     bind("step_project", &["F10"]),
     bind("run_tests", &["Ctrl+F5"]),

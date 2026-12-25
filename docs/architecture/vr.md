@@ -18,7 +18,7 @@ headset connected first. The loader finds it through its active runtime file, or
 With no headset, a 2D game or a player without the feature, the game runs flat
 and says why once.
 
-**From the editor**, Play on the headset (`run_in_vr`, or `run-project
+**From the editor**, Play on the headset (`editor.run_in_vr`, or `run-project
 headset=true`) plays the open project with nothing built first. OpenXR makes the
 graphics device, so a world that is already running can't move to a headset:
 `RuntimeHandle::spawn` starts a child with `--xr` in its own window, which

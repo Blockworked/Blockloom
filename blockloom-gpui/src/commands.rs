@@ -69,7 +69,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.problems", "Problems", "View", "triangle-alert"),
     action("editor.profiler", "Profiler", "View", "gauge"),
     action("run_project", "Play", "Run", "play"),
-    action("run_in_vr", "Play on the headset", "Run", "glasses"),
+    action("editor.run_in_vr", "Play on the headset", "Run", "glasses"),
     action("stop_project", "Stop", "Run", "square"),
     action("editor.pause", "Pause", "Run", "pause"),
     action("step_project", "Advance one tick", "Run", "step-forward"),
@@ -103,7 +103,7 @@ pub(crate) fn enabled(id: &str, state: &Value, game: bool) -> bool {
         "undo" => state["can_undo"] == true,
         "redo" => state["can_redo"] == true,
         "run_project" => !running,
-        "run_in_vr" => !running && state["project"]["world"]["mode"] == "ThreeD",
+        "editor.run_in_vr" => !running && state["project"]["world"]["mode"] == "ThreeD",
         "editor.terrain" | "editor.material" | "editor.scripts" => {
             !running && state["selected_actor"].is_string()
         }
@@ -157,7 +157,7 @@ impl Editor {
             "editor.shareEdit" => self.share_edit(window, cx),
             "editor.joinEdit" => self.open_dialog(crate::dialogs::Action::JoinEdit, window, cx),
             "run_project" => self.play(window, cx),
-            "run_in_vr" => self.request("run_project", json!({"headset": true}), cx),
+            "editor.run_in_vr" => self.request("run_project", json!({"headset": true}), cx),
             "close_runtime" => self.close_runtime(window, cx),
             "save_project" | "close_project" | "undo" | "redo" | "step_project"
             | "stop_project" | "stop_edit" => self.request(id, json!({}), cx),
