@@ -195,8 +195,13 @@ as before (`integrated()` is whether there is a worker). `just web-smoke`
 fails unless the worker is running (`--direct` expects none). The server
 samples its own actors and level before running blocks. Sending those in
 client input would also send the infinite depth of flat rooms as JSON null.
-Run `just web-smoke <page> --doorways` on the Doorways sample to exercise
-both paddles and check that the worker carries the crate there and back.
+Run `just web-smoke <page> --doorways` on either the 2D or 3D Doorways
+sample. It checks two round trips, following the same crate past the middle
+of each track and checking that both paddles return home. In the 3D sample
+it also switches the Camera actor between the hall, shaft and overview.
+The smoke test runs headless by default. If the Vulkan driver needs a
+display surface, add `--headed`. On Linux, use
+`xvfb-run -a just web-smoke <page> --doorways --headed` for a private display.
 
 Engine plugins can also submit independent jobs to `blockloom_engine::compute`
 on Wasm. The Web template creates up to four classic workers on demand, leaving

@@ -509,6 +509,8 @@ pub mod d3 {
     /// Pair filtering and the stick/slip friction of 3D contacts.
     #[derive(SystemParam)]
     pub struct Hooks3<'w, 's> {
+        doors: Option<Res<'w, crate::doorways3::Doorways3>>,
+        proxies: Query<'w, 's, &'static crate::doorways::DoorProxy>,
         layers: Res<'w, PhysicsLayers>,
         colliders: Query<'w, 's, &'static PlannedCollider>,
         surfaces: Query<'w, 's, &'static Surface3>,
@@ -518,6 +520,10 @@ pub mod d3 {
     }
 
     impl Hooks3<'_, '_> {
+        fn source(&self, entity: Entity) -> Entity {
+            self.proxies.get(entity).map_or(entity, |p| p.source)
+        }
+
         /// A body's velocity at a world point, or rest for scenery.
         fn velocity_at(&self, body: Option<Entity>, point: Vec3) -> Vec3 {
             body.and_then(|b| self.bodies.get(b).ok())
@@ -532,15 +538,49 @@ pub mod d3 {
             &self,
             context: rp::PairFilterContextView,
         ) -> Option<rp::SolverFlags> {
-            pair_allowed(
+            let a = self.source(context.collider1());
+            let b = self.source(context.collider2());
+            if !pair_allowed(
                 &self.layers,
-                self.colliders.get(context.collider1()).ok(),
-                self.colliders.get(context.collider2()).ok(),
-            )
-            .then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
+                self.colliders.get(a).ok(),
+                self.colliders.get(b).ok(),
+            ) {
+                return None;
+            }
+            let mut flags = rp::SolverFlags::COMPUTE_RIGID_IMPULSES;
+            let stable_surface = |c| {
+                self.surfaces
+                    .get(c)
+                    .map_or(true, |s| s.0.static_friction == s.0.dynamic_friction)
+            };
+            let ordinary_cap = |body: Option<Entity>| {
+                body.and_then(|e| self.planned.get(e).ok())
+                    .is_none_or(|p| p.max_depenetration >= RAPIER_CORRECTIVE_VELOCITY)
+            };
+            if self
+                .doors
+                .as_ref()
+                .is_some_and(|d| d.stable_support(&context, &self.proxies))
+                && stable_surface(a)
+                && stable_surface(b)
+                && ordinary_cap(context.rigid_body1())
+                && ordinary_cap(context.rigid_body2())
+            {
+                flags |= rp::SolverFlags::STITCH_SUPPORT;
+            }
+            Some(flags)
         }
 
         fn filter_intersection_pair(&self, context: rp::PairFilterContextView) -> bool {
+            if self.proxies.contains(context.collider1())
+                || self.proxies.contains(context.collider2())
+                || self
+                    .doors
+                    .as_ref()
+                    .is_some_and(|d| !d.local_intersection(&context))
+            {
+                return false;
+            }
             pair_allowed(
                 &self.layers,
                 self.colliders.get(context.collider1()).ok(),
@@ -549,6 +589,9 @@ pub mod d3 {
         }
 
         fn modify_solver_contacts(&self, mut context: rp::ContactModificationContextView) {
+            if let Some(doors) = &self.doors {
+                doors.clip(&mut context, &self.proxies);
+            }
             let planned = |body: Option<Entity>| body.and_then(|b| self.planned.get(b).ok());
             if let Some(cap) = depenetration_cap(
                 planned(context.rigid_body1()),
@@ -562,8 +605,8 @@ pub mod d3 {
                 }
             }
             let (Ok(a), Ok(b)) = (
-                self.surfaces.get(context.collider1()),
-                self.surfaces.get(context.collider2()),
+                self.surfaces.get(self.source(context.collider1())),
+                self.surfaces.get(self.source(context.collider2())),
             ) else {
                 return;
             };

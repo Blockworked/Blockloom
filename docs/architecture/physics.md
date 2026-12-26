@@ -569,7 +569,9 @@ The [Doorways template](2d.md) exercises both directions with two paddles.
 the turned run to a shared-frame control. The release test enforces the 1.15
 ratio against both a single floor and the shared-frame straddle. It times raw
 Rapier with the crate awake, excluding Bevy proxy sync and contact tracking.
-Query shapes do not split across rooms and there is no doorway camera.
+In 2D, query shapes do not split across rooms and the camera shows both
+tracks in their authored positions. See [3D room faces](#3d-room-faces)
+for live views through openings.
 
 The probe knows its fixed slabs at construction. It rejects fully hidden slabs
 in the pair filter, clips moving and partial faces per point, and lets Rapier
@@ -596,4 +598,129 @@ cargo test --release -p blockloom-runtime --lib doorway_sync_cost -- --ignored -
 cargo test --release -p blockloom-runtime --lib doorway_backend_cost -- --ignored --nocapture
 cargo test --release -p blockloom-runtime --lib doorway_pair_cost -- --ignored --nocapture
 cargo test --release -p blockloom-physics-probes --test contact_cost -- --ignored --nocapture
+```
+
+### 3D room faces
+
+Choose 3D and the Doorways template to try a wall-to-floor crossing.
+The shell equivalent is `create-project name=Relay mode=ThreeD sample=doorways`.
+Press D to push the crate through the hall's right wall and up the shaft.
+Press A to pull back the teal paddle. S sends the crate back through the
+floor, then W retracts the violet paddle for another pass. Both tracks use
+zero gravity. The two paddles use ordinary glide blocks and kinematic bodies.
+Press 2 to look through the hall wall, 3 to look back through the shaft
+floor and 1 to return to the overview. The Camera actor switches views with
+ordinary position and rotation blocks. The crate keeps moving between views.
+
+Set `room.doorway_3d.to` to another room's actor id. One link works both ways.
+The default opening is 2 m wide and 3 m high. The offsets are in metres from
+each face centre, along positive world axes. Right and Left use Z and Y,
+Front (+Z) and Back (-Z) use X and Y, and Top and Bottom use X and Z.
+Both openings shrink to fit the smaller available dimensions before their
+centres slide inside the faces. Leave a physical gap in the authored wall.
+
+`physics/doorway3.rs` maps the outward normal to the inward normal and keeps
+the two up directions aligned. Up is +Y on vertical walls and -Z on the
+floor and ceiling. The third axis follows from the other two to preserve
+handedness. A body crossing inside that rectangle keeps its remaining
+travel, rotates its pose, linear velocity and angular velocity, then
+continues under world gravity. A body crosses at most once per tick.
+
+`blockloom-runtime/src/doorways3.rs` copies nearby fixed and kinematic solids
+into the other room. Copies of fixed scenery stay fixed. A moving platform
+has a position-driven kinematic copy. A spanning dynamic body uses one
+opening at a time.
+
+Both the authority and followers check room bounds and doorway settings
+each tick. They only resolve and sort the links again when the inputs change.
+Sync skips unchanged scenery outside the copy and trigger regions. A
+stationary shape with one copy can reuse its placement. The body type,
+surface and collision groups still update each tick. Each cached row checks
+the collider, its parent, shape, scale and both transforms. Editing a link,
+adding the first sensor or removing the last one clears the cache.
+The `doorway_3d_sync_cost` probe times sync with 0, 128 and 1,024 distant boxes
+and separately with 1, 32 and 128 room links.
+
+`Hooks3` clips at the scenery anchor within the rectangle and uses the
+original collider's layers and surface. Contacts keep the source id through
+handover and map points, normals and relative velocities for each listener.
+Queries and controller sweeps exclude the copies. Rays and casts of balls,
+boxes and capsules follow up to two links and stop at the next opening.
+A cast rotates the shape with the path and reports the total distance
+travelled by its centre. The hit point and normal use the room the centre
+was in at impact. A leading edge can touch a support through the opening
+before the centre crosses.
+
+Point, overlap and nearest-point queries can also find a protruding dynamic
+body in the caller's room. This includes triggers when the query allows them.
+An overlap can reach through the opening. A cast with no travel is an
+overlap. Queries use the original collider's id, layer, trigger and
+exclusion rules. The [renderer](rendering.md#doorway-meshes) draws the
+part of a moving primitive past the opening in the destination room.
+A [perspective camera](rendering.md#doorway-views) inside either room can
+look through the opening. A head offset or camera boom that passes through
+the rectangle places the eye in the opposite room. On a room change the
+player camera maps its smoothing history and look direction into the new
+frame, keeping the rig's pitch limits. Room confinement eases the wall
+margin inside the opening. The eye uses the exit room's bounds and skips
+the normal camera blend across the gap.
+
+Trigger pairs use the original colliders on both sides. The runtime tests
+the current shapes in one frame and clips partial overlaps to the opening
+using the same face polygons as solid contacts. A trigger respects collision
+groups and layers, ignores solver groups and never creates a joint. Crossing
+while inside a trigger keeps the same pair until separation. Trigger checks
+are discrete, so a body can pass through a thin zone between ticks.
+
+For two dynamic bodies, `doorways3/dynamics.rs` projects swept bounds into
+the opening after Rapier attaches colliders and applies impulses. Each
+child sweeps around the body's centre of mass. For a spinning pair the
+runtime advances by the separation divided by an upper bound on the
+closing speed. This catches a tip that passes through a target between
+two clear poses. The sweep assumes constant velocity over the tick,
+includes contact skins and respects Rapier's rotation limit. Ordinary
+linear motion uses speculative contacts.
+
+Parry builds manifolds in the first room. The runtime clips each face to
+the four opening edges and keeps up to four points spread over the face.
+A persistent Rapier joint per manifold solves normal impulses and two
+friction directions with a shared friction limit at each point. A swept
+contact waits until its impact substep and uses both lever arms at the
+predicted hit. Local contacts and other joints participate in the same
+solve, so a stack can transmit a load through several openings. Sleeping
+bodies wake when a support goes away or an opening they span changes.
+The runtime reports one contact per collider pair and preserves it when
+both bodies end up in one room.
+
+3D constraints use the same shortest route and endpoint crossing rules as
+2D. Rapier maps the second body's pose, velocities, locked axes and inertia
+into the first room, then returns the solved velocities to the owning room.
+Automatic anchors, motors, limits and joint reporters use the mapped frames.
+Once the map is identity, the ordinary joint solver takes over.
+
+When two stationary rectangular supports meet along a full edge, the solver
+can use their four outer corners in one constraint. It returns the loads to
+the original pairs before reporting contacts. Gaps, different friction,
+bounce, conveyors or moving supports keep separate constraints. The pair
+filter checks the opening and the surface on each active step. A full
+four-point face can reuse its anchors within 0.00001 world units of drift.
+A changed link, material, skin or collision filter forces a fresh check.
+
+The raw 3D probe checks load sharing, pushes in both directions and a wall
+behind the opening. It times an awake cube at five positions on a single
+floor, a shared split floor and a turned split floor with a stationary
+kinematic copy. The release gate allows 1.15 times either reference's
+median step cost. It measures Rapier alone, excluding Bevy synchronization.
+
+The runtime probes time synchronization alone, then measure the physics
+schedule from sync through contact delivery. The floor comparison runs
+with 0 and 1,024 distant boxes. A separate scene keeps 1, 16 or 64 pairs
+awake across the opening. Run the probes on one test thread and compare
+the same build profile.
+
+```sh
+cargo test --release -p blockloom-physics-probes --test doorway_3d -- --test-threads=1 --nocapture
+cargo test -p blockloom-runtime --lib doorways3
+cargo test -p blockloom-runtime --lib doorways3::view -- --ignored --test-threads=1
+cargo test --release -p blockloom-runtime --lib doorways3::cost:: -- --ignored --test-threads=1 --nocapture
 ```

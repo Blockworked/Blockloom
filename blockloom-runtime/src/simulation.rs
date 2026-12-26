@@ -73,6 +73,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
         .init_resource::<crate::player_camera::BodyFacing>()
         .init_resource::<crate::server::SeatViews>()
         .init_resource::<crate::doorways::Doorways>()
+        .init_resource::<crate::doorways3::Doorways3>()
         .init_resource::<physics_install::PhysicsLayers>()
         .insert_engine(engine);
     #[cfg(feature = "plugins")]
@@ -269,6 +270,9 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     .add_systems(
         FixedPostUpdate,
         (
+            crate::doorways3::cross
+                .run_if(crate::is_3d)
+                .run_if(is_authority),
             crate::doorways::cross
                 .run_if(crate::is_2d)
                 .run_if(is_authority),
@@ -291,11 +295,28 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     )
     .add_systems(
         FixedUpdate,
+        (crate::doorways3::sync, constraints::d3::map_joints)
+            .chain()
+            .after(world::SimulationSet)
+            .before(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
+            .run_if(crate::is_3d)
+            .run_if(is_authority),
+    )
+    .add_systems(
+        FixedUpdate,
         (crate::doorways::sync, constraints::d2::map_joints)
             .chain()
             .after(world::SimulationSet)
             .before(bevy_rapier2d::prelude::PhysicsSet::SyncBackend)
             .run_if(crate::is_2d)
+            .run_if(is_authority),
+    )
+    .add_systems(
+        FixedUpdate,
+        crate::doorways3::solve
+            .after(bevy_rapier3d::prelude::PhysicsSet::SyncBackend)
+            .before(bevy_rapier3d::prelude::PhysicsSet::StepSimulation)
+            .run_if(crate::is_3d)
             .run_if(is_authority),
     )
     .add_systems(
@@ -435,6 +456,7 @@ pub(crate) fn headless_server(
 #[cfg(test)]
 mod tests {
     mod doorways;
+    mod doorways3;
     mod reactive_lifecycle;
 
     use super::*;

@@ -203,3 +203,86 @@ pub fn track<'a>(
     engine.contacts = tracker;
     crate::world::sync_touching(engine);
 }
+
+pub type MappedPairs = bevy::platform::collections::HashMap<(Entity, Entity), ContactPayload>;
+
+pub type TriggerPairs = bevy::platform::collections::HashSet<(Entity, Entity)>;
+
+/// A proxy stopping as its source starts is still the same contact.
+pub fn merge_handovers(
+    seen: &mut Vec<Seen>,
+    source: impl Fn(Entity) -> Entity,
+    pairs: Option<(&MappedPairs, &MappedPairs)>,
+    triggers: Option<(&TriggerPairs, &TriggerPairs)>,
+    disabled: impl Fn(Entity) -> bool,
+) {
+    // Keep raw entities for the manifold, but cancel a copy/source handover in either order.
+    let mut net = std::collections::HashMap::new();
+    // Close mapped pairs before local events, then open new pairs. A sensor can
+    // switch kind on the same tick its body changes rooms.
+    let local = seen.len();
+    for started in [false, true] {
+        let mut change = |a: Entity, b: Entity, sensor| {
+            net.insert((a.min(b), a.max(b), sensor), 0i32);
+            seen.push(Seen {
+                a,
+                b,
+                started,
+                sensor,
+                removed: disabled(a) || disabled(b),
+            });
+        };
+        if let Some((current, previous)) = pairs {
+            let (active, other) = if started {
+                (current, previous)
+            } else {
+                (previous, current)
+            };
+            for &(a, b) in active.keys() {
+                if !other.contains_key(&(a, b)) && !other.contains_key(&(b, a)) {
+                    change(a, b, false);
+                }
+            }
+        }
+        if let Some((current, previous)) = triggers {
+            let (active, other) = if started {
+                (current, previous)
+            } else {
+                (previous, current)
+            };
+            for &(a, b) in active.difference(other) {
+                change(a, b, true);
+            }
+        }
+        if !started && local > 0 && seen.len() > local {
+            seen.rotate_left(local);
+        }
+    }
+
+    let key = |r: &Seen| {
+        let (a, b) = (source(r.a), source(r.b));
+        (a.min(b), a.max(b), r.sensor)
+    };
+    for r in &*seen {
+        if source(r.a) != r.a || source(r.b) != r.b {
+            net.insert(key(r), 0i32);
+        }
+    }
+    if !net.is_empty() {
+        for r in &*seen {
+            if let Some(count) = net.get_mut(&key(r)) {
+                *count += if r.started { 1 } else { -1 };
+            }
+        }
+        seen.retain(|r| {
+            let Some(count) = net.get_mut(&key(r)) else {
+                return true;
+            };
+            let keep = *count != 0 && (*count > 0) == r.started;
+            if keep {
+                *count = 0;
+            }
+            keep
+        });
+    }
+}

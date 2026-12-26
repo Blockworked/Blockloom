@@ -25,7 +25,7 @@ pub const SAMPLES: [&str; 8] = [
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" => &[Mode::ThreeD],
-        "platformer" | "top-down" | "lan-co-op" | "doorways" => &[Mode::TwoD],
+        "platformer" | "top-down" | "lan-co-op" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
     }
 }

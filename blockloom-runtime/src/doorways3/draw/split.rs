@@ -1,0 +1,262 @@
+//! Partition a primitive's surface at the opening without changing its shared mesh.
+use super::*;
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use blockloom_core::physics::doorway3::Opening3;
+
+#[derive(Clone, Copy)]
+struct Vertex {
+    point: Vec3,
+    normal: Vec3,
+    uv: Vec2,
+}
+
+impl Vertex {
+    fn lerp(self, b: Self, t: f32) -> Self {
+        Self {
+            point: self.point.lerp(b.point, t),
+            normal: self.normal.lerp(b.normal, t),
+            uv: self.uv.lerp(b.uv, t),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Part {
+    points: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+impl Part {
+    fn polygon(&mut self, vertices: &[Vertex]) {
+        if vertices.len() < 3 {
+            return;
+        }
+        let start = self.points.len() as u32;
+        for v in vertices {
+            self.points.push(v.point.to_array());
+            self.normals.push(v.normal.to_array());
+            self.uvs.push(v.uv.to_array());
+        }
+        for i in 2..vertices.len() as u32 {
+            self.indices.extend([start, start + i - 1, start + i]);
+        }
+    }
+
+    fn mesh(self) -> Option<Mesh> {
+        if self.indices.is_empty() {
+            return None;
+        }
+        Some(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.points)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_indices(Indices::U32(self.indices)),
+        )
+    }
+}
+
+// Peel off each outside polygon once. Only the inside remainder can go through.
+fn partition(
+    input: &[Vertex],
+    plane: Vec4,
+    face: bool,
+    inside: &mut Vec<Vertex>,
+    outside: &mut Vec<Vertex>,
+) {
+    inside.clear();
+    outside.clear();
+    let depth = |v: Vertex| plane.dot(v.point.extend(1.));
+    let mut a = *input.last().unwrap();
+    let mut da = depth(a);
+    let (mut positive, mut negative) = (false, false);
+    for &b in input {
+        let db = depth(b);
+        positive |= db > 0.;
+        negative |= db < 0.;
+        if (da < 0. && db > 0.) || (da > 0. && db < 0.) {
+            // Adjacent triangles can traverse the same edge in opposite directions.
+            let edge = if da < 0. {
+                a.lerp(b, da / (da - db))
+            } else {
+                b.lerp(a, db / (db - da))
+            };
+            inside.push(edge);
+            outside.push(edge);
+        }
+        if db >= 0. {
+            inside.push(b);
+        }
+        if db <= 0. {
+            outside.push(b);
+        }
+        a = b;
+        da = db;
+    }
+    // Keep a flush face at home, but carry the sides of an exact fit.
+    if !positive && (negative || face) {
+        inside.clear();
+    } else if !negative {
+        outside.clear();
+    }
+}
+
+pub(super) fn split(mesh: &Mesh, pose: &Transform, opening: Opening3) -> Option<[Mesh; 2]> {
+    let (
+        VertexAttributeValues::Float32x3(points),
+        VertexAttributeValues::Float32x3(normals),
+        VertexAttributeValues::Float32x2(uvs),
+    ) = (
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)?,
+        mesh.attribute(Mesh::ATTRIBUTE_NORMAL)?,
+        mesh.attribute(Mesh::ATTRIBUTE_UV_0)?,
+    )
+    else {
+        return None;
+    };
+    if mesh.primitive_topology() != PrimitiveTopology::TriangleList
+        || points.len() != normals.len()
+        || points.len() != uvs.len()
+    {
+        return None;
+    }
+    // Pull all five planes back into mesh space, including non-uniform scale.
+    let transpose = pose.to_matrix().transpose();
+    let centre = Vec3::from(opening.centre.to_array());
+    let local = |axis: [f32; 3], inset: f32| {
+        let n = Vec3::from(axis);
+        transpose * n.extend(inset - n.dot(centre))
+    };
+    let planes = [
+        local(opening.normal.to_array(), 0.),
+        local(opening.right.to_array(), opening.half.x),
+        local((-opening.right).to_array(), opening.half.x),
+        local(opening.up.to_array(), opening.half.y),
+        local((-opening.up).to_array(), opening.half.y),
+    ];
+    let (mut near, mut far) = (Part::default(), Part::default());
+    let [mut polygon, mut inside, mut outside] = std::array::from_fn(|_| Vec::with_capacity(8));
+    let mut indices = mesh.indices()?.iter();
+    while let (Some(a), Some(b), Some(c)) = (indices.next(), indices.next(), indices.next()) {
+        polygon.clear();
+        polygon.extend([a, b, c].map(|i| Vertex {
+            point: points[i].into(),
+            normal: normals[i].into(),
+            uv: uvs[i].into(),
+        }));
+        for (i, plane) in planes.into_iter().enumerate() {
+            partition(&polygon, plane, i == 0, &mut inside, &mut outside);
+            near.polygon(&outside);
+            std::mem::swap(&mut polygon, &mut inside);
+            if polygon.len() < 3 {
+                break;
+            }
+        }
+        far.polygon(&polygon);
+    }
+    Some([near.mesh()?, far.mesh()?])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opening(half: f32) -> Opening3 {
+        Opening3 {
+            centre: [0.; 3].into(),
+            right: [0., 0., -1.].into(),
+            up: [0., 1., 0.].into(),
+            normal: [1., 0., 0.].into(),
+            half: [half; 2].into(),
+        }
+    }
+
+    fn area(mesh: &Mesh, pose: &Transform) -> f32 {
+        let VertexAttributeValues::Float32x3(p) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!()
+        };
+        let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
+        indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|face| {
+                let [a, b, c] = face.map(|i| pose.transform_point(p[i].into()));
+                (b - a).cross(c - a).length() * 0.5
+            })
+            .sum()
+    }
+
+    #[test]
+    fn the_two_draws_partition_the_surface_even_at_an_exact_fit() {
+        let cube = Mesh::from(Cuboid::new(1., 1., 1.));
+        let pose = Transform::IDENTITY;
+        for (half, expected) in [(0.25, 0.25), (0.5, 3.), (1., 3.)] {
+            let [near, far] = split(&cube, &pose, opening(half)).unwrap();
+            assert!((area(&far, &pose) - expected).abs() < 0.00001);
+            assert!((area(&near, &pose) + expected - 6.).abs() < 0.00001);
+            let VertexAttributeValues::Float32x3(p) =
+                far.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+            else {
+                panic!()
+            };
+            assert!(
+                p.iter()
+                    .all(|&[x, y, z]| x >= 0. && y.abs() <= half && z.abs() <= half)
+            );
+        }
+        assert!(split(&cube, &Transform::from_xyz(-0.5, 0., 0.), opening(1.)).is_none());
+    }
+
+    #[test]
+    fn rotated_scaled_primitives_preserve_area_winding_and_uvs() {
+        let pose = Transform::from_xyz(-0.11, 0.2, -0.22)
+            .with_rotation(Quat::from_euler(EulerRot::YXZ, 0.73, 0.17, 0.49))
+            .with_scale(Vec3::new(1.2, 0.8, 1.1));
+        for mesh in [
+            Mesh::from(Cuboid::new(1., 1., 1.)),
+            Mesh::from(Sphere::new(0.68)),
+            Mesh::from(Capsule3d::new(0.35, 0.8)),
+        ] {
+            let [near, far] = split(&mesh, &pose, opening(0.52)).unwrap();
+            let total = area(&mesh, &pose);
+            let pieces = area(&near, &pose) + area(&far, &pose);
+            assert!(
+                (pieces - total).abs() < 0.0001 * total,
+                "{pieces} vs {total}"
+            );
+            for part in [near, far] {
+                let p = part
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                let normals = part
+                    .attribute(Mesh::ATTRIBUTE_NORMAL)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                let VertexAttributeValues::Float32x2(uvs) =
+                    part.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(uvs.len(), p.len());
+                assert!(uvs.iter().flatten().all(|value| value.is_finite()));
+                let indices: Vec<_> = part.indices().unwrap().iter().collect();
+                for tri in indices.as_chunks::<3>().0 {
+                    let [a, b, c] = tri.map(|i| Vec3::from(p[i]));
+                    let n = Vec3::from(normals[tri[0]]);
+                    assert!((b - a).cross(c - a).dot(n) >= -1e-6);
+                }
+            }
+        }
+    }
+}
