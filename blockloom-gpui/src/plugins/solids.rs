@@ -43,6 +43,7 @@ pub(super) struct Slot {
     angle: usize,
     state: usize,
     preview: Option<Preview>,
+    name_warnings: Vec<String>,
     problem: String,
     conflict: bool,
     saved: bool,
@@ -68,6 +69,7 @@ impl Slot {
             angle: 2,
             state: 0,
             preview: None,
+            name_warnings: Vec::new(),
             problem: String::new(),
             conflict: false,
             saved: false,
@@ -99,6 +101,9 @@ impl Slot {
     fn refresh(&mut self) {
         self.preview = None;
         self.problem.clear();
+        if let Ok(doc) = &self.document {
+            self.name_warnings = doc.name_warnings(self.draft.as_ref());
+        }
         let (Ok(doc), Some(draft)) = (&self.document, &self.draft) else {
             return;
         };
@@ -413,6 +418,18 @@ impl Plugins {
                 .child(button("New block", Action::Select(count), !dirty, false))
                 .child(reload),
         );
+        for warning in slot.name_warnings.iter().take(3) {
+            body = body.child(self.note(warning.clone(), true));
+        }
+        if slot.name_warnings.len() > 3 {
+            body = body.child(self.note(
+                format!(
+                    "{} more conflicting names. Fix these and reload.",
+                    slot.name_warnings.len() - 3
+                ),
+                true,
+            ));
+        }
         let Some(draft) = &slot.draft else {
             return body.child(self.note("Choose New block to add a solid to this world.", false));
         };

@@ -83,6 +83,49 @@ fn get(m: &NativeModule, x: i32) -> Value {
 }
 
 #[test]
+fn warn_on_material_aliases_without_changing_the_graph_or_saved_ids() {
+    let temp = project();
+    let root = temp.path();
+    let source = "assets/blocks/test.blockgen";
+    let graph = json!({"constants":{"base":2},"biomes":[{"name":"test",
+        "terrain":{"type":"curve","points":[[-16,16],[16,-16]],"input":{"type":"base_height","name":"base"}},
+        "materials":{"type":"solidity","solid":"STONE"}}]}).to_string();
+    fs::write(root.join(source), &graph).unwrap();
+    let player = native(root);
+    for (id, expected) in [(9, [1, 9, 1]), (1, [1, 1, 1])] {
+        let mut args = start(root);
+        let payload = &mut args["resources"][0]["payload"];
+        payload["preset"] = json!("graph");
+        payload["worldgen_file"] = json!(source);
+        payload["save_slot"] = json!(format!("case{id}"));
+        payload["blocks"] = json!([json!({"id":id,"name":"STONE","color":"#FF0077"}).to_string()]);
+        payload["edits"] = json!(["set -1 1 2 STONE", format!("set 0 1 2 {id}")]);
+        let result = player.call_json("editor.check", &args).unwrap();
+        assert_eq!(result["valid"], true);
+        let warnings = result["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), usize::from(id == 9));
+        if id == 9 {
+            assert!(
+                warnings[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\"STONE\" (ID 9) selects \"stone\" (ID 1)")
+            );
+        }
+        player.call_json("world.start", &args).unwrap();
+        let cells = |m: &NativeModule| [-1, 0, 1].map(|x| get(m, x)["material"].as_u64().unwrap());
+        assert_eq!(cells(&player), expected);
+        let state = player.call_json("world.save", &json!({})).unwrap();
+        player.call_json("world.stop", &json!({})).unwrap();
+        let other = native(root);
+        other.call_json("world.start", &args).unwrap();
+        assert_eq!(cells(&other), expected);
+        assert_eq!(other.call_json("world.save", &json!({})).unwrap(), state);
+        assert_eq!(fs::read_to_string(root.join(source)).unwrap(), graph);
+    }
+}
+
+#[test]
 fn solid_world_resolves_saved_states_and_rejects_a_changed_recipe() {
     let temp = project();
     let root = temp.path();

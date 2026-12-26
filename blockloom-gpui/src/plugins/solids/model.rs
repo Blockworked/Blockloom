@@ -1,6 +1,9 @@
 //! Edit the model of one definition, preserving the block set and unrelated fields.
 
-use super::super::solid_format::{Facing, Kind, MAX_SOLIDS, SolidSpec};
+use super::super::{
+    block_names,
+    solid_format::{Facing, Kind, MAX_SOLIDS, SolidSpec},
+};
 use blockloom_core::assets;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -92,19 +95,31 @@ pub(super) struct Document {
     set: Value,
     pub entries: Vec<Value>,
     extra: Vec<Value>,
+    families: Vec<Option<Family>>,
     files: Files,
     original: Files,
 }
 
-fn last_id(entry: &Value) -> u64 {
-    let mut id = entry["id"].as_u64().unwrap_or(0);
-    if let Some(properties) = entry["properties"].as_object() {
-        let states = properties.values().fold(1u64, |n, v| {
-            n.saturating_mul(v.as_array().map_or(1, Vec::len) as u64)
-        });
-        id = id.saturating_add(states.saturating_sub(1));
+struct Family {
+    name: String,
+    first: u16,
+    last: u16,
+    default: u16,
+    typed: bool,
+}
+
+impl Family {
+    fn parse(entry: &Value) -> Result<Self, String> {
+        let (name, first) = block_names::identity(entry)?;
+        let ty = block_names::properties(entry, &name, first)?;
+        Ok(Self {
+            name,
+            first,
+            last: first + ty.as_ref().map_or(0, |t| (t.states() - 1) as u16),
+            default: ty.as_ref().map_or(first, |t| t.default),
+            typed: ty.is_some(),
+        })
     }
-    id
 }
 
 impl Document {
@@ -165,6 +180,11 @@ impl Document {
             payload,
             set_path,
             set,
+            families: entries
+                .iter()
+                .chain(&inline)
+                .map(|e| Family::parse(e).ok())
+                .collect(),
             entries,
             extra: inline,
             original: files.clone(),
@@ -180,24 +200,66 @@ impl Document {
         }
     }
 
-    pub fn new_entry(&self) -> Value {
-        let id = self
-            .entries
+    pub(super) fn name_warnings(&self, draft: Option<&Draft>) -> Vec<String> {
+        let mut builtins = block_names::BUILT_INS.map(Some);
+        let new = draft
+            .filter(|d| d.index == self.entries.len())
+            .and_then(|d| Family::parse(&d.entry).ok());
+        let names = self
+            .families
             .iter()
-            .chain(&self.extra)
-            .map(last_id)
+            .flatten()
+            .chain(new.as_ref())
+            .map(|f| {
+                for id in f.first..=f.last.min(builtins.len() as u16) {
+                    builtins[id as usize - 1] = None;
+                }
+                (f.name.as_str(), f.default, f.typed)
+            })
+            .collect::<Vec<_>>();
+        let remaining = builtins
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| name.map(|n| (n, i as u16 + 1, false)));
+        block_names::warnings(names.into_iter().chain(remaining))
+    }
+
+    pub fn new_entry(&self) -> Value {
+        let mut ranges: Vec<_> = self
+            .families
+            .iter()
+            .flatten()
+            .map(|f| (f.first, f.last))
+            .collect();
+        let end = ranges
+            .iter()
+            .map(|(_, last)| *last)
             .max()
             .unwrap_or(0)
-            .max(7)
-            .saturating_add(1);
+            .max(7);
+        let id = if end == u16::MAX - 1 {
+            // A sparse palette can reach the last ID and still have room.
+            ranges.sort_unstable();
+            let mut next = 8;
+            for (first, last) in ranges {
+                if first > next {
+                    break;
+                }
+                next = next.max(last + 1);
+            }
+            next
+        } else {
+            end + 1
+        };
         let name = (1..)
             .map(|n| format!("block_{n}"))
             .find(|name| {
-                !self
-                    .entries
-                    .iter()
-                    .chain(&self.extra)
-                    .any(|e| e["name"] == *name || e["model"]["id"] == format!("local:{name}"))
+                !self.entries.iter().chain(&self.extra).any(|e| {
+                    e["name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                        || e["model"]["id"] == format!("local:{name}")
+                })
             })
             .unwrap();
         json!({"name":name,"id":id,"color":"#ad754d","model":preset(Preset::Corner, &name)})
@@ -212,14 +274,14 @@ impl Document {
                 || !name
                     .bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-                || id < 8
-                || last_id(entry) > 65534)
+                || !(8..=65534).contains(&id))
         {
             return Err(
                 "Invalid new block: use lowercase letters, digits or _, and an ID from 8 to 65534"
                     .into(),
             );
         }
+        let current = Family::parse(entry)?;
         let spec: SolidSpec = serde_json::from_value(entry["model"].clone())
             .map_err(|e| format!("Unsupported model ({e}): choose a box or wedge"))?;
         let recipe = spec.recipe()?;
@@ -233,23 +295,23 @@ impl Document {
             }
         }
         let mut ids = std::collections::BTreeSet::from([spec.id.clone()]);
-        if index >= self.entries.len()
-            && ["stone", "dirt", "grass", "sand", "wood", "leaves", "glow"].contains(&name)
-        {
+        if index >= self.entries.len() && block_names::BUILT_INS.contains(&name) {
             return Err("Built-in name: choose a new block name".into());
         }
-        for other in self
+        for (i, (other, layout)) in self
             .entries
             .iter()
-            .enumerate()
-            .filter_map(|(i, e)| (i != index).then_some(e))
             .chain(&self.extra)
+            .zip(&self.families)
+            .enumerate()
         {
+            if i == index && i < self.entries.len() {
+                continue;
+            }
             if other["name"] == name
-                || (id != 0
-                    && other["id"]
-                        .as_u64()
-                        .is_some_and(|start| start <= last_id(entry) && id <= last_id(other)))
+                || layout
+                    .as_ref()
+                    .is_some_and(|f| f.first <= current.last && current.first <= f.last)
             {
                 return Err("Duplicate block: choose a different name or material ID".into());
             }
@@ -338,10 +400,13 @@ impl Document {
         } else {
             self.payload = save.after.clone();
         }
+        let family = Family::parse(entry).ok();
         if self.entries.len() == index {
             self.entries.push(entry.clone());
+            self.families.insert(index, family);
         } else {
             self.entries[index] = entry.clone();
+            self.families[index] = family;
         }
     }
 }
@@ -660,6 +725,79 @@ mod tests {
         let next = doc.new_entry();
         assert_eq!(next["model"]["id"], "local:block_2");
         doc.validate(3, &next).unwrap();
+    }
+
+    #[test]
+    fn show_the_effective_name_mapping_for_inline_blocks_and_assets() {
+        let load_with = |defs: Vec<Value>| {
+            Document::load(root(),"map/world".into(),"block_set",
+                json!({"block_set":"assets/blocks/dock.blockset","blocks":defs.iter().map(Value::to_string).collect::<Vec<_>>() })).unwrap()
+        };
+        let doc = load_with(vec![
+            json!({"id":9,"name":"STONE"}),
+            json!({"id":52,"name":"CORNER"}),
+        ]);
+        let warnings = doc.name_warnings(None);
+        assert_eq!(warnings.len(), 2);
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("\"STONE\" (ID 9) selects \"stone\" (ID 1)"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|m| m.contains("\"CORNER\" (ID 52) selects \"corner\" (ID 40)"))
+        );
+        let replacement = load_with(vec![json!({"id":1,"name":"STONE"})]);
+        assert!(replacement.name_warnings(None).is_empty());
+    }
+
+    #[test]
+    fn a_sparse_set_ending_at_the_last_id_still_accepts_a_new_block() {
+        let lines = [
+            json!({"name":"tail","id":65534}),
+            json!({"name":"tide","id":8,"fluid":true}),
+        ]
+        .map(|l| l.to_string());
+        let doc = Document::load(
+            root(),
+            "map/world".into(),
+            "block_set",
+            json!({"blocks":lines}),
+        )
+        .unwrap();
+        let entry = doc.new_entry();
+        assert_eq!(entry["id"], 16);
+        doc.validate(2, &entry).unwrap();
+    }
+
+    #[test]
+    fn new_blocks_skip_implicit_levels_and_warn_before_a_case_alias_is_saved() {
+        let lines = [
+            json!({"name":"tide","id":80,"fluid":{"spread":5}}),
+            json!({"name":"BLOCK_1","id":23}),
+        ]
+        .map(|l| l.to_string());
+        let mut doc = Document::load(
+            root(),
+            "map/world".into(),
+            "block_set",
+            json!({"blocks":lines}),
+        )
+        .unwrap();
+        let mut draft = Draft::open(&doc, 2);
+        assert_eq!(draft.entry["id"], 86);
+        assert_eq!(draft.entry["name"], "block_2");
+        draft.entry["id"] = json!(85);
+        assert!(doc.validate(2, &draft.entry).is_err());
+        draft.entry["id"] = json!(86);
+        draft.entry["name"] = json!("block_1");
+        let warnings = doc.name_warnings(Some(&draft));
+        assert_eq!(warnings.len(), 1);
+        let save = doc.save((0, 0), 2, draft.entry).unwrap();
+        doc.saved(&save);
+        assert_eq!(doc.name_warnings(None), warnings);
     }
 
     #[test]

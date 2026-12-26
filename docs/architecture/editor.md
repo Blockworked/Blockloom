@@ -165,6 +165,11 @@ shows the terrain triangles. Pick casts against their clipping planes. These
 previews inspect the recipe. Play uses the selected native player to
 validate the whole block registry and install the physical terrain.
 
+The panel also reads `block_names.rs` from VOXEL. It shows which name
+and default ID win when two spellings differ only in ASCII case. Warnings
+cover inline definitions and files together. New block skips occupied
+IDs, including the implicit level states of fluids.
+
 `src/workspace/layout.rs` saves workspace choices, peripheral dock trees,
 region sizes, split ratios and detached window bounds under `layouts/v2` in
 the local data directory, keyed by a hash of the project path, with read-only

@@ -16,6 +16,7 @@ pub mod engine;
 #[cfg(feature = "engine")]
 pub use engine::blockloom_module;
 pub mod assembly;
+mod block_names;
 mod blockworld;
 mod checkpoint;
 use checkpoint::{NextIds, Restored};
@@ -3622,7 +3623,14 @@ impl Plugin for Voxel {
         }
         let mut answer = match op {
             "editor.check" => {
-                let (world, warnings) = self.project_world(host, &args)?;
+                let (world, mut warnings) = self.project_world(host, &args)?;
+                warnings.extend(
+                    world
+                        .registry
+                        .name_warnings()
+                        .into_iter()
+                        .map(|message| json!({"message":message})),
+                );
                 return Ok(
                     json!({"valid":true,"warnings":warnings,"solid_v1":world.registry.has_solids()}),
                 );

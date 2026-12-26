@@ -945,8 +945,14 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   tags and layer. A definition with `properties` is a block type: each state takes
   an id counted from `id` (last property fastest), `variants` (`{when, ...}`) lay
   looks and models over matching states, and `name[prop=value]` names a state
-  wherever a material is named (the bare name is the default). A state whose model
-  is a shape is shaped wherever the grid answers (`Grid::set_models`); the
+  wherever a material is named (the bare name is the default).
+  Material names ignore ASCII case. The first matching property family in
+  spelling order wins, followed by plain blocks in ascending ID order.
+  `block_names.rs` shares the identity and state parsing with the Block
+  shapes panel. Both the panel and `editor.check` warn on conflicting
+  names after built-in overrides. The warning never rewrites the pack.
+  A state whose model is a shape is shaped wherever the grid answers
+  (`Grid::set_models`). The
   `blocks` op lists blocks and types. The cube mesher groups faces
   by material and per-face texture (`top`, `bottom`, `side`, `all`). Planar
   UVs repeat once per cell at every voxel size. Partial faces show their

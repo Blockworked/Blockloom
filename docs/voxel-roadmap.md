@@ -808,3 +808,14 @@ Direct and batch edits now preserve them through reload. The assembly
 test also changes the locker on board, checks the save, reverses the
 change and docks. A new design added after saving cannot make an
 oversized stack in an older save valid.
+
+## Material names
+
+Run `cargo test --locked -p blockloom-voxel --test solid_models -- warn_on_material`.
+The graph emits `STONE`. An adjacent edit uses that spelling and a
+second edit uses the custom ID. With pink `STONE` at ID 9 alongside
+built-in `stone` at ID 1, the named edit, numeric edit and graph cell
+read 1, 9 and 1. Redefining ID 1 in place gives 1, 1 and 1. Only the
+first project should show a warning. Check the spelling and both IDs
+in Block shapes. The registry tests also cover typed defaults, invalid
+properties, reversed order, distinct Unicode names and implicit levels.

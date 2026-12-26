@@ -1,4 +1,6 @@
 //! Manage packages in the open project through the same transactions as Qt.
+#[path = "../../plugins/voxel/src/block_names.rs"]
+mod block_names;
 mod board;
 mod create;
 mod dock;
@@ -29,7 +31,7 @@ use blockstitch_view::{
 };
 use gpui::{prelude::*, *};
 use model::{Change, Request, names, rows, text};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
