@@ -46,6 +46,7 @@ impl Transfer {
                     data,
                     entity,
                     spout: None,
+                    member_delay: None,
                 },
                 guard: world.grid.tracked_change(cell),
             },

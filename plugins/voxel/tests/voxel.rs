@@ -138,7 +138,7 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
     contributions.check_definition().unwrap();
     assert_eq!(contributions.resources.len(), 1);
     assert_eq!(contributions.tools.len(), 4);
-    assert_eq!(blocks().len(), 54);
+    assert_eq!(blocks().len(), 56);
     // Every statement and reporter has the op it names.
     let ops: BTreeSet<_> = blocks().into_iter().map(|b| b.op).collect();
     for op in [
@@ -151,6 +151,8 @@ fn the_package_schema_is_valid_and_its_blocks_resolve() {
         "cast",
         "surface_pick",
         "surface_edit",
+        "member_edit",
+        "assembly_id",
         "edit_batch",
         "edit_history",
         "last_edit",
@@ -1071,4 +1073,67 @@ fn water_is_drawn_picked_and_waded_at_one_surface() {
     let mut bad = wade.clone();
     bad["sy"] = json!(0);
     assert!(native.call_json("submerged", &bad).is_err());
+}
+
+#[test]
+fn assembly_reporter_and_local_stroke_bind_the_named_moving_deck() {
+    let mut world = hosted(CodeModule::Native(module()));
+    world.start(&resources(small_flat()));
+    let make = |world: &mut WorldPlugins, x: i32| {
+        world.run_block(
+            ID,
+            "assemble_voxels",
+            &[
+                json!(x),
+                json!(4),
+                json!(8),
+                json!(x + 1),
+                json!(4),
+                json!(8),
+                json!("deck"),
+                json!("kinematic"),
+            ],
+            "me",
+        )
+    };
+    let find = |world: &mut WorldPlugins| {
+        world
+            .read(ID, "voxel_assembly_id", &[json!("deck")], "me")
+            .unwrap()
+    };
+    assert_eq!(find(&mut world), 0);
+    make(&mut world, 4);
+    assert_eq!(find(&mut world), 1);
+    let ray = [
+        json!(12.2),
+        json!(6),
+        json!(0.2),
+        json!(0),
+        json!(-1),
+        json!(0),
+        json!(10),
+        json!(false),
+        json!(false),
+    ];
+    let pick = world.read(ID, "voxel_surface", &ray, "me").unwrap();
+    let ops = json!([{"op":"place","cell":[0,1,0],"material":"wood"}]);
+    for expected in ["accepted", "stale"] {
+        let answer = world.run_block(
+            ID,
+            "voxel_member_stroke",
+            &[pick.clone(), json!(ops.to_string())],
+            "me",
+        );
+        let receipt = world.read(ID, "voxel_edit_receipt", &[], "me").unwrap();
+        let reply: Value = serde_json::from_str(receipt.as_str().unwrap()).unwrap();
+        assert_eq!(reply["status"], expected, "{reply} {answer:?}");
+        if expected == "accepted" {
+            assert_eq!(reply["assembly"], 1);
+            assert_eq!(reply["revision"], 2);
+        }
+    }
+    make(&mut world, 7);
+    assert_eq!(find(&mut world), 0);
+    world.run_block(ID, "dock_voxel_assembly", &[json!(1)], "me");
+    assert_eq!(find(&mut world), 2);
 }

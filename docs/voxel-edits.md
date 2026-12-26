@@ -20,8 +20,8 @@ fits a lamp and adds a measured volume of water in one step. It uses the
 ]
 ```
 
-Every operation has a signed `cell` in the static world. Coordinates are
-in X, Y, Z order. A material can be a name, a state such as
+Each operation uses a signed `cell` in X, Y, Z order. A stroke has one
+coordinate system, either terrain or a single assembly. A material can be a name, a state such as
 `corner[facing=west]`, or a numeric ID in this world's palette.
 
 | Operation | Additional fields | Behavior |
@@ -46,16 +46,20 @@ history untouched. Only the final change to each cell is published.
 
 - `surface_edit` takes `pick` (the object or its reporter text), `action`
   and, for placement, `material`. It repeats the ray and checks identity,
-  state and revision. An assembly hit cannot write a static cell.
+  state and revision. A moving hit must also match the current pose.
 - `edit_batch` takes `ops` as an array or its JSON text. Optional `expected`
-  accepts `generation`, `revision` and an optional fixed physics `epoch`.
+  for terrain accepts `generation`, `revision` and an optional fixed physics
+  `epoch`. For a local stroke pass `assembly` and the required `expected`
+  object from that body's `version`.
+- `member_edit` takes a fresh assembly `pick` and `ops` in that body's local
+  coordinates. The **edit assembly at surface** block accepts both as text.
 - `edit_history` takes `direction` set to `undo` or `redo`. An optional
   `edit` ID guards the top of the stack. Undo and redo require the cells
   to be loaded and unchanged. Simulation can make an undo stale.
 - `last_edit` returns `receipt` and the same summary as JSON text in
   `value`. It omits the mesh effects, payloads and tick schedule.
 
-An `accepted` receipt includes the edit ID, changed cell count, inclusive
+An `accepted` terrain receipt includes the edit ID, changed cell count, inclusive
 bounds, affected cell tiles, generation, revisions and next undo and redo
 IDs. The full module response also contains `changes` in coordinate order,
 with the before and after payloads, and `ticks` with old and new due times.
@@ -64,7 +68,7 @@ react. The project decides inventory, permissions, drops and audio.
 
 A `no_change` creates no step. Check `status` for `stale`, `unloaded`,
 `outside`, `occupied`, `empty`, `missing`, `not_ready`, `no_placement_face`,
-`busy` or `rejected`. Read `reason` for the next action. The edit admits up
+`busy`, `bearing` or `rejected`. Read `reason` for the next action. The edit admits up
 to 2048 visits in a span of 256 cells per axis, with up to 64 mesh tiles
 including their boundary work. A streamed edit can merge with already
 queued tiles. New partial updates have a 256-tile queue budget.
@@ -74,3 +78,25 @@ at each relevant cell for collision readiness and relighting. A pending
 mesh may still be on screen. History holds up to 32 steps or 4096 changed
 cells in this run. A checkpoint saves results, including assigned source
 IDs and the high water mark in version 6. Restoring starts fresh history.
+
+## Editing a moving assembly
+
+Use **assembly ID named** to find an existing member by its exact label.
+Zero means the label is missing or ambiguous. Use **pick surface** on the
+deck to target one cell with **edit surface** or a group with **edit
+assembly at surface**. A terrain pick cannot start a local stroke.
+
+Use coordinates from the start of the stroke. Placing at a negative edge
+grows the grid and moves the pivot within it. The deck stays on course.
+The `shift` in the receipt maps old coordinates into the new grid. Each
+change pairs `cell` with `result_cell`. A member receipt gives `assembly`,
+`version`, the member's `revision` and the separate `world_revision`.
+The event appends the assembly ID as a fifth argument.
+
+A stroke can add a lamp, cut a pocket and pour water aboard. Whole water
+sources require terrain. Leave at least one solid and keep each dimension
+within 128 cells and the total within the project's cell budget.
+Seat and socket cells are protected. The entire mesh must validate before
+any cells change. Undo and redo keep the current pose, velocity and trip
+while restoring the grid, inventory, tick delays and pivot. Splitting,
+docking or an outside shape change invalidates earlier steps for that body.

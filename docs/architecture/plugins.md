@@ -736,10 +736,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   checked before reading a page, including the cell above a fluid. Terrain
   and local assembly grids compete by distance. The nearest unknown page
   occludes more distant subjects. See [VOXEL picks](../voxel-picks.md).
-  The additive `surface_edit`, `edit_batch` and `edit_history` operations use
-  one plan over resident cubic cells. A plan checks all cell payloads,
-  scheduled work and mesh budgets before installation. Each commit wakes
-  the union of its neighbours, queues dirty tiles and emits one event.
+  The `surface_edit`, `edit_batch`, `member_edit` and `edit_history` operations
+  share admission and history across terrain and local cubic grids. A plan checks all cell payloads,
+  scheduled work and mesh budgets before installation. A terrain commit wakes
+  the union of its neighbours and queues dirty tiles. A member commit
+  checks the incarnation and shape revision, preserves the moving frame
+  and submits one body mesh. Either emits one event. `assembly_id`
+  resolves an unambiguous label or returns zero.
   `last_edit` exposes the compact [receipt](../voxel-edits.md). Checkpoint
   version 6 adds water source IDs whenever a source ID has been allocated.
   Scene tools use `tool_place` and `tool_cell` for occupied surfaces.

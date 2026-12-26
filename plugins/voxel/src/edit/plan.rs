@@ -102,6 +102,7 @@ fn pocket(sub: Sub) -> Result<Sub, Failure> {
 
 struct Draft<'a> {
     world: &'a World,
+    member: Option<(&'a crate::assembly::Assembly, crate::Grid)>,
     levels: Levels,
     plan: Plan,
     remaining: usize,
@@ -124,21 +125,25 @@ impl<'a> Draft<'a> {
 
     fn read(&mut self, at: Cell) -> Result<Payload, Failure> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(Failure::large)?;
-        let grid = &self.world.grid;
-        if !grid.contains(at) {
-            return Err(Failure::at(
-                "outside",
-                at,
-                "Outside the world: move the stroke inside its bounds",
-            ));
-        }
-        if !grid.resident_at(at) {
-            return Err(Failure::unloaded(at));
-        }
         if let Some(change) = self.plan.cells.get(&at) {
             return Ok(change.after.data.clone());
         }
-        let before = Full::read(self.world, at);
+        let grid = &self.world.grid;
+        let before = if let Some((member, local)) = &self.member {
+            super::member::read(local, member, at)?
+        } else {
+            if !grid.contains(at) {
+                return Err(Failure::at(
+                    "outside",
+                    at,
+                    "Outside the world: move the stroke inside its bounds",
+                ));
+            }
+            if !grid.resident_at(at) {
+                return Err(Failure::unloaded(at));
+            }
+            Full::read(self.world, at)
+        };
         if before.data.density.is_some() {
             return Err(Failure::at(
                 "rejected",
@@ -163,7 +168,12 @@ impl<'a> Draft<'a> {
         let change = self.plan.cells.get_mut(&at).expect("read first");
         let before = &change.before;
         data.authored = before.data.authored
-            || (self.world.settings.streamed && data.block != before.data.block);
+            || (self.member.is_none()
+                && self.world.settings.streamed
+                && data.block != before.data.block);
+        change.after.member_delay = before
+            .member_delay
+            .filter(|_| data.block == before.data.block);
         change.after.spout = before.spout.filter(|_| data.block == before.data.block);
         change.after.entity = before.entity.clone().filter(|e| {
             self.world
@@ -273,6 +283,11 @@ impl<'a> Draft<'a> {
 
     fn apply(&mut self, op: Op) -> Result<(), Failure> {
         const AT: Cell = [0; 3];
+        if self.member.is_some() && matches!(op, Op::Source { .. } | Op::Drain { .. }) {
+            return Err(Failure::invalid(
+                "Open water needs terrain: use pour or scoop in a moving pocket",
+            ));
+        }
         match op {
             Op::Set { cell, material } => self.set(cell, self.material(&material)?, false)?,
             Op::Remove { cell } => self.set(cell, 0, false)?,
@@ -404,13 +419,33 @@ impl<'a> Draft<'a> {
     }
 }
 
-pub(super) fn prepare(world: &World, commands: Vec<Op>) -> Result<Plan, Failure> {
+pub(super) fn prepare(
+    world: &World,
+    owner: Option<u64>,
+    commands: Vec<Op>,
+) -> Result<Plan, Failure> {
     if commands.is_empty() || commands.len() > MAX_VISITS {
         return Err(Failure::large());
     }
+    let mut plan = Plan::new(world);
+    let member = if let Some(id) = owner {
+        let body = world
+            .assemblies
+            .get(&id)
+            .ok_or_else(|| Failure::invalid("Missing member: pick it again"))?;
+        let grid = body
+            .restore(world)
+            .map_err(|e| Failure::invalid(e.to_string()))?;
+        plan.next_part = grid.next_part_id();
+        plan.member = Some(super::member::Frame::new(body));
+        Some((body, grid))
+    } else {
+        None
+    };
     let mut draft = Draft {
         world,
-        plan: Plan::new(world),
+        member,
+        plan,
         remaining: MAX_VISITS,
         levels: Levels::new(&world.registry),
     };
@@ -421,6 +456,10 @@ pub(super) fn prepare(world: &World, commands: Vec<Op>) -> Result<Plan, Failure>
         .plan
         .cells
         .retain(|_, delta| delta.before != delta.after);
-    draft.plan.finish(world)?;
+    if draft.member.is_some() {
+        draft.plan.finish_member()?;
+    } else {
+        draft.plan.finish(world)?;
+    }
     Ok(draft.plan)
 }

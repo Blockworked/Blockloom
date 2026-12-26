@@ -3741,6 +3741,7 @@ impl Plugin for Voxel {
                 | "assembly_cast"
                 | "assembly_set"
                 | "surface_edit"
+                | "member_edit"
                 | "surface_pick"
         ) && let Some(world) = &mut self.world
         {
@@ -4072,6 +4073,19 @@ impl Plugin for Voxel {
                 assembly::split(self.world()?, id, axis, plane, label)
             }
             "assemblies" => Ok(assembly::list(self.world()?)),
+            "assembly_id" => {
+                let label = args["label"].as_str().unwrap_or("");
+                let mut ids = self
+                    .world()?
+                    .assemblies
+                    .values()
+                    .filter(|body| !label.is_empty() && body.label == label)
+                    .map(|body| body.id);
+                let first = ids.next();
+                let ambiguous = ids.next().is_some();
+                let id = first.filter(|_| !ambiguous);
+                Ok(json!({"value":id.unwrap_or(0),"id":id,"ambiguous":ambiguous}))
+            }
             "fragments" => {
                 let world = self.world()?;
                 Ok(
@@ -4721,7 +4735,7 @@ impl Plugin for Voxel {
                     self.world()?.tool_pick(args, op == "tool_place")
                 }
             }
-            "edit_batch" | "surface_edit" | "edit_history" => {
+            "edit_batch" | "member_edit" | "surface_edit" | "edit_history" => {
                 Ok(self.world()?.transact(op, args, |req| {
                     host.call_json("world.mesh_installation", req).ok()
                 }))
@@ -4900,8 +4914,10 @@ impl Plugin for Voxel {
             .world
             .as_ref()
             .map_or(self.lod_generation, |w| w.lod_generation);
-        if ((matches!(op, "edit_batch" | "surface_edit" | "edit_history")
-            && answer["status"] == "accepted")
+        if ((matches!(
+            op,
+            "edit_batch" | "member_edit" | "surface_edit" | "edit_history"
+        ) && answer["status"] == "accepted")
             || matches!(
                 op,
                 "set"

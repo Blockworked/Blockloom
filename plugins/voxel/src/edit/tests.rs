@@ -440,3 +440,180 @@ fn source_edit_undo_reload_and_drain_obey_stream_residency() {
     assert_eq!(resumed.grid.get(next), 0);
     assert_eq!(resumed.grid.get(cell), 0);
 }
+
+fn ferry() -> World {
+    use crate::assembly::{Authority, assemble};
+    let mut w = dock(true);
+    w.grid.set([-1, 1, 3], 40);
+    w.grid.set([0, 1, 3], 50);
+    w.entities
+        .at([0, 1, 3], 50)
+        .unwrap()
+        .add("pear", 7, 64)
+        .unwrap();
+    w.ticks.put_back(vec![([-1, 1, 3], 20), ([0, 1, 3], 31)]);
+    assemble(&mut w, [-1, 1, 3], [0, 1, 3], "edit", Authority::Kinematic).unwrap();
+    w
+}
+
+fn member_edit(w: &mut World, ops: Value) -> Value {
+    let version = w.assemblies[&1].version(w);
+    w.transact(
+        "edit_batch",
+        json!({"assembly":1,"expected":version,"ops":ops}),
+        |_| None,
+    )
+}
+
+#[test]
+fn member_growth_and_chips_reverse_in_the_original_frame_while_sailing() {
+    use crate::assembly;
+    let mut w = ferry();
+    let world_rev = w.grid.revision();
+    let start = w.assemblies[&1].clone();
+    let pick = |w: &mut World| {
+        w.surface_pick(
+            &json!({"x":-0.5,"y":4,"z":3.5,"dx":0,"dy":-1,"dz":0}),
+            |_| None,
+        )
+        .unwrap()
+    };
+    let before = pick(&mut w);
+    assert_eq!(before["assembly"], 1);
+    assembly::place(&mut w, 1, [0.001, 1., 3.5], 0.).unwrap();
+    let stale = w.transact(
+        "surface_edit",
+        json!({"pick":before,"action":"chip"}),
+        |_| None,
+    );
+    assert_eq!(stale["status"], "stale", "{stale}");
+    let current = pick(&mut w);
+    let chip = accepted(w.transact(
+        "surface_edit",
+        json!({"pick":current.to_string(),"action":"chip"}),
+        |_| None,
+    ));
+    assert_eq!(chip["space"], "assembly");
+    assert_eq!(chip["world_revision"], world_rev);
+    assert_eq!(chip["revision"], 2);
+    assert_eq!(
+        w.assemblies[&1]
+            .restore(&w)
+            .unwrap()
+            .contents([0; 3])
+            .unwrap()
+            .host
+            .count(),
+        295
+    );
+    let grow = accepted(member_edit(
+        &mut w,
+        json!([
+            {"op":"place","cell":[-1,-1,0],"material":"stone"},
+            {"op":"chip","cell":[-1,-1,0],"region":[[2,3,2],[6,8,6]]},
+            {"op":"embed","cell":[-1,-1,0],"material":"lamp","region":[[2,3,2],[3,4,3]]},
+            {"op":"pour","cell":[-1,-1,0],"material":"water","sub":[4,5,4],"amount":27},
+            {"op":"shape","cell":[0,0,0],"shape":"force_cube"}
+        ]),
+    ));
+    assert_eq!(grow["shift"], json!([1, 1, 0]));
+    let installed = w.assemblies[&1].clone();
+    assert_eq!(installed.entities[0].0, [2, 1, 0]);
+    assert_eq!(installed.entities[0].1.count("pear"), 7);
+    assert_eq!(installed.ticks, vec![([1, 1, 0], 20), ([2, 1, 0], 31)]);
+    assert_eq!(
+        installed
+            .restore(&w)
+            .unwrap()
+            .contents([0; 3])
+            .unwrap()
+            .volume(),
+        27
+    );
+    assert_eq!(installed.pivot, [2., 1., 0.5]);
+    let grown = json!(installed.grid);
+    let save = w.checkpoint();
+    assert_eq!(
+        member_edit(&mut w, json!([{"op":"remove","cell":[0,0,0]}]))["status"],
+        "rejected"
+    );
+    assert_eq!(w.checkpoint(), save);
+    let (_, _, _, _, reload, _) = decode_checkpoint(&w, save).unwrap();
+    assert_eq!(json!(reload[&1].grid), grown);
+    assembly::motion(&mut w, 1, [1., 0., 0.], 90.).unwrap();
+    assembly::tick(&mut w, 1.);
+    let pose = w.assemblies[&1].position;
+    accepted(stroke(
+        &mut w,
+        json!([{"op":"set","cell":[5,1,5],"material":"wood"}]),
+    ));
+    accepted(history(&mut w, "undo"));
+    assert_eq!(
+        accepted(history(&mut w, "undo"))["shift"],
+        json!([-1, -1, 0])
+    );
+    accepted(history(&mut w, "undo"));
+    let undone = &w.assemblies[&1];
+    assert_eq!(undone.position, pose);
+    assert_eq!(undone.pivot, start.pivot);
+    assert_eq!(undone.ticks, start.ticks);
+    assert_eq!(undone.entities, start.entities);
+    assert_eq!(
+        undone.restore(&w).unwrap().shape_name([0; 3]),
+        "dock:corner south"
+    );
+    accepted(history(&mut w, "redo"));
+    assert_eq!(
+        accepted(history(&mut w, "redo"))["changes"],
+        grow["changes"]
+    );
+    assert_eq!(json!(w.assemblies[&1].grid), grown);
+    accepted(history(&mut w, "redo"));
+    assert_eq!(w.grid.get([5, 1, 5]), 5);
+    assert_eq!(w.grid.get([-1, 1, 3]), 0);
+}
+
+#[test]
+fn member_edits_protect_bearings_and_never_cross_identities() {
+    use crate::assembly;
+    let mut w = ferry();
+    let version = w.assemblies[&1].version(&w);
+    let op = json!({"op":"set","cell":[2,0,0],"material":"wood"});
+    for args in [
+        json!({"assembly":1,"ops":[op]}),
+        json!({"assembly":1,"expected":{"revision":1},"ops":[op]}),
+        json!({"expected":version,"ops":[op]}),
+    ] {
+        assert_ne!(
+            w.transact("edit_batch", args, |_| None)["status"],
+            "accepted"
+        );
+    }
+    accepted(member_edit(&mut w, json!([op])));
+    let old = w.transact(
+        "edit_batch",
+        json!({"assembly":1,"expected":version,"ops":[op]}),
+        |_| None,
+    );
+    assert_eq!(old["status"], "stale");
+    assembly::socket(&mut w, 1, "pivot", [2, 0, 0], [2.5, 0., 0.5], [0., 1., 0.]).unwrap();
+    let state = w.checkpoint();
+    let both = json!([{"op":"remove","cell":[1,0,0]},{"op":"remove","cell":[2,0,0]}]);
+    assert_eq!(member_edit(&mut w, both)["status"], "bearing");
+    assert_eq!(history(&mut w, "undo")["status"], "bearing");
+    assert_eq!(w.checkpoint(), state);
+    assembly::remove_socket(&mut w, 1, "pivot").unwrap();
+    let detached = accepted(member_edit(&mut w, json!([{"op":"remove","cell":[1,0,0]}])));
+    assert_eq!(
+        detached["changes"][0]["before"]["entity"]["items"][0]["count"],
+        7
+    );
+    assert!(w.assemblies[&1].entities.is_empty());
+    accepted(history(&mut w, "undo"));
+    assert_eq!(w.assemblies[&1].entities[0].1.count("pear"), 7);
+    assembly::split(&mut w, 1, 0, 2, "end").unwrap();
+    let split = w.checkpoint();
+    assert_eq!(history(&mut w, "undo")["status"], "stale");
+    assert_eq!(w.checkpoint(), split);
+    assert_eq!(w.grid.get([2, 0, 0]), 0);
+}

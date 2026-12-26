@@ -41,11 +41,19 @@ J places a cut stone block with a lamp and 96 subcells of water at
 (-2, 1, 2). B places a source in an empty adjacent cell. N drains a
 targeted source. Water stays still unless you create the project with
 `--ticks`. K opens two holes on opposite sides of the path at z = 4.
-Press U to undo a stroke and Y to redo it during this run. Deck actions
-use the assembly controls and have separate state.
+Press U to undo a stroke and Y to redo it during this run.
+
+After G in the custom world, let the deck settle at home. Press T to load
+a second wet lamp, a corner and a wedge. Use U and Y to remove and restore
+all three together. The same history also tracks edits ashore. Try M and
+stop mid-trip. After the deck returns, press R to turn it 90 degrees.
+Wait one second, then O to dock. Check the lamp at (6, 2, 6), the corner
+at (6, 2, 5) and the wedge at (7, 2, 5). G lifts them all again. The
+controls find the new deck by name. Lifting, turning, travel and docking
+are separate commands outside the undo history.
 
 Stop, reopen and build the same project. The standalone game should show the
-same edited beacon and respond to M without another G. Use a fresh name for
+same edited beacon and respond to M with a deck already afloat. Use a fresh name for
 each independent trial. An exported game starts a new save on a clean device.
 
 ## Edit a shape before Play
@@ -84,7 +92,7 @@ make a ramp, replace the boxes with `"wedge": true`. It rises toward +Z
 (south). Use `facing_property` to read a state, or `facing` to fix the
 orientation to south, west, north or east. Omitting both selects south.
 
-The model is a colliding static solid in a cube world. Use `shape X Y Z
+The model collides in terrain and on a kinematic deck in a cube world. Use `shape X Y Z
 force_cube` to override it with a full cube. Use `shape X Y Z default` or
 the older `cube` spelling to clear the override. An analytic wedge cannot
-be chipped. Moving and fracture tools reject these custom solids.
+be chipped. Dynamic bodies and fracture still reject these custom solids.

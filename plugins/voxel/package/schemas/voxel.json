@@ -1504,6 +1504,21 @@
       "action": {"do": "module", "op": "surface_edit"}
     },
     {
+      "name": "voxel_member_stroke",
+      "summary": "Edit the picked assembly in its own coordinates after checking the hit and pose.",
+      "args": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288}
+      ],
+      "action": {"do": "module", "op": "member_edit"}
+    },
+    {
+      "name": "voxel_assembly_id",
+      "summary": "Find the unique assembly with this label. Zero means the label is missing or ambiguous.",
+      "args": [{"name": "label", "type": "text", "default": "deck", "max_len": 64}],
+      "action": {"do": "module", "op": "assembly_id"}
+    },
+    {
       "name": "voxel_stroke",
       "summary": "Apply a JSON list of voxel operations as one undoable edit.",
       "args": [
@@ -4185,6 +4200,28 @@
       ],
       "command": "voxel_surface_edit",
       "help": "Use a pick surface block. Place and source use the empty cell across a boundary. Read the edit receipt for the result."
+    },
+    {
+      "type_id": "voxel_member_stroke",
+      "kind": "statement",
+      "category": "Voxels",
+      "label": "edit assembly at surface {pick} with {ops}",
+      "slots": [
+        {"name": "pick", "type": "text", "default": "", "max_len": 16384},
+        {"name": "ops", "type": "text", "default": "[]", "max_len": 524288}
+      ],
+      "command": "voxel_member_stroke",
+      "help": "Pass a pick surface result and a list of edits in assembly coordinates. The whole stroke needs a current pose and revision. Check the last voxel edit receipt."
+    },
+    {
+      "type_id": "voxel_assembly_id",
+      "kind": "reporter",
+      "category": "Voxels",
+      "label": "assembly ID named {label}",
+      "slots": [{"name": "label", "type": "text", "default": "deck", "max_len": 64}],
+      "returns": {"type": "number"},
+      "command": "voxel_assembly_id",
+      "help": "Returns zero when no assembly has this name or more than one matches."
     },
     {
       "type_id": "voxel_stroke",

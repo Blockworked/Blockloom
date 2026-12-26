@@ -31,9 +31,8 @@ def stroke(*operations):
     return run("voxel_stroke", json.dumps(operations, separators=(",", ":")))
 
 
-def lamp():
-    cell = [-2, 1, 2]
-    return stroke(
+def lamp(cell):
+    return (
         {"op": "place", "cell": cell, "material": "stone"},
         {"op": "chip", "cell": cell, "region": [[1, 2, 1], [7, 8, 7]]},
         {"op": "embed", "cell": cell, "region": [[3, 2, 3], [5, 8, 5]], "material": "lamp"},
@@ -153,16 +152,28 @@ def make(process, args):
         strand(0, "Fire", run("voxel_surface_edit", "remove", pick(), "stone"))
         strand(1, "Interact", run("voxel_surface_edit", "place", pick(), "corner[facing=east]"))
         beacon = stroke({"op": "remove", "cell": [7, 11, -11]})
+    deck = op("PluginRead", PLUGIN, "voxel_assembly_id", "deck")
     bindings = [
         ("Edit landmark", "L", [beacon]),
-        ("Launch deck", "G", [run("assemble_voxels", 5, 1, 4, 8, 1, 7, "deck", "kinematic")]),
-        ("Move deck", "M", [run("travel_voxel_assembly", 1, 0, 0, 2, 36, 2, op("True"))]),
+        ("Launch deck", "G", [run("assemble_voxels", 5, 1, 4, 8, 2, 7, "deck", "kinematic")]),
+        ("Move deck", "M", [run("travel_voxel_assembly", deck, 0, 0, 2, 36, 2, op("True"))]),
     ]
     if not args.control:
+        deck_pick = op("PluginRead", PLUGIN, "voxel_surface",
+                       6.5, 6, 5.5, 0, -1, 0, 8, op("False"), op("True"))
+        cargo = [
+            *lamp([1, 1, 1]),
+            {"op": "place", "cell": [2, 1, 1], "material": "corner[facing=south]"},
+            {"op": "place", "cell": [2, 1, 2], "material": "roof[facing=east]"},
+        ]
         bindings.extend([
+            ("Load deck", "T", [run("voxel_member_stroke", deck_pick,
+                                     json.dumps(cargo, separators=(",", ":")))]),
+            ("Turn deck", "R", [run("travel_voxel_assembly", deck, 0, 0, 0, 90, 1, op("False"))]),
+            ("Dock deck", "O", [run("dock_voxel_assembly", deck)]),
             ("Undo stroke", "U", [run("voxel_history", "undo")]),
             ("Redo stroke", "Y", [run("voxel_history", "redo")]),
-            ("Place pocket lamp", "J", [lamp()]),
+            ("Place pocket lamp", "J", [stroke(*lamp([-2, 1, 2]))]),
             ("Chip surface", "C", [run("voxel_surface_edit", "chip", pick(), "stone")]),
             ("Place source", "B", [run("voxel_surface_edit", "source", pick(), "water")]),
             ("Drain source", "N", [run("voxel_surface_edit", "drain", pick(True), "water")]),

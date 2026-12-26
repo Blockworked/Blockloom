@@ -288,3 +288,26 @@ checks actual Rapier ray heights and the collision-qualified pick at
 30 Hz on finite terrain and 60 Hz on streamed terrain. It expects
 `not_ready` just after lifting, turning, growth and docking, then checks
 the installed pose, material owner and heights within 0.0001 m.
+
+## Editing the moving deck
+
+The two `member_` cases in `edit/tests.rs` cover a stale pick after 1 mm
+of travel, a chip on an authored corner, low-side growth and history
+mixed with terrain edits. Undo while moving restores the original pivot,
+seven pears and delays of 20 and 31. A socket added later protects its
+cell. Splitting invalidates the older stroke. The package integration
+case `assembly_reporter_and_local_stroke` checks label lookup and the
+surface-bound stroke through a native module.
+
+In a fresh Signed dock copy on isolated Linux, the sealed adapter
+`57531c2b89e3` selected player `b382e8802966` in GPUI Play and export.
+Run L, G, T, U, Y at home. T changed the deck from 4 by 1 by 4 to
+4 by 2 by 4. Undo and redo restored the two grids. Only the member
+revision differed after replay. Stop Play during M. At z = 7.06667,
+the parked grid was still aboard, with a lamp, 96 units of water and
+states 40 and 47. The standalone resumed and parked with all 20,795
+bytes identical to the pre-trip save. R then O put the lamp at
+(6, 2, 6) and states 43 and 46 at (6, 2, 5) and (7, 2, 5). G then M
+moved deck 2. Fire on the moving member removed a deck cell, U restored
+it and normal window close preserved the grid. The single-draw deck
+showed a whole-body gold tint with the lamp aboard.

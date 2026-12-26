@@ -15,10 +15,36 @@ fn input(v: Value) -> Result<Value, Failure> {
     Ok(v)
 }
 
-pub(super) fn batch(world: &World, mut args: Value) -> Result<Vec<Op>, Failure> {
-    if !args["expected"].is_null() {
+pub(super) fn batch(world: &World, mut args: Value) -> Result<(Option<u64>, Vec<Op>), Failure> {
+    let owner =
+        match args.get("assembly") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().filter(|&id| id > 0).ok_or_else(|| {
+                Failure::invalid("Invalid assembly: choose a positive member ID")
+            })?),
+        };
+    if let Some(id) = owner {
+        if !world.assemblies.contains_key(&id) {
+            return Err(Failure {
+                status: "missing",
+                cell: None,
+                reason: "Assembly is gone: choose an existing member".into(),
+            });
+        }
+        if args["expected"].is_null() {
+            return Err(Failure::invalid(
+                "Member edits need a version: pass the assembly version as expected",
+            ));
+        }
+        crate::assembly::validate_expected(world, Some(id), &args).map_err(|e| Failure {
+            status: "stale",
+            cell: None,
+            reason: e.to_string(),
+        })?;
+    } else if !args["expected"].is_null() {
         let v = &args["expected"];
-        if v["revision"].as_u64() != Some(world.grid.revision())
+        if !v["assembly"].is_null()
+            || v["revision"].as_u64() != Some(world.grid.revision())
             || v["generation"].as_u64() != Some(world.lod_generation)
             || (!v["epoch"].is_null() && v["epoch"].as_u64() != Some(world.coverage.epoch))
         {
@@ -34,18 +60,21 @@ pub(super) fn batch(world: &World, mut args: Value) -> Result<Vec<Op>, Failure> 
             .map(Value::take)
             .ok_or_else(|| Failure::invalid("Missing operations: supply an ops array"))?,
     )?;
-    serde_json::from_value(list).map_err(|e| {
-        Failure::invalid(format!(
-            "Unknown edit ({e}): supply a list of supported operations"
-        ))
-    })
+    serde_json::from_value(list)
+        .map(|ops| (owner, ops))
+        .map_err(|e| {
+            Failure::invalid(format!(
+                "Unknown edit ({e}): supply a list of supported operations"
+            ))
+        })
 }
 
 pub(super) fn surface(
     world: &mut World,
+    stroke: bool,
     args: &Value,
     check: impl FnMut(&Value) -> Option<Value>,
-) -> Result<Vec<Op>, Failure> {
+) -> Result<(Option<u64>, Vec<Op>), Failure> {
     let pick = input(args["pick"].clone())?;
     if pick["status"] != "hit" || pick["hit"] != true {
         let status = match pick["status"].as_str() {
@@ -94,12 +123,22 @@ pub(super) fn surface(
     {
         return Err(Failure::stale(from));
     }
-    if hit["space"] != "world" {
-        return Err(Failure::at(
-            "rejected",
-            from,
-            "Moving surface: choose an assembly edit in local coordinates",
-        ));
+    let owner = hit["assembly"].as_u64();
+    if owner.is_some() && hit["pose"] != pick["pose"] {
+        return Err(Failure::stale(from));
+    }
+    if stroke {
+        let Some(id) = owner else {
+            return Err(Failure::at(
+                "rejected",
+                from,
+                "No moving surface: pick an assembly for a local stroke",
+            ));
+        };
+        return batch(
+            world,
+            blockloom_plugin_sdk::json!({"assembly":id,"expected":hit["version"],"ops":args["ops"]}),
+        );
     }
     let placement = || {
         super::super::parse_cell_array(&hit["placement_cell"]).map_err(|_| {
@@ -146,5 +185,5 @@ pub(super) fn surface(
             ));
         }
     };
-    Ok(vec![op])
+    Ok((owner, vec![op]))
 }

@@ -444,7 +444,12 @@ impl Assembly {
         self.mesh_from(world, &grid)
     }
 
-    fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
+    pub(crate) fn advance_revision(&mut self) -> Result<(), Error> {
+        self.shape_revision = next_id(self.shape_revision)? + 1;
+        Ok(())
+    }
+
+    pub(crate) fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
         let mut textures = if world.settings.texture_arrays
             && grid.plain_cubes()
             && world.surface == Surface::Cubes
@@ -1394,7 +1399,7 @@ pub fn set(
     assembly.grid = grid.snapshot();
     // Shape-only edits increment the revision and keep the incarnation, so
     // the solver body and its joints survive.
-    assembly.shape_revision = next_id(assembly.shape_revision)? + 1;
+    assembly.advance_revision()?;
     effects.push(assembly.mesh_from(world, &grid)?);
     let version = assembly.version(world);
     world.assemblies.insert(id, assembly);

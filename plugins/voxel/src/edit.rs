@@ -1,5 +1,6 @@
 //! Admission, history and publication for bounded cubic strokes.
 
+mod member;
 mod plan;
 mod request;
 pub(crate) mod transfer;
@@ -65,6 +66,7 @@ struct Full {
     data: Payload,
     entity: Option<BlockEntity>,
     spout: Option<(crate::grid::Block, u64)>,
+    member_delay: Option<u64>,
 }
 
 impl Full {
@@ -73,6 +75,7 @@ impl Full {
             data: world.grid.capture(at),
             entity: world.entities.peek(at).cloned(),
             spout: world.ticks.spout(at),
+            member_delay: None,
         }
     }
 
@@ -94,6 +97,9 @@ impl Full {
         }
         if let Some(id) = data.source {
             record["source_id"] = json!(id);
+        }
+        if let Some(delay) = self.member_delay {
+            record["delay"] = json!(delay);
         }
         if let Some(pair) = self.spout {
             record["spout"] = json!(pair);
@@ -123,6 +129,7 @@ impl Delta {
 
 struct Plan {
     id: u64,
+    member: Option<member::Frame>,
     cells: BTreeMap<Cell, Delta>,
     ticks: Vec<Wake>,
     empty_pages: BTreeSet<Cell>,
@@ -137,6 +144,7 @@ impl Plan {
     fn new(world: &World) -> Self {
         Self {
             id: 0,
+            member: None,
             cells: BTreeMap::new(),
             ticks: Vec::new(),
             empty_pages: BTreeSet::new(),
@@ -288,6 +296,9 @@ impl Plan {
     }
 
     fn apply(&mut self, world: &mut World, mode: &str) -> Result<Value, Failure> {
+        if self.member.is_some() {
+            return self.apply_member(world, mode);
+        }
         let forward = mode != "undo";
         self.check(world, forward)?;
         let mut ticks = Vec::new();
@@ -371,12 +382,33 @@ pub(super) struct History {
 }
 
 impl History {
+    /// Only our own consecutive writes can advance earlier undo guards.
+    fn advance(&mut self, result: &Value) {
+        let Some(id) = result["assembly"].as_u64() else {
+            return;
+        };
+        for frame in self
+            .undo
+            .iter_mut()
+            .chain(&mut self.redo)
+            .filter_map(|p| p.member.as_mut())
+        {
+            if frame.id == id
+                && Some(frame.incarnation) == result["version"]["incarnation"].as_u64()
+                && Some(frame.revision) == result["before_revision"].as_u64()
+            {
+                frame.revision += 1;
+            }
+        }
+    }
+
     fn record(&mut self, world: &mut World, mut plan: Plan) -> Result<Value, Failure> {
         if plan.cells.is_empty() {
             return Ok(json!({"status":"no_change","changed":0}));
         }
         plan.id = self.serial + 1;
         let result = plan.apply(world, "apply")?;
+        self.advance(&result);
         self.serial = plan.id;
         self.undo.push_back(plan);
         let mut cells: usize = self.undo.iter().map(|p| p.cells.len()).sum();
@@ -391,6 +423,7 @@ impl History {
                 &self
                     .undo
                     .iter()
+                    .filter(|p| p.member.is_none())
                     .flat_map(|p| p.cells.keys().copied())
                     .collect(),
             );
@@ -419,6 +452,7 @@ impl History {
             });
         }
         let answer = plan.apply(world, if redo { "redo" } else { "undo" })?;
+        self.advance(&answer);
         if redo {
             self.undo.push_back(self.redo.pop().unwrap());
         } else {
@@ -447,12 +481,12 @@ impl History {
         if op == "edit_history" {
             return self.replay(world, &args);
         }
-        let commands = if op == "surface_edit" {
-            request::surface(world, &args, check)?
+        let (owner, commands) = if matches!(op, "surface_edit" | "member_edit") {
+            request::surface(world, op == "member_edit", &args, check)?
         } else {
             request::batch(world, args)?
         };
-        let plan = plan::prepare(world, commands)?;
+        let plan = plan::prepare(world, owner, commands)?;
         self.record(world, plan)
     }
 }
@@ -473,7 +507,11 @@ impl World {
                     "reason": failure.reason, "changed": 0
                 })
             });
-        result["revision"] = json!(self.grid.revision());
+        if result["revision"].is_null() {
+            result["revision"] = json!(self.grid.revision());
+        } else if result["space"] == "assembly" {
+            result["world_revision"] = json!(self.grid.revision());
+        }
         result["generation"] = json!(self.lod_generation);
         result["undo"] = json!(history.undo.back().map(|plan| plan.id));
         result["redo"] = json!(history.redo.last().map(|plan| plan.id));
