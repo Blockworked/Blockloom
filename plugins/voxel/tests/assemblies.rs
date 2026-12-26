@@ -966,14 +966,22 @@ fn split_carries_rich_payload_sockets_and_invalidates_joints() {
 
     // Ticks on both sides of the split plane travel with their cells.
     let mut before = call(&a, "world.save", json!({}))["state"].clone();
-    before["ticks"]["queue"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!([7, chest_cell]));
-    before["ticks"]["queue"]
+    let original = before.clone();
+    let mut duplicate = original.clone();
+    duplicate["ticks"]["queue"]
         .as_array_mut()
         .unwrap()
         .push(json!([9, rich_cell]));
+    assert!(
+        a.call_json("world.restore", &json!({"state":duplicate}))
+            .is_err()
+    );
+    assert_eq!(call(&a, "world.save", json!({}))["state"], original);
+    let queue = before["ticks"]["queue"].as_array_mut().unwrap();
+    queue.push(json!([7, chest_cell]));
+    let pocket = queue.iter_mut().find(|t| t[1] == json!(rich_cell)).unwrap();
+    assert_eq!(pocket[0], 1);
+    pocket[0] = json!(9);
     call(&a, "world.restore", json!({"state": before}));
 
     let made = call(

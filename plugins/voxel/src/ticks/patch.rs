@@ -1,7 +1,7 @@
 //! Plan the exact scheduled work for an edit before installing any cells.
 
 use super::{AROUND, MAX_QUEUED, TickRules, Ticks, add};
-use crate::grid::Block;
+use crate::grid::{Block, Grid};
 use std::collections::BTreeSet;
 
 type Cell = [i32; 3];
@@ -49,12 +49,13 @@ impl TickRules {
 
 impl Ticks {
     pub(crate) fn due_at(&self, cell: Cell) -> Option<u64> {
-        self.due.get(&cell).copied()
+        self.queue.due.get(&cell).copied()
     }
 
     pub(crate) fn plan(
         &self,
         rules: &TickRules,
+        grid: &Grid,
         changed: &BTreeSet<Cell>,
         sample: impl Fn(Cell) -> Option<Sample>,
     ) -> Vec<Wake> {
@@ -68,11 +69,21 @@ impl Ticks {
         nearby
             .into_iter()
             .filter_map(|cell| {
-                let state = sample(cell)?;
+                if !grid.contains(cell) {
+                    return None;
+                }
                 let before = self.due_at(cell);
-                let planned = rules
-                    .delay(cell, state, &sample)
-                    .map(|n| self.now.saturating_add(u64::from(n.max(1))));
+                let planned = match sample(cell) {
+                    None => Some(1),
+                    Some(state) => rules.delay(cell, state, &sample).or_else(|| {
+                        (state.carved
+                            && AROUND[1..]
+                                .iter()
+                                .any(|&d| super::require(grid, add(cell, d)).is_err()))
+                        .then_some(1)
+                    }),
+                }
+                .map(|n| self.now.saturating_add(u64::from(n.max(1))));
                 let after = if changed.contains(&cell) {
                     planned
                 } else {
@@ -90,17 +101,15 @@ impl Ticks {
     pub(crate) fn can_install(&self, ticks: &[Wake]) -> bool {
         let removed = ticks.iter().filter(|w| w.before.is_some()).count();
         let added = ticks.iter().filter(|w| w.after.is_some()).count();
-        self.queue.len().saturating_sub(removed) + added <= MAX_QUEUED
+        self.len().saturating_sub(removed) + added <= MAX_QUEUED
     }
 
     pub(crate) fn install(&mut self, ticks: &[Wake]) {
         for w in ticks {
-            if let Some(at) = self.due.remove(&w.cell) {
-                self.queue.remove(&(at, w.cell));
-            }
             if let Some(at) = w.after {
-                self.queue.insert((at, w.cell));
-                self.due.insert(w.cell, at);
+                self.queue.insert(w.cell, at);
+            } else {
+                self.queue.remove(w.cell);
             }
         }
     }

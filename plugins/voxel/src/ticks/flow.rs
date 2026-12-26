@@ -10,7 +10,7 @@
 //! stream there. Flowing water carries no amount, so what runs out leaves
 //! the count, and a stream a hollow feeds dries up once it is empty.
 
-use super::{Stepped, TickRules, Ticks, add};
+use super::{Cell, Stepped, TickRules, Ticks, add, require};
 use crate::grid::{Block, Grid, Mask, Pool};
 use crate::shape::Shape;
 use crate::subcell::N;
@@ -101,8 +101,14 @@ pub(super) fn wakes(rules: &TickRules, grid: &Grid, cell: [i32; 3]) -> Option<u3
         return family_of(rules, &pool).map(|f| rules.fluids[f].rate);
     }
     DIRS.iter()
-        .filter_map(|&(axis, high)| rules.fluid_of.get(&grid.get(toward(cell, axis, high))))
-        .map(|&(f, _)| rules.fluids[f].rate)
+        .filter_map(|&(axis, high)| {
+            let next = toward(cell, axis, high);
+            if require(grid, next).is_err() {
+                return Some(1);
+            }
+            let &(family, _) = rules.fluid_of.get(&grid.get(next))?;
+            Some(rules.fluids[family].rate)
+        })
         .min()
 }
 
@@ -131,12 +137,13 @@ pub(super) fn feeds(
 /// Walks the pockets joined to `start` through open subcell faces, or
 /// `None` when they span more than `MAX_BODY` cells.
 fn body(
+    rules: &TickRules,
     grid: &Grid,
     start: [i32; 3],
     index: usize,
     cache: &mut BTreeMap<[i32; 3], Vec<Mask>>,
     seen: &mut BTreeSet<([i32; 3], usize)>,
-) -> Option<Vec<Node>> {
+) -> Result<Option<Vec<Node>>, Cell> {
     let mut nodes = Vec::new();
     let mut stack = vec![(start, index)];
     let mut cells = BTreeSet::new();
@@ -145,7 +152,7 @@ fn body(
         let pocket = pieces(cache, grid, cell)[i];
         cells.insert(cell);
         if cells.len() > MAX_BODY {
-            return None;
+            return Ok(None);
         }
         nodes.push(Node { cell, pocket });
         for (axis, high) in DIRS {
@@ -154,7 +161,11 @@ fn body(
                 continue;
             }
             let n = toward(cell, axis, high);
+            require(grid, n)?;
             if grid.contents(n).is_none() {
+                if axis != 1 && rules.fluid_of.contains_key(&grid.get(n)) {
+                    require(grid, add(n, [0, 1, 0]))?;
+                }
                 continue;
             }
             let across = side.flipped(axis);
@@ -167,7 +178,7 @@ fn body(
     }
     // The same body whichever pocket it was found from.
     nodes.sort_by_key(|node| (node.cell, node.pocket.cells().next()));
-    Some(nodes)
+    Ok(Some(nodes))
 }
 
 impl Ticks {
@@ -178,31 +189,36 @@ impl Ticks {
         rules: &TickRules,
         grid: &mut Grid,
         cell: [i32; 3],
+        deadline: u64,
         set: &mut impl FnMut(&mut Ticks, &mut Grid, [i32; 3], Block, &mut Stepped),
         out: &mut Stepped,
     ) {
         let mut cache = BTreeMap::new();
         let mut seen = BTreeSet::new();
-        let mut work = vec![cell];
-        while let Some(at) = work.pop() {
+        let mut work = vec![(cell, deadline)];
+        while let Some((at, due_at)) = work.pop() {
             for i in 0..pieces(&mut cache, grid, at).len() {
                 if seen.contains(&(at, i)) {
                     continue;
                 }
-                let Some(nodes) = body(grid, at, i, &mut cache, &mut seen) else {
-                    continue;
+                let nodes = match body(rules, grid, at, i, &mut cache, &mut seen) {
+                    Err(page) => {
+                        self.queue.park((due_at, at), page);
+                        break;
+                    }
+                    Ok(None) => continue,
+                    Ok(Some(nodes)) => nodes,
                 };
                 let cells: BTreeSet<[i32; 3]> = nodes.iter().map(|n| n.cell).collect();
                 // Its other cells due now are handled here, once, so a body
                 // moves the same however many of its cells were queued.
                 for &other in &cells {
                     if other != at
-                        && let Some(&due) = self.due.get(&other)
+                        && let Some(&due) = self.queue.due.get(&other)
                         && due <= self.now
                     {
-                        self.queue.remove(&(due, other));
-                        self.due.remove(&other);
-                        work.push(other);
+                        self.queue.remove(other);
+                        work.push((other, due));
                     }
                 }
                 if let Some(rate) = self.settle_body(rules, grid, &nodes, set, out) {
@@ -278,10 +294,11 @@ impl Ticks {
                 let block = grid.get(n);
                 let past = match rules.fluid_of.get(&block) {
                     Some(&(f, level)) => {
-                        let above = rules
-                            .fluid_of
-                            .get(&grid.get(add(n, [0, 1, 0])))
-                            .is_some_and(|&(g, _)| g == f);
+                        let above = axis != 1
+                            && rules
+                                .fluid_of
+                                .get(&grid.get(add(n, [0, 1, 0])))
+                                .is_some_and(|&(g, _)| g == f);
                         if axis == 1 && !high {
                             // Water under it takes what falls.
                             Past::Open(Some(f))

@@ -1,6 +1,6 @@
 //! Flow seeks the closest drop, spreading across flat ground when none is in reach.
 
-use super::{SIDES, TickRules, add};
+use super::{Cell, SIDES, TickRules, add, require};
 use crate::grid::Grid;
 
 /// Sideways cells a spread looks through for a drop.
@@ -26,7 +26,7 @@ fn distance(
     start: [i32; 3],
     family: usize,
     reach: u8,
-) -> Option<u8> {
+) -> Result<Option<u8>, Cell> {
     let r = i32::from(SEEK);
     let flag = |[x, _, z]: [i32; 3]| 1u128 << ((z - from[2] + r) * (2 * r + 1) + x - from[0] + r);
     let mut seen = flag(from) | flag(start);
@@ -37,8 +37,9 @@ fn distance(
         while head < end {
             let cell = queue[head];
             head += 1;
+            require(grid, add(cell, [0, -1, 0]))?;
             if drops(rules, grid, cell, family) {
-                return Some(d);
+                return Ok(Some(d));
             }
             if d == reach {
                 continue;
@@ -50,6 +51,7 @@ fn distance(
                     continue;
                 }
                 seen |= bit;
+                require(grid, n)?;
                 if passes(rules, grid, n, family) {
                     queue[tail] = n;
                     tail += 1;
@@ -60,7 +62,7 @@ fn distance(
             break;
         }
     }
-    None
+    Ok(None)
 }
 
 /// Which of `SIDES` water resting at `cell` spreads to.
@@ -70,22 +72,23 @@ pub(super) fn sides(
     cell: [i32; 3],
     family: usize,
     reach: u8,
-) -> [bool; 4] {
+) -> Result<[bool; 4], Cell> {
     let mut best = u8::MAX;
     let mut dist = [None; 4];
     for (i, side) in SIDES.into_iter().enumerate() {
         let at = add(cell, side);
+        require(grid, at)?;
         if reach > 0 && passes(rules, grid, at, family) {
-            dist[i] = distance(rules, grid, cell, at, family, reach.min(SEEK).min(best));
+            dist[i] = distance(rules, grid, cell, at, family, reach.min(SEEK).min(best))?;
             if let Some(d) = dist[i] {
                 best = best.min(d);
             }
         }
     }
     if best == u8::MAX {
-        return [true; 4];
+        return Ok([true; 4]);
     }
-    dist.map(|d| d == Some(best))
+    Ok(dist.map(|d| d == Some(best)))
 }
 
 #[cfg(test)]
@@ -165,7 +168,7 @@ mod tests {
         walled.set([17, 3, 16], 1);
         walled.set([16, 3, 16], 20);
         assert_eq!(
-            sides(&rules, &walled, [16, 3, 16], 0, SEEK),
+            sides(&rules, &walled, [16, 3, 16], 0, SEEK).unwrap(),
             [true; 4],
             "the way around is past reach"
         );
@@ -177,11 +180,11 @@ mod tests {
         let mut grid = ledge([18, 2, 16]);
         grid.set([14, 2, 16], 0);
         assert_eq!(
-            sides(&rules, &grid, [16, 3, 16], 0, SEEK),
+            sides(&rules, &grid, [16, 3, 16], 0, SEEK).unwrap(),
             [true, true, false, false]
         );
         assert_eq!(
-            sides(&rules, &grid, [16, 3, 16], 0, 0),
+            sides(&rules, &grid, [16, 3, 16], 0, 0).unwrap(),
             [true; 4],
             "no reach looks nowhere"
         );

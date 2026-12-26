@@ -367,3 +367,76 @@ fn full_mesh_queue_refuses_before_writing_and_merges_an_existing_tile() {
     accepted(stroke(&mut w, batch));
     assert_eq!(w.partial[&[-1, 0, 0]], 2);
 }
+
+#[test]
+fn source_edit_undo_reload_and_drain_obey_stream_residency() {
+    let mut w = dock(true);
+    w.settings.tick_budget = 1;
+    let left = [-1, 0, 0];
+    let right = [0; 3];
+    let cell = [-1, 0, 7];
+    let next = [0, 0, 7];
+    w.grid.retain_pages(&[left].into());
+    w.visible.remove(&right);
+    let make = || json!([{"op":"source","cell":cell,"material":"water"}]);
+    let result = accepted(stroke(&mut w, make()));
+    assert!(
+        result["ticks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry[0] == json!(next))
+    );
+    for _ in 0..4 {
+        w.tick();
+    }
+    assert_eq!(w.ticks.waiting(), 2);
+    assert_eq!(w.grid.resident_pages(), 1);
+    accepted(history(&mut w, "undo"));
+    assert_eq!((w.ticks.len(), w.ticks.waiting()), (0, 0));
+    accepted(history(&mut w, "redo"));
+    for _ in 0..8 {
+        w.tick();
+    }
+    let id = w.grid.source_id(cell).unwrap();
+    let saved = w.checkpoint();
+    let (grid, _, _, (ticks, _), ..) = decode_checkpoint(&w, saved.clone()).unwrap();
+    let mut resumed = dock(true);
+    resumed.settings.tick_budget = 1;
+    resumed.grid = grid;
+    resumed.ticks = ticks;
+    resumed.grid.load_page(left);
+    for _ in 0..6 {
+        resumed.tick();
+    }
+    assert_eq!(resumed.grid.resident_pages(), 1);
+    assert_eq!(resumed.ticks.waiting(), 2);
+    assert_eq!(resumed.checkpoint()["grid"], saved["grid"]);
+    resumed.grid.load_page(right);
+    for _ in 0..3 {
+        let effects = resumed.tick();
+        assert!(effects.iter().all(|e| e["effect"] != "mesh"));
+    }
+    assert_eq!(resumed.grid.get(next), 21);
+    assert!(resumed.pending.contains(&right));
+    assert_eq!(resumed.grid.source_id(cell), Some(id));
+    let request = || json!([{"op":"drain","cell":cell,"source":id}]);
+    accepted(stroke(&mut resumed, request()));
+    assert_eq!(stroke(&mut resumed, request())["status"], "stale");
+    for _ in 0..256 {
+        if resumed.ticks.len() == 0 {
+            break;
+        }
+        resumed.tick();
+    }
+    assert_eq!(resumed.ticks.len(), 0);
+    assert!(
+        resumed
+            .grid
+            .gather([-32, 0, 0], [64, 1, 16])
+            .iter()
+            .all(|&block| block == 0)
+    );
+    assert_eq!(resumed.grid.get(next), 0);
+    assert_eq!(resumed.grid.get(cell), 0);
+}

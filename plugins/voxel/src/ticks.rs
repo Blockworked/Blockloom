@@ -12,7 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod flow;
 pub(crate) mod patch;
+mod schedule;
 mod seek;
+#[cfg(test)]
+mod stream;
 
 /// Steps a falling block waits before dropping a cell.
 const FALL_RATE: u32 = 2;
@@ -34,6 +37,17 @@ const AROUND: [[i32; 3]; 7] = [
 
 fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+type Cell = [i32; 3];
+
+/// A coordinate outside the world is known air. A missing page is unknown.
+fn require(grid: &Grid, cell: Cell) -> Result<(), Cell> {
+    if grid.contains(cell) && !grid.resident_at(cell) {
+        Err(cell.map(|v| v.div_euclid(SECTION)))
+    } else {
+        Ok(())
+    }
 }
 
 struct Fluid {
@@ -222,7 +236,7 @@ impl TickRules {
 
     /// Whether a fluid at `level` may flow into `cell`.
     fn flows_into(&self, grid: &Grid, cell: [i32; 3], family: usize, level: u8) -> bool {
-        if !grid.contains(cell) {
+        if !grid.contains(cell) || grid.contents(cell).is_some() {
             return false;
         }
         let block = grid.get(cell);
@@ -238,9 +252,7 @@ impl TickRules {
 #[serde(default)]
 pub struct Ticks {
     pub now: u64,
-    queue: BTreeSet<(u64, [i32; 3])>,
-    #[serde(skip)]
-    due: BTreeMap<[i32; 3], u64>,
+    queue: schedule::Schedule,
     /// Cells water ran into out of a carved cell, and the step it last
     /// did: a stream there keeps going while it is fed.
     #[serde(skip)]
@@ -253,7 +265,6 @@ pub struct Stepped {
     pub cells: Vec<[i32; 3]>,
     /// What each changed cell held before, and its shape then.
     pub before: Vec<(Block, crate::shape::Shape)>,
-    pub dropped: usize,
 }
 
 fn hash(seed: u32, now: u64, a: [i32; 3], i: u32) -> u64 {
@@ -272,37 +283,49 @@ fn hash(seed: u32, now: u64, a: [i32; 3], i: u32) -> u64 {
 
 impl Ticks {
     pub fn len(&self) -> usize {
-        self.queue.len()
+        self.queue.due.len()
     }
 
-    /// Rebuilds the per-cell index after a restore.
-    pub fn reindex(&mut self) {
-        self.due = self.queue.iter().map(|(at, cell)| (*cell, *at)).collect();
+    pub fn waiting(&self) -> usize {
+        self.queue.waiting()
     }
 
-    fn schedule(&mut self, cell: [i32; 3], delay: u32) -> bool {
-        let at = self.now + u64::from(delay.max(1));
-        if let Some(old) = self.due.get(&cell) {
-            if *old <= at {
+    pub(crate) fn check(&self, grid: &Grid) -> Result<(), String> {
+        self.queue.check(self.now, grid)
+    }
+
+    fn schedule(&mut self, cell: Cell, delay: u32) -> bool {
+        let at = self.now.saturating_add(u64::from(delay.max(1)));
+        if let Some(&old) = self.queue.due.get(&cell) {
+            if old <= at {
                 return true;
             }
-            self.queue.remove(&(*old, cell));
-        } else if self.queue.len() >= MAX_QUEUED {
+        } else if self.len() >= MAX_QUEUED {
             return false;
         }
-        self.queue.insert((at, cell));
-        self.due.insert(cell, at);
+        self.queue.insert(cell, at);
         true
     }
 
-    fn around(&mut self, rules: &TickRules, grid: &Grid, cell: [i32; 3]) {
+    fn wake(&mut self, rules: &TickRules, grid: &Grid, cell: Cell) {
+        if !grid.contains(cell) {
+            return;
+        }
+        let delay = if grid.resident_at(cell) {
+            rules
+                .scheduled(grid.get(cell))
+                .or_else(|| flow::wakes(rules, grid, cell))
+        } else {
+            Some(1)
+        };
+        if let Some(delay) = delay {
+            self.schedule(cell, delay);
+        }
+    }
+
+    fn around(&mut self, rules: &TickRules, grid: &Grid, cell: Cell) {
         for offset in AROUND {
-            let n = add(cell, offset);
-            if let Some(delay) = rules.scheduled(grid.get(n)) {
-                self.schedule(n, delay);
-            } else if let Some(delay) = flow::wakes(rules, grid, n) {
-                self.schedule(n, delay);
-            }
+            self.wake(rules, grid, add(cell, offset));
         }
     }
 
@@ -310,14 +333,14 @@ impl Ticks {
     pub fn take_in(&mut self, lo: [i32; 3], hi: [i32; 3]) -> Vec<([i32; 3], u64)> {
         let inside = |c: &[i32; 3]| (0..3).all(|a| (lo[a]..=hi[a]).contains(&c[a]));
         let taken: Vec<_> = self
+            .queue
             .due
             .iter()
             .filter(|(c, _)| inside(c))
             .map(|(c, at)| (*c, *at))
             .collect();
-        for (cell, at) in &taken {
-            self.queue.remove(&(*at, *cell));
-            self.due.remove(cell);
+        for &(cell, _) in &taken {
+            self.queue.remove(cell);
         }
         taken
             .into_iter()
@@ -348,11 +371,7 @@ impl Ticks {
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    if let Some(delay) = rules.scheduled(grid.get([x, y, z])) {
-                        self.schedule([x, y, z], delay);
-                    } else if let Some(delay) = flow::wakes(rules, grid, [x, y, z]) {
-                        self.schedule([x, y, z], delay);
-                    }
+                    self.wake(rules, grid, [x, y, z]);
                 }
             }
         }
@@ -370,6 +389,7 @@ impl Ticks {
         budget: usize,
     ) -> Stepped {
         self.now += 1;
+        self.queue.resume(grid, budget);
         let now = self.now;
         self.spouts.retain(|_, at| *at + 600 >= now);
         let mut out = Stepped::default();
@@ -381,45 +401,45 @@ impl Ticks {
                 ticks.around(rules, grid, cell);
             }
         };
-        let mut done = 0;
-        while done < budget {
-            let Some(&(at, cell)) = self.queue.first() else {
+        for _ in 0..budget {
+            let Some((at, cell)) = self.queue.pop(self.now) else {
                 break;
             };
-            if at > self.now {
-                break;
+            if let Err(page) = require(grid, cell) {
+                self.queue.park((at, cell), page);
+                continue;
             }
-            self.queue.pop_first();
-            self.due.remove(&cell);
-            done += 1;
-            if !rules.fluid_of.is_empty()
-                && grid.carved_cells() > 0
-                && grid.contents(cell).is_some()
-            {
-                self.pockets(rules, grid, cell, &mut set, &mut out);
+            if !rules.fluid_of.is_empty() && grid.contents(cell).is_some() {
+                self.pockets(rules, grid, cell, at, &mut set, &mut out);
+                continue;
             }
             let block = grid.get(cell);
             if let Some(&(family, level)) = rules.fluid_of.get(&block) {
-                self.flow(rules, grid, cell, family, level, &mut set, &mut out);
+                if let Err(page) = self.flow(rules, grid, cell, family, level, &mut set, &mut out) {
+                    self.queue.park((at, cell), page);
+                }
             } else if rules.falls.contains(&block) {
                 let below = add(cell, [0, -1, 0]);
-                let open = grid.contains(below) && {
-                    let under = grid.get(below);
-                    under == 0 || rules.replaceable.contains(&under)
-                };
-                if open {
+                if let Err(page) = require(grid, below) {
+                    self.queue.park((at, cell), page);
+                } else if grid.contains(below)
+                    && rules.replaceable(grid.get(below))
+                    && grid.contents(below).is_none()
+                {
                     set(self, grid, below, block, &mut out);
                     set(self, grid, cell, 0, &mut out);
                 }
             }
         }
-        out.dropped = self.queue.range(..(self.now + 1, [i32::MIN; 3])).count();
         if speed == 0 || rules.random.is_empty() {
             return out;
         }
         // 16-cell cubes, as Minecraft counts them, inside 32-cell sections.
         let per = speed * (SECTION as u32 / 16).pow(3);
         for &section in sections {
+            if !grid.resident_at(section.map(|v| v * SECTION)) {
+                continue;
+            }
             for i in 0..per {
                 let h = hash(seed, self.now, section, i);
                 let local =
@@ -434,16 +454,25 @@ impl Ticks {
                     if roll > rule.chance {
                         continue;
                     }
-                    let covered = rules.covered(grid, cell);
+                    let covered = if rule.when == Condition::Always {
+                        false
+                    } else {
+                        if require(grid, add(cell, [0, 1, 0])).is_err() {
+                            break;
+                        }
+                        rules.covered(grid, cell)
+                    };
                     if (rule.when == Condition::Covered && !covered)
                         || (rule.when == Condition::Open && covered)
                     {
                         continue;
                     }
-                    if let Some((set_of, d)) = &rule.near
-                        && near(grid, cell, set_of, *d)
-                    {
-                        continue;
+                    if let Some((set_of, d)) = &rule.near {
+                        match near(grid, cell, set_of, *d) {
+                            None => break,
+                            Some(true) => continue,
+                            Some(false) => {}
+                        }
                     }
                     match &rule.act {
                         Act::Becomes(to) => set(self, grid, cell, *to, &mut out),
@@ -455,7 +484,11 @@ impl Ticks {
                         Act::SpreadsTo(target) => {
                             let off = [h >> 40, h >> 44, h >> 48].map(|v| (v & 15) as i32);
                             let at = add(cell, [off[0] % 3 - 1, off[1] % 5 - 3, off[2] % 3 - 1]);
-                            if grid.get(at) == *target && !rules.covered(grid, at) {
+                            if require(grid, at).is_ok()
+                                && require(grid, add(at, [0, 1, 0])).is_ok()
+                                && grid.get(at) == *target
+                                && !rules.covered(grid, at)
+                            {
                                 set(self, grid, at, block, &mut out);
                             }
                         }
@@ -467,16 +500,17 @@ impl Ticks {
         out
     }
 
+    /// Resolve every required read before writing a new level or moving water.
     fn flow(
         &mut self,
         rules: &TickRules,
         grid: &mut Grid,
-        cell: [i32; 3],
+        cell: Cell,
         family: usize,
         mut level: u8,
-        set: &mut impl FnMut(&mut Ticks, &mut Grid, [i32; 3], Block, &mut Stepped),
+        set: &mut impl FnMut(&mut Ticks, &mut Grid, Cell, Block, &mut Stepped),
         out: &mut Stepped,
-    ) {
+    ) -> Result<(), Cell> {
         let fluid = &rules.fluids[family];
         let last = (fluid.levels.len() - 1) as u8;
         let of = |grid: &Grid, at| {
@@ -487,18 +521,16 @@ impl Ticks {
                 .map(|(_, l)| *l)
         };
         let below = add(cell, [0, -1, 0]);
-        if level != 0 {
-            // Water running out of a carved cell's pocket feeds like a
-            // source, though it never counts as one.
-            let spout = self
+        let original = level;
+        let spout = level != 0
+            && self
                 .spouts
                 .get(&cell)
                 .is_some_and(|&at| at + u64::from(fluid.rate) >= self.now);
-            if spout {
-                // Looks again until the hollow stops feeding it.
-                self.schedule(cell, fluid.rate);
-            }
-            let fed = if of(grid, add(cell, [0, 1, 0])).is_some()
+        if level != 0 {
+            let above = add(cell, [0, 1, 0]);
+            require(grid, above)?;
+            let fed = if of(grid, above).is_some()
                 || spout
                 || flow::feeds(rules, grid, cell, [0, 1, 0], family)
             {
@@ -507,34 +539,52 @@ impl Ticks {
                 let mut best: Option<u8> = None;
                 let mut sources = 0;
                 for side in SIDES {
-                    if let Some(l) = of(grid, add(cell, side)) {
+                    let n = add(cell, side);
+                    require(grid, n)?;
+                    if let Some(l) = of(grid, n) {
                         sources += u8::from(l == 0);
                         best = Some(best.map_or(l + 1, |b| b.min(l + 1)));
                     } else if flow::feeds(rules, grid, cell, side, family) {
                         best = Some(1);
                     }
                 }
-                let grounded = grid.contains(below)
-                    && (rules.covers.contains(&grid.get(below)) || of(grid, below) == Some(0));
-                if fluid.infinite && sources >= 2 && grounded {
-                    Some(0)
-                } else {
-                    best
+                if fluid.infinite && sources >= 2 {
+                    require(grid, below)?;
+                    if grid.contains(below)
+                        && (rules.covers.contains(&grid.get(below)) || of(grid, below) == Some(0))
+                    {
+                        best = Some(0);
+                    }
                 }
+                best
             };
-            match fed.filter(|l| *l <= last) {
-                None => {
-                    set(self, grid, cell, 0, out);
-                    return;
-                }
-                Some(l) if l != level => {
-                    level = l;
-                    set(self, grid, cell, fluid.levels[usize::from(l)], out);
-                }
-                Some(_) => {}
-            }
+            let Some(next) = fed.filter(|&n| n <= last) else {
+                set(self, grid, cell, 0, out);
+                return Ok(());
+            };
+            level = next;
         }
-        if rules.flows_into(grid, below, family, 1) {
+        require(grid, below)?;
+        let falls = rules.flows_into(grid, below, family, 1);
+        let toward = if !falls && level < last && of(grid, below).is_none_or(|l| l == 0) {
+            for side in SIDES {
+                require(grid, add(cell, side))?;
+            }
+            if rules.seek_drops {
+                seek::sides(rules, grid, cell, family, seek::SEEK.min(last - level))?
+            } else {
+                [true; 4]
+            }
+        } else {
+            [false; 4]
+        };
+        if spout {
+            self.schedule(cell, fluid.rate);
+        }
+        if level != original {
+            set(self, grid, cell, fluid.levels[usize::from(level)], out);
+        }
+        if falls {
             set(
                 self,
                 grid,
@@ -542,16 +592,7 @@ impl Ticks {
                 fluid.levels[1.min(usize::from(last))],
                 out,
             );
-            return;
-        }
-        // Resting on ground, or on itself: spread sideways, toward the
-        // nearest drop when one is within reach.
-        if level < last && of(grid, below).is_none_or(|l| l == 0) {
-            let toward = if rules.seek_drops {
-                seek::sides(rules, grid, cell, family, seek::SEEK.min(last - level))
-            } else {
-                [true; 4]
-            };
+        } else {
             for (side, go) in SIDES.into_iter().zip(toward) {
                 if !go {
                     continue;
@@ -562,20 +603,23 @@ impl Ticks {
                 }
             }
         }
+        Ok(())
     }
 }
 
-fn near(grid: &Grid, cell: [i32; 3], set: &BTreeSet<Block>, distance: i32) -> bool {
+fn near(grid: &Grid, cell: [i32; 3], set: &BTreeSet<Block>, distance: i32) -> Option<bool> {
     for x in -distance..=distance {
         for y in -distance..=distance {
             for z in -distance..=distance {
-                if set.contains(&grid.get(add(cell, [x, y, z]))) {
-                    return true;
+                let at = add(cell, [x, y, z]);
+                require(grid, at).ok()?;
+                if set.contains(&grid.get(at)) {
+                    return Some(true);
                 }
             }
         }
     }
-    false
+    Some(false)
 }
 
 #[cfg(test)]

@@ -1243,9 +1243,11 @@ impl Grid {
                 .or_insert_with(|| Box::new(Cells::filled(0)))
                 .set(local(cell), material);
         }
-        if material != 0 && self.resident.contains(&chunk) && !self.sections.contains_key(&chunk) {
-            self.resident.remove(&chunk);
-            self.load_page(chunk);
+        // A resident page without a buffer was entirely air before this write.
+        if material != 0 && self.resident.contains(&chunk) {
+            self.sections
+                .entry(chunk)
+                .or_insert_with(|| Box::new(Cells::filled(0)));
         }
         if let Some(cells) = self.sections.get_mut(&chunk) {
             cells.set(local(cell), material);
@@ -1999,6 +2001,10 @@ impl Grid {
     /// A query may read finite data or a fully loaded page, never its generator.
     pub fn resident_at(&self, cell: [i32; 3]) -> bool {
         self.generator.is_none() || self.resident.contains(&cell.map(|c| c.div_euclid(SECTION)))
+    }
+
+    pub(crate) fn loaded_pages(&self) -> impl Iterator<Item = SectionAddress> + '_ {
+        self.resident.iter().copied()
     }
 
     pub fn resident_pages(&self) -> usize {

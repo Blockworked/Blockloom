@@ -178,30 +178,32 @@ impl Plan {
         }
         if world.settings.ticks {
             let changed = self.cells.keys().copied().collect();
-            self.ticks = world.ticks.plan(&world.tick_rules, &changed, |at| {
-                if let Some(change) = self.cells.get(&at) {
-                    let data = &change.after.data;
-                    return Some(Sample {
-                        block: data.block,
-                        carved: data.contents.is_some(),
-                        pool: data
-                            .contents
-                            .as_ref()
-                            .and_then(|c| c.water)
-                            .map(|w| w.family),
-                    });
-                }
-                let grid = &world.grid;
-                if !grid.contains(at) || !grid.resident_at(at) {
-                    return None;
-                }
-                let contents = grid.contents(at);
-                Some(Sample {
-                    block: grid.get(at),
-                    carved: contents.is_some(),
-                    pool: contents.and_then(|c| c.water).map(|w| w.family),
-                })
-            });
+            self.ticks = world
+                .ticks
+                .plan(&world.tick_rules, &world.grid, &changed, |at| {
+                    if let Some(change) = self.cells.get(&at) {
+                        let data = &change.after.data;
+                        return Some(Sample {
+                            block: data.block,
+                            carved: data.contents.is_some(),
+                            pool: data
+                                .contents
+                                .as_ref()
+                                .and_then(|c| c.water)
+                                .map(|w| w.family),
+                        });
+                    }
+                    let grid = &world.grid;
+                    if !grid.contains(at) || !grid.resident_at(at) {
+                        return None;
+                    }
+                    let contents = grid.contents(at);
+                    Some(Sample {
+                        block: grid.get(at),
+                        carved: contents.is_some(),
+                        pool: contents.and_then(|c| c.water).map(|w| w.family),
+                    })
+                });
         }
         Ok(())
     }

@@ -221,3 +221,24 @@ deck started at (7, 1, 6). GPUI Stop saved M at 1.05 seconds in v7.
 The exported game resumed, returned and reached a periodic save. All
 20,717 bytes matched the parked v5 save, including the lamp, 96 wet
 subcells and edited beacon. This check exercises a periodic save.
+
+## Water at a missing page
+
+```sh
+cargo test --locked -p blockloom-voxel --lib -- ticks:: source_edit_undo_reload
+cargo test --locked -p blockloom-voxel --test assemblies -- split_carries_rich_payload
+```
+
+The seam fixture keeps the page at x = -1 and evicts its neighbor at x = 0.
+At one scheduled update per step, a different column of sand can fall
+while a source waits. Reload the deadline, return the page and compare
+the whole channel to a fully loaded control. Separate tests cover a drop
+visible only through the missing page, a vertical fall through y = 0,
+a drained source and 100 wet subcells in two joined pockets.
+
+The transaction test places a source beside that seam, undoes both pending
+updates, redoes the edit and reloads with the neighbor missing. The first
+flow into x = 0 has level 1. Draining the original ID works once, and every
+cell in the 64 by 16 floor is dry within 256 single-update steps. A split
+test rejects two saved deadlines for the same pocket, then checks both
+halves of a valid deck keep the deadlines assigned to their own cells.

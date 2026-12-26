@@ -605,7 +605,13 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `falls`, and `random_tick_speed` random picks per 16-cell cube for its
   `random` rules (`becomes`, `grow` a property, `spreads_to`, with `when`
   covered/open and `unless_near`), all hashed from seed, step and cell. Only
-  edits schedule (`World::touch`), so generated water rests. A fluid has no
+  edits schedule (`World::touch`), so generated water rests. A scheduled
+  update that needs unloaded terrain waits for the first missing page.
+  `ticks` reports `waiting` as part of `queued`. Deadlines survive the wait
+  and the checkpoint. Each fixed step resumes at most `tick_budget` jobs
+  in deadline and cell order, including those that waited. Random updates
+  skip a trial when its required cells are missing. Streamed updates queue
+  mesh work for the presentation hook. A fluid has no
   collider, rays pass it (`Grid::set_passable`) and placing replaces it; see-
   through states of one type hide shared faces (`Registry::families`).
   `water.rs` answers where a fluid ends, once for everything: a level stands

@@ -605,12 +605,9 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
         fragment.mesh(world)?;
         table.insert(fragment.id, fragment);
     }
-    let mut ticks: ticks::Ticks =
+    let ticks: ticks::Ticks =
         serde_json_from(value.get("ticks").cloned().unwrap_or(json!({}))).map_err(Error::new)?;
-    if ticks.len() > ticks::MAX_QUEUED {
-        return Err(Error::new("voxel checkpoint holds too many ticks"));
-    }
-    ticks.reindex();
+    ticks.check(&grid).map_err(Error::new)?;
     let entities: entities::Entities = serde_json_from(
         value
             .get("entities")
@@ -1018,28 +1015,30 @@ impl World {
             self.settings.random_tick_speed,
             self.settings.tick_budget,
         );
-        if self.settings.lighting && !stepped.cells.is_empty() {
-            // Crops growing and water levels moving leave light alone, so
-            // only their own chunks remesh, not everything light could reach.
-            let rules = light::LightRules::new(&self.registry, &self.palette);
-            let quiet = stepped
-                .cells
-                .iter()
-                .zip(&stepped.before)
-                .all(|(c, (old, shape))| {
-                    rules.same_light(*old, self.grid.get(*c)) && *shape == self.grid.shape_at(*c)
-                });
-            if quiet {
-                let dirty = self.take_dirty_tiles();
-                self.queue_tiles(dirty);
+        if !stepped.cells.is_empty() {
+            let mut relight = self.settings.lighting;
+            if relight {
+                let rules = light::LightRules::new(&self.registry, &self.palette);
+                relight = stepped
+                    .cells
+                    .iter()
+                    .zip(&stepped.before)
+                    .any(|(c, (old, shape))| {
+                        !rules.same_light(*old, self.grid.get(*c))
+                            || *shape != self.grid.shape_at(*c)
+                    });
             }
+            self.collect_changes(relight);
         }
         for cell in &stepped.cells {
             self.touch(*cell, *cell);
         }
         let mut effects = std::mem::take(&mut self.events);
         if !stepped.cells.is_empty() {
-            effects.extend(self.flush());
+            // Streaming owns the page budget, even on a frame with several fixed steps.
+            if !self.settings.streamed {
+                effects.extend(self.flush());
+            }
             effects.push(json!({"effect":"nav_dirty"}));
         }
         effects
@@ -1927,9 +1926,13 @@ impl World {
     }
 
     fn collect_dirty(&mut self) {
+        self.collect_changes(self.settings.lighting);
+    }
+
+    fn collect_changes(&mut self, relight: bool) {
         self.invalidate_lod_changes();
         let dirty = self.take_dirty_tiles();
-        if self.settings.lighting && !dirty.is_empty() {
+        if relight && !dirty.is_empty() {
             // The tiles an edit reached redraw now with fresh light. Light
             // also spreads past them, so the rest of those sections and the
             // ones the change can reach relight over the next frames, one a
@@ -4318,8 +4321,10 @@ impl Plugin for Voxel {
             }
             "ticks" => {
                 let world = self.world()?;
-                Ok(json!({"step":world.ticks.now,"queued":world.ticks.len(),
-                    "entities":world.entities.len(),"value":world.ticks.len()}))
+                Ok(
+                    json!({"step":world.ticks.now,"queued":world.ticks.len(),"waiting":world.ticks.waiting(),
+                    "entities":world.entities.len(),"value":world.ticks.len()}),
+                )
             }
             "block_entity" => {
                 let at = cell(&args)?;
