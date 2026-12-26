@@ -85,6 +85,7 @@ const CHECKPOINT_VERSION_PAINT: u64 = 4;
 const CHECKPOINT_VERSION_SOLIDS: u64 = 5;
 const CHECKPOINT_VERSION_SOURCES: u64 = 6;
 const CHECKPOINT_VERSION_TRIP: u64 = 7;
+const CHECKPOINT_VERSION_SPILL: u64 = 8;
 
 /// The `world` resource, with what an absent field reads as.
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
@@ -372,9 +373,9 @@ impl SectionSync {
 }
 
 fn check_edit_bounds(lo: [i32; 3], hi: [i32; 3]) -> Result<(), String> {
-    let cells: i64 = (0..3)
-        .map(|i| i64::from((hi[i] - lo[i] + 1).max(0)))
-        .product();
+    let cells = (0..3)
+        .map(|i| (i64::from(hi[i]) - i64::from(lo[i]) + 1).max(0))
+        .fold(1i64, i64::saturating_mul);
     if cells > 262144 {
         return Err("one voxel brush may visit at most 262144 cells; split the region".into());
     }
@@ -461,7 +462,9 @@ impl World {
     }
 
     pub fn checkpoint(&self) -> Value {
-        let version = if self.assemblies.values().any(assembly::Assembly::traveling) {
+        let version = if self.ticks.has_spouts() {
+            CHECKPOINT_VERSION_SPILL
+        } else if self.assemblies.values().any(assembly::Assembly::traveling) {
             CHECKPOINT_VERSION_TRIP
         } else if self.grid.next_source_id() > 1 {
             CHECKPOINT_VERSION_SOURCES
@@ -519,22 +522,13 @@ type Checkpoint = (
 );
 
 pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Error> {
-    if !matches!(
-        value["version"].as_u64(),
-        Some(
-            CHECKPOINT_VERSION
-                | CHECKPOINT_VERSION_PAINT
-                | CHECKPOINT_VERSION_SOLIDS
-                | CHECKPOINT_VERSION_SOURCES
-                | CHECKPOINT_VERSION_TRIP
-        )
-    ) {
-        return Err(Error::new("unsupported voxel checkpoint version"));
+    let version = value["version"].as_u64().unwrap_or(0);
+    if !(CHECKPOINT_VERSION..=CHECKPOINT_VERSION_SPILL).contains(&version) {
+        return Err(Error::new(
+            "Unsupported voxel checkpoint version: open it with a compatible VOXEL release",
+        ));
     }
-    let owned_sources = value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOURCES);
-    let traveling = value["version"].as_u64() == Some(CHECKPOINT_VERSION_TRIP);
-    let modern =
-        traveling || owned_sources || value["version"].as_u64() == Some(CHECKPOINT_VERSION_SOLIDS);
+    let modern = version >= CHECKPOINT_VERSION_SOLIDS;
     if modern != value.get("solids").is_some() {
         return Err(Error::new(
             "Checkpoint solid metadata is incomplete: restore a compatible save",
@@ -550,6 +544,15 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
             "voxel checkpoint belongs to different world settings",
         ));
     }
+    if settings.blocks != world.settings.blocks {
+        if settings.blocks.len() > MAX_BLOCK_LINES {
+            return Err(Error::new(
+                "Too many saved blocks: restore a smaller palette",
+            ));
+        }
+        let saved = registry::Registry::parse(&settings.blocks).map_err(Error::new)?;
+        world.registry.check_bindings(&saved).map_err(Error::new)?;
+    }
     if value["worldgen"] != world.saved_worldgen() {
         return Err(Error::new(
             "this voxel save was made with another worldgen graph (the .blockgen, its seed or its blocks changed), so its land would not match",
@@ -562,17 +565,43 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     {
         return Err(Error::new("voxel checkpoint bounds or storage mode differ"));
     }
+    let seed = match value.get("active_seed") {
+        None => snapshot
+            .generator
+            .as_ref()
+            .map_or(settings.seed, |(_, s)| *s),
+        Some(v) => v
+            .as_i64()
+            .ok_or_else(|| Error::new("Invalid active seed: restore the saved whole number"))?,
+    };
+    if let Some((preset, generated)) = &snapshot.generator
+        && (*generated != seed
+            || (preset == "graph" && world.graph.is_none())
+            || (snapshot.min != [0; 3] && !matches!(preset.as_str(), "graph" | "empty"))
+            || (preset == "infinite"
+                && (settings.noise != world.settings.noise
+                    || settings.biomes != world.settings.biomes
+                    || settings.features != world.settings.features
+                    || settings.landmarks != world.settings.landmarks
+                    || settings.packed_terrain != world.settings.packed_terrain)))
+    {
+        return Err(Error::new(
+            "Incompatible voxel generator: restore the saved terrain settings and seed",
+        ));
+    }
     let grid = Grid::restore_for(snapshot, world).map_err(Error::new)?;
-    if (traveling && value["grid"]["next_source"].as_u64().is_none())
-        || (!traveling && owned_sources != (grid.next_source_id() > 1))
+    if (version >= CHECKPOINT_VERSION_SOURCES && value["grid"]["next_source"].as_u64().is_none())
+        || (version <= CHECKPOINT_VERSION_SOURCES
+            && (version == CHECKPOINT_VERSION_SOURCES) != (grid.next_source_id() > 1))
     {
         return Err(Error::new(
             "Checkpoint source IDs are incomplete: restore a compatible save",
         ));
     }
-    if grid.next_source_id() > 1 {
-        grid.check_source_bindings(&water::Levels::new(&world.registry))
-            .map_err(Error::new)?;
+    if version < CHECKPOINT_VERSION_PAINT && grid.has_paint_tints() {
+        return Err(Error::new(
+            "Missing paint version: restore a checkpoint that supports paint",
+        ));
     }
     if !modern && grid.has_forced_cubes() {
         return Err(Error::new(
@@ -588,6 +617,17 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     let mut table = BTreeMap::new();
     for mut fragment in fragments {
         if fragment.grid.generator.is_some()
+            || fragment.grid.min != [0; 3]
+            || !fragment.grid.sources.is_empty()
+            || fragment.grid.next_source != 1
+            || fragment
+                .rotation
+                .iter()
+                .chain(&fragment.origin)
+                .chain(&fragment.velocity)
+                .chain(&fragment.angular_velocity)
+                .any(|x| !x.is_finite())
+            || (fragment.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || fragment.id == 0
             || fragment.id >= 1000000000
             || table.contains_key(&fragment.id)
@@ -596,8 +636,7 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
             return Err(Error::new("invalid checkpoint fragment"));
         }
         world.registry.check_moving_snapshot(&fragment.grid)?;
-        let fragment_grid =
-            Grid::restore(fragment.grid.clone(), world.palette.len()).map_err(Error::new)?;
+        let fragment_grid = Grid::restore_for(fragment.grid.clone(), world).map_err(Error::new)?;
         if fragment_grid.solid_count() > world.settings.max_fragment_cells as u64 {
             return Err(Error::new("checkpoint fragment cell budget exceeded"));
         }
@@ -608,6 +647,14 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
     let ticks: ticks::Ticks =
         serde_json_from(value.get("ticks").cloned().unwrap_or(json!({}))).map_err(Error::new)?;
     ticks.check(&grid).map_err(Error::new)?;
+    if (version == CHECKPOINT_VERSION_SPILL) != ticks.has_spouts() {
+        return Err(Error::new(
+            "Missing or unexpected outlets: restore the matching water checkpoint",
+        ));
+    }
+    ticks
+        .check_spouts(&world.tick_rules, &grid)
+        .map_err(Error::new)?;
     let entities: entities::Entities = serde_json_from(
         value
             .get("entities")
@@ -615,27 +662,18 @@ pub fn decode_checkpoint(world: &World, value: Value) -> Result<Checkpoint, Erro
             .unwrap_or(json!({"by_cell":[]})),
     )
     .map_err(Error::new)?;
-    if entities.len() > entities::MAX_ENTITIES {
-        return Err(Error::new("voxel checkpoint holds too many block entities"));
-    }
+    entities.check(&world.registry, &grid).map_err(Error::new)?;
     let assemblies = assembly::decode(world, &value)?;
-    if traveling != assemblies.values().any(assembly::Assembly::traveling) {
+    if version <= CHECKPOINT_VERSION_TRIP
+        && (version == CHECKPOINT_VERSION_TRIP)
+            != assemblies.values().any(assembly::Assembly::traveling)
+    {
         return Err(Error::new(
             "Checkpoint trip metadata is incomplete: restore a matching save",
         ));
     }
     let (joints, _) = assembly::decode_joints(&assemblies, &value)?;
-    Ok((
-        grid,
-        table,
-        value
-            .get("active_seed")
-            .and_then(Value::as_i64)
-            .unwrap_or(settings.seed),
-        (ticks, entities),
-        assemblies,
-        joints,
-    ))
+    Ok((grid, table, seed, (ticks, entities), assemblies, joints))
 }
 
 fn read_checkpoint(host: &Host, world: &World, slot: &str) -> Result<Option<Checkpoint>, Error> {
@@ -819,7 +857,7 @@ impl World {
         if (0..3).any(|a| {
             f64::from(min[a]) != settings.min_cell[a]
                 || min[a] % SECTION != 0
-                || min[a].abs() > grid::MAX_MIN
+                || min[a].unsigned_abs() > grid::MAX_MIN as u32
         }) {
             return Err(format!(
                 "min_cell must be multiples of {SECTION} within {} of 0, not {:?}",
@@ -1070,7 +1108,10 @@ impl World {
 
     /// Hands a streamed grid what its preset samples from.
     pub fn attach_generator(&mut self) {
-        match self.settings.preset.as_str() {
+        if let Some(preset) = self.grid.active_preset() {
+            self.sync.preset = preset.to_owned();
+        }
+        match self.sync.preset.as_str() {
             "infinite" => {
                 self.attach_worldgen();
                 self.attach_graph_above();

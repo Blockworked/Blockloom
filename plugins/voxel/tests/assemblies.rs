@@ -1607,3 +1607,65 @@ fn bounded_trip_rejects_bad_clocks_and_stops_when_another_action_takes_over() {
     assert_eq!(state["assemblies"][0]["velocity"], json!([0., 0., 0.]));
     assert!(ticks(&player, 4, 0.17).is_empty());
 }
+
+#[test]
+fn malformed_inventory_and_member_payloads_never_replace_live_cells() {
+    let m = start(Arc::new(MemoryStore::new()));
+    deck(&m);
+    call(&m, "set", json!({"x":20,"y":3,"z":4,"material":"chest"}));
+    call(
+        &m,
+        "add_items",
+        json!({"x":20,"y":3,"z":4,"item":"oar","count":3}),
+    );
+    let save = || call(&m, "world.save", json!({}))["state"].clone();
+    let before = save();
+    let mut seed = before.clone();
+    let on_board = seed["assemblies"][0]["entities"][0].clone();
+    let ashore = seed["entities"]["by_cell"][0].clone();
+    let at = on_board[0].clone();
+    seed["entities"]["by_cell"][0][1]["items"][0]["count"] = json!(2);
+    seed["grid"]["paint_versions"] = json!([]);
+    for (path, wrong) in [
+        ("/grid/paint_versions", json!([[[20, 3, 4], u64::MAX]])),
+        ("/entities/by_cell", json!([ashore, ashore])),
+        ("/entities/by_cell/0/0", json!([-1, 3, 4])),
+        ("/entities/by_cell/0/1/kind", json!("boat")),
+        ("/entities/by_cell/0/1/items", json!([])),
+        ("/entities/by_cell/0/1/items/0/count", json!(0)),
+        ("/entities/by_cell/0/1/items/0/item", json!("")),
+        ("/entities/by_cell/0/1/data", json!({"":"bad"})),
+        ("/assemblies/0/entities", json!([on_board, on_board])),
+        ("/assemblies/0/entities/0/0", json!([0, 0, 0])),
+        ("/assemblies/0/entities/0/1/items/0/count", json!(65)),
+        (
+            "/assemblies/0/entities/0/1/data",
+            json!({"text":"a".repeat(4096)}),
+        ),
+        ("/assemblies/0/ticks", json!([[at, 2], [at, 3]])),
+        ("/assemblies/0/ticks", json!([[[1, 100, 0], 2]])),
+        ("/assemblies/0/ticks", json!([[at, 1u64 << 32]])),
+        ("/assemblies/0/id", json!(u64::MAX)),
+        ("/assemblies/0/shape_revision", json!(u64::MAX)),
+        ("/assemblies/0/rotation", json!([0, 0, 0, 0])),
+        ("/assemblies/0/grid/min", json!([-32, 0, 0])),
+        ("/grid/next_part", json!(u64::MAX)),
+        ("/settings/blocks/0", json!(CHEST.replace("chest", "trunk"))),
+        ("/active_seed", json!("7")),
+    ] {
+        let mut broken = seed.clone();
+        *broken
+            .pointer_mut(path)
+            .unwrap_or_else(|| panic!("fixture lacks {path}")) = wrong;
+        assert!(
+            m.call_json("world.restore", &json!({"state":broken}))
+                .is_err(),
+            "{path}"
+        );
+        assert_eq!(save(), before, "{path}");
+    }
+    seed["settings"]["blocks"][0] =
+        json!(CHEST.replace(r#""id":40"#, r##""id":40,"color":"#778899""##));
+    call(&m, "world.restore", json!({"state":seed}));
+    assert_eq!(save()["entities"]["by_cell"][0][1]["items"][0]["count"], 2);
+}

@@ -19,6 +19,15 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BODY_LIMIT: usize = 128;
 pub const MAX_ASSEMBLIES: usize = 16;
 
+const MAX_ID: u64 = (1 << 53) - 1;
+
+fn next_id(value: u64) -> Result<u64, Error> {
+    if value >= MAX_ID {
+        return Err(Error::new("Assembly IDs are exhausted: use a new world"));
+    }
+    Ok(value.max(1))
+}
+
 fn one() -> u64 {
     1
 }
@@ -419,7 +428,7 @@ impl Assembly {
     }
 
     pub fn restore(&self, world: &World) -> Result<Grid, Error> {
-        Grid::restore(self.grid.clone(), world.palette.len()).map_err(Error::new)
+        Grid::restore_for(self.grid.clone(), world).map_err(Error::new)
     }
 
     fn cells(&self, world: &World) -> u64 {
@@ -428,6 +437,10 @@ impl Assembly {
 
     pub fn mesh(&self, world: &World) -> Result<Value, Error> {
         let grid = self.restore(world)?;
+        self.mesh_from(world, &grid)
+    }
+
+    fn mesh_from(&self, world: &World, grid: &Grid) -> Result<Value, Error> {
         let mut textures = if world.settings.texture_arrays
             && grid.plain_cubes()
             && world.surface == Surface::Cubes
@@ -439,12 +452,12 @@ impl Assembly {
         let array = (!textures.is_empty()
             && textures.len() <= blockloom_plugin_api::mesh::MAX_TEXTURE_LAYERS)
             .then_some(textures.as_slice());
-        let (mut merged, emission, _) = surface_with(world, &grid, array);
+        let (mut merged, emission, _) = surface_with(world, grid, array);
         if merged.layers.is_empty() {
             textures.clear();
             merged.uvs.clear();
         }
-        let (mass, center_of_mass) = mass_and_center(world, &grid, self.pivot);
+        let (mass, center_of_mass) = mass_and_center(world, grid, self.pivot);
         for p in merged.positions.as_chunks_mut::<3>().0 {
             for a in 0..3 {
                 p[a] -= self.pivot[a];
@@ -452,7 +465,7 @@ impl Assembly {
         }
         let dynamic = self.authority == Authority::Dynamic;
         let collision_boxes = if dynamic {
-            compound_boxes(&grid, world.voxel, self.pivot)
+            compound_boxes(grid, world.voxel, self.pivot)
         } else {
             Vec::new()
         };
@@ -637,7 +650,7 @@ pub fn assemble(
     let v = world.voxel;
     // It turns about the middle of its floor.
     let pivot = [size[0] as f32 * v / 2.0, 0.0, size[2] as f32 * v / 2.0];
-    let id = world.next_assembly.max(1);
+    let id = next_id(world.next_assembly)?;
     world.next_assembly = id + 1;
     let assembly = Assembly {
         id,
@@ -887,19 +900,7 @@ pub fn socket(
     point: [f32; 3],
     axis: [f32; 3],
 ) -> Result<Value, Error> {
-    if name.is_empty() || name.len() > 64 {
-        return Err(Error::bad_argument(
-            "A socket name is 1 to 64 characters: give it a short name",
-        ));
-    }
-    if !name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(Error::bad_argument(
-            "A socket name uses letters, digits, underscores or hyphens: rename it",
-        ));
-    }
+    crate::pilot::check_name(name, "socket")?;
     let assembly = get(world, id)?.clone();
     let grid = assembly.restore(world)?;
     if !grid.contains(cell) || grid.get(cell) == 0 {
@@ -1025,7 +1026,7 @@ pub fn join(
             "A hinge limit is ordered within -180 to 180 degrees: fix min and max",
         ));
     }
-    let id = world.next_joint.max(1);
+    let id = next_id(world.next_joint)?;
     let name = if name.trim().is_empty() {
         format!("joint/{id}")
     } else {
@@ -1085,9 +1086,10 @@ pub fn configure_joint(
             "Pilot is driving joint {id}: dismount before changing its motor directly"
         )));
     }
-    let joint = world
+    let mut joint = world
         .joints
-        .get_mut(&id)
+        .get(&id)
+        .cloned()
         .ok_or_else(|| Error::bad_argument("No joint has that id: list joints first"))?;
     if let Some(mode) = mode {
         if mode != JointMotorMode::Off && joint.kind != JointKind::Hinge {
@@ -1128,7 +1130,6 @@ pub fn configure_joint(
     if let Some(enabled) = enabled {
         joint.enabled = enabled;
     }
-    let joint = joint.clone();
     let effect = joint_effect(world, &joint)?;
     world.joints.insert(id, joint.clone());
     Ok(
@@ -1651,14 +1652,14 @@ pub fn split(
     let v = world.voxel;
     let pivot_low = [0, 1, 2].map(|a| old.pivot[a] - min_low[a] as f32 * v);
     let pivot_high = [0, 1, 2].map(|a| old.pivot[a] - min_high[a] as f32 * v);
-    let new_id = world.next_assembly.max(1);
+    let new_id = next_id(world.next_assembly)?;
     let new_label = if label.trim().is_empty() {
         if old.label.is_empty() {
             String::new()
         } else {
             let mut text = format!("{} 2", old.label);
             if text.len() > 64 {
-                text = text.chars().take(64).collect();
+                text.truncate(text.floor_char_boundary(64));
             }
             text
         }
@@ -1801,12 +1802,15 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
     let mut table = BTreeMap::new();
     for assembly in list {
         world.registry.check_moving_snapshot(&assembly.grid)?;
-        let grid = assembly.restore(world)?;
         if assembly.grid.generator.is_some()
-            || assembly.id == 0
+            || assembly.grid.min != [0; 3]
+            || !assembly.grid.sources.is_empty()
+            || assembly.grid.next_source != 1
+            || assembly.label.len() > 64
+            || !(1..MAX_ID).contains(&assembly.id)
             || table.contains_key(&assembly.id)
             || assembly.grid.size.iter().any(|s| *s > 128)
-            || grid.solid_count() > world.settings.max_fragment_cells as u64
+            || (assembly.rotation.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
             || assembly
                 .position
                 .iter()
@@ -1816,19 +1820,59 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 .chain(&assembly.pivot)
                 .any(|v| !v.is_finite())
         {
-            return Err(Error::new("invalid checkpoint assembly"));
+            return Err(Error::new(
+                "Invalid assembly: restore its local grid, ID and pose",
+            ));
+        }
+        let grid = assembly.restore(world)?;
+        if !(1..=world.settings.max_fragment_cells as u64).contains(&grid.solid_count())
+            || grid
+                .solid_cells()
+                .into_iter()
+                .any(|(_, material)| is_fluid(world, material))
+        {
+            return Err(Error::new(
+                "Invalid assembly blocks: restore a nonempty structure within the cell budget",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        if assembly.entities.len() > crate::entities::MAX_ENTITIES {
+            return Err(Error::new(
+                "Too many assembly entities: restore a smaller structure",
+            ));
+        }
+        for (cell, entity) in &assembly.entities {
+            if !seen.insert(*cell) {
+                return Err(Error::new(
+                    "Duplicate assembly entity: keep one inventory per cell",
+                ));
+            }
+            entity
+                .check(&world.registry, &grid, *cell)
+                .map_err(Error::new)?;
+        }
+        seen.clear();
+        for &(cell, left) in &assembly.ticks {
+            if !seen.insert(cell) || grid.get(cell) == 0 || left > u64::from(u32::MAX) {
+                return Err(Error::new(
+                    "Invalid assembly ticks: use one delay per occupied local cell",
+                ));
+            }
         }
         if let Some(trip) = assembly.trip {
             trip.check(&assembly)?;
         }
         let mut assembly = assembly;
         assembly.rotation = normalized(assembly.rotation);
-        if assembly.incarnation == 0 || assembly.shape_revision == 0 {
+        if !(1..=MAX_ID).contains(&assembly.incarnation)
+            || !(1..=MAX_ID).contains(&assembly.shape_revision)
+        {
             return Err(Error::new("invalid checkpoint assembly identity"));
         }
         let mut names = BTreeSet::new();
         for socket in &assembly.sockets {
-            if socket.name.is_empty()
+            if crate::pilot::check_name(&socket.name, "socket").is_err()
+                || (socket.axis.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() > 0.001
                 || !names.insert(socket.name.clone())
                 || socket.cell.iter().any(|c| *c < 0)
                 || socket
@@ -1844,7 +1888,7 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
         }
         let mut seat_names = BTreeSet::new();
         for seat in &assembly.seats {
-            if seat.name.is_empty()
+            if crate::pilot::check_name(&seat.name, "seat").is_err()
                 || !seat_names.insert(seat.name.clone())
                 || seat.cell.iter().any(|c| *c < 0)
                 || seat.anchor.iter().chain(&seat.exit).any(|v| !v.is_finite())
@@ -1857,6 +1901,7 @@ pub fn decode(world: &World, value: &Value) -> Result<BTreeMap<u64, Assembly>, E
                 return Err(Error::new("invalid checkpoint assembly seat"));
             }
         }
+        assembly.mesh_from(world, &grid)?;
         table.insert(assembly.id, assembly);
     }
     Ok(table)
@@ -1874,8 +1919,9 @@ pub fn decode_joints(
     for joint in list {
         let a = assemblies.get(&joint.a);
         let b = assemblies.get(&joint.b);
-        let valid = joint.id != 0
-            && !joint.name.is_empty()
+        let valid = (1..MAX_ID).contains(&joint.id)
+            && !joint.name.trim().is_empty()
+            && joint.name.len() <= 128
             && names.insert(joint.name.clone())
             && !table.contains_key(&joint.id)
             && joint.a != joint.b

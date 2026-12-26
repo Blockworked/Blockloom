@@ -485,6 +485,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   the initial pose and the trip clock and verifies the current pose and
   velocities on restore. A fresh motion, placement or authority change
   cancels the trip. Stop before splitting, docking or starting a second trip.
+  Checkpoint admission verifies member and joint IDs, local grids, bearing
+  cells, inventories, poses, deadlines and the resulting mesh before replacing
+  any live members. Saved numeric block IDs still have to mean the same state,
+  model and inventory. Changing a color alone remains compatible.
   `assemble` moves only ticks in selected cells, leaving unselected ticks
   inside the box in place. Docking remaps any part ID that collides with an
   existing part in the world grid to a fresh world ID before the first
@@ -610,7 +614,10 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `ticks` reports `waiting` as part of `queued`. Deadlines survive the wait
   and the checkpoint. Each fixed step resumes at most `tick_budget` jobs
   in deadline and cell order, including those that waited. Random updates
-  skip a trial when its required cells are missing. Streamed updates queue
+  skip a trial when its required cells are missing. While water flows out
+  of a pocket, checkpoint v8 stores the outlet cell, fluid family and last
+  step it feeds. Checkpoints without active outlets use the earlier versions.
+  Streamed updates queue
   mesh work for the presentation hook. A fluid has no
   collider, rays pass it (`Grid::set_passable`) and placing replaces it; see-
   through states of one type hide shared faces (`Registry::families`).

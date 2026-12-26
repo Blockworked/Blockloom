@@ -1714,6 +1714,9 @@ impl Grid {
         });
         contents.settle(before)?;
         let id = self.next_part;
+        if id >= 9_007_199_254_740_991 {
+            return Err("No part IDs left: use a new world".into());
+        }
         self.next_part += 1;
         self.store_contents(cell, contents);
         Ok(id)
@@ -1971,6 +1974,10 @@ impl Grid {
         self.columns.get_mut().unwrap().clear();
     }
 
+    pub(crate) fn active_preset(&self) -> Option<&str> {
+        self.generator.as_ref().map(|(preset, _)| preset.as_str())
+    }
+
     /// The seed a streamed world generates with.
     pub fn seed(&self) -> Option<i64> {
         self.generator.as_ref().map(|(_, seed)| *seed)
@@ -2175,7 +2182,9 @@ impl Grid {
     }
 
     pub(crate) fn restore_for(snapshot: Snapshot, world: &crate::World) -> Result<Self, String> {
-        Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid))
+        let grid = Self::restore_inner(snapshot, world.palette.len(), Some(&world.grid))?;
+        grid.check_source_bindings(&crate::water::Levels::new(&world.registry))?;
+        Ok(grid)
     }
 
     fn restore_inner(
@@ -2302,7 +2311,10 @@ impl Grid {
             }
             grid.store_contents(saved.cell, contents);
         }
-        grid.next_part = snapshot.next_part.max(1);
+        if !(1..=9_007_199_254_740_991).contains(&snapshot.next_part) {
+            return Err("Invalid part counter: restore a valid checkpoint".into());
+        }
+        grid.next_part = snapshot.next_part;
         grid.next_source = snapshot.next_source;
         if !(1..=9_007_199_254_740_991).contains(&grid.next_source) {
             return Err("Invalid source counter: restore a valid checkpoint".into());
@@ -2321,16 +2333,25 @@ impl Grid {
         }
         seen.clear();
         for (cell, rgb) in snapshot.paint_tints {
-            if !seen.insert(cell) || !grid.contains(cell) || grid.get(cell) == 0 {
-                return Err("invalid checkpoint paint tint".into());
+            if !seen.insert(cell)
+                || !grid.contains(cell)
+                || grid.get(cell) == 0
+                || grid.shape_at(cell) != Shape::Cube
+            {
+                return Err("Invalid checkpoint tint: paint an occupied plain cube once".into());
             }
             grid.paint_tints.insert(cell, rgb);
             grid.paint_versions.entry(cell).or_insert(1);
         }
         seen.clear();
         for (cell, ver) in snapshot.paint_versions {
-            if !seen.insert(cell) || !grid.contains(cell) {
-                return Err("invalid checkpoint paint version".into());
+            if !seen.insert(cell)
+                || !grid.contains(cell)
+                || !(1..=9_007_199_254_740_991).contains(&ver)
+            {
+                return Err(
+                    "Invalid checkpoint paint version: restore a valid cell revision".into(),
+                );
             }
             let entry = grid.paint_versions.entry(cell).or_insert(0);
             *entry = (*entry).max(ver);

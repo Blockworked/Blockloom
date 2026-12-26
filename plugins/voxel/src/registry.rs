@@ -319,6 +319,25 @@ pub struct Registry {
 }
 
 impl Registry {
+    // Check the meaning of saved numeric states while allowing visual changes.
+    pub(crate) fn check_bindings(&self, saved: &Self) -> Result<(), String> {
+        for old in saved.defs() {
+            if !self.get(old.id).is_some_and(|new| {
+                new.type_name == old.type_name
+                    && new.state == old.state
+                    && new.fluid.is_some() == old.fluid.is_some()
+                    && new.entity == old.entity
+                    && new.model == old.model
+            }) {
+                return Err(format!(
+                    "Block {} ({}) has changed: restore its saved ID, state, model and inventory",
+                    old.name, old.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn local_textures(&mut self, host: &crate::Host) {
         self.pack = crate::pack::Pack::load(host);
         for def in self.by_id.values_mut() {

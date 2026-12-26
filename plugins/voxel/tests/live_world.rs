@@ -1281,3 +1281,31 @@ fn distant_build_on_negative_page_survives_a_new_player_and_turning_around() {
         .unwrap();
     assert_eq!(draw(&second, -1.)[0]["effect"], "remove_mesh");
 }
+
+#[test]
+fn a_streamed_checkpoint_binds_the_active_generator_to_the_saved_seed() {
+    let a = module(Arc::new(MemoryStore::new()));
+    let b = module(Arc::new(MemoryStore::new()));
+    for m in [&a, &b] {
+        start(
+            m,
+            json!({"size":[64,32,64],"preset":"empty","streamed":true,"seed":4}),
+        );
+    }
+    a.call_json("generate", &json!({"preset":"flat","seed":17}))
+        .unwrap();
+    let save = |m: &NativeModule| m.call_json("world.save", &json!({})).unwrap()["state"].clone();
+    let live = save(&b);
+    let saved = save(&a);
+    assert_eq!(saved["grid"]["generator"], json!(["flat", 17]));
+    let mut bad = saved.clone();
+    bad["grid"]["generator"][1] = json!(4);
+    assert!(b.call_json("world.restore", &json!({"state":bad})).is_err());
+    assert_eq!(save(&b), live);
+    b.call_json("world.restore", &json!({"state":saved}))
+        .unwrap();
+    let host = b.call_json("sync.sections", &json!({})).unwrap();
+    assert_eq!(host["identity"]["preset"], "flat");
+    assert_eq!(host["identity"]["seed"], 17);
+    assert_eq!(save(&b), saved);
+}

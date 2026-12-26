@@ -257,3 +257,16 @@ window at home, the parked checkpoint again matched all 20,717 bytes.
 Starting a new trip and closing the window during the return leg saved
 z = 6.68333 and velocity -1 before the first 300-step autosave.
 This covers normal exits. A crash can still lose unsaved steps.
+
+## Restoring a moving structure and an active spill
+
+Run the `malformed_inventory_and_member_payloads` test in `assemblies`,
+`a_streamed_checkpoint_binds` in `live_world` and `water_flows_between`
+in `subvoxels`. The first test tries 22 bad restores with different
+cargo ashore to catch a partial write. A color-only change still loads.
+The second starts with an empty preset, regenerates flat land with
+seed 17, rejects a mismatched seed and checks the new host identity.
+The third compares a second native module with the uninterrupted
+spill after each of 40 fixed steps and after another 600. It also checks
+that invalid outlets or a pool using stone for its water leave both
+channels intact. The fully drained fixture saves as version 3 again.

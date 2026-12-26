@@ -471,7 +471,9 @@ impl Ticks {
         let family = family?;
         let level1 = rules.fluids[family].levels[1.min(rules.fluids[family].levels.len() - 1)];
         for cell in outlets {
-            self.spouts.insert(cell, self.now);
+            let fluid = &rules.fluids[family];
+            self.spouts
+                .insert(cell, (fluid.base, self.now + u64::from(fluid.rate)));
             if !rules.fluid_of.contains_key(&grid.get(cell)) {
                 set(self, grid, cell, level1, out);
             }

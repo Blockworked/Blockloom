@@ -76,7 +76,7 @@ fn assembly_of(world: &World, id: u64) -> Result<&Assembly, Error> {
         .ok_or_else(|| Error::bad_argument("No assembly has that id: list them with assemblies"))
 }
 
-fn check_name(name: &str, what: &str) -> Result<(), Error> {
+pub(super) fn check_name(name: &str, what: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > 64 {
         return Err(Error::bad_argument(format!(
             "A {what} name is 1 to 64 characters: give it a short name"

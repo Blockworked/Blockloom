@@ -497,13 +497,46 @@ fn water_flows_between_carved_cells_and_out_into_the_world() {
         "carve",
         in_cell(5, json!({"x0":7,"y0":1,"z0":3,"x1":8,"y1":5,"z1":5})),
     );
-    let mut ran = false;
+    let store = Arc::new(MemoryStore::new());
+    let resumed = module(store);
+    start(&resumed);
+    let save = |m: &NativeModule| call(m, "world.save", json!({}))["state"].clone();
     for _ in 0..40 {
         tick(&m, 1);
-        ran |= call(&m, "get", json!({"x":6,"y":4,"z":4}))["material"] != 0;
+        if call(&m, "get", json!({"x":6,"y":4,"z":4}))["material"] != 0 {
+            break;
+        }
     }
-    assert!(ran, "a stream starts beside the opening");
+    let spill = save(&m);
+    assert_eq!(spill["version"], 8);
+    let outlet = spill["ticks"]["spouts"][0].clone();
+    assert_eq!(outlet[0], json!([6, 4, 4]));
+    assert_eq!(outlet[1][0], 40);
+    let mut bad = spill.clone();
+    for wrong in [
+        json!([]),
+        json!([outlet, outlet]),
+        json!([[[6, 4, 4], [1, 1]]]),
+        json!([[[6, 4, 4], [40, u64::MAX]]]),
+    ] {
+        bad["ticks"]["spouts"] = wrong;
+        assert!(refused(&m, "world.restore", json!({"state":bad})));
+        assert_eq!(save(&m), spill);
+    }
+    let mut wrong_fluid = spill.clone();
+    wrong_fluid["grid"]["carved"][0]["water"][0] = json!(1);
+    assert!(refused(&m, "world.restore", json!({"state":wrong_fluid})));
+    call(&resumed, "world.restore", json!({"state":spill}));
+    assert_eq!(save(&resumed), spill);
+    for _ in 0..40 {
+        tick(&m, 1);
+        tick(&resumed, 1);
+        assert_eq!(save(&m), save(&resumed));
+    }
     tick(&m, 600);
+    tick(&resumed, 600);
+    assert_eq!(save(&m), save(&resumed));
+    assert_eq!(save(&m)["version"], 3);
     assert_eq!(water(&m, 4) + water(&m, 5), 0, "the channels empty");
     assert_eq!(
         call(&m, "ticks", json!({}))["queued"],

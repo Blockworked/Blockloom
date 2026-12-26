@@ -63,6 +63,7 @@ impl Failure {
 struct Full {
     data: Payload,
     entity: Option<BlockEntity>,
+    spout: Option<(crate::grid::Block, u64)>,
 }
 
 impl Full {
@@ -70,6 +71,7 @@ impl Full {
         Self {
             data: world.grid.capture(at),
             entity: world.entities.peek(at).cloned(),
+            spout: world.ticks.spout(at),
         }
     }
 
@@ -91,6 +93,9 @@ impl Full {
         }
         if let Some(id) = data.source {
             record["source_id"] = json!(id);
+        }
+        if let Some(pair) = self.spout {
+            record["spout"] = json!(pair);
         }
         if let Some(e) = &self.entity {
             record["entity"] = json!(e);
@@ -218,7 +223,10 @@ impl Plan {
                 return Err(Failure::unloaded(cell));
             }
             let (from, to) = change.sides(forward);
-            if grid.tracked_change(cell) != change.guard || Full::read(world, cell) != *from {
+            if grid.tracked_change(cell) != change.guard
+                || Full::read(world, cell) != *from
+                || to.spout.is_some_and(|(_, until)| world.ticks.now > until)
+            {
                 return Err(Failure::stale(cell));
             }
             entities =
@@ -292,6 +300,7 @@ impl Plan {
             let (from, to) = change.sides(forward);
             changes.push(json!({"cell":cell,"before":from.record(cell),"after":to.record(cell)}));
             world.grid.install(cell, &to.data);
+            world.ticks.set_spout(cell, to.spout);
             if let Some(journal) = &mut world.sync.journal {
                 journal.push([cell[0], cell[1], cell[2], i32::from(to.data.block)]);
             }

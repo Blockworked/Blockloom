@@ -3,7 +3,7 @@
 //! An entity is made the first time its cell is asked about and goes when
 //! the block under it changes, handing back what it held.
 
-use crate::grid::Block;
+use crate::grid::{Block, Grid};
 use crate::registry::{EntityDef, Registry};
 use blockloom_plugin_sdk::Value;
 use serde::{Deserialize, Serialize};
@@ -53,9 +53,15 @@ mod cells {
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<BTreeMap<[i32; 3], BlockEntity>, D::Error> {
-        Ok(Vec::<([i32; 3], BlockEntity)>::deserialize(d)?
-            .into_iter()
-            .collect())
+        let mut map = BTreeMap::new();
+        for (cell, entity) in Vec::<([i32; 3], BlockEntity)>::deserialize(d)? {
+            if map.insert(cell, entity).is_some() {
+                return Err(serde::de::Error::custom(
+                    "Duplicate block entities: keep one inventory per cell",
+                ));
+            }
+        }
+        Ok(map)
     }
 }
 
@@ -67,6 +73,18 @@ fn item_name(item: &str) -> Result<(), String> {
 }
 
 impl Entities {
+    pub(crate) fn check(&self, registry: &Registry, grid: &Grid) -> Result<(), String> {
+        if self.len() > MAX_ENTITIES {
+            return Err(format!(
+                "Too many block entities: keep at most {MAX_ENTITIES}"
+            ));
+        }
+        for (&cell, entity) in &self.by_cell {
+            entity.check(registry, grid, cell)?;
+        }
+        Ok(())
+    }
+
     pub fn attach(&mut self, registry: &Registry) {
         self.defs = registry
             .defs()
@@ -151,6 +169,36 @@ impl Entities {
 }
 
 impl BlockEntity {
+    pub(crate) fn check(
+        &self,
+        registry: &Registry,
+        grid: &Grid,
+        cell: [i32; 3],
+    ) -> Result<(), String> {
+        let def = registry.get(grid.get(cell)).and_then(|b| b.entity.as_ref());
+        let Some(def) = def.filter(|d| d.kind == self.kind && d.slots == self.items.len()) else {
+            return Err(format!(
+                "Invalid entity at {cell:?}: restore its block, kind and slots"
+            ));
+        };
+        if self.data.keys().any(|key| key.is_empty() || key.len() > 64)
+            || blockloom_plugin_sdk::json!(self.data).to_string().len() > MAX_DATA
+        {
+            return Err(format!(
+                "Invalid entity data at {cell:?}: use short keys and at most {MAX_DATA} bytes"
+            ));
+        }
+        for stack in self.items.iter().flatten() {
+            if item_name(&stack.item).is_err() || !(1..=def.stack).contains(&stack.count) {
+                return Err(format!(
+                    "Invalid inventory at {cell:?}: restore named stacks of 1 to {} items",
+                    def.stack
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_data(&mut self, key: &str, value: Value) -> Result<(), String> {
         if key.is_empty() || key.len() > 64 {
             return Err("a data key needs 1 to 64 characters".into());

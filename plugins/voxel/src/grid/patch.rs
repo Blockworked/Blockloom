@@ -163,6 +163,15 @@ impl Grid {
         &self,
         levels: &crate::water::Levels,
     ) -> Result<(), String> {
+        for (&cell, content) in &self.contents {
+            if let Some(pool) = content.water
+                && levels.family(pool.family) != Some(pool.family)
+            {
+                return Err(format!(
+                    "Unknown pocket fluid at {cell:?}: restore its fluid definition"
+                ));
+            }
+        }
         for &cell in self.sources.keys() {
             if !levels.source(self.get(cell))
                 || self.contents.contains_key(&cell)

@@ -14,6 +14,7 @@ mod flow;
 pub(crate) mod patch;
 mod schedule;
 mod seek;
+mod spouts;
 #[cfg(test)]
 mod stream;
 
@@ -253,10 +254,9 @@ impl TickRules {
 pub struct Ticks {
     pub now: u64,
     queue: schedule::Schedule,
-    /// Cells water ran into out of a carved cell, and the step it last
-    /// did: a stream there keeps going while it is fed.
-    #[serde(skip)]
-    spouts: BTreeMap<[i32; 3], u64>,
+    /// A spill's fluid family and the last step it feeds the stream.
+    #[serde(with = "spouts", skip_serializing_if = "BTreeMap::is_empty")]
+    spouts: BTreeMap<Cell, (Block, u64)>,
 }
 
 /// What one step changed.
@@ -391,7 +391,7 @@ impl Ticks {
         self.now += 1;
         self.queue.resume(grid, budget);
         let now = self.now;
-        self.spouts.retain(|_, at| *at + 600 >= now);
+        self.spouts.retain(|_, (_, until)| *until >= now);
         let mut out = Stepped::default();
         let mut set = |ticks: &mut Ticks, grid: &mut Grid, cell, block, out: &mut Stepped| {
             let old = (grid.get(cell), grid.shape_at(cell));
@@ -526,7 +526,7 @@ impl Ticks {
             && self
                 .spouts
                 .get(&cell)
-                .is_some_and(|&at| at + u64::from(fluid.rate) >= self.now);
+                .is_some_and(|&(base, until)| base == fluid.base && until >= self.now);
         if level != 0 {
             let above = add(cell, [0, 1, 0]);
             require(grid, above)?;

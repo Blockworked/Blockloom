@@ -164,6 +164,7 @@ impl<'a> Draft<'a> {
         let before = &change.before;
         data.authored = before.data.authored
             || (self.world.settings.streamed && data.block != before.data.block);
+        change.after.spout = before.spout.filter(|_| data.block == before.data.block);
         change.after.entity = before.entity.clone().filter(|e| {
             self.world
                 .registry
