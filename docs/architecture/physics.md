@@ -630,13 +630,15 @@ The `doorway_3d_sync_cost` probe times sync with 0, 128 and 1,024 distant boxes.
 original collider's layers and surface. Contacts keep the source id through
 handover and map points, normals and relative velocities for each listener.
 Queries and controller sweeps exclude the copies. Rays and casts of balls,
-boxes and capsules follow up to two links. A cast rotates the shape with
+boxes and capsules follow up to two links and stop at the next opening.
+A cast rotates the shape with
 the path and reports the total distance travelled by its centre. The hit
 point and normal use the room the centre was in at impact. A leading edge
 can touch a support through the opening before the centre crosses.
 
 Point, overlap and nearest-point queries can also find a protruding dynamic
-body in the caller's room. An overlap can reach through the opening. A cast
+body in the caller's room. This includes triggers when the query allows them.
+An overlap can reach through the opening. A cast
 with no travel is an overlap. Queries use the original collider's id, layer,
 trigger and exclusion rules. Meshes draw once in the owning room.
 There is no through-door camera or mesh cut.
@@ -697,5 +699,5 @@ the same build profile.
 ```sh
 cargo test --release -p blockloom-physics-probes --test doorway_3d -- --test-threads=1 --nocapture
 cargo test -p blockloom-runtime --lib doorways3
-cargo test -p blockloom-runtime --lib doorways3::cost:: -- --ignored --test-threads=1 --nocapture
+cargo test --release -p blockloom-runtime --lib doorways3::cost:: -- --ignored --test-threads=1 --nocapture
 ```

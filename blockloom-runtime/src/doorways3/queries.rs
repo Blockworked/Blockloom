@@ -37,7 +37,7 @@ impl Doorways3 {
         origin: Vec3,
         dir: Vec3,
         reach: f32,
-        mut report: impl FnMut(Entity, rp::RayIntersection),
+        mut report: impl FnMut(Entity, bool, rp::RayIntersection),
     ) {
         for link in &self.links {
             for (side, room) in link.sides() {
@@ -56,7 +56,6 @@ impl Doorways3 {
                     let body = &context.rigidbody_set.bodies[parent];
                     let point = hit.point.to_array().into();
                     if !body.is_dynamic()
-                        || shape.is_sensor()
                         || !link.rooms[owner].contains(body.translation().to_array())
                         || opening.depth(point) <= PLANE_EPSILON
                         || !opening.overlaps(point, Default::default())
@@ -65,7 +64,7 @@ impl Doorways3 {
                     }
                     hit.point = origin + dir * hit.time_of_impact;
                     hit.normal = rotate(map.inverse(), hit.normal);
-                    report(entity, hit);
+                    report(entity, shape.is_sensor(), hit);
                 }
             }
         }
@@ -145,7 +144,7 @@ impl Doorways3 {
                 );
                 for (handle, collider) in world.intersect_aabb_conservative(area) {
                     let body = collider.parent().map(|h| &world.bodies[h]);
-                    let overhang = body.is_some_and(|b| b.is_dynamic() && !collider.is_sensor());
+                    let overhang = body.is_some_and(|b| b.is_dynamic());
                     if (!cross_plane && !overhang)
                         || body.is_some_and(|b| {
                             b.is_dynamic() && !owner.contains(b.translation().to_array())

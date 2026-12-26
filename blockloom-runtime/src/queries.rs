@@ -267,7 +267,6 @@ pub mod d3 {
                 |entity: Entity, raw: &bevy_rapier3d::rapier::geometry::Collider| -> bool {
                     if let Some(doors) = doors
                         && let Some(parent) = raw.parent()
-                        && !raw.is_sensor()
                         && context.rigidbody_set.bodies[parent].is_dynamic()
                         && doors.behind_wall(
                             origin,
@@ -391,7 +390,7 @@ pub mod d3 {
                                 {
                                     hits.push(hit_of(
                                         e,
-                                        false,
+                                        c.is_sensor(),
                                         true,
                                         0,
                                         origin,
@@ -435,9 +434,16 @@ pub mod d3 {
                             )
                         };
                         if let Some(doors) = doors {
-                            doors.overhangs(&context, &pipeline, origin, dir, reach, |e, hit| {
-                                hits.push(make(e, (false, true), hit));
-                            });
+                            doors.overhangs(
+                                &context,
+                                &pipeline,
+                                origin,
+                                dir,
+                                reach,
+                                |e, sensor, hit| {
+                                    hits.push(make(e, (sensor, true), hit));
+                                },
+                            );
                         }
                         if *all {
                             for (e, c, hit) in pipeline.intersect_ray(origin, dir, reach, true) {

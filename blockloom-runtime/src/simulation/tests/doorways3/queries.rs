@@ -332,3 +332,67 @@ fn rays_and_casts_stop_at_the_third_opening() {
         assert!((hits[0].distance - expected).abs() < 0.001, "{hits:?}");
     }
 }
+
+#[test]
+fn protruding_triggers_keep_their_identity_and_obey_query_filters() {
+    use blockloom_core::physics::query::TriggerPolicy;
+    let mut p = rooms(RoomFace::Back);
+    p.add_actor(cuboid("zone", [-0.1, 0., 0.], [1.; 3], BodyKind::Dynamic));
+    let mut app = run(p);
+    let zone = id(&app, "zone");
+    app.world_mut().entity_mut(zone).insert(rp::Sensor);
+    app.update();
+
+    let ray = |from, to, all| QueryRequest::Ray { from, to, all };
+    let point = |at| ray(at, at, true);
+    let include = QueryFilter {
+        triggers: TriggerPolicy::Include,
+        ..default()
+    };
+    let ignore = QueryFilter {
+        triggers: TriggerPolicy::Ignore,
+        ..default()
+    };
+    let local = ask(&mut app, point([-0.2, 0., 0.]), include.clone()).hits;
+    assert_eq!(local.len(), 1);
+    assert!(local[0].trigger);
+    let behind = point([0.2, 0., 0.]);
+    assert!(ask(&mut app, behind, include.clone()).hits.is_empty());
+
+    let from = [20., 0., 2.];
+    let at = [20., 0., 0.2];
+    let shape = QueryShape::Ball { radius: 0.1 };
+    let closest = QueryRequest::Closest {
+        point: from,
+        max_distance: 2.,
+    };
+    let overlap = QueryRequest::Overlap {
+        shape: shape.clone(),
+        at,
+    };
+    let cast = QueryRequest::Cast {
+        shape,
+        from,
+        to: at,
+    };
+    for (q, expected) in [
+        (ray(from, at, false), 1.6),
+        (ray(from, [20., 0., -2.], true), 1.6),
+        (ray(at, from, false), 0.),
+        (point(at), 0.),
+        (closest, 1.6),
+        (overlap, 0.),
+        (cast, 1.5),
+    ] {
+        let hits = ask(&mut app, q.clone(), include.clone()).hits;
+        assert_eq!(hits.len(), 1, "{q:?} {hits:?}");
+        let hit = &hits[0];
+        assert_eq!(hit.collider, local[0].collider);
+        assert!(
+            hit.trigger && hit.started_inside == (expected == 0.),
+            "{q:?} {hit:?}"
+        );
+        assert!((hit.distance - expected).abs() < 0.001, "{q:?} {hit:?}");
+        assert!(ask(&mut app, q, ignore.clone()).hits.is_empty());
+    }
+}
