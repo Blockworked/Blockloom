@@ -339,6 +339,118 @@ onmessage = async (event) => {
 })();
 `;
 
+// A worker links the project's generators without starting a game or a renderer.
+function computeWorker() {
+  const player = self.blockloomPlayer;
+  onmessage = async ({ data }) => {
+    try {
+      if (data.module) {
+        await player.default({ module_or_path: data.module });
+        player.register_engine_modules?.();
+        player.compute_start();
+        postMessage(null);
+        return;
+      }
+      const result = player.compute_run(data.name, data.config, data.input);
+      postMessage(result, [result.buffer]);
+    } catch (error) {
+      postMessage({ error: String(error) });
+    }
+  };
+}
+
+function computePool(module, glue) {
+  // Leave a core for the renderer and one for the simulation.
+  const cores = navigator.hardwareConcurrency || 2;
+  const memory = navigator.deviceMemory;
+  const max = memory && memory <= 4 ? 2 : 4;
+  let limit = Math.min(max, Math.max(0, cores - 2));
+  const slots = [];
+  const configs = new Map();
+  const jobs = new Map();
+  let next = 0;
+  function stop(reason) {
+    if (limit && reason) console.warn("Blockloom: using local compute", reason);
+    limit = 0;
+    for (const slot of slots) {
+      clearTimeout(slot.timer);
+      slot.worker.terminate();
+    }
+    slots.length = 0;
+    jobs.clear();
+    configs.clear();
+  }
+  function send(slot, data, transfer = []) {
+    clearTimeout(slot.timer);
+    slot.timer = setTimeout(() => stop("worker timed out"), 30000);
+    slot.worker.postMessage(data, transfer);
+  }
+  function launch() {
+    const url = URL.createObjectURL(new Blob([glue, "\n(", computeWorker.toString(), ")();"],
+      { type: "text/javascript" }));
+    try {
+      const slot = { worker: new Worker(url, { name: "Blockloom compute" }), ready: false };
+      slots.push(slot);
+      slot.worker.onerror = slot.worker.onmessageerror = stop;
+      slot.worker.onmessage = ({ data }) => {
+        clearTimeout(slot.timer);
+        if (data?.error) return stop(data.error);
+        if (slot.ready) {
+          if (jobs.has(slot.id)) jobs.set(slot.id, data);
+          slot.id = 0;
+        } else {
+          slot.ready = true;
+          if (!jobs.has(slot.id)) slot.id = 0;
+          else {
+            try { slot.start(); } catch (error) { stop(error); }
+          }
+        }
+        slot.start = null;
+      };
+      send(slot, { module });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  return {
+    capacity() { return limit; },
+    configure(name, config) {
+      if (limit) configs.set(name, config);
+    },
+    submit(name, input) {
+      const config = configs.get(name);
+      if (!limit || !config) return 0;
+      try {
+        if (slots.length < limit && slots.every(s => s.id)) launch();
+        const slot = slots.find(s => !s.id);
+        if (!slot) return 0;
+        do { next = (next + 1) >>> 0; } while (!next || jobs.has(next));
+        const id = next;
+        slot.id = id;
+        jobs.set(id, undefined);
+        const start = () => {
+          const changed = slot.config !== config;
+          slot.config = config;
+          send(slot, { name, config: changed ? config : undefined, input }, [input.buffer]);
+        };
+        if (slot.ready) start();
+        else slot.start = start;
+        return id;
+      } catch (error) {
+        stop(error);
+        return 0;
+      }
+    },
+    poll(id) {
+      if (!jobs.has(id)) return null;
+      const data = jobs.get(id);
+      if (data !== undefined) jobs.delete(id);
+      return data;
+    },
+    cancel(id) { jobs.delete(id); },
+  };
+}
+
 // HOSTED_LOADER
 
 // The archive: gzip'd entries of a u32 name length, the name, a u32 data
@@ -398,6 +510,7 @@ try {
   const hosted = typeof hostedGame === "function" ? await hostedGame() : null;
   const files = hosted ? hosted.files : await unpack();
   const { player, module, workerGlue } = hosted ? hosted.engine : await preparePlayer(files);
+  if (player.connect_compute) player.connect_compute(computePool(module, workerGlue));
   const pack = new TextDecoder().decode(files["game/game.pack"]);
   // Game files by their path in the game folder; script libraries compiled
   // here, since a large module can't be compiled synchronously.

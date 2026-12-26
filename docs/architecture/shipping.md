@@ -198,6 +198,22 @@ client input would also send the infinite depth of flat rooms as JSON null.
 Run `just web-smoke <page> --doorways` on the Doorways sample to exercise
 both paddles and check that the worker carries the crate there and back.
 
+Engine plugins can also submit independent jobs to `blockloom_engine::compute`
+on Wasm. The Web template creates up to four classic workers on demand, leaving
+two logical CPUs for the page and simulation. Browsers reporting 4 GiB of
+memory or less get at most two workers. Each instantiates the compiled
+player module and links the engine modules without building an App. Workers
+have separate memories and receive no game files or saves. The page sends a
+configuration on first use or replacement and transfers each job's input and
+output buffers. No shared memory or extra hosting headers are required.
+
+Register a named kernel from the module's `link` hook. Call `configure` on the
+page before submitting jobs. Check `capacity` for local fallback and retry a
+busy pool next frame. Poll the ticket for a result or drop it to discard late
+work. A startup failure, worker error or 30 second timeout stops the pool.
+Outstanding tickets then return `Ready(None)` so the caller can finish locally.
+Run `node scripts/web-compute-test.mjs` to check the pool.
+
 The player renders through WebGPU (Bevy's `webgpu` feature, set for wasm in
 the runtime's `Cargo.toml`; WebGL2 has no compute for the sky, fog, cloud and
 luminance passes). `start_game` mounts the files in `blockloom_core::vfs`,

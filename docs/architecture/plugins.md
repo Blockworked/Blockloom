@@ -601,8 +601,11 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Over Highlands land the graph fills the cells from `worldgen::LAND` up
   (`Grid::graph_from`), reseeded for the world being played, and
   `horizon/sky_mesh.rs` draws it far away from `graphgen/runs.rs` columns.
-  Distant tiles build on workers, or in the browser a few milliseconds a
-  frame (`horizon/slice.rs`).
+  Distant terrain generation and meshing use the browser compute pool or
+  desktop tasks. Web workers restore the registered generator, graph and
+  prefabs once per world and return packed geometry (`horizon/web.rs`,
+  `horizon/wire.rs`). The page handles visibility and GPU uploads. Browsers
+  without workers retain the sliced build (`horizon/slice.rs`).
   `graphgen/bounds.rs` proves which boxes stay air so both can skip them.
   `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on

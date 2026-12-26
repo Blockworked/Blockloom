@@ -24,6 +24,10 @@ use std::{
 
 pub mod blocks;
 mod slice;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod web;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod wire;
 
 type Tile = [i32; 2];
 const SPAN: i32 = 4;
@@ -80,6 +84,8 @@ struct Input {
     shift: [i32; 3],
     generation: Option<(u64, i64)>,
     reset: Option<Arc<Source>>,
+    #[cfg(target_arch = "wasm32")]
+    parallel: bool,
     centre: Tile,
     radius: i32,
     near: BTreeSet<Page>,
@@ -128,6 +134,8 @@ pub(crate) fn submit(w: &crate::World, dirty: BTreeSet<Page>) {
             source.cutouts = source.find_cutouts();
             *i = Input {
                 generation: Some(id),
+                #[cfg(target_arch = "wasm32")]
+                parallel: web::configure(w, &source),
                 reset: Some(Arc::new(source)),
                 ..default()
             };
@@ -631,15 +639,22 @@ impl Horizon {
             }
         }
         let pool = self.workers.pool();
+        #[cfg(target_arch = "wasm32")]
+        let capacity = if i.parallel {
+            blockloom_engine::compute::capacity()
+        } else {
+            0
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let capacity = 0;
         let jobs = if cfg!(target_arch = "wasm32") {
-            1
+            capacity.max(1)
         } else {
             (pool.thread_num() * 3).clamp(8, 48)
         };
         while let Some(&t) = self.waiting.last()
-            && (self.running.len() < jobs || slice::HERE && edited(&self.live, t))
+            && (self.running.len() < jobs || capacity == 0 && slice::HERE && edited(&self.live, t))
         {
-            self.waiting.pop();
             let source = source.clone();
             let edits = self.edits.get(&t).cloned().unwrap_or_default();
             let stride = self.wanted[&t];
@@ -648,10 +663,24 @@ impl Horizon {
             } else {
                 ALL_SIDES
             };
-            let job = Job::new(
-                pool,
-                async move { source.build(t, stride, seen, &edits).await },
-            );
+            #[cfg(target_arch = "wasm32")]
+            let ticket = if capacity > 0 {
+                let Some(ticket) = web::submit(t, stride, seen, &edits) else {
+                    break;
+                };
+                Some(ticket)
+            } else {
+                None
+            };
+            self.waiting.pop();
+            let build = async move { source.build(t, stride, seen, &edits).await };
+            #[cfg(target_arch = "wasm32")]
+            let job = match ticket {
+                Some(ticket) => Job::Remote(ticket, Box::pin(build)),
+                None => Job::here(build),
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let job = Job::new(pool, build);
             self.running.insert(t, (stride, seen, job));
         }
         let counts = (self.live.len(), self.waiting.len() + self.running.len());
@@ -1594,6 +1623,35 @@ mod tests {
         assert!(!cut.contains(&false));
         let far = built(source.build([64, 64], 8, ALL_SIDES, &vec![]));
         assert!(faces(&far, true).is_empty());
+    }
+
+    #[test]
+    fn worker_round_trip_preserves_the_graph_edits_and_meshes() {
+        let (mut source, tile) = rocky();
+        let edits = vec![([tile[0] * WIDTH + 3, 900, tile[1] * WIDTH + 3], 1)];
+        let graph = source.above.take().unwrap();
+        let registry = crate::registry::Registry::parse(&[]).unwrap();
+        let snapshot = blockloom_plugin_sdk::serde_json::to_vec(&graph.snapshot()).unwrap();
+        let restore = |seed| {
+            blockloom_plugin_sdk::serde_json::from_slice::<crate::graphgen::Snapshot>(&snapshot)
+                .unwrap()
+                .restore(seed, &registry)
+        };
+        assert!(restore(6).is_none());
+        let restored = restore(5).unwrap();
+        source.above = Some(graph);
+        let original = built(source.build(tile, 1, ALL_SIDES, &edits));
+        source.above = Some(Arc::new(restored));
+        let remote = built(source.build(tile, 1, ALL_SIDES, &edits));
+        let bytes = wire::encode(&remote).unwrap();
+        assert!(!bytes.is_empty());
+        assert!(wire::decode(&bytes[..bytes.len() - 1]).is_none());
+        let decoded = wire::decode(&bytes).unwrap();
+        assert_eq!(wire::encode(&original), wire::encode(&decoded));
+        assert_eq!(
+            original.iter().map(|p| p.bytes).sum::<usize>(),
+            decoded.iter().map(|p| p.bytes).sum::<usize>()
+        );
     }
 
     #[test]

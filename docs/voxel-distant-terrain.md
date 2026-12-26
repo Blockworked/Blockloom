@@ -162,11 +162,40 @@ The test prints CPU timings for local profiling. Use a release build for timing.
 
 ## Distant tiles in the browser
 
-Desktop builds the horizon's tiles on worker threads. A browser gives the
-game one thread, where a tile with sky islands takes 60 to 230 ms, and
-flying over new ground built several at once.
+Desktop builds the horizon's tiles on worker threads. The Web player uses
+the compute pool described in [Shipping](architecture/shipping.md). Each
+job samples the ground and sky graph, applies the tile's edits, welds faces
+and returns vertices, indices and bounds. Replanning drops tickets for
+obsolete tiles. Only the renderer publishes meshes, within its upload budget.
 
-- `horizon/slice.rs` lets a build pause between rows. In the browser, tiles
+### Cairnlight flight benchmark
+
+Cairnlight 1.2.3, local Loom sandbox, headless Chromium 159, Vulkan WebGPU,
+RTX 5080 Laptop GPU, 1280 by 720. The same release player ran four times
+on a shared development machine, with workers on, off, off and on. The off
+runs exposed two logical CPUs to the page to select the sliced path.
+
+Create a fresh Creative world with the default seed (15679), set speed
+to 12x, double tap Space and climb to about Y 372. Let the view settle,
+then hold W for 25 seconds without turning. Each flight covered 3282 to
+3298 blocks. Both worker flights returned 519 tile builds during travel.
+
+| Mode | FPS | p95 frame | p99 frame | Worst frame | Over 33 ms | Over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local slices | 37.2 | 63.6 ms | 170.9 ms | 333.4 ms | 380 | 53 |
+| Four workers | 58.9 | 21.2 ms | 35.7 ms | 82.1 ms | 43 | 0 |
+
+Each row combines two flights. Intervals between WebGPU canvas texture
+acquisitions measure render cadence, excluding duplicates within 1 ms.
+The counts cover 50 seconds per row. Startup and screenshots fall outside
+the measured interval. This test covers fast flight on one machine.
+
+### Local fallback
+
+On the rendering thread a tile with sky islands took 60 to 230 ms.
+Flying over new ground could require several at once.
+
+- `horizon/slice.rs` lets a build pause between rows. In the fallback, tiles
   get 4 ms of each frame. Workers never pause.
 - The first fill, a jump into terrain nobody has seen and tiles an edit
   left out of date still build in one go.

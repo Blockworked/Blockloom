@@ -10,6 +10,7 @@
 //! through the browser's own API on a click, and a fatal error lands on the
 //! page as an overlay - there is no process to exit. Blocks run on the VM.
 
+pub mod compute;
 pub(crate) mod scenes;
 
 use crate::player::Launch;

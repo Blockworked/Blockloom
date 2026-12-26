@@ -1,13 +1,11 @@
-//! Tile building off the frame. Workers build a tile in one go. A browser
-//! gives the game one thread, so there each frame builds a short slice.
+//! Workers build whole tiles. Local fallback can yield between rows.
 use super::Piece;
-use blockloom_engine::bevy::{
-    platform::time::Instant,
-    tasks::{Task, TaskPool, futures::check_ready},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use blockloom_engine::bevy::tasks::{Task, TaskPool};
+use blockloom_engine::bevy::{platform::time::Instant, tasks::futures::check_ready};
 use std::{cell::Cell, future::Future, pin::Pin, task::Poll, time::Duration};
 
-/// Whether tiles build on the game's own thread.
+/// Whether the fallback runs on the game thread.
 pub const HERE: bool = cfg!(target_arch = "wasm32");
 /// How long a frame spends on tiles the player can wait for.
 pub const SLICE: Duration = Duration::from_millis(4);
@@ -29,11 +27,17 @@ pub async fn pause() {
     .await;
 }
 
+type Build = Pin<Box<dyn Future<Output = Vec<Piece>> + Send>>;
+
 pub enum Job {
+    #[cfg(target_arch = "wasm32")]
+    Remote(blockloom_engine::compute::Ticket, Build),
+    #[cfg(not(target_arch = "wasm32"))]
     Worker(Task<Vec<Piece>>),
-    Here(Pin<Box<dyn Future<Output = Vec<Piece>> + Send>>),
+    Here(Build),
 }
 impl Job {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(pool: &TaskPool, build: impl Future<Output = Vec<Piece>> + Send + 'static) -> Self {
         if HERE {
             Self::here(build)
@@ -46,20 +50,36 @@ impl Job {
     }
     pub fn can_poll(&self) -> bool {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Worker(task) => task.is_finished(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Remote(..) => true,
             Self::Here(_) => true,
         }
     }
     /// The finished tile. Without an `end`, a build here runs to completion.
     pub fn poll(&mut self, end: Option<Instant>) -> Option<Vec<Piece>> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Worker(task) => check_ready(task),
-            Self::Here(build) => {
-                END.set(end);
-                let built = check_ready(build);
-                END.set(None);
-                built
-            }
+            #[cfg(target_arch = "wasm32")]
+            Self::Remote(ticket, build) => match ticket.poll() {
+                Poll::Pending => None,
+                Poll::Ready(data) => {
+                    if let Some(parts) = data.and_then(|bytes| super::wire::decode(&bytes)) {
+                        return Some(parts);
+                    }
+                    poll_local(build, end)
+                }
+            },
+            Self::Here(build) => poll_local(build, end),
         }
     }
+}
+
+fn poll_local(build: &mut Build, end: Option<Instant>) -> Option<Vec<Piece>> {
+    END.set(end);
+    let built = check_ready(build);
+    END.set(None);
+    built
 }

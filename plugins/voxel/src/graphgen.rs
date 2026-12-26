@@ -1191,6 +1191,47 @@ pub fn parse_with(
     Ok(graph)
 }
 
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Snapshot {
+    kept: Value,
+    cells: BTreeMap<String, Vec<([i32; 3], Block)>>,
+    id: u64,
+}
+
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+impl Graph {
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            kept: self.kept.clone(),
+            cells: self
+                .prefabs
+                .iter()
+                .map(|(path, p)| (path.clone(), p.cells.clone()))
+                .collect(),
+            id: self.id,
+        }
+    }
+}
+
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+impl Snapshot {
+    pub(crate) fn restore(self, seed: i64, registry: &crate::registry::Registry) -> Option<Graph> {
+        let mut prefabs = Prefabs::new();
+        for (path, cells) in self.cells {
+            prefabs.insert(path, Arc::new(prefab::Prefab::of(cells).ok()?));
+        }
+        let (mut graph, used) =
+            compile(&self.kept, seed, &|name| registry.state_id(name), &prefabs).ok()?;
+        if preview::digest(&self.kept, seed, &used) != self.id {
+            return None;
+        }
+        graph.id = self.id;
+        graph.kept = self.kept;
+        Some(graph)
+    }
+}
+
 impl Graph {
     /// The same graph grown from another world seed.
     pub fn reseeded(
