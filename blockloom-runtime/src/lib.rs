@@ -52,6 +52,7 @@ mod dim3;
 mod director;
 mod display;
 mod doorways;
+mod doorways3;
 mod dynamic_bounce;
 mod edit;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -659,6 +660,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         batching::register(app);
         culling::register(app);
         probes::register(app);
+        doorways3::camera::register(app);
         light_probes::register(app);
         dynamic_bounce::register(app);
         pbr_patch::register(app);
@@ -671,10 +673,17 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         terrain::register(app);
         app.add_systems(
             PostUpdate,
+            doorways3::draw
+                .after(culling::select_lod)
+                .before(batching::batch_meshes),
+        );
+        app.add_systems(
+            PostUpdate,
             (
                 (culling::select_lod, batching::batch_meshes)
                     .chain()
                     .after(bevy::transform::TransformSystems::Propagate)
+                    .after(VisibilitySystems::UpdateFrusta)
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(VisibilitySystems::CalculateBounds)
                     .before(VisibilitySystems::CheckVisibility),

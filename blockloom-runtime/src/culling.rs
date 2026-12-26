@@ -289,6 +289,7 @@ struct LodLens {
     factors: [f32; 3],
     hysteresis: f32,
     enabled: bool,
+    doorway_views: usize,
 }
 
 /// How far the eye has come, which says whose level could have changed.
@@ -333,6 +334,7 @@ pub fn select_lod(
     mut culling: ResMut<Culling>,
     mut travel: Local<LodTravel>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), With<WorldCamera>>,
+    doors: Query<(&GlobalTransform, Ref<Frustum>), With<crate::doorways3::camera::DoorCamera>>,
     mut groups: Query<(
         Entity,
         Ref<GlobalTransform>,
@@ -351,6 +353,7 @@ pub fn select_lod(
         }),
         hysteresis: policy.hysteresis,
         enabled: policy.enabled && camera.is_some(),
+        doorway_views: doors.iter().len(),
         ..default()
     };
     if let Some((eye, projection, _)) = camera {
@@ -362,7 +365,7 @@ pub fn select_lod(
         travel.distance += f64::from(eye.translation().distance(travel.eye));
         travel.eye = eye.translation();
     }
-    if travel.epoch == 0 || travel.lens != lens {
+    if travel.epoch == 0 || travel.lens != lens || doors.iter().any(|(_, f)| f.is_changed()) {
         travel.lens = lens;
         travel.epoch = travel.epoch.wrapping_add(1).max(1);
     }
@@ -379,8 +382,21 @@ pub fn select_lod(
         let level = match camera {
             _ if settled => group.current,
             Some((eye, projection, _)) if policy.enabled => {
-                let distance = eye.translation().distance(transform.translation());
+                let centre = transform.translation();
+                let mut distance = eye.translation().distance(centre);
                 let radius = group.radius * max_scale(&transform);
+                // An exit can be far across the world but only one step past the opening.
+                if lens.doorway_views != 0 {
+                    let sphere = bevy::camera::primitives::Sphere {
+                        center: centre.into(),
+                        radius,
+                    };
+                    for (other, frustum) in &doors {
+                        if frustum.intersects_sphere(&sphere, true) {
+                            distance = distance.min(other.translation().distance(centre));
+                        }
+                    }
+                }
                 let scale = policy.bias
                     * if terrain {
                         lens.factors[0]
@@ -1072,6 +1088,52 @@ mod tests {
             ..policy
         };
         assert!(!gpu_occlusion_wanted(&off, line * 4, false));
+    }
+
+    #[test]
+    fn doorway_lod_only_promotes_objects_inside_the_exit_frustum() {
+        use bevy::camera::CameraProjection;
+        let mut app = App::new();
+        app.init_resource::<LodPolicy>()
+            .init_resource::<Culling>()
+            .add_systems(Update, select_lod);
+        let lens = PerspectiveProjection {
+            fov: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        app.world_mut().spawn((
+            WorldCamera,
+            Camera::default(),
+            GlobalTransform::default(),
+            Projection::Perspective(lens.clone()),
+        ));
+        let group = LodGroup::new(1.).level(0.1, None);
+        let inside = app
+            .world_mut()
+            .spawn((GlobalTransform::from_xyz(500., 0., -4.), group.clone()))
+            .id();
+        let behind = app
+            .world_mut()
+            .spawn((GlobalTransform::from_xyz(500., 0., 4.), group))
+            .id();
+        let level = |app: &App, entity| app.world().get::<LodGroup>(entity).unwrap().current();
+        app.update();
+        assert_eq!(level(&app, inside), None);
+        let eye = GlobalTransform::from_xyz(500., 0., 0.);
+        let camera = app
+            .world_mut()
+            .spawn((
+                crate::doorways3::camera::DoorCamera,
+                eye,
+                lens.compute_frustum(&eye),
+            ))
+            .id();
+        app.update();
+        assert_eq!(level(&app, inside), Some(0));
+        assert_eq!(level(&app, behind), None);
+        app.world_mut().despawn(camera);
+        app.update();
+        assert_eq!(level(&app, inside), None);
     }
 
     #[test]

@@ -601,9 +601,25 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   Over Highlands land the graph fills the cells from `worldgen::LAND` up
   (`Grid::graph_from`), reseeded for the world being played, and
   `horizon/sky_mesh.rs` draws it far away from `graphgen/runs.rs` columns.
-  Distant tiles build on workers, or in the browser a few milliseconds a
-  frame (`horizon/slice.rs`).
-  `graphgen/bounds.rs` proves which boxes stay air so both can skip them.
+  Distant terrain generation and meshing use the browser compute pool or
+  desktop tasks. Web workers restore the registered generator, graph and
+  prefabs once per world. After welding they send two corners per rectangle
+  plus each batch's bounds (`horizon/web.rs`, `horizon/wire.rs`). The page
+  restores the other corners and triangle order, then budgets uploads by
+  the expanded vertex and index sizes. Packed Web terrain keeps the first
+  ring hidden under exact tiles, up to four tiles of 4 MiB each. Edits
+  invalidate both versions. Browsers without workers build in slices
+  (`horizon/slice.rs`).
+  `graphgen/bounds.rs` proves which boxes stay air. When a smaller stretch
+  still needs sampling, `graphgen/cubic.rs` skips domains already proven
+  empty across the larger stretch.
+  For synchronous collision checks, `Grid::generates_air` first reads any
+  cached page. On a miss, a box within eight aligned columns on each
+  horizontal axis can use `Graph::occupied_heights`. It generates those
+  64 columns with structures and props, caching one bit per height in
+  the section. A clear bit rules out every block at that height. Larger
+  queries and possible hits use exact pages. Edits stay separate and
+  changing the graph or seed clears both caches.
   `graphgen/cubic.rs` is the cubic evaluator: `Graph::page` builds
   one signed 32-cell cube from bounded reads (`Graph::reach`), props on
   every floor, and graph worlds fill from it, streamed or whole. The

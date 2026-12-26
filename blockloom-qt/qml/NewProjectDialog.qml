@@ -26,13 +26,16 @@ StitchDialog {
         { name: "ui-puzzle", label: "Interface puzzle", modes: ["TwoD", "ThreeD"],
           about: "Nine lights made of interface buttons. Each press flips a light and its neighbours; turn them all on." },
         { name: "lan-co-op", label: "LAN co-op", modes: ["TwoD"],
-          about: "An arena for up to four players on one network. H hosts a game, J joins one nearby; each friend who joins gets the next player, and everyone collects the same gems." }
+          about: "An arena for up to four players on one network. H hosts a game, J joins one nearby; each friend who joins gets the next player, and everyone collects the same gems." },
+        { name: "doorways", label: "Doorways", modes: ["TwoD", "ThreeD"],
+          about: "Pass a crate through a right-angle doorway. A and D move one paddle, W and S the other." }
     ]
     function sampleInfo(name) { return samples.find(s => s.name === name); }
     onModeChanged: { const s = sampleInfo(sample); if (s && s.modes.indexOf(mode) < 0) sample = ""; }
     property string error: ""
     property bool busy: false
     title: "New project"
+    preferredWidth: 504
     standardButtons: Dialog.NoButton
 
     onOpened: {
@@ -61,7 +64,7 @@ StitchDialog {
     }
 
     ColumnLayout {
-        width: 460; spacing: 8
+        width: root.availableWidth; spacing: 8
         Text { visible: root.error.length > 0; text: root.error; color: Theme.danger; Layout.fillWidth: true; wrapMode: Text.WordWrap }
         Text { text: "Name"; color: Theme.textDim; font.pixelSize: 12 }
         StitchTextField { id: nameField; Layout.fillWidth: true; placeholderText: "My Game"; onAccepted: root.submit() }
@@ -103,7 +106,7 @@ StitchDialog {
         RowLayout {
             Layout.alignment: Qt.AlignRight; Layout.topMargin: 8; spacing: 8
             StitchButton { text: "Cancel"; onClicked: root.close() }
-            StitchButton { text: "Create"; primary: true; enabled: !root.busy; onClicked: root.submit() }
+            StitchButton { objectName: "createProject"; text: "Create"; primary: true; enabled: !root.busy; onClicked: root.submit() }
         }
     }
     FolderDialog {

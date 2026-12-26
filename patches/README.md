@@ -68,6 +68,14 @@ with both ordinary and positional playback. Also run the runtime's
 - The second patch adds opt-in joining of flush stationary 2D supports. Both
   contacts keep their own impulse data. After an upgrade run the runtime's
   `doorways` tests and the release `doorway` probe, including its timing gate.
+- rapier3d 0.36.1 maps scalar impulse joints between room faces. Mapped
+  contacts use up to four normal rows and a pair of friction rows per point.
+  The second patch lets a pair filter opt in to joining stationary rectangular
+  supports and reusing uncut contacts. The third patch delays swept contacts
+  until their impact substep and rotates the lever arms to the predicted hit.
+  Check floor loads, hook invalidation, grazing hits and the timing gate
+  with the runtime's `doorways3` tests and the release
+  `doorway_3d` probe after an upgrade.
 
 ## Preserved Workarounds
 
@@ -78,6 +86,14 @@ with both ordinary and positional playback. Also run the runtime's
 
 ## Preserved Optimizations
 
+- The wgpu 30.0.1 browser backend (`device-capabilities.patch`) reads
+  features and limits from each WebGPU device once at creation. Subsequent
+  queries use the device's own copy, including after a device replacement.
+  Rebuilding these tables crossed the Wasm boundary for every field.
+- In bevy_pbr 0.20.1 (`mesh-bindings.patch`), mesh draws use the skin buffer
+  mode that the mesh pipeline already computed for this device.
+  Mesh phases create their tables lazily and skip the two skin bindings
+  per metadata slab when the skin table is empty.
 - bevy_pbr 0.20.1 (`prepass-depth.patch`): the main pass doesn't write depth
   again for materials the depth prepass already drew. Without it, a cut-out
   material (or any shader with `discard`) shades hidden pixels in full, because

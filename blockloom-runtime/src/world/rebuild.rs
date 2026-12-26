@@ -212,6 +212,7 @@ pub fn rebuild_world(
     let streamed = level.streamed_maps();
     commands.insert_resource(level);
     commands.insert_resource(crate::doorways::Doorways::default());
+    commands.insert_resource(crate::doorways3::Doorways3::default());
     match dimension.0 {
         Mode::TwoD => {
             // Exposure, tonemapping and post come from the blended

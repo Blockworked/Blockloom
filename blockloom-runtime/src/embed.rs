@@ -2337,6 +2337,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn quality_scaling_keeps_ui_edges_at_native_resolution() {
+        use bevy::color::{ColorToPacked, Mix};
         use blockloom_core::blocks::{Instruction, InstructionKind as K, Strand};
         use blockloom_core::ui::{UiAnchor, UiProp};
         use blockloom_core::value::Value;
@@ -2393,11 +2394,18 @@ mod tests {
             dump(&format!("scaled-ui-{mode:?}"), &pixels);
             let white = pixels[(40 * SIZE.x + 31) as usize];
             assert!(white.iter().all(|c| *c > 230), "{mode:?}: stripe {white:?}");
-            let [r, g, b] = pixels[(40 * SIZE.x + 85) as usize];
+            // The scene under the blue panel is already tone mapped. Blend in linear light.
+            let background = pixels[(40 * SIZE.x + 79) as usize];
+            assert!(is_red(background), "{mode:?}: background {background:?}");
+            let scene = LinearRgba::from(Srgba::from_u8_array_no_alpha(background));
+            let expected =
+                Srgba::from(scene.mix(&LinearRgba::BLUE, 128.0 / 255.0)).to_u8_array_no_alpha();
+            let tint = pixels[(40 * SIZE.x + 85) as usize];
             assert!(
-                r > 100 && r < 220 && g < 30 && b > 170 && b < 210,
-                "{mode:?}: translucent tint {:?}",
-                [r, g, b]
+                tint.into_iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 3),
+                "{mode:?}: translucent tint {tint:?}, expected {expected:?}"
             );
             for x in [30, 32] {
                 let adjacent = pixels[(40 * SIZE.x + x) as usize];
@@ -4833,12 +4841,20 @@ mod tests {
     /// Red pixels in a frame of the sparks room, which is black but for
     /// the particles, and the mean row they sit on.
     fn red_sparks(room: blockloom_core::project::Project, name: &str) -> (usize, f32) {
+        red_sparks_until(room, name, |_| false)
+    }
+
+    fn red_sparks_until(
+        room: blockloom_core::project::Project,
+        name: &str,
+        done: impl Fn([u8; 3]) -> bool,
+    ) -> (usize, f32) {
         let (set, index, errors) = run_world_sending(
             room,
             |_| {},
             game_camera(),
             120,
-            |_| false,
+            done,
             vec![EditorMessage::Start],
         );
         assert!(errors.is_empty(), "{errors:?}");
@@ -4924,11 +4940,16 @@ mod tests {
             (resting - shelf).abs() < 8.0,
             "expected the spark on the shelf at row {shelf}, found it at {resting}"
         );
-        // With no shelf it falls straight past where the shelf would be.
-        let (_, fallen) = red_sparks(falling_sparks(false), "gpu_particles_fell");
+        // Catch the free fall after the spark clears the centre, before it leaves the frame.
+        let at_centre = std::cell::Cell::new(false);
+        let (count, fallen) =
+            red_sparks_until(falling_sparks(false), "gpu_particles_fell", |pixel| {
+                let red = is_red(pixel);
+                at_centre.replace(red) && !red
+            });
         assert!(
-            fallen > shelf + 40.0,
-            "expected the spark below row {shelf}, found it at {fallen}"
+            count > 1000 && fallen > shelf + 40.0,
+            "expected the spark below row {shelf}, found {count} red pixels at {fallen}"
         );
     }
 

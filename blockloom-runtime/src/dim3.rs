@@ -945,6 +945,8 @@ pub fn apply_effects(
 /// tracker, which makes the tick's events for the next one to hear.
 #[allow(clippy::too_many_arguments)]
 pub fn track_contacts(
+    doors: Option<Res<crate::doorways3::Doorways3>>,
+    proxies: Query<&crate::doorways::DoorProxy>,
     mut messages: MessageReader<rp::CollisionEvent>,
     actors: Query<&crate::engine::ActorId>,
     mut engine: NonSendMut<Engine>,
@@ -959,7 +961,16 @@ pub fn track_contacts(
         messages.clear();
         return;
     }
+    let source = |entity| {
+        proxies
+            .get(entity)
+            .ok()
+            .map(|p| p.source)
+            .or_else(|| doors.as_ref()?.retired.get(&entity).copied())
+            .unwrap_or(entity)
+    };
     let who = |engine: &Engine, entity: Entity| {
+        let entity = source(entity);
         // A terrain's collider hangs off its actor; a planned collider names it.
         let planned_collider = planned.get(entity).ok();
         let owner = match planned_collider {
@@ -976,7 +987,7 @@ pub fn track_contacts(
             disabled: disabled.contains(entity),
         })
     };
-    let seen: Vec<_> = messages
+    let mut seen: Vec<_> = messages
         .read()
         .map(|message| match message {
             rp::CollisionEvent::Started(a, b, flags) => crate::contacts::Seen {
@@ -998,11 +1009,21 @@ pub fn track_contacts(
             },
         })
         .collect();
+    crate::contacts::merge_handovers(
+        &mut seen,
+        source,
+        doors
+            .as_ref()
+            .map(|d| (&d.contacts.current, &d.contacts.previous)),
+        doors.as_ref().map(|d| (&d.triggers, &d.previous_triggers)),
+        |e| disabled.contains(e),
+    );
     let rapier = context.single().ok();
     let read = |pair: &rp::ContactPairView<'_>,
                 out: &mut blockloom_core::physics::ContactPayload| {
-        // Written over: the points keep their room from tick to tick.
+        // Keep both allocations while refreshing the pair in its current room.
         let mut points = std::mem::take(&mut out.points);
+        let old_frame = out.other_frame_3d.take();
         points.clear();
         *out = blockloom_core::physics::ContactPayload {
             points,
@@ -1027,8 +1048,26 @@ pub fn track_contacts(
             speed = velocity(manifold.rigid_body2()) - velocity(manifold.rigid_body1());
         }
         out.relative_velocity = speed.to_array();
+        if let Some(doors) = &doors {
+            let mapped = |proxy| {
+                let map = doors.source_frame(proxy);
+                let mut frame = old_frame.unwrap_or_else(|| Box::new(map));
+                *frame = map;
+                Some(frame)
+            };
+            if let Some(proxy) = pair.collider2().and_then(|e| proxies.get(e).ok()) {
+                out.other_frame_3d = mapped(proxy);
+            } else if let Some(proxy) = pair.collider1().and_then(|e| proxies.get(e).ok()) {
+                out.reverse();
+                out.other_frame_3d = mapped(proxy);
+                out.reverse();
+            }
+        }
     };
     let payload = |a: Entity, b: Entity| -> Option<blockloom_core::physics::ContactPayload> {
+        if let Some(hit) = doors.as_ref().and_then(|d| d.contacts.get(a, b)) {
+            return Some(hit);
+        }
         let rapier = rapier.as_ref()?;
         let pair = rapier
             .simulation
@@ -1061,6 +1100,11 @@ pub fn track_contacts(
                     .manifolds()
                     .all(|m| still(m.rigid_body1()) && still(m.rigid_body2()));
                 each.pair(a, b, quiet, |out| read(&pair, out));
+            }
+        }
+        if let Some(doors) = &doors {
+            for (&(a, b), hit) in &doors.contacts.current {
+                each.pair(a, b, false, |out| out.clone_from(hit));
             }
         }
     };
@@ -1135,6 +1179,7 @@ pub fn spawn_scenery(commands: &mut Commands, camera: &blockloom_core::scene::Ca
             Vec3::Y,
         ),
         crate::world::WorldCamera,
+        crate::doorways3::camera::world_layers(),
         // The one listener positional voices pan against. It rides the
         // camera, so what the player sees is what they hear.
         bevy::audio::SpatialListener::default(),

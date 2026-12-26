@@ -195,8 +195,29 @@ as before (`integrated()` is whether there is a worker). `just web-smoke`
 fails unless the worker is running (`--direct` expects none). The server
 samples its own actors and level before running blocks. Sending those in
 client input would also send the infinite depth of flat rooms as JSON null.
-Run `just web-smoke <page> --doorways` on the Doorways sample to exercise
-both paddles and check that the worker carries the crate there and back.
+Run `just web-smoke <page> --doorways` on either the 2D or 3D Doorways
+sample. It checks two round trips, following the same crate past the middle
+of each track and checking that both paddles return home. In the 3D sample
+it also switches the Camera actor between the hall, shaft and overview.
+The smoke test runs headless by default. If the Vulkan driver needs a
+display surface, add `--headed`. On Linux, use
+`xvfb-run -a just web-smoke <page> --doorways --headed` for a private display.
+
+Engine plugins can also submit independent jobs to `blockloom_engine::compute`
+on Wasm. The Web template creates up to four classic workers on demand, leaving
+two logical CPUs for the page and simulation. Browsers reporting 4 GiB of
+memory or less get at most two workers. Each instantiates the compiled
+player module and links the engine modules without building an App. Workers
+have separate memories and receive no game files or saves. The page sends a
+configuration on first use or replacement and transfers each job's input and
+output buffers. No shared memory or extra hosting headers are required.
+
+Register a named kernel from the module's `link` hook. Call `configure` on the
+page before submitting jobs. Check `capacity` for local fallback and retry a
+busy pool next frame. Poll the ticket for a result or drop it to discard late
+work. A startup failure, worker error or 30 second timeout stops the pool.
+Outstanding tickets then return `Ready(None)` so the caller can finish locally.
+Run `node scripts/web-compute-test.mjs` to check the pool.
 
 The player renders through WebGPU (Bevy's `webgpu` feature, set for wasm in
 the runtime's `Cargo.toml`; WebGL2 has no compute for the sky, fog, cloud and
@@ -204,7 +225,11 @@ luminance passes). `start_game` mounts the files in `blockloom_core::vfs`,
 which every direct read a web run can reach goes through (`vfs::read` rather
 than `std::fs::read`), and `web::GameFiles` serves the same table to Bevy's
 asset server; the game folder is the empty path. Saves go to localStorage,
-and the canvas follows its parent's size. When a game opens a menu,
+and the canvas follows its parent's size. On high-density touch displays
+the [quality controller](rendering.md#quality-and-scaling) can reduce a slow
+3D scene's resolution while keeping the HUD and input coordinates native.
+A game can request full resolution with a resolution scale override of 1.
+When a game opens a menu,
 `web::want_pointer_lock` releases canvas capture and dispatches
 `blockloom-unlock` so the host can release capture on the iframe too.
 Capture asks for raw movement and falls back where that is unsupported. If the

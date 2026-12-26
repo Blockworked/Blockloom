@@ -1,0 +1,90 @@
+--- a/src/render/mesh.rs
++++ b/src/render/mesh.rs
+@@ -4078,7 +4078,7 @@
+             };
+             let groups = gpu_preprocessing_mesh_bind_groups
+                 .entry(*phase_type_id)
+-                .or_insert(MeshPhaseBindGroups::new(&render_device));
++                .or_insert_with(|| MeshPhaseBindGroups::new(&render_device));
+             groups.reset();
+ 
+             prepare_mesh_bind_groups_for_phase(
+@@ -4129,29 +4129,30 @@
+             layouts.model_only(render_device, pipeline_cache, &model, metadata_buffer),
+         );
+ 
+-        // Create the skinned mesh bind group with the current and previous buffers
+-        // (the latter being for motion vector computation).
+-        let (skin, prev_skin) = (&skins_uniform.current_buffer, &skins_uniform.prev_buffer);
+-        groups.skinned.insert(
+-            metadata_slab_id,
+-            MeshBindGroupPair {
+-                motion_vectors: layouts.skinned_motion(
+-                    render_device,
+-                    pipeline_cache,
+-                    &model,
+-                    metadata_buffer,
+-                    skin,
+-                    prev_skin,
+-                ),
+-                no_motion_vectors: layouts.skinned(
+-                    render_device,
+-                    pipeline_cache,
+-                    &model,
+-                    metadata_buffer,
+-                    skin,
+-                ),
+-            },
+-        );
++        // Draws select these groups only for entities with a skin offset.
++        if skins_uniform.all_skins().next().is_some() {
++            let (skin, prev_skin) = (&skins_uniform.current_buffer, &skins_uniform.prev_buffer);
++            groups.skinned.insert(
++                metadata_slab_id,
++                MeshBindGroupPair {
++                    motion_vectors: layouts.skinned_motion(
++                        render_device,
++                        pipeline_cache,
++                        &model,
++                        metadata_buffer,
++                        skin,
++                        prev_skin,
++                    ),
++                    no_motion_vectors: layouts.skinned(
++                        render_device,
++                        pipeline_cache,
++                        &model,
++                        metadata_buffer,
++                        skin,
++                    ),
++                },
++            );
++        }
+ 
+         // Create the morphed bind groups with storage buffers.
+         if weights_uniform.current_buffer.buffer().is_some() {
+@@ -4496,7 +4497,7 @@
+ pub struct SetMeshBindGroup<const I: usize>;
+ impl<P: PhaseItem, const I: usize> RenderCommand<P> for SetMeshBindGroup<I> {
+     type Param = (
+-        SRes<RenderDevice>,
++        SRes<MeshPipeline>,
+         SRes<MeshBindGroups>,
+         SRes<RenderMeshInstances>,
+         SRes<SkinUniforms>,
+@@ -4514,7 +4515,7 @@
+         has_motion_vector_prepass: bool,
+         _item_query: Option<()>,
+         (
+-            render_device,
++            mesh_pipeline,
+             bind_groups,
+             mesh_instances,
+             skin_uniforms,
+@@ -4541,5 +4542,5 @@
+             .and_then(|slabs| slabs.metadata_slab_id)
+             .unwrap_or(metadata_fallback_buffer.slab_id);
+-        let skins_use_uniform_buffers = skins_use_uniform_buffers(&render_device.limits());
++        let skins_use_uniform_buffers = mesh_pipeline.skins_use_uniform_buffers;
+ 
+         let current_skin_byte_offset = skin_uniforms.skin_byte_offset(*entity);

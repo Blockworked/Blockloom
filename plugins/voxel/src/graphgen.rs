@@ -761,8 +761,20 @@ impl Graph {
         p: [f64; 3],
         cache: &mut Cache,
     ) -> (Option<usize>, Option<Block>) {
-        let owner = plan.iter().position(|(_, weights)| {
-            weights
+        self.owner_from(plan, near, p, cache, 0)
+    }
+
+    fn owner_from(
+        &self,
+        plan: &Plan,
+        near: &Near,
+        p: [f64; 3],
+        cache: &mut Cache,
+        first: usize,
+    ) -> (Option<usize>, Option<Block>) {
+        let owner = (first..plan.len()).find(|&d| {
+            plan[d]
+                .1
                 .iter()
                 .map(|(b, w)| w * self.eval(self.biomes[*b].terrain, p, cache))
                 .sum::<f64>()
@@ -1189,6 +1201,47 @@ pub fn parse_with(
     graph.ignored = ignored;
     graph.kept = kept;
     Ok(graph)
+}
+
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Snapshot {
+    kept: Value,
+    cells: BTreeMap<String, Vec<([i32; 3], Block)>>,
+    id: u64,
+}
+
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+impl Graph {
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            kept: self.kept.clone(),
+            cells: self
+                .prefabs
+                .iter()
+                .map(|(path, p)| (path.clone(), p.cells.clone()))
+                .collect(),
+            id: self.id,
+        }
+    }
+}
+
+#[cfg(all(feature = "engine", any(test, target_arch = "wasm32")))]
+impl Snapshot {
+    pub(crate) fn restore(self, seed: i64, registry: &crate::registry::Registry) -> Option<Graph> {
+        let mut prefabs = Prefabs::new();
+        for (path, cells) in self.cells {
+            prefabs.insert(path, Arc::new(prefab::Prefab::of(cells).ok()?));
+        }
+        let (mut graph, used) =
+            compile(&self.kept, seed, &|name| registry.state_id(name), &prefabs).ok()?;
+        if preview::digest(&self.kept, seed, &used) != self.id {
+            return None;
+        }
+        graph.id = self.id;
+        graph.kept = self.kept;
+        Some(graph)
+    }
 }
 
 impl Graph {

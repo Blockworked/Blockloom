@@ -881,12 +881,79 @@ pub(super) fn lan_co_op(name: &str, mode: Mode) -> Result<Project, String> {
     Ok(finish(project, library))
 }
 
+fn doorway_hint(actor: &mut Actor, mode: Mode, anchor: UiAnchor) {
+    use crate::ui::UiProp;
+    let (element, text, width, y) = if anchor == UiAnchor::Top {
+        let (width, y) = if mode.is_3d() {
+            (566., 20.)
+        } else {
+            (560., 40.)
+        };
+        (
+            "Controls",
+            "D Send    A Retract teal    S Return    W Retract violet",
+            width,
+            y,
+        )
+    } else {
+        ("Views", "1 Overview   2 Hall   3 Shaft", 310., -20.)
+    };
+    let mut blocks = vec![
+        K::WhenStarted,
+        K::ShowLabel {
+            element: Value::text(element),
+            text: Value::text(text),
+            anchor,
+            x: num(0.),
+            y: num(y),
+            width: num(width),
+            height: num(40.),
+            parent: Value::text(""),
+        },
+    ];
+    if mode.is_3d() {
+        for (prop, value) in [
+            (UiProp::Background, Value::text("#101725dc")),
+            (UiProp::Padding, num(12.)),
+        ] {
+            blocks.push(K::SetUiProp {
+                prop,
+                element: Value::text(element),
+                value,
+            });
+        }
+    }
+    actor.graph.strands.push(strand(0, blocks).into());
+}
+
+fn paddle_controls(paddle: &mut Actor, keys: [&str; 2], positions: [[f32; 3]; 2]) {
+    for (i, key) in keys.into_iter().enumerate() {
+        let [x, y, z] = positions[i];
+        paddle.graph.strands.push(
+            strand(
+                i as i32 * 320,
+                vec![
+                    K::WhenKeyPressed { key: key.into() },
+                    K::Glide {
+                        seconds: num(1.25),
+                        x: num(x.into()),
+                        y: num(y.into()),
+                        z: num(z.into()),
+                        easing: Default::default(),
+                    },
+                ],
+            )
+            .into(),
+        );
+    }
+}
+
 /// Two players pass one crate between a horizontal track and a vertical one.
 pub(super) fn doorways(name: &str, mode: Mode) -> Result<Project, String> {
     use crate::components::ActorComponent;
     use crate::tilemap::{RoomDoorway, RoomEdge, RoomSpec};
     if mode.is_3d() {
-        return Err("Doorways needs two flat rooms: choose 2D".into());
+        return doorways_3d(name);
     }
     let mut project = Project::starter(name, mode);
     let library = project.physics.materials.clone();
@@ -918,27 +985,7 @@ pub(super) fn doorways(name: &str, mode: Mode) -> Result<Project, String> {
             ..Default::default()
         },
     });
-    hall.graph.strands.push(
-        strand(
-            0,
-            vec![
-                K::WhenStarted,
-                K::ShowLabel {
-                    element: Value::text("Controls"),
-                    text: Value::text(
-                        "A / D   Move the teal paddle         W / S   Move the violet paddle",
-                    ),
-                    anchor: UiAnchor::Top,
-                    x: num(0.),
-                    y: num(40.),
-                    width: num(640.),
-                    height: num(40.),
-                    parent: Value::text(""),
-                },
-            ],
-        )
-        .into(),
-    );
+    doorway_hint(&mut hall, mode, UiAnchor::Top);
     scene.add_actor(hall);
     // Measure both tracks inwards from the cut.
     for (vertical, color, keys) in [
@@ -1001,30 +1048,207 @@ pub(super) fn doorways(name: &str, mode: Mode) -> Result<Project, String> {
             shape(color, 18., 86.),
             at(288., 0., 1.),
         );
-        for (i, key) in keys.into_iter().enumerate() {
-            let [x, y, z] = at(if i == 0 { 288. } else { 12. }, 0., 1.);
-            paddle.graph.strands.push(
-                strand(
-                    i as i32 * 320,
-                    vec![
-                        K::WhenKeyPressed { key: key.into() },
-                        K::Glide {
-                            seconds: num(1.25),
-                            x: num(x.into()),
-                            y: num(y.into()),
-                            z: num(z.into()),
-                            easing: Default::default(),
-                        },
-                    ],
-                )
-                .into(),
-            );
-        }
+        paddle_controls(&mut paddle, keys, [at(288., 0., 1.), at(12., 0., 1.)]);
         place(scene, &library, paddle, Some(BodyType::Kinematic), false)?;
     }
     let id = scene.add_actor(actor_at("Crate", rect("#FFBE54", 48., 48.), [-40., 0., 2.]));
     let mut spec = RigidbodySpec::default();
     spec.constraints.freeze_rotation[2] = true;
+    spec.interpolation = super::Interpolation::Interpolate;
+    scene.set_rigidbody(&id, spec, &library)?;
+    scene.add_collider(&id, ColliderSpec::from_look(), &library)?;
+    Ok(finish(project, library))
+}
+
+fn doorway_views(scene: &mut Scene) {
+    use crate::components::{ActorComponent, CameraAttach, CameraView};
+    use crate::scene::Axis;
+    use glam::{EulerRot, Quat, Vec3};
+
+    let overview = scene.world.camera.position;
+    let orientation =
+        Quat::look_at_rh(overview.into(), scene.world.camera.look_at.into(), Vec3::Y).inverse();
+    // Placement stores XYZ, while absolute rotation blocks set yaw before pitch.
+    let (x, y, z) = orientation.to_euler(EulerRot::XYZ);
+    let (yaw, pitch, roll) = orientation.to_euler(EulerRot::YXZ);
+    let mut camera = Actor::blank("Camera", Mode::ThreeD);
+    camera.components.remove("Look");
+    camera.components.placement_mut().position = overview;
+    camera.components.placement_mut().rotation = [x, y, z].map(f32::to_degrees);
+    camera.components.insert(ActorComponent::Camera {
+        camera: CameraAttach {
+            view: CameraView::FirstPerson,
+            offset: [0.; 3],
+            pitch: 0.,
+            fov: 75.,
+            ..Default::default()
+        },
+    });
+    doorway_hint(&mut camera, Mode::ThreeD, UiAnchor::Bottom);
+    // Stand clear of both paddles while looking through the openings.
+    for (column, key, position, angles) in [
+        (420, "1", overview, [pitch, yaw, roll].map(f32::to_degrees)),
+        (800, "2", [-1.88, 0., 0.58], [0., -69., 0.]),
+        (1180, "3", [3., -1.62, 0.58], [-69., 0., 0.]),
+    ] {
+        let [x, y, z] = position.map(|n| num(n.into()));
+        let mut blocks = vec![K::WhenKeyPressed { key: key.into() }, K::GoTo { x, y, z }];
+        for (axis, angle) in [Axis::X, Axis::Y, Axis::Z].into_iter().zip(angles) {
+            blocks.push(K::SetRotation {
+                axis,
+                degrees: num(angle.into()),
+            });
+        }
+        camera.graph.strands.push(strand(column, blocks).into());
+    }
+    scene.add_actor(camera);
+}
+
+fn doorways_3d(name: &str) -> Result<Project, String> {
+    use crate::components::ActorComponent;
+    use crate::tilemap::{RoomDoorway3, RoomFace, RoomSpec};
+
+    let mut project = Project::starter(name, Mode::ThreeD);
+    let library = project.physics.materials.clone();
+    let scene = project.active_scene_mut();
+    scene.actors.clear();
+    scene.world.gravity = [0.; 3];
+    scene.world.background = "#101725".into();
+    scene.world.camera.position = [-0.35, 1.15, 6.2];
+    scene.world.camera.look_at = [-0.8, 0., -0.1];
+    scene.world.lighting.light_direction = [1., 3., 8.];
+    scene.world.lighting.illuminance = 7350.;
+    scene.world.lighting.ambient_brightness = 380.;
+    doorway_views(scene);
+
+    // Each room's actor is the back plate. The openings meet the tracks at z = 0.
+    let mut shaft = actor_at(
+        "Shaft",
+        cuboid("#332D55", [2.3, 6.24, 0.24]),
+        [3., 0., -0.8],
+    );
+    shaft.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [3., 6.],
+            depth: 4.,
+            camera: false,
+            ..Default::default()
+        },
+    });
+    let to = scene.add_actor(shaft);
+    let mut hall = actor_at(
+        "Hall",
+        cuboid("#194550", [6.24, 2.3, 0.24]),
+        [-3.5, 0., -0.8],
+    );
+    hall.components.insert(ActorComponent::Room {
+        room: RoomSpec {
+            size: [6., 3.],
+            depth: 4.,
+            camera: false,
+            doorway_3d: RoomDoorway3 {
+                to,
+                to_face: RoomFace::Bottom,
+                offset: [0.8, 0.],
+                to_offset: [0., 0.8],
+                size: [1.5; 2],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    });
+    doorway_hint(&mut hall, Mode::ThreeD, UiAnchor::Top);
+    scene.add_actor(hall);
+
+    for (vertical, color, keys) in [
+        (false, "#54E4C5", ["a", "d"]),
+        (true, "#B9A0FF", ["w", "s"]),
+    ] {
+        let at = |distance: f32, side: f32, z| {
+            if vertical {
+                [3. + side, -3. + distance, z]
+            } else {
+                [-0.5 - distance, side, z]
+            }
+        };
+        let shape = |color, length, width, depth| {
+            let size = if vertical {
+                [width, length, depth]
+            } else {
+                [length, width, depth]
+            };
+            cuboid(color, size)
+        };
+        scene.add_actor(actor_at(
+            "Track",
+            shape("#0B1425", 6., 1.5, 0.14),
+            at(3., 0., -0.61),
+        ));
+        for i in 1..10 {
+            let d = i as f32 * 0.6;
+            for side in [-0.46, 0.46] {
+                scene.add_actor(actor_at(
+                    "Mark",
+                    shape("#7591AB", 0.035, 0.16, 0.02),
+                    at(d, side, -0.53),
+                ));
+            }
+        }
+        for side in [-1., 1.] {
+            for d in [0.44, 0.78] {
+                let mut mark = actor_at(
+                    "Arrow",
+                    cuboid(color, [0.31, 0.085, 0.025]),
+                    at(d, side * 0.095, -0.53),
+                );
+                mark.components.placement_mut().rotation[2] = if vertical {
+                    90. + side * 45.
+                } else {
+                    -side * 45.
+                };
+                scene.add_actor(mark);
+            }
+            let rail = actor_at(
+                "Rail",
+                shape("#526783", 6., 0.16, 1.06),
+                at(3., 0.83 * side, -0.15),
+            );
+            place(scene, &library, rail, None, false)?;
+            scene.add_actor(actor_at(
+                "Gate",
+                shape(color, 0.22, 0.36, 1.64),
+                at(0.11, 0.93 * side, 0.),
+            ));
+            scene.add_actor(actor_at(
+                "Rim",
+                shape(color, 0.10, 1.5, 0.07),
+                at(0.05, 0., 0.785 * side),
+            ));
+            scene.add_actor(actor_at(
+                "Stripe",
+                shape(color, 5.6, 0.018, 0.06),
+                at(3., 0.745 * side, 0.255),
+            ));
+        }
+        let stop = actor_at("Stop", shape("#526783", 0.2, 1.5, 1.06), at(5.9, 0., -0.15));
+        place(scene, &library, stop, None, false)?;
+        let home = at(5.45, 0., 0.);
+        let mut paddle = actor_at(
+            if vertical { "Return" } else { "Player" },
+            shape(color, 0.3, 1.36, 1.06),
+            home,
+        );
+        paddle_controls(&mut paddle, keys, [home, at(0.24, 0., 0.)]);
+        place(scene, &library, paddle, Some(BodyType::Kinematic), false)?;
+    }
+
+    let id = scene.add_actor(actor_at(
+        "Crate",
+        cuboid("#FFB844", [0.86; 3]),
+        [-2.4, 0., 0.],
+    ));
+    let mut spec = RigidbodySpec::default();
+    spec.constraints.freeze_rotation = [true; 3];
     spec.interpolation = super::Interpolation::Interpolate;
     scene.set_rigidbody(&id, spec, &library)?;
     scene.add_collider(&id, ColliderSpec::from_look(), &library)?;

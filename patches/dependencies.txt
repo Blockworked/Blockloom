@@ -1,6 +1,8 @@
 # crate version archive-sha256 output-directory
+wgpu 30.0.1 527ccdf43dd5b2e8676eed9984ce00e2bbb0a1b85b70c1969dcb6cd2eb55ab9e wgpu
 wgpu-hal 30.0.1 b6b7fb58561a792bc237628ba0792e332de418fefe145f13b5ed8201e6d52f58 wgpu-hal
 bevy_pbr 0.20.1 1138d6ed9bbcc43a4d83878062869c20d4292f1112b177acfc1a20cf6ae14f3e bevy-pbr
 rapier2d 0.36.1 b73d84c8e78f4fbd46fb5c800bbdb15cad6ef2bd517de6a4d31fe60edd838f8d rapier2d
 rodio 0.22.2 d0a536bb79db59098ef71a4dd4246c02eb87b316deceb1b68e0cde7167ec01eb rodio
 bevy_audio 0.20.1 68c5094f06cce47a4134513d6368c0d6b8c2482b61a0255e51fc955fa434ddfc bevy-audio
+rapier3d 0.36.1 033e2edc815d61ab97bd74ed5d1cbea5ebe575218774a7cfedbd3551f0033317 rapier3d

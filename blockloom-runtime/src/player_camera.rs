@@ -3,6 +3,7 @@
 //! arithmetic (`blockloom_core::player_camera`); this supplies input, the
 //! target's pose and a swept ball.
 
+use crate::doorways3::{RoomLinks, map_point, rotate};
 use crate::engine::Engine;
 use crate::queries::QueryAccess;
 use bevy::prelude::*;
@@ -29,6 +30,41 @@ pub struct RigState {
 }
 
 impl RigState {
+    // Smooth in the actor's room. Never blend positions across the gap between rooms.
+    fn cross(
+        &mut self,
+        rooms: &RoomLinks,
+        to: Vec3,
+        rig: &mut CameraAttach,
+        spec: &PlayerCameraSpec,
+    ) {
+        let Some(from) = self.last.replace(to) else {
+            return;
+        };
+        let Some(map) = rooms.transition(from, to) else {
+            return;
+        };
+        self.eye = self.eye.map(|eye| map_point(map, eye));
+        if spec.look && rig.view != CameraView::Follow {
+            let sign = if rig.view == CameraView::ThirdPerson {
+                -1.
+            } else {
+                1.
+            };
+            let facing = Quat::from_euler(
+                EulerRot::YXZ,
+                self.yaw.to_radians(),
+                sign * rig.pitch.to_radians(),
+                0.,
+            );
+            let direction = rotate(map, facing * Vec3::NEG_Z);
+            if direction.xz().length_squared() > 1e-8 {
+                self.yaw = (-direction.x).atan2(-direction.z).to_degrees();
+            }
+            rig.pitch = spec.clamp_pitch(sign * direction.y.clamp(-1., 1.).asin().to_degrees());
+        }
+    }
+
     fn start(&mut self, actor: &str, yaw: f32) {
         *self = Self {
             actor: actor.to_string(),
@@ -130,6 +166,7 @@ pub fn follow_2d(
 pub fn pose_3d(
     engine: &Engine,
     queries: &QueryAccess,
+    rooms: Option<&RoomLinks>,
     spec: Option<&PlayerCameraSpec>,
     state: &mut RigState,
     rig: &mut CameraAttach,
@@ -147,6 +184,9 @@ pub fn pose_3d(
     };
     if state.actor != actor {
         state.start(actor, yaw_of(target));
+    }
+    if let Some(rooms) = rooms {
+        state.cross(rooms, target.translation, rig, spec);
     }
     let live = engine.running && !engine.paused;
     if !engine.running {

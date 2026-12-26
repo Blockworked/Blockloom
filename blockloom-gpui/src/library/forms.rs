@@ -82,7 +82,7 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
         ),
         "doorways" => (
             "Doorways",
-            "Pass a crate through a right-angle doorway. A and D move one paddle, W and S the other.",
+            "Move the crate with A and D, then W and S. In 3D, press 1, 2 or 3 to switch views.",
         ),
         "" => ("Empty", ""),
         _ => (key, ""),
@@ -445,7 +445,7 @@ mod tests {
             starter.switch(Mode::ThreeD);
             let allowed = matches!(
                 key,
-                "physics-playground" | "ui-puzzle" | "third-person" | "first-person"
+                "physics-playground" | "ui-puzzle" | "third-person" | "first-person" | "doorways"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
