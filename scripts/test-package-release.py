@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check packaged archive integrity and isolated CI build components."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -41,6 +42,25 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(packaging.subprocess.CalledProcessError):
                 packaging.build_engine_kit(Path(temporary))
             run.assert_called_once()
+
+    def test_installed_receipt_covers_the_final_signed_player(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(ValueError, "Missing installed player"):
+                packaging.finish_players(root)
+            player = root / "engine/stock/adapter-set"
+            player.mkdir(parents=True)
+            path = player / "player.json"
+            record = {"sha256": "before", "plugins": {"a": "pinned"}, "editor": "test"}
+            for windows in (True, False):
+                with patch.object(packaging, "_is_windows", return_value=windows):
+                    path.write_text(json.dumps(record), encoding="utf-8")
+                    name = "blockloom-runtime" + (".exe" if windows else "")
+                    signed = (name + " signed bytes").encode()
+                    (player / name).write_bytes(signed)
+                    packaging.finish_players(root)
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                                     {**record, "sha256": hashlib.sha256(signed).hexdigest()})
 
     def test_archive_integrity_and_no_directory_prefix(self):
         with tempfile.TemporaryDirectory() as temporary:

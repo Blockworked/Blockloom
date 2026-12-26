@@ -7788,11 +7788,15 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
     let Some(open) = s.open.as_ref() else {
         return Ok(None);
     };
-    if crate::project_runtime::engine_crates(&open.plugins)?.is_empty() {
-        return Ok(None);
-    }
     use crate::project_runtime::{Built, built};
     let crates = crate::project_runtime::engine_crates(&open.plugins)?;
+    if crates.is_empty() {
+        return Ok(None);
+    }
+    if let Some(player) = crate::project_runtime::stock::find(&crates)? {
+        require_engine_trust(&crates)?;
+        return Ok(Some(player.verify()?.binary));
+    }
     match built(&open.dir, &crates) {
         Built::Current => Ok(Some(crate::project_runtime::binary(&open.dir))),
         Built::Missing => Err(
@@ -7804,6 +7808,24 @@ fn project_runtime_for(s: &AppState) -> Result<Option<std::path::PathBuf>, Strin
                 .to_string(),
         ),
     }
+}
+
+fn require_engine_trust(crates: &[crate::project_runtime::EngineCrate]) -> Result<(), String> {
+    let ledger = blockloom_plugin_host::trust::TrustLedger::read(
+        &blockloom_plugin_host::trust::default_path(),
+    );
+    let untrusted: Vec<_> = crates
+        .iter()
+        .filter(|c| crate::project_runtime::needs_trust(c, &ledger))
+        .map(|c| c.plugin.as_str())
+        .collect();
+    if !untrusted.is_empty() {
+        return Err(format!(
+            "{} would run in this project's runtime with full access to this computer: trust it in the Plugin Manager first",
+            untrusted.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// Checks the open project can build its runtime, then starts one job.
@@ -7828,21 +7850,8 @@ pub(crate) fn start_project_runtime_build(
             "No active plugin carries an engine crate: install an engine plugin first".to_string(),
         );
     }
-    let ledger = blockloom_plugin_host::trust::TrustLedger::read(
-        &blockloom_plugin_host::trust::default_path(),
-    );
-    let untrusted: Vec<_> = crates
-        .iter()
-        .filter(|c| crate::project_runtime::needs_trust(c, &ledger))
-        .map(|c| c.plugin.as_str())
-        .collect();
-    if !untrusted.is_empty() {
-        return Err(format!(
-            "{} would be compiled into this project's runtime with full access to this computer: trust it in the Plugin Manager first",
-            untrusted.join(", ")
-        ));
-    }
-    crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
+    require_engine_trust(&crates)?;
+    crate::project_runtime::runtime_identity(&crates)?;
     let job_state = state.clone();
     let job_app = app.clone();
     builds.start(&dir, crates, move |project, crates, prepared| {
@@ -7878,8 +7887,8 @@ pub(crate) fn publish_project_runtime(
                 .to_string(),
         );
     }
-    let current_engine = crate::project_runtime::engine_status().map_err(|issue| issue.message)?;
-    if current_engine.identity != prepared.identity {
+    require_engine_trust(crates)?;
+    if crate::project_runtime::runtime_identity(crates)? != prepared.identity {
         return Err(
             "The engine changed while the runtime was building: build the runtime again."
                 .to_string(),

@@ -513,6 +513,7 @@ pub(super) fn engine_kit_summary(engine: &Value) -> Option<String> {
                 "Engine kit".into()
             }
         }
+        "prelinked" => format!("Installed player / Blockloom {version}"),
         "source" => "Engine source".into(),
         _ if status == "missing" || status == "incompatible" => "Engine kit".into(),
         _ => "Engine".into(),
@@ -562,13 +563,17 @@ pub(super) fn engine_plan(engine: &Value, building: bool, runtime_error: &str) -
         let error = runtime_error.trim();
         (!error.is_empty()).then(|| error.to_owned())
     };
-    let base = if runtime == "stale" {
+    let prelinked = engine["kit"]["kind"] == "prelinked";
+    let base = if prelinked {
+        "Use installed player"
+    } else if runtime == "stale" {
         "Rebuild runtime"
     } else {
         "Build runtime"
     };
     let warning = match runtime.as_str() {
         "current" => None,
+        _ if prelinked => Some("Review the engine plugins before Play.".to_owned()),
         "stale" => Some("Rebuild the project runtime before Play.".to_owned()),
         _ => Some("Build the project runtime before Play.".to_owned()),
     };
@@ -607,10 +612,12 @@ pub(super) fn engine_plan(engine: &Value, building: bool, runtime_error: &str) -
         })
         .collect();
     if !untrusted.is_empty() {
-        reasons.push(format!(
-            "Trust {} before building the project runtime.",
-            untrusted.join(", ")
-        ));
+        let names = untrusted.join(", ");
+        reasons.push(if prelinked {
+            format!("Trust {names} to use the installed player.")
+        } else {
+            format!("Trust {names} before building the project runtime.")
+        });
     }
     if let Some(reason) = kit_warning.as_ref()
         && !reasons.contains(reason)

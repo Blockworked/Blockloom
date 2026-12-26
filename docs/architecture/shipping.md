@@ -115,6 +115,13 @@ all:
 Component jobs transfer binaries and players to a clean packaging checkout.
 Before creating the engine kit, `package-release.py` prepares the pinned
 patches in that checkout so Cargo can vendor the staged engine sources.
+The kit also links the release's VOXEL package into one host player.
+`project_runtime::stock` stages the package, license and engine source
+with the same seal as `just voxel-plugin`. It puts the player and
+`player.json` in `engine/stock/<set>/`. After native deployment and
+signing, `finish_players` records the final executable digest before
+archiving. The catalog hash covers the receipt and executable together.
+The release should publish exactly the matching sealed adapter.
 On Windows the editor and Hub each link their own icon and version directly
 into the executable. The shared GPUI library carries neither resource.
 

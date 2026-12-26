@@ -425,23 +425,46 @@ fn engine_json(dir: &Path, active: &ActivePlugins) -> Value {
         return Value::Null;
     }
     let ledger = trust::TrustLedger::read(&trust::default_path());
-    let built = match crate::project_runtime::built(dir, &crates) {
-        crate::project_runtime::Built::Missing => "missing",
-        crate::project_runtime::Built::Stale => "stale",
-        crate::project_runtime::Built::Current => "current",
-    };
-    let kit = match crate::project_runtime::engine_status() {
-        Ok(engine) => json!({
-            "status": "ready",
-            "kind": engine.kind,
-            "path": engine.path.to_string_lossy(),
-            "version": engine.version,
-            "rustc": engine.rustc,
-        }),
-        Err(issue) => json!({
-            "status": issue.kind,
-            "reason": issue.message,
-        }),
+    let (built, kit) = match crate::project_runtime::stock::find(&crates) {
+        Ok(Some(player)) => {
+            let trusted = crates
+                .iter()
+                .all(|c| !crate::project_runtime::needs_trust(c, &ledger));
+            let path = player.path.clone();
+            let identity = player.identity.clone();
+            match player.verify() {
+                Ok(_) => (
+                    if trusted { "current" } else { "missing" },
+                    json!({
+                        "status":"ready", "kind":"prelinked", "version":env!("CARGO_PKG_VERSION"),
+                        "path":path,"identity":identity,"target":blockloom_core::build::host().map(|host|host.triple),
+                    }),
+                ),
+                Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
+            }
+        }
+        Err(reason) => ("stale", json!({"status":"incompatible","reason":reason})),
+        Ok(None) => {
+            let built = match crate::project_runtime::built(dir, &crates) {
+                crate::project_runtime::Built::Missing => "missing",
+                crate::project_runtime::Built::Stale => "stale",
+                crate::project_runtime::Built::Current => "current",
+            };
+            let kit = match crate::project_runtime::engine_status() {
+                Ok(engine) => json!({
+                    "status": "ready",
+                    "kind": engine.kind,
+                    "path": engine.path.to_string_lossy(),
+                    "version": engine.version,
+                    "rustc": engine.rustc,
+                }),
+                Err(issue) => json!({
+                    "status": issue.kind,
+                    "reason": issue.message,
+                }),
+            };
+            (built, kit)
+        }
     };
     json!({
         "runtime": built,

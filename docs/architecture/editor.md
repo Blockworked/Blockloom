@@ -196,6 +196,9 @@ commands coexist without dropping each other's responses.
 waits for 180 ms of idle time and uses the backend's project-wide
 file search. The list renders visible rows only. The plugin manager
 in `src/plugins.rs` previews package changes before submitting them.
+Its engine panel distinguishes an installed player from a build kit.
+An exact match can play after package review. A missing or mismatched
+package takes the ordinary runtime build path.
 Both views match command replies by request ID so closing and reopening
 a view cannot apply an older result to the new view.
 

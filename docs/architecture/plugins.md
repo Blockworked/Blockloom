@@ -942,7 +942,18 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `blockloom_runtime::api`), named with `export_module!`. The crate is
   standalone and asks for `blockloom-engine = "<version>"` plus `bevy` at the
   engine's exact version without default features (Bevy's derives look for
-  `bevy` in the crate's own manifest). `build-project-runtime`
+  `bevy` in the crate's own manifest). For a desktop project,
+  `project_runtime::stock` first checks for an installed player beside
+  the editor under `engine/stock/<set>/`. The directory key is the SHA-256
+  of the sorted JSON map from plugin IDs to full package hashes. It includes
+  every enabled engine adapter. The receipt must match that whole map,
+  format, host triple, editor version, wire protocol and plugin ABI.
+  The editor verifies the binary against the receipt before Play and export.
+  A damaged match blocks that set. Other adapter sets follow the ordinary
+  build path. Both paths require the same trust for nonlocal packages.
+  A matching player needs no compiler, project-local executable or stamp.
+  Build runtime verifies it in place and rechecks the open project.
+  For other sets, `build-project-runtime`
   (`blockloom-app/src/project_runtime.rs`) writes `.blockloom/runtime/`, a
   crate whose `main` adds each module (`api::add_engine_module`) and calls
   `run_process`, carrying the engine's toolchain, lock, profiles and patches

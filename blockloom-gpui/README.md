@@ -214,6 +214,11 @@ Add plugin and select the folder containing `plugin.json`. Review
 its identity and permissions before installing. Only add plugins
 from sources you trust.
 
+When **Installed player** appears in the Plugins dialog, the editor
+already has a player for those exact engine plugins. Review any trust
+requests before Play. **Use installed player** checks the file again.
+Changing an engine plugin can require a runtime build.
+
 Choose **New plugin** to create a Declarative, Portable, Native or Engine
 package. Select a parent folder. Blockloom creates a new subfolder named
 after the plugin ID. Follow the generated README for any build and sealing
